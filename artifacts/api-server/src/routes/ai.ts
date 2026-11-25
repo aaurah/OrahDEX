@@ -4,11 +4,13 @@ import { db } from "@workspace/db";
 import { conversations, messages } from "@workspace/db/schema";
 import {
   openai,
+  devaiOpenAI,
   createDevaiOllamaStream,
+  oraModel,
   getDevaiOllamaStatus,
   isDevaiOllamaEnabled,
 } from "@workspace/integrations-openai-ai-server";
-import { eq, asc } from "drizzle-orm";
+import { eq, asc, desc } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
 import { getTopHlMarkets } from "../lib/hyperliquid.js";
 import { aiChatRateLimit } from "../middleware/aiChatRateLimit.js";
@@ -16,7 +18,45 @@ import { BoundedMap } from "../lib/boundedMap.js";
 
 const router = Router();
 
-// ── Safety middleware: hard 25-second deadline on every AI route ──────────────
+/* ── Provider selection ──────────────────────────────────────────────────────
+ * Orah AI runs on the hosted OpenAI integration when one is provisioned.  On a
+ * VM that only has a local Ollama model, the same endpoints are served through
+ * Ollama's OpenAI-compatible API (DEVAI_OLLAMA_ENABLED / DEVAI_MODEL).  Both
+ * paths use the same `openai` client below — only the model name, token field
+ * and timeouts differ.
+ */
+const oraLocalModelEnabled = (): boolean => isDevaiOllamaEnabled();
+// Local models need longer budgets: a 1.5B model on CPU generates tokens far
+// slower than a hosted provider, so 15 s would abort almost every completion.
+const aiTimeoutMs = (): number => (oraLocalModelEnabled() ? 90_000 : 15_000);
+// ORA_AI_MODEL lets the trading assistant use a chat-tuned local model (e.g.
+// llama3.2:3b) while DevAI keeps its code-tuned DEVAI_MODEL.
+const aiModel = (): string => oraLocalModelEnabled()
+  ? oraModel
+  : (process.env.AI_INTEGRATIONS_OPENAI_MODEL || "gpt-4o-mini");
+const aiClient = () => oraLocalModelEnabled() ? devaiOpenAI : openai;
+// Ollama honours `max_tokens`; the hosted provider uses `max_completion_tokens`.
+const aiTokenLimit = (maxTokens: number): Record<string, number> =>
+  oraLocalModelEnabled() ? { max_tokens: maxTokens } : { max_completion_tokens: maxTokens };
+// Small local models tend to wrap JSON in prose; ask Ollama for JSON mode and a
+// deterministic sample so the portfolio / news endpoints don't fall back to
+// computed text.
+const aiJsonMode = (): { response_format?: { type: "json_object" }; temperature?: number } =>
+  oraLocalModelEnabled() ? { response_format: { type: "json_object" }, temperature: 0 } : {};
+// Local models also need an explicit "JSON only, quote every string" instruction
+// on top of the route's prompt, otherwise they emit unquoted prose values.
+const aiJsonMessages = (system: string, user: string) => oraLocalModelEnabled()
+  ? [
+      { role: "system" as const, content: `${system}\n\nYou are a JSON API: reply with one valid JSON object only, no prose, and quote every string value.` },
+      { role: "user" as const, content: user },
+    ]
+  : [
+      { role: "system" as const, content: system },
+      { role: "user" as const, content: user },
+    ];
+
+// ── Safety middleware: hard deadline on every AI route (120 s when a local
+// model is serving, 25 s for the hosted provider) ────────────────────────────
 // If a handler hangs (e.g. SSE stream never closes, OpenAI call stalls without
 // triggering AbortSignal), this ensures the response is always eventually sent.
 router.use((_req: Request, res: Response, next: NextFunction) => {
@@ -24,9 +64,41 @@ router.use((_req: Request, res: Response, next: NextFunction) => {
     if (!res.headersSent) {
       res.status(503).json({ error: "AI service timeout — please retry" });
     }
-  }, 25_000);
+  }, oraLocalModelEnabled() ? 120_000 : 25_000);
   res.on("finish", () => clearTimeout(deadline));
   res.on("close",  () => clearTimeout(deadline));
+  next();
+});
+
+// Readiness describes this runtime only; never infer that a configured model
+// has been installed, or that a hosted key has successfully served a request.
+router.get("/ai/status", async (_req, res) => {
+  if (oraLocalModelEnabled()) {
+    const { availableModels: _models, ...status } = await getDevaiOllamaStatus(oraModel);
+    res.json(status);
+    return;
+  }
+  const configured = Boolean(process.env.AI_INTEGRATIONS_OPENAI_API_KEY && process.env.AI_INTEGRATIONS_OPENAI_BASE_URL);
+  res.json({
+    provider: "openai", model: aiModel(),
+    environment: process.env.NODE_ENV === "production" ? "production" : "development",
+    ready: configured && aiProviderState === "healthy" && isAiAvailable(),
+    code: !configured ? "AI_PROVIDER_NOT_CONFIGURED" : aiProviderState === "starting" ? "UNVERIFIED" : isAiAvailable() ? "READY" : "AI_PROVIDER_UNAVAILABLE",
+    error: !configured ? "OpenAI integration is not configured on this API runtime."
+      : aiProviderState === "starting" ? "Provider is configured; a successful response has not been verified yet."
+        : isAiAvailable() ? null : unavailableAiResponse().error,
+  });
+});
+
+router.use(async (req, res, next) => {
+  const inference = /^\/ai\/(?:market-analysis|insights|trade-signal|portfolio-analysis|news-sentiment)$/.test(req.path);
+  if (inference && oraLocalModelEnabled()) {
+    const status = await getDevaiOllamaStatus(oraModel);
+    if (!status.ready) {
+      res.status(503).json({ error: status.error, code: status.code, model: oraModel, provider: status.provider, available: false });
+      return;
+    }
+  }
   next();
 });
 
@@ -68,7 +140,9 @@ let aiUnavailableUntil = 0;
 let aiUnavailableCode: "AI_PROVIDER_NOT_CONFIGURED" | "AI_PROVIDER_UNAVAILABLE" | null = null;
 let consecutiveTimeouts = 0;
 let aiProviderState: "starting" | "healthy" | "degraded" =
-  process.env.AI_INTEGRATIONS_OPENAI_API_KEY ? "starting" : "degraded";
+  process.env.AI_INTEGRATIONS_OPENAI_API_KEY || process.env.DEVAI_OLLAMA_ENABLED === "true"
+    ? "starting"
+    : "degraded";
 let aiProviderLastRunAt: Date | null = null;
 let aiProviderLastSuccessAt: Date | null = null;
 let aiProviderConsecutiveFails = 0;
@@ -97,7 +171,7 @@ function isProviderConfigurationError(err: unknown): boolean {
 }
 
 function isAiAvailable(): boolean {
-  if (!process.env.AI_INTEGRATIONS_OPENAI_API_KEY) return false;
+  if (!oraLocalModelEnabled() && !process.env.AI_INTEGRATIONS_OPENAI_API_KEY) return false;
   if (aiUnavailable && Date.now() < aiUnavailableUntil) return false;
   if (Date.now() >= aiUnavailableUntil) {
     aiUnavailable = false;
@@ -146,9 +220,21 @@ function tripCircuitBreaker(err: unknown) {
 }
 
 export function getAiProviderHealth() {
-  const configured = !!process.env.AI_INTEGRATIONS_OPENAI_API_KEY;
+  const configured = !!process.env.AI_INTEGRATIONS_OPENAI_API_KEY || isDevaiOllamaEnabled();
+  // An unconfigured provider is not a monitored component — reporting it as
+  // "degraded" dragged the whole platform status (and the public status page)
+  // down on deployments that simply do not use the AI features.
+  if (!configured) return null;
   const circuitOpen = aiUnavailable && Date.now() < aiUnavailableUntil;
-  const state = !configured || circuitOpen ? "degraded" : aiProviderState;
+  // A configured provider that simply has not served a request yet has no
+  // failures to report.  Keeping it at "starting" made /api/health return
+  // "unknown" indefinitely on quiet deployments, so the public status page
+  // never left "Checks Starting" until the first AI call happened.
+  const state = circuitOpen
+    ? "degraded"
+    : aiProviderState === "starting"
+      ? "healthy"
+      : aiProviderState;
   return {
     name: "ai-provider",
     status: state,
@@ -202,7 +288,7 @@ function normalizeAiSymbol(value: unknown): string | null {
 }
 
 function unavailableAiResponse(): { error: string; code: string; available: false } {
-  const configured = !!process.env.AI_INTEGRATIONS_OPENAI_API_KEY;
+  const configured = !!process.env.AI_INTEGRATIONS_OPENAI_API_KEY || oraLocalModelEnabled();
   return {
     error: configured
       ? "The AI provider is unavailable or not configured correctly."
@@ -246,16 +332,20 @@ router.post("/ai/conversations/:id/messages", aiChatRateLimit, async (req, res) 
   const id = parseInt(Array.isArray(rawId) ? rawId[0] ?? "" : rawId ?? "", 10);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid conversation id" }); return; }
 
-  const content = (req.body?.content ?? "").trim();
+  const content = typeof req.body?.content === "string" ? req.body.content.trim() : "";
   if (!content) { res.status(400).json({ error: "Content is required" }); return; }
+  if (content.length > 12_000) { res.status(413).json({ error: "Content must be 12000 characters or fewer." }); return; }
 
   const useLocalOllama = isDevaiOllamaEnabled();
   if (useLocalOllama) {
-    const status = await getDevaiOllamaStatus();
-    if (!status.reachable || !status.modelAvailable) {
-      res.status(503).json({ error: status.error ?? "The local AI model is not ready." });
+    const status = await getDevaiOllamaStatus(aiModel());
+    if (!status.ready) {
+      res.status(503).json({ error: status.error, code: status.code, provider: status.provider, model: oraModel });
       return;
     }
+  } else if (!isAiAvailable()) {
+    res.status(503).json(unavailableAiResponse());
+    return;
   }
 
   res.setHeader("Content-Type", "text/event-stream");
@@ -287,8 +377,8 @@ router.post("/ai/conversations/:id/messages", aiChatRateLimit, async (req, res) 
     const history = await db.select()
       .from(messages)
       .where(eq(messages.conversationId, id))
-      .orderBy(asc(messages.createdAt));
-    const last20 = history.slice(-20);
+      .orderBy(desc(messages.createdAt)).limit(20);
+    const last20 = history.reverse();
 
     const chatMessages: Array<{ role: "user" | "assistant" | "system"; content: string }> = [
       { role: "system", content: SYSTEM_PROMPT },
@@ -298,13 +388,13 @@ router.post("/ai/conversations/:id/messages", aiChatRateLimit, async (req, res) 
     let fullResponse = "";
 
     const streamResult: unknown = useLocalOllama
-      ? await createDevaiOllamaStream(chatMessages, 2048)
+      ? await createDevaiOllamaStream(chatMessages, 2048, aiModel())
       : await openai.chat.completions.create({
-          model: "gpt-4o-mini",
+          model: aiModel(),
           max_completion_tokens: 8192,
           messages: chatMessages,
           stream: true,
-        });
+        }, { signal: AbortSignal.timeout(25_000) });
     const streamCandidate = streamResult as { [Symbol.asyncIterator]?: unknown } | null;
     if (!streamCandidate || typeof streamCandidate[Symbol.asyncIterator] !== "function") {
       throw new Error("AI provider did not return a streaming response.");
@@ -372,14 +462,14 @@ router.get("/ai/market-analysis", async (req, res) => {
 
 Keep it under 200 words. Use plain markdown. No financial advice disclaimer needed — just direct analysis.`;
 
-    const response = await openai.chat.completions.create({
-      model: "gpt-4o-mini",
-      max_completion_tokens: 512,
+    const response = await aiClient().chat.completions.create({
+      model: aiModel(),
+      ...aiTokenLimit(512),
       messages: [
         { role: "system", content: SYSTEM_PROMPT },
         { role: "user", content: prompt },
       ],
-    }, { signal: AbortSignal.timeout(15_000) });
+    }, { signal: AbortSignal.timeout(aiTimeoutMs()) });
 
     const content = response.choices[0]?.message?.content || fallbackAnalysis(symbol);
     analysisCache.set(symbol, { content, ts: Date.now() });
@@ -440,9 +530,9 @@ router.get("/ai/insights", async (_req, res) => {
       return `\n\nLive Hyperliquid perp data (now): ${lines}`;
     }).catch(() => "");
 
-    const response = await openai.chat.completions.create({
-      model: "gpt-4o-mini",
-      max_completion_tokens: 512,
+    const response = await aiClient().chat.completions.create({
+      model: aiModel(),
+      ...aiTokenLimit(512),
       messages: [
         { role: "system", content: SYSTEM_PROMPT },
         {
@@ -450,7 +540,7 @@ router.get("/ai/insights", async (_req, res) => {
           content: `Give 3 brief, sharp market insights for crypto traders right now. Each insight should be 1-2 sentences. Format as a JSON array of strings. Focus on actionable trends across DeFi, L2s, and BSV ecosystem. Return only valid JSON, no markdown wrapping.${hlContext}`
         },
       ],
-    }, { signal: AbortSignal.timeout(15_000) });  // 15s — insights are lightweight
+    }, { signal: AbortSignal.timeout(aiTimeoutMs()) });
 
     const raw = response.choices[0]?.message?.content || "[]";
     let parsed: string[];
@@ -515,14 +605,14 @@ router.get("/ai/trade-signal", async (req, res) => {
       ? `Should I ${action} ${symbol} right now? Give a 2-sentence risk assessment with a bullish/bearish/neutral rating. Be direct.`
       : `Give a 1-sentence directional signal for ${symbol} as of March 2026: bullish, bearish, or neutral, and why. Be extremely concise.`;
 
-    const response = await openai.chat.completions.create({
-      model: "gpt-4o-mini",
-      max_completion_tokens: 256,
+    const response = await aiClient().chat.completions.create({
+      model: aiModel(),
+      ...aiTokenLimit(256),
       messages: [
         { role: "system", content: SYSTEM_PROMPT },
         { role: "user", content: prompt },
       ],
-    }, { signal: AbortSignal.timeout(15_000) });
+    }, { signal: AbortSignal.timeout(aiTimeoutMs()) });
 
     const signal = response.choices[0]?.message?.content || fallbackSignal(symbol).signal;
     const sentiment = signal.toLowerCase().includes("bullish") ? "bullish"
@@ -640,14 +730,12 @@ Return ONLY a JSON object (no markdown, no backticks) with these exact fields:
 
 Consider: diversification, concentration risk, exposure to volatile vs stable assets, sector balance.`;
 
-    const response = await openai.chat.completions.create({
-      model: "gpt-4o-mini",
-      max_completion_tokens: 512,
-      messages: [
-        { role: "system", content: SYSTEM_PROMPT },
-        { role: "user", content: prompt },
-      ],
-    }, { signal: AbortSignal.timeout(15_000) });
+    const response = await aiClient().chat.completions.create({
+      model: aiModel(),
+      ...aiTokenLimit(1024),
+      ...aiJsonMode(),
+      messages: aiJsonMessages(SYSTEM_PROMPT, prompt),
+    }, { signal: AbortSignal.timeout(aiTimeoutMs()) });
 
     const raw2 = response.choices[0]?.message?.content ?? "";
     const jsonMatch = raw2.match(/\{[\s\S]*\}/);
@@ -655,9 +743,28 @@ Consider: diversification, concentration risk, exposure to volatile vs stable as
 
     if (!parsed) throw new Error("No JSON in response");
 
-    portfolioCache.set(fingerprint, { content: JSON.stringify(parsed), ts: Date.now() });
+    // Small local models sometimes return the right keys with the wrong types,
+    // which used to leak straight into the response (e.g. bullets as a number).
+    const bullets = Array.isArray(parsed.bullets)
+      ? parsed.bullets.filter((b: unknown): b is string => typeof b === "string" && b.trim().length > 0)
+      : [];
+    if (bullets.length === 0) throw new Error("Model returned no usable bullets");
+
+    const result = {
+      score: Number.isFinite(Number(parsed.score))
+        ? Math.max(0, Math.min(100, Math.round(Number(parsed.score))))
+        : score,
+      riskLevel: ["low", "medium", "high"].includes(parsed.riskLevel) ? parsed.riskLevel : riskLevel,
+      summary: typeof parsed.summary === "string" && parsed.summary.trim()
+        ? parsed.summary
+        : `Portfolio spans ${holdings.length} assets.`,
+      bullets,
+      sentiment: ["bullish", "bearish", "neutral"].includes(parsed.sentiment) ? parsed.sentiment : "neutral",
+    };
+
+    portfolioCache.set(fingerprint, { content: JSON.stringify(result), ts: Date.now() });
     recordAiSuccess();
-    res.json({ ...parsed, cached: false });
+    res.json({ ...result, cached: false });
   } catch (err: any) {
     tripCircuitBreaker(err);
     logger.warn({ err: err?.message }, "AI portfolio analysis failed — serving computed fallback");
@@ -710,14 +817,12 @@ Return ONLY a JSON object (no markdown, no backticks):
 
 Be specific to ${symbol}'s actual situation. Focus on: ecosystem developments, institutional flows, technical levels, macro factors. Keep each narrative under 20 words.`;
 
-    const response = await openai.chat.completions.create({
-      model: "gpt-4o-mini",
-      max_completion_tokens: 512,
-      messages: [
-        { role: "system", content: SYSTEM_PROMPT },
-        { role: "user", content: prompt },
-      ],
-    }, { signal: AbortSignal.timeout(15_000) });
+    const response = await aiClient().chat.completions.create({
+      model: aiModel(),
+      ...aiTokenLimit(1024),
+      ...aiJsonMode(),
+      messages: aiJsonMessages(SYSTEM_PROMPT, prompt),
+    }, { signal: AbortSignal.timeout(aiTimeoutMs()) });
 
     const raw2 = response.choices[0]?.message?.content ?? "";
     const jsonMatch = raw2.match(/\{[\s\S]*\}/);
