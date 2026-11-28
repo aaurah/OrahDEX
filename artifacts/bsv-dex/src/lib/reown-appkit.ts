@@ -410,6 +410,17 @@ export async function openReownModal(namespace?: "eip155" | "solana" | "bip122")
   }
 }
 
+export async function openReownOnRamp(namespace: "eip155" | "solana"): Promise<boolean> {
+  try { syncReownTheme(readStoredOrahTheme()); } catch {}
+  try {
+    await appKit.open({ view: "OnRampProviders", namespace });
+    return true;
+  } catch (e) {
+    console.error("[OrahDEX] Failed to open Reown on-ramp:", e);
+    return false;
+  }
+}
+
 export interface ReownSwapCoin {
   symbol: string;
   name: string;

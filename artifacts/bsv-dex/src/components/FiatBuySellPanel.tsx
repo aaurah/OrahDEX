@@ -17,14 +17,25 @@ import { CoinLogo } from "@/components/CoinLogo";
 import { useWalletStore } from "@/store/useWalletStore";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { TransakCheckoutAction } from "@/components/TransakCheckoutAction";
-import { useAppKitAccount } from "@reown/appkit/react";
-import { openReownModal } from "@/lib/reown-appkit";
+import { useAppKitAccount, useAppKitNetworkCore } from "@reown/appkit/react";
+import { openReownModal, openReownOnRamp } from "@/lib/reown-appkit";
 import { resolveAssetWalletAddress } from "@/lib/assetWalletAddress";
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
 
 type PayMethod = "card" | "apple" | "google" | "bank";
 type Mode = "buy" | "sell";
+type ReownOnRampNamespace = "eip155" | "solana";
+
+const REOWN_ONRAMP_NETWORKS: Record<string, { namespace: ReownOnRampNamespace; chainId?: number }> = {
+  Ethereum: { namespace: "eip155", chainId: 1 },
+  Polygon: { namespace: "eip155", chainId: 137 },
+  Arbitrum: { namespace: "eip155", chainId: 42161 },
+  Optimism: { namespace: "eip155", chainId: 10 },
+  "BNB Chain": { namespace: "eip155", chainId: 56 },
+  Avalanche: { namespace: "eip155", chainId: 43114 },
+  Solana: { namespace: "solana" },
+};
 
 // ─── Fiat currencies ───────────────────────────────────────────────────────────
 
@@ -359,6 +370,7 @@ export function FiatBuySellPanel() {
   const reownEvmAccount = useAppKitAccount({ namespace: "eip155" });
   const reownBitcoinAccount = useAppKitAccount({ namespace: "bip122" });
   const reownSolanaAccount = useAppKitAccount({ namespace: "solana" });
+  const reownEvmNetwork = useAppKitNetworkCore();
 
   const [mode, setMode]             = useState<Mode>("buy");
   const [fiat, setFiat]             = useState(FIATS[0]);         // USD
@@ -368,13 +380,36 @@ export function FiatBuySellPanel() {
   const [selectedId, setSelectedId] = useState<string>("transak");
   const [cbLoading, setCbLoading]   = useState(false);
   const [transakReview, setTransakReview] = useState(false);
+  const [reownReview, setReownReview] = useState(false);
+  const [reownLoading, setReownLoading] = useState(false);
+  const [reownError, setReownError] = useState<string | null>(null);
 
   const numAmt  = parseFloat(amount) || 0;
   const receive = estimateReceive(numAmt, fiat.code, coin.symbol);
 
-  // Purchases use Transak only; sell routes retain the existing provider options.
+  const reownTarget = REOWN_ONRAMP_NETWORKS[coin.network] ?? null;
+  const reownDestinationAddress = reownTarget?.namespace === "solana"
+    ? reownSolanaAccount.address ?? null
+    : reownEvmAccount.address ?? null;
+  const reownWalletConnected = reownTarget?.namespace === "solana"
+    ? reownSolanaAccount.isConnected
+    : reownEvmAccount.isConnected;
+  const reownNetworkMatches = reownTarget?.namespace === "solana"
+    ? reownSolanaAccount.isConnected
+    : Boolean(reownTarget && Number(reownEvmNetwork.chainId) === reownTarget.chainId);
+  const reownCanContinue = Boolean(
+    mode === "buy" &&
+    reownTarget &&
+    reownDestinationAddress &&
+    reownWalletConnected &&
+    reownNetworkMatches &&
+    numAmt > 0
+  );
+
+  // Transak remains the default purchase route; Reown opens AppKit's own on-ramp.
   const provider = useMemo(() => {
     if (mode === "buy") {
+      if (selectedId === "reown") return null;
       return PROVIDERS.find(p => p.id === "transak" && p.methods.includes(payMethod) && p.coins.includes(coin.symbol)) ?? null;
     }
     return PROVIDERS.find(p => p.id === selectedId && p.id !== "transak" && p.methods.includes(payMethod) && p.coins.includes(coin.symbol))
@@ -419,6 +454,7 @@ export function FiatBuySellPanel() {
   ]);
   const hasTransakDestinationAddress = Boolean(selectedAssetWalletAddress);
   const selectedProviderSupported =
+    selectedId !== "reown" &&
     selectedFeatured.coins.includes(coin.symbol) &&
     selectedFeatured.methods.includes(payMethod) &&
     (mode === "buy" || selectedFeatured.sellSupported) &&
@@ -427,12 +463,16 @@ export function FiatBuySellPanel() {
   function selectProvider(id: string) {
     setSelectedId(id);
     setTransakReview(false);
+    setReownReview(false);
+    setReownError(null);
     if (id === "transak" && payMethod !== "card" && payMethod !== "google") setPayMethod("card");
   }
 
   function selectMode(nextMode: Mode) {
     setMode(nextMode);
     setTransakReview(false);
+    setReownReview(false);
+    setReownError(null);
     if (nextMode === "buy") {
       setSelectedId("transak");
       if (payMethod !== "card" && payMethod !== "google") setPayMethod("card");
@@ -442,6 +482,10 @@ export function FiatBuySellPanel() {
   }
 
   async function handleLaunch() {
+    if (selectedId === "reown") {
+      if (reownCanContinue) setReownReview(true);
+      return;
+    }
     if (selectedFeatured.id === "transak") {
       setTransakReview(true);
       return;
@@ -457,6 +501,24 @@ export function FiatBuySellPanel() {
     } else {
       window.open(url, "_blank", "noopener,noreferrer");
     }
+  }
+
+  async function continueWithReown() {
+    if (!reownTarget || !reownCanContinue) return;
+    setReownLoading(true);
+    setReownError(null);
+    const opened = await openReownOnRamp(reownTarget.namespace);
+    if (!opened) {
+      setReownError("Reown's on-ramp could not be opened. Check your connection and try again.");
+    }
+    setReownLoading(false);
+  }
+
+  function connectReownWalletForSelectedAsset() {
+    if (!reownTarget) return;
+    void openReownModal(reownTarget.namespace).then((opened) => {
+      if (!opened) setReownError("The Reown wallet connection window could not be opened. Try again.");
+    });
   }
 
   function buildUrl(p: Provider) {
@@ -506,20 +568,26 @@ export function FiatBuySellPanel() {
       </div>
 
       {/* ── Payment method pills ── */}
-      <div className="flex items-center gap-1.5">
-        {PAY_METHODS.filter(pm => mode === "sell" || pm.id === "card" || pm.id === "google").map(pm => (
-          <button key={pm.id} type="button" onClick={() => setPayMethod(pm.id)}
-            className={cn(
-              "flex-1 flex items-center justify-center gap-1 py-2 rounded-xl border text-xs font-semibold transition-all",
-              payMethod === pm.id
-                ? "bg-card border-border/60 text-foreground shadow-sm"
-                : "border-border/30 text-muted-foreground hover:text-foreground bg-muted/10"
-            )}>
-            {pm.icon}
-            <span className="hidden sm:inline">{pm.shortLabel}</span>
-          </button>
-        ))}
-      </div>
+      {mode === "buy" && selectedId === "reown" ? (
+        <p className="px-1 text-[10px] text-muted-foreground">
+          Reown shows payment methods available for your region and selected asset.
+        </p>
+      ) : (
+        <div className="flex items-center gap-1.5">
+          {PAY_METHODS.filter(pm => mode === "sell" || pm.id === "card" || pm.id === "google").map(pm => (
+            <button key={pm.id} type="button" onClick={() => setPayMethod(pm.id)}
+              className={cn(
+                "flex-1 flex items-center justify-center gap-1 py-2 rounded-xl border text-xs font-semibold transition-all",
+                payMethod === pm.id
+                  ? "bg-card border-border/60 text-foreground shadow-sm"
+                  : "border-border/30 text-muted-foreground hover:text-foreground bg-muted/10"
+              )}>
+              {pm.icon}
+              <span className="hidden sm:inline">{pm.shortLabel}</span>
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* ── You Pay / You Send card ── */}
       <div className="rounded-2xl bg-secondary/60 border border-border/50 px-4 pt-3 pb-4">
@@ -623,9 +691,9 @@ export function FiatBuySellPanel() {
       {/* ── Featured provider selector ── */}
       <div>
         <p className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider mb-2 px-0.5">
-          {mode === "buy" ? "Buy with Transak" : "Choose provider"}
+          {mode === "buy" ? "Choose provider" : "Choose provider"}
         </p>
-        <div className={cn("grid gap-2", mode === "buy" ? "grid-cols-1" : "grid-cols-3")}>
+        <div className={cn("grid gap-2", mode === "buy" ? "grid-cols-2" : "grid-cols-3")}>
           {visibleFeatured.map(fp => {
             const supported =
               fp.coins.includes(coin.symbol) &&
@@ -656,18 +724,40 @@ export function FiatBuySellPanel() {
               </button>
             );
           })}
+          {mode === "buy" && (
+            <button
+              type="button"
+              disabled={!reownTarget}
+              onClick={() => selectProvider("reown")}
+              data-testid="button-provider-reown"
+              className={cn(
+                "flex flex-col items-center gap-1.5 py-3 px-2 rounded-2xl border text-center transition-all",
+                selectedId === "reown"
+                  ? "bg-emerald-500/10 border-emerald-400/40 shadow-sm"
+                  : "bg-secondary/40 border-border/40 hover:border-border",
+                !reownTarget && "opacity-40 cursor-not-allowed saturate-0"
+              )}
+            >
+              <span className="text-2xl leading-none font-black text-emerald-400">R</span>
+              <span className={cn("text-[11px] font-bold leading-tight", selectedId === "reown" ? "text-emerald-300" : "text-foreground")}>Reown</span>
+              <span className="text-[9px] text-muted-foreground leading-tight">
+                {reownTarget ? "Fees shown at checkout" : `Not available for ${coin.network}`}
+              </span>
+              <span className="text-[9px] font-semibold text-amber-300">{reownTarget ? "Availability varies" : "Use a supported route"}</span>
+            </button>
+          )}
         </div>
-        {selectedFeatured && !selectedFeatured.coins.includes(coin.symbol) && (
+        {selectedId === "transak" && selectedFeatured && !selectedFeatured.coins.includes(coin.symbol) && (
           <p className="text-[10px] text-yellow-400 mt-1.5 px-1">
             {selectedFeatured.name} doesn't support {coin.symbol} — choose another supported asset.
           </p>
         )}
-        {selectedFeatured.coins.includes(coin.symbol) && !hasTransakDestinationAddress && (
+        {selectedId === "transak" && selectedFeatured.coins.includes(coin.symbol) && !hasTransakDestinationAddress && (
           <p className="text-[10px] text-amber-300 mt-1.5 px-1" data-testid="status-transak-wallet-unavailable">
             Connect a wallet for {coin.network} to receive {coin.symbol}. The destination must be your connected wallet; no exchange deposit address or guessed cross-chain address will be used.
           </p>
         )}
-        {coin.symbol === "BSV" && (
+        {selectedId === "transak" && coin.symbol === "BSV" && (
           <p className="text-[10px] text-amber-300 mt-1.5 px-1" data-testid="status-transak-asset-unavailable">
             Transak does not support BSV checkout in this flow.
           </p>
@@ -677,10 +767,76 @@ export function FiatBuySellPanel() {
             Choose card or Google Pay here. Transak shows other eligible methods in its checkout.
           </p>
         )}
+        {selectedId === "reown" && (
+          <p className="text-[10px] text-muted-foreground mt-1.5 px-1" data-testid="status-reown-onramp">
+            {!reownTarget
+              ? `Reown's built-in on-ramp is unavailable for ${coin.network}. Choose Transak or another supported route.`
+              : !reownWalletConnected || !reownDestinationAddress
+                ? `Connect a Reown ${coin.network} wallet. Reown will send purchased crypto directly to that wallet.`
+                : !reownNetworkMatches
+                  ? `Your Reown wallet must be on ${coin.network}. OrahDEX will not switch networks automatically.`
+                  : "Confirm the asset, network, fees, and payment options in Reown's checkout before paying."}
+          </p>
+        )}
       </div>
 
       {/* ── CTA button ── */}
-      {selectedId === "transak" && transakReview && mode === "buy" ? (
+      {selectedId === "reown" && reownReview && mode === "buy" ? (
+        <div className="space-y-3 rounded-2xl border border-emerald-400/20 bg-emerald-500/5 p-4" data-testid="panel-reown-review">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <p className="text-sm font-bold text-foreground">Review Reown purchase</p>
+              <p className="mt-1 text-xs text-muted-foreground">This is your requested purchase, not a final quote. Reown confirms availability and price at checkout.</p>
+            </div>
+            <button type="button" onClick={() => setReownReview(false)} className="text-xs font-semibold text-muted-foreground hover:text-foreground" data-testid="button-edit-reown-purchase">Edit</button>
+          </div>
+          <dl className="space-y-2 text-xs">
+            <div className="flex justify-between gap-3"><dt className="text-muted-foreground">You pay</dt><dd className="font-semibold" data-testid="text-reown-amount">{fiat.code} {numAmt.toLocaleString()}</dd></div>
+            <div className="flex justify-between gap-3"><dt className="text-muted-foreground">Requested asset</dt><dd className="font-semibold" data-testid="text-reown-asset">{coin.name} ({coin.symbol})</dd></div>
+            <div className="flex justify-between gap-3"><dt className="text-muted-foreground">Network</dt><dd className="font-semibold" data-testid="text-reown-network">{coin.network}</dd></div>
+            <div className="space-y-1"><dt className="text-muted-foreground">Receiving wallet</dt><dd className="break-all font-mono text-[10px]" data-testid="text-reown-destination">{reownDestinationAddress}</dd></div>
+          </dl>
+          <p className="text-[11px] leading-relaxed text-muted-foreground" data-testid="text-reown-availability-note">
+            Reown's provider and payment methods depend on your region and the asset. Check that the checkout shows the intended asset and network before paying. If it does not offer a suitable option, close it and choose Transak if eligible. OrahDEX does not receive these funds or provide a deposit address.
+          </p>
+          {reownError && <p className="text-xs text-amber-300" role="alert" data-testid="status-reown-onramp-error">{reownError}</p>}
+          <button
+            type="button"
+            disabled={reownLoading || !reownCanContinue}
+            onClick={() => void continueWithReown()}
+            data-testid="button-reown-onramp-continue"
+            className="w-full py-3 rounded-xl font-bold text-sm text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60"
+          >
+            {reownLoading ? "Opening Reown…" : "Continue to Reown"}
+          </button>
+        </div>
+      ) : selectedId === "reown" && !reownTarget && mode === "buy" ? (
+        <div className="w-full py-4 rounded-2xl text-sm text-center bg-muted/50 text-muted-foreground" data-testid="button-reown-onramp-unavailable">
+          Reown on-ramp is not available for {coin.network}
+        </div>
+      ) : selectedId === "reown" && mode === "buy" && (!reownWalletConnected || !reownDestinationAddress) ? (
+        <button
+          type="button"
+          onClick={connectReownWalletForSelectedAsset}
+          data-testid="button-connect-reown-wallet"
+          className="w-full py-4 rounded-2xl font-bold text-base transition-colors bg-emerald-500/10 text-emerald-200 border border-emerald-400/30 hover:bg-emerald-500/20"
+        >
+          Connect {coin.network} wallet with Reown
+        </button>
+      ) : selectedId === "reown" && mode === "buy" && !reownNetworkMatches ? (
+        <div className="w-full py-4 rounded-2xl text-sm text-center bg-muted/50 text-muted-foreground" data-testid="button-reown-network-unavailable">
+          Select {coin.network} manually in your connected wallet
+        </div>
+      ) : selectedId === "reown" && mode === "buy" && reownCanContinue ? (
+        <button
+          type="button"
+          onClick={handleLaunch}
+          data-testid="button-reown-onramp-review"
+          className="w-full py-4 rounded-2xl font-bold text-base transition-all flex items-center justify-center gap-2 mt-0.5 hover:opacity-90 active:scale-[0.99] bg-emerald-600 text-white border border-emerald-400/40"
+        >
+          Review {coin.symbol} purchase with Reown
+        </button>
+      ) : selectedId === "transak" && transakReview && mode === "buy" ? (
         <div className="space-y-3 rounded-2xl border border-orange-400/20 bg-orange-500/5 p-4" data-testid="panel-transak-review">
           <div className="flex items-start justify-between gap-3">
             <div>
