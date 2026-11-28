@@ -13,10 +13,10 @@ const execution = {};
 const database = { pool: { query: async () => ({ rows: [] }) } };
 vm.runInNewContext(compile(executionSource), { exports: execution, require: () => database });
 const start = Math.floor(Date.now() / 1000 / 7200) * 7200 - 12 * 3600;
-function gateRows(price, { time = start, step = 3600, count = 6, flat = false } = {}) {
+function gateRows(price, { time = start, step = 3600, count = 6, flat = false, increment = 1, spread = price < 3 ? 0.01 : 1 } = {}) {
   return Array.from({ length: count }, (_, index) => {
-    const value = flat ? price : price + index;
-    const wiggle = price < 3 ? 0.01 : 1;
+    const value = flat ? price : price + index * increment;
+    const wiggle = spread;
     return [String(time + index * step), "100", String(value),
       String(value + wiggle), String(value - wiggle), String(value), String(index + 1), "true"];
   });
@@ -169,4 +169,64 @@ test("monthly and weekly reference legs use matching UTC calendar buckets", asyn
   const weekly = await api.fetchGate("BSV_USDT", "1w", 3);
   assert.ok(weekly.length > 0);
   assert.ok(weekly.every(bar => new Date(bar.time * 1000).getUTCDay() === 1));
+});
+
+function cryptoReferenceRows(pair, url) {
+  const step = { "1m": 60, "1h": 3600, "4h": 14400, "1d": 86400 }[url.searchParams.get("interval")] ?? 3600;
+  const count = Number(url.searchParams.get("limit"));
+  const end = Math.floor(Date.parse("2026-11-28T21:00:00Z") / 1000 / step) * step;
+  const options = { time: end - (count - 1) * step, step, count };
+  if (pair === "0G_USDT") return gateRows(0.1, { ...options, increment: 0.001, spread: 0.0001 });
+  if (pair === "SATS_USDT") return gateRows(1e-9, { ...options, increment: 1e-11, spread: 1e-12 });
+  if (pair === "ETH_USDT") return gateRows(2000, options);
+  return [];
+}
+test("0G/ETH candles preserve the leading zero and align hourly, daily and calendar-month reference legs", async () => {
+  for (const interval of ["1h", "1d", "1M"]) {
+    const api = load(cryptoReferenceRows);
+    let source;
+    const candles = await api.fetchRealCandles("0G/ETH", 0, interval, 6, value => { source = value; }, []);
+    assert.equal(source, "cross-reference");
+    assert.equal(candles.length, 6);
+    assert.ok(candles.every(candle => candle.close > 0 && candle.volume === 0));
+    assert.ok(api.calls.some(url => url.searchParams.get("currency_pair") === "0G_USDT"));
+    assert.ok(!api.calls.some(url => url.searchParams.get("currency_pair") === "G_USDT"));
+    if (interval === "1d") assert.ok(candles.every(candle => candle.time % 86400 === 0));
+    if (interval === "1M") assert.ok(candles.every(candle => new Date(candle.time * 1000).getUTCDate() === 1));
+  }
+});
+test("1000SATS/ETH scales the genuine SATS reference by exactly one thousand", async () => {
+  const api = load(cryptoReferenceRows);
+  const sat = await api.fetchRealCandles("SATS/ETH", 0, "1h", 6, undefined, []);
+  const bundle = await api.fetchRealCandles("1000SATS/ETH", 0, "1h", 6, undefined, []);
+  assert.equal(sat.length, 6); assert.equal(bundle.length, 6);
+  for (let i = 0; i < sat.length; i++) {
+    for (const field of ["open", "high", "low", "close"]) {
+      assert.ok(Math.abs(bundle[i][field] / sat[i][field] - 1000) < 1e-9);
+    }
+    assert.equal(bundle[i].time, sat[i].time);
+    assert.equal(bundle[i].volume, 0);
+  }
+  const satAgain = await api.fetchRealCandles("SATS/ETH", 0, "1h", 6, undefined, []);
+  assert.equal(satAgain[0].close, sat[0].close);
+});
+test("loading bundled SATS first cannot poison per-token reference caches", async () => {
+  const api = load(cryptoReferenceRows);
+  const bundle = await api.fetchRealCandles("1000SATS/ETH", 0, "1h", 6, undefined, []);
+  const sat = await api.fetchRealCandles("SATS/ETH", 0, "1h", 6, undefined, []);
+  assert.ok(Math.abs(bundle[0].close / sat[0].close - 1000) < 1e-9);
+});
+test("1000SATS/ETH daily and monthly candles retain their chosen interval", async () => {
+  for (const interval of ["1d", "1M"]) {
+    const api = load(cryptoReferenceRows);
+    const candles = await api.fetchRealCandles("1000SATS/ETH", 0, interval, 6, undefined, []);
+    assert.equal(candles.length, 6);
+    assert.ok(candles.every(candle => interval === "1d" ? candle.time % 86400 === 0 : new Date(candle.time * 1000).getUTCDate() === 1));
+  }
+});
+test("missing bundled SATS history never falls through to an unverified per-token CoinGecko price", async () => {
+  const api = load();
+  const candles = await api.fetchRealCandles("1000SATS/ETH", 0, "1h", 6, undefined, []);
+  assert.equal(candles.length, 0);
+  assert.ok(!api.calls.some(url => url.hostname.includes("coingecko")));
 });

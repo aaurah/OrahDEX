@@ -317,13 +317,14 @@ function bestIntervalForSpan(spanSec: number): string {
 
 /* ── Adaptive precision ─────────────────────────────────────────────────── */
 function priceFormat(price: number) {
-  const p = price < 0.001 ? 8 : price < 0.1 ? 6 : price < 1 ? 4 : price < 100 ? 2 : 1;
-  const m = price < 0.001 ? 0.00000001 : price < 0.1 ? 0.000001 : price < 1 ? 0.0001 : price < 100 ? 0.01 : 0.1;
+  const p = price > 0 && price < 0.000001 ? Math.min(16, Math.ceil(-Math.log10(price)) + 3)
+    : price < 0.001 ? 8 : price < 0.1 ? 6 : price < 1 ? 4 : price < 100 ? 2 : 1;
+  const m = 10 ** -p;
   return { type: 'price' as const, precision: p, minMove: m };
 }
 
 function fmtPrice(v: number, price: number): string {
-  const dp = price < 0.001 ? 8 : price < 0.1 ? 6 : price < 1 ? 4 : price < 100 ? 2 : 1;
+  const dp = priceFormat(price).precision;
   return v.toLocaleString(undefined, { minimumFractionDigits: dp, maximumFractionDigits: dp });
 }
 
