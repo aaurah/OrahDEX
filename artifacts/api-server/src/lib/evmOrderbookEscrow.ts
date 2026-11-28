@@ -76,7 +76,7 @@ function getDeploymentBlock(): bigint | null {
   return value && /^\d{1,12}$/.test(value) ? BigInt(value) : null;
 }
 
-function publicClient() {
+export function publicClient() {
   return createPublicClient({
     chain: mainnet,
     transport: http(getEthRpcUrl()),
@@ -158,7 +158,7 @@ function orderTerms(params: Pick<OnchainOrderLockParams, "side" | "base" | "quot
   };
 }
 
-async function getDeployedOrderbookEscrowConfig() {
+export async function getDeployedOrderbookEscrowConfig() {
   if (process.env.EVM_ORDERBOOK_ESCROW_ENABLED !== "true") {
     return { chainId: CHAIN_ID, available: false as const };
   }

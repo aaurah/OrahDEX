@@ -38,8 +38,10 @@ import {
   issueSolOrderChallenge, verifySolOrderSignature,
 } from "../lib/walletAuth.js";
 import { invalidateMarketOrderCaches } from "./markets.js";
+import orderRetryRouter from "./orderRetry.js";
 
 const router: IRouter = Router();
+router.use(orderRetryRouter);
 
 // ── Order-read challenge store ────────────────────────────────────────────────
 // Wallets that want to prove ownership before reading their orders request a

@@ -538,8 +538,8 @@ function inlineChain(chainId: number) {
   } as const;
 }
 
-async function getOrahWalletClient(from: string, chainId: number) {
-  const account = await getViemAccountForAddress(from, {
+async function getOrahWalletClient(from: string, chainId: number, authorization?: { title: string; subtitle: string }) {
+  const account = await getViemAccountForAddress(from, authorization ?? {
     title:    "Authorize on-chain lock",
     subtitle: "Move funds to the OrahDEX escrow contract.",
   });
@@ -602,6 +602,7 @@ async function sendOrderbookWalletTx(params: {
   value?: bigint;
   chainId: number;
   isOrahWallet: boolean;
+  authorization?: { title: string; subtitle: string };
   confirmations?: number;
   onStage?: (stage: string) => void;
   onSubmitted?: (hash: `0x${string}`) => void;
@@ -609,7 +610,7 @@ async function sendOrderbookWalletTx(params: {
   let txHash: `0x${string}`;
   params.onStage?.("Preparing wallet transaction…");
   if (params.isOrahWallet) {
-    const client = await getOrahWalletClient(params.from, params.chainId);
+    const client = await getOrahWalletClient(params.from, params.chainId, params.authorization);
     const nonce = await freshNonce(params.chainId, params.from);
     const gas = await estimateGasForReown({
       from: params.from,
@@ -771,6 +772,40 @@ export async function cancelOrderbookOrder(params: {
     onSubmitted: params.onSubmitted,
   });
   return { txHash, explorerUrl: `https://etherscan.io/tx/${txHash}` };
+}
+
+/** Send only after the user reviews the existing escrow match. No new lock. */
+export async function submitOrderbookRetry(params: {
+  escrowAddress: string; settlementId: `0x${string}`;
+  buyOrderKey: `0x${string}`; sellOrderKey: `0x${string}`;
+  baseAmountRaw: string; quoteAmountRaw: string;
+  from: string; isOrahWallet: boolean;
+  onSubmitted: (hash: `0x${string}`) => void;
+}): Promise<`0x${string}`> {
+  if (!/^0x[a-f\d]{40}$/i.test(params.escrowAddress) ||
+      ![params.settlementId, params.buyOrderKey, params.sellOrderKey].every(key => /^0x[a-f\d]{64}$/i.test(key)) ||
+      !/^[1-9]\d*$/.test(params.baseAmountRaw) || !/^[1-9]\d*$/.test(params.quoteAmountRaw)) {
+    throw new Error("Invalid settlement details. No transaction was sent.");
+  }
+  const data = encodeFunctionData({
+    abi: [{
+      type: "function", name: "settle", stateMutability: "nonpayable",
+      inputs: [
+        { name: "settlementId", type: "bytes32" }, { name: "buyOrderId", type: "bytes32" },
+        { name: "sellOrderId", type: "bytes32" }, { name: "baseAmount", type: "uint256" },
+        { name: "grossQuoteAmount", type: "uint256" },
+      ], outputs: [],
+    }],
+    functionName: "settle",
+    args: [params.settlementId, params.buyOrderKey, params.sellOrderKey, BigInt(params.baseAmountRaw), BigInt(params.quoteAmountRaw)],
+  });
+  // Preflight is read-only and uses the same calldata the wallet will receive.
+  await getPublicClient(1).call({ account: params.from as `0x${string}`, to: params.escrowAddress as `0x${string}`, data });
+  return sendOrderbookWalletTx({
+    from: params.from, to: params.escrowAddress, data, chainId: 1,
+    isOrahWallet: params.isOrahWallet, confirmations: 3, onSubmitted: params.onSubmitted,
+    authorization: { title: "Confirm matched trade", subtitle: "Settle existing escrow directly to the buyer and seller. No additional deposit." },
+  });
 }
 
 /**
