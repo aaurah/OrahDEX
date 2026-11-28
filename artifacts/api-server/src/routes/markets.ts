@@ -15,6 +15,7 @@ import { logger } from "../lib/logger.js";
 import { getVirtualCatalogPage } from "../lib/universalMarkets.js";
 import { BOT_ADDRESS } from "../lib/liquidityBot.js";
 import { BoundedMap } from "../lib/boundedMap.js";
+import { SingleFlight } from "../lib/singleFlight.js";
 
 const router: IRouter = Router();
 
@@ -36,6 +37,7 @@ class TtlCache<T> {
 }
 
 const marketsCache    = new TtlCache<any[]>(60_000, 20);   // 60 s — matches price-updater interval
+const marketLoads = new SingleFlight<any[]>();
 const orderbookCache  = new TtlCache<any>(2_000, 200);     //  2 s
 const tradesCache     = new TtlCache<any[]>(5_000, 200);   //  5 s
 const tickerCache     = new TtlCache<any>(5_000, 20);      //  5 s
@@ -208,6 +210,9 @@ router.get("/markets", async (req, res) => {
   }
 
   try {
+    // A cache miss can coincide with several clients refreshing after a wallet
+    // handoff. Build the large market list once, not once per waiting request.
+    const result = await marketLoads.run(cacheKey, async () => {
     // Always filter by enabled=true — this is the stability guarantee.
     // Exclude 'letsexchange' (36 K rows, served via /api/letsexchange/pairs) and
     // 'catalog' (1.24 M rows, served via /api/markets/search) to prevent OOM on
@@ -298,8 +303,14 @@ router.get("/markets", async (req, res) => {
       marketsCache.set(cacheKey, result);
       marketsETag.set(cacheKey, etag);
     }
+    return result;
+    });
+    const etag = marketsETag.get(cacheKey) ?? makeETag(result);
     const out = applyFilters(result);
-    const sliceEtag = etag.replace(/"$/, `:${offset}:${limit ?? "*"}"`);
+    const sliceEtag = etag.replace(
+      /"$/,
+      `:${offset}:${limit ?? "*"}:${pricedOnly ? "priced" : "all"}:${[...(quoteFilter ?? [])].sort().join(",")}"`,
+    );
     res.setHeader("ETag", sliceEtag);
     res.setHeader("X-Total-Count", String(out.length));
     if (req.headers["if-none-match"] === sliceEtag) {
