@@ -30,6 +30,9 @@ import { hasEscrow, chainLabel, checkEscrowDeposit, readEscrowDeposit, resolveEs
 import { cancelEvmOrderbookOrder, hasPendingEvmOrderbookCancellation, reconcileEvmOrderbookCancellation, retryPendingEvmOrderbookCancellations } from "@/lib/orderbookCancellation";
 import { OrderRetryButton } from "@/components/OrderRetryButton";
 import { SettlementPendingNotice, isPendingEvmOrder } from "@/components/SettlementPendingNotice";
+import { useWalletOrderPages } from "@/hooks/useWalletOrderPages";
+import { WalletOrdersSummary } from "@/components/WalletOrdersSummary";
+import { isActiveOrder } from "@/lib/walletOrderPages";
 import { getViemAccountForAddress } from "@/lib/walletSigner";
 import { buildOrderIntentMessage, buildOrderActionMessage, signWalletMessage } from "@/lib/tradeAuth";
 import { CoinInfoSheet } from "@/components/mobile/CoinInfoSheet";
@@ -411,14 +414,6 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     MNT: crossPrices.MNT?.usd || 0.70,
   };
 
-  const { data: myOrdersData } = useQuery({
-    queryKey: ["orders", address],
-    queryFn: () => fetch(`${BASE}/api/orders?walletAddress=${encodeURIComponent(address || "")}`).then(r => r.json()),
-    enabled: !!address,
-    refetchInterval: 5_000,
-    staleTime:       4_000,
-  });
-
   // Also fetch orders placed under the alternate address (BSV ↔ EVM cross-network)
   const altAddress = (internalEvmAddress && internalEvmAddress !== address)
     ? internalEvmAddress
@@ -426,40 +421,10 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       ? internalBsvAddress
       : null;
 
-  const { data: altOrdersData } = useQuery({
-    queryKey: ["orders", altAddress],
-    queryFn: () => fetch(`${BASE}/api/orders?walletAddress=${encodeURIComponent(altAddress || "")}`).then(r => r.json()),
-    enabled: !!altAddress,
-    refetchInterval: 5_000,
-    staleTime:       4_000,
-  });
-
-  const withOwnerWallet = (rows: any, fallbackWallet: string | null | undefined) => (
-    Array.isArray(rows)
-      ? rows.map((o: any) => ({ ...o, ownerWalletAddress: o.walletAddress || fallbackWallet || "" }))
-      : []
-  );
-
-  const myOrders: any[] = useMemo(() => {
-    const primary = withOwnerWallet(myOrdersData, address);
-    const alt = withOwnerWallet(altOrdersData, altAddress);
-    const seen    = new Set<string>();
-    return [...primary, ...alt].filter(o => {
-      const key = String(o.id);
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-  }, [myOrdersData, altOrdersData, address, altAddress]);
-  const openOrders   = myOrders.filter(o =>
-    (o.status === "open" || isPendingEvmOrder(o)) &&
-    o.symbol === symbol
-  );
-  const historyOrders = myOrders.filter(o =>
-    o.status !== "open" &&
-    !isPendingEvmOrder(o) &&
-    o.symbol === symbol
-  );
+  const orderPages = useWalletOrderPages([address, altAddress], symbol);
+  const myOrders = orderPages.orders;
+  const openOrders = myOrders.filter(isActiveOrder);
+  const historyOrders = myOrders.filter(o => !isActiveOrder(o));
 
   // ── Compute amounts locked in open orders ACROSS ALL markets ──────────────
   // External wallets hold funds on-chain; the exchange cannot debit them until
@@ -615,8 +580,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     },
     onSettled: () => {
       setCancellingId(null);
-      queryClient.invalidateQueries({ queryKey: ["orders", address] });
-      if (altAddress) queryClient.invalidateQueries({ queryKey: ["orders", altAddress] });
+      void orderPages.refetch();
       queryClient.invalidateQueries({ queryKey: ["portfolio-orders"] });
       queryClient.invalidateQueries({ queryKey: ["orderbook", symbol] });
       queryClient.invalidateQueries({ queryKey: ["trades", symbol] });
@@ -656,7 +620,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       const result = await response.json();
       if (!response.ok) throw new Error(result?.error ?? "Could not scan Ethereum escrow orders.");
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["orders", address] }),
+        orderPages.refetch(),
         queryClient.invalidateQueries({ queryKey: ["orderbook", symbol] }),
       ]);
       const count = Number(result?.count ?? 0);
@@ -891,8 +855,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
         }
       }
 
-      queryClient.invalidateQueries({ queryKey: ["orders", address] });
-      if (altAddress) queryClient.invalidateQueries({ queryKey: ["orders", altAddress] });
+      void orderPages.refetch();
       queryClient.invalidateQueries({ queryKey: ["portfolio-orders"] });
       if (usesApiBalance && address) {
         void fetchApiBalances(base, quote, address);
@@ -1983,7 +1946,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
           {([
             { key: "orderbook" as BottomTab, label: "Order Book",    Icon: ListOrdered },
             { key: "trades"    as BottomTab, label: "Market Trades", Icon: Clock },
-            { key: "orders"    as BottomTab, label: "My Orders",     Icon: Wallet },
+            { key: "orders"    as BottomTab, label: orderPages.hasData ? `My Orders (${orderPages.total})` : "My Orders", Icon: Wallet },
           ]).map(t => (
             <button
               key={t.key}
@@ -2175,6 +2138,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
         {/* ── MY ORDERS ── */}
         {bottomTab === "orders" && (
           <div className="pb-2">
+            <WalletOrdersSummary data={orderPages} symbol={symbol} />
             {!address ? (
               <div className="flex flex-col items-center justify-center py-10 gap-3 px-6 text-center">
                 <div className="w-12 h-12 rounded-2xl bg-primary/10 flex items-center justify-center">
@@ -2189,14 +2153,19 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   Connect Wallet
                 </button>
               </div>
-            ) : openOrders.length === 0 && historyOrders.length === 0 ? (
+            ) : (orderPages.isPending || orderPages.isError) && myOrders.length === 0 ? null : openOrders.length === 0 && historyOrders.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-10 gap-2 text-muted-foreground">
                 <ListOrdered size={28} className="opacity-30" />
-                <p className="text-sm">No orders for {symbol}</p>
-                <p className="text-xs opacity-60">Orders on other pairs are in your Portfolio</p>
+                <p className="text-sm">No orders across any pair yet</p>
               </div>
-            ) : (
-              <>
+            ) : ([
+              { label: `${symbol} · Selected pair`, rows: myOrders.filter(o => o.symbol === symbol) },
+              { label: "Other pairs", rows: myOrders.filter(o => o.symbol !== symbol) },
+            ].filter(group => group.rows.length > 0).map(group => {
+              const openOrders = group.rows.filter(isActiveOrder);
+              const historyOrders = group.rows.filter(o => !isActiveOrder(o));
+              return <section key={group.label} className="border-b border-border">
+                <h3 className="px-4 pt-3 text-xs font-semibold text-primary">{group.label} · {group.rows.length} shown</h3>
                 {/* Open Orders section */}
                 {openOrders.length > 0 && (
                   <>
@@ -2206,6 +2175,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                         onClick={() => {
                           void (async () => {
                             for (const order of openOrders) {
+                              if (!["open", "partial"].includes(order.status)) continue;
                               const walletAddress = getOrderWalletAddress(order);
                               if (!walletAddress) break;
                               try {
@@ -2217,7 +2187,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                         disabled={cancelMutation.isPending || !!syncingCancellationId}
                         className="text-[10px] font-semibold text-red-400 hover:text-red-300"
                       >
-                        Cancel All
+                        Cancel shown
                       </button>
                     </div>
                     <div className="border-b border-border/50" />
@@ -2253,7 +2223,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                         <OrderRetryButton order={o} />
                         <button
                           onClick={() => handleCancelOrder(o)}
-                          disabled={cancelMutation.isPending || !!syncingCancellationId || isPendingEvmOrder(o)}
+                          disabled={cancelMutation.isPending || !!syncingCancellationId || isPendingEvmOrder(o) || !["open", "partial"].includes(o.status)}
                           className="shrink-0 px-3 py-1.5 rounded-lg border border-red-500/40 text-red-400 text-[11px] font-bold active:bg-red-500/10 disabled:opacity-40 transition-all"
                         >
                           {cancellingId === String(o.id) ? "…" : hasPendingEvmOrderbookCancellation(String(o.id), getOrderWalletAddress(o)) ? "Retry sync" : "Cancel"}
@@ -2345,8 +2315,8 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                     ))}
                   </>
                 )}
-              </>
-            )}
+              </section>;
+            }))}
 
             {/* Recover stuck on-chain HTLC funds — only for EVM wallets */}
             {isSelfCustodyEvm && address && (

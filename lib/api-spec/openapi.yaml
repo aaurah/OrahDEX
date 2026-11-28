@@ -202,15 +202,43 @@ paths:
           name: status
           schema:
             type: string
-            enum: [open, filled, cancelled, partial]
+            enum: [open, filled, cancelled, partial, expired, pending, processing]
         - in: query
           name: limit
           schema:
             type: integer
             default: 50
+            minimum: 1
+            maximum: 200
+        - in: query
+          name: offset
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - in: query
+          name: prioritizeSymbol
+          description: Put this pair first without excluding any other pairs.
+          schema:
+            type: string
+        - in: query
+          name: includeTotals
+          schema:
+            type: boolean
+            default: false
       responses:
         "200":
           description: User orders
+          headers:
+            X-Orders-Total:
+              schema:
+                type: integer
+            X-Orders-Active:
+              schema:
+                type: integer
+            X-Orders-Selected-Pair:
+              schema:
+                type: integer
           content:
             application/json:
               schema:
