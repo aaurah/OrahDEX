@@ -17,6 +17,9 @@ import { CoinLogo } from "@/components/CoinLogo";
 import { useWalletStore } from "@/store/useWalletStore";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { TransakCheckoutAction } from "@/components/TransakCheckoutAction";
+import { useAppKitAccount } from "@reown/appkit/react";
+import { openReownModal } from "@/lib/reown-appkit";
+import { resolveAssetWalletAddress } from "@/lib/assetWalletAddress";
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
 
@@ -346,8 +349,16 @@ function CoinPicker({ selected, onChange }: { selected: typeof COINS[0]; onChang
 // ─── Main panel ────────────────────────────────────────────────────────────────
 
 export function FiatBuySellPanel() {
-  const { address, network, chainId } = useWalletStore();
+  const {
+    address, network, provider: walletProvider,
+    internalEvmAddress, internalBsvAddress, internalBchAddress,
+    internalBtcAddress, internalSolAddress, internalXrpAddress,
+    internalLtcAddress, internalDogeAddress,
+  } = useWalletStore();
   const openWalletModal = useWalletModalStore(s => s.open);
+  const reownEvmAccount = useAppKitAccount({ namespace: "eip155" });
+  const reownBitcoinAccount = useAppKitAccount({ namespace: "bip122" });
+  const reownSolanaAccount = useAppKitAccount({ namespace: "solana" });
 
   const [mode, setMode]             = useState<Mode>("buy");
   const [fiat, setFiat]             = useState(FIATS[0]);         // USD
@@ -385,29 +396,33 @@ export function FiatBuySellPanel() {
     ? numAmt >= selectedFeatured.minUSD && numAmt <= selectedFeatured.maxUSD
     : numAmt > 0 && selectedFeatured.sellSupported;
 
-  const requiredWalletNetwork: Record<string, string> = {
-    BTC: "btc", ETH: "evm", SOL: "sol", XRP: "xrp", BNB: "evm", ADA: "cardano",
-    DOGE: "doge", AVAX: "evm", MATIC: "evm", LINK: "evm", DOT: "polkadot",
-    UNI: "evm", ATOM: "cosmos", LTC: "ltc", BCH: "bch", NEAR: "near",
-    ARB: "evm", OP: "evm", APT: "aptos", SUI: "sui", INJ: "injective",
-  };
-  const requiredEvmChain: Record<string, number> = {
-    ETH: 1, BNB: 56, AVAX: 43114, MATIC: 137, LINK: 1, UNI: 1, ARB: 42161, OP: 10,
-  };
-  const selectedWalletMatchesTransakNetwork = Boolean(
-    address &&
-    network === requiredWalletNetwork[coin.symbol] &&
-    (network !== "evm" || chainId === requiredEvmChain[coin.symbol]) &&
-    (network !== "evm" || /^0x[a-fA-F0-9]{40}$/.test(address)),
-  );
-  const selectedWalletFamilyMatchesTransakNetwork = Boolean(
-    address && network === requiredWalletNetwork[coin.symbol],
-  );
+  const selectedAssetWalletAddress = useMemo(() => resolveAssetWalletAddress(coin.symbol, {
+    activeAddress: address,
+    activeNetwork: network,
+    provider: walletProvider,
+    reownEvmAddress: reownEvmAccount.isConnected ? reownEvmAccount.address : null,
+    reownBitcoinAddress: reownBitcoinAccount.isConnected ? reownBitcoinAccount.address : null,
+    reownSolanaAddress: reownSolanaAccount.isConnected ? reownSolanaAccount.address : null,
+    internalAddresses: {
+      internalEvmAddress, internalBsvAddress, internalBchAddress,
+      internalBtcAddress, internalSolAddress, internalXrpAddress,
+      internalLtcAddress, internalDogeAddress,
+    },
+  }), [
+    coin.symbol, address, network, walletProvider,
+    reownEvmAccount.address, reownEvmAccount.isConnected,
+    reownBitcoinAccount.address, reownBitcoinAccount.isConnected,
+    reownSolanaAccount.address, reownSolanaAccount.isConnected,
+    internalEvmAddress, internalBsvAddress, internalBchAddress,
+    internalBtcAddress, internalSolAddress, internalXrpAddress,
+    internalLtcAddress, internalDogeAddress,
+  ]);
+  const hasTransakDestinationAddress = Boolean(selectedAssetWalletAddress);
   const selectedProviderSupported =
     selectedFeatured.coins.includes(coin.symbol) &&
     selectedFeatured.methods.includes(payMethod) &&
     (mode === "buy" || selectedFeatured.sellSupported) &&
-    (selectedFeatured.id !== "transak" || selectedWalletMatchesTransakNetwork);
+    (selectedFeatured.id !== "transak" || hasTransakDestinationAddress);
 
   function selectProvider(id: string) {
     setSelectedId(id);
@@ -435,7 +450,7 @@ export function FiatBuySellPanel() {
     if (selectedFeatured.id === "coinbase") {
       setCbLoading(true);
       try {
-        const token = await fetchCoinbaseToken(address ?? undefined);
+        const token = await fetchCoinbaseToken(selectedAssetWalletAddress ?? undefined);
         const sep = url.includes("?") ? "&" : "?";
         window.open(token ? `${url}${sep}sessionToken=${token}` : url, "_blank", "noopener,noreferrer");
       } finally { setCbLoading(false); }
@@ -445,7 +460,7 @@ export function FiatBuySellPanel() {
   }
 
   function buildUrl(p: Provider) {
-    const addr = address ?? "";
+    const addr = selectedAssetWalletAddress ?? "";
     if (mode === "buy") return p.buyUrl(coin.symbol, fiat.code, String(numAmt), payMethod, addr);
     return p.sellUrl ? p.sellUrl(coin.symbol, fiat.code, addr)
       : p.buyUrl(coin.symbol, fiat.code, String(numAmt), payMethod, addr);
@@ -455,7 +470,22 @@ export function FiatBuySellPanel() {
     if (!canLaunch) return "";
     return buildUrl(selectedFeatured);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedFeatured, canLaunch, address, mode, coin.symbol, fiat.code, numAmt, payMethod]);
+  }, [selectedFeatured, canLaunch, selectedAssetWalletAddress, mode, coin.symbol, fiat.code, numAmt, payMethod]);
+
+  function connectWalletForSelectedAsset() {
+    const family = coin.symbol === "BTC" ? "bip122"
+      : coin.symbol === "SOL" ? "solana"
+      : ["ETH", "BNB", "AVAX", "MATIC", "LINK", "UNI", "ARB", "OP", "USDT", "USDC"].includes(coin.symbol)
+        ? "eip155"
+        : null;
+    if (family) {
+      void openReownModal(family).then((opened) => {
+        if (!opened) openWalletModal();
+      });
+    } else {
+      openWalletModal();
+    }
+  }
 
   return (
     <div className="flex flex-col gap-2">
@@ -601,7 +631,7 @@ export function FiatBuySellPanel() {
               fp.coins.includes(coin.symbol) &&
               (fp.id === "transak" || fp.methods.includes(payMethod)) &&
               (mode === "buy" || fp.sellSupported) &&
-              (fp.id !== "transak" || selectedWalletMatchesTransakNetwork);
+              (fp.id !== "transak" || hasTransakDestinationAddress);
             const sel = selectedId === fp.id;
             return (
               <button
@@ -632,9 +662,9 @@ export function FiatBuySellPanel() {
             {selectedFeatured.name} doesn't support {coin.symbol} — choose another supported asset.
           </p>
         )}
-        {coin.symbol !== "BSV" && !selectedWalletMatchesTransakNetwork && (
+        {selectedFeatured.coins.includes(coin.symbol) && !hasTransakDestinationAddress && (
           <p className="text-[10px] text-amber-300 mt-1.5 px-1" data-testid="status-transak-wallet-unavailable">
-            Transak requires a connected wallet on the {coin.network} network to receive {coin.symbol} directly. It will not use an OrahDEX deposit address.
+            Connect a wallet for {coin.network} to receive {coin.symbol}. The destination must be your connected wallet; no exchange deposit address or guessed cross-chain address will be used.
           </p>
         )}
         {coin.symbol === "BSV" && (
@@ -664,7 +694,7 @@ export function FiatBuySellPanel() {
             <div className="flex justify-between gap-3"><dt className="text-muted-foreground">Asset</dt><dd className="font-semibold" data-testid="text-transak-asset">{coin.name} ({coin.symbol})</dd></div>
             <div className="flex justify-between gap-3"><dt className="text-muted-foreground">Network</dt><dd className="font-semibold" data-testid="text-transak-network">{coin.network}</dd></div>
             <div className="flex justify-between gap-3"><dt className="text-muted-foreground">Payment method</dt><dd className="font-semibold" data-testid="text-transak-payment-method">{payMethod === "google" ? "Google Pay" : "Card"}</dd></div>
-            <div className="space-y-1"><dt className="text-muted-foreground">Destination wallet</dt><dd className="break-all font-mono text-[10px]" data-testid="text-transak-destination">{address}</dd></div>
+            <div className="space-y-1"><dt className="text-muted-foreground">Destination wallet</dt><dd className="break-all font-mono text-[10px]" data-testid="text-transak-destination">{selectedAssetWalletAddress}</dd></div>
           </dl>
           <p className="text-[11px] leading-relaxed text-muted-foreground" data-testid="text-transak-apple-pay-eligibility">
             Payment options are confirmed by Transak for your account and region. Apple Pay is shown in Transak only when its eligibility checks and your device support it.
@@ -674,21 +704,21 @@ export function FiatBuySellPanel() {
               asset: coin.symbol,
               fiat: fiat.code,
               amount: numAmt,
-              address: address ?? "",
+              address: selectedAssetWalletAddress ?? "",
               paymentMethod: payMethod === "google" ? "google" : "card",
             }}
             label="Continue to Transak"
-            disabled={!selectedWalletMatchesTransakNetwork || !selectedProviderSupported}
+            disabled={!hasTransakDestinationAddress || !selectedProviderSupported}
             testId="button-transak-panel-checkout"
           />
         </div>
       ) : selectedId === "transak" &&
         coin.symbol !== "BSV" &&
         selectedFeatured.coins.includes(coin.symbol) &&
-        !selectedWalletFamilyMatchesTransakNetwork ? (
+        !hasTransakDestinationAddress ? (
         <button
           type="button"
-          onClick={() => openWalletModal()}
+          onClick={connectWalletForSelectedAsset}
           data-testid="button-connect-transak-wallet"
           className="w-full py-4 rounded-2xl font-bold text-base transition-colors bg-orange-500/10 text-orange-200 border border-orange-400/30 hover:bg-orange-500/20"
         >
@@ -722,8 +752,8 @@ export function FiatBuySellPanel() {
         <div className="w-full py-4 rounded-2xl font-bold text-base flex items-center justify-center gap-2 mt-0.5 bg-muted/50 text-muted-foreground/40 cursor-not-allowed">
           {selectedId === "transak" && !selectedFeatured.coins.includes(coin.symbol)
             ? `Transak does not support ${coin.symbol}`
-            : selectedId === "transak" && !selectedWalletMatchesTransakNetwork
-              ? "Switch to the required wallet network"
+            : selectedId === "transak" && !hasTransakDestinationAddress
+              ? "Connect the matching wallet first"
             : !selectedProviderSupported
               ? "Choose a supported provider"
               : "Enter a supported amount"}
