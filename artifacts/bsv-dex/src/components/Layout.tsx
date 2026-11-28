@@ -1,3 +1,4 @@
+import { getNavigationDestination } from "@/lib/navigationMemory";
 import { ReactNode, useState, useRef, useEffect, useCallback, lazy, Suspense } from "react";
 import { Link, useLocation } from "wouter";
 import { Activity, Wallet, LayoutDashboard, LineChart, ArrowRightLeft, Menu, X, Sun, Moon, Monitor, Smartphone, Layers, Users, CreditCard, Bell, BellOff, CheckCheck, Info, AlertTriangle, Megaphone, Link2, ShoppingCart, Zap, Trash2, Copy, ExternalLink, Cpu, Waves, Gauge, Shield, Settings, RotateCcw, LogIn, LogOut, ChevronRight, Sparkles, Target, Upload, Download, Droplets, Headphones, MessageCircle, ArrowUpDown, TrendingUp, Search, Moon as MoonIcon, Filter, Bot, Code2, Blocks, BookOpen } from "lucide-react";
@@ -30,7 +31,7 @@ const THEME_LABELS = { dark: "Dark", light: "Light", amoled: "Amoled", system: "
 const NAV_LINKS = [
   { href: "/swap",                   label: "Exchange",   icon: Waves },
   { href: "/trade",                  label: "Trade",      icon: ArrowRightLeft },
-  { href: "/futures/BSV-USDT-PERP",  label: "Futures",    icon: LineChart },
+  { href: "/futures",                label: "Futures",    icon: LineChart },
   { href: "/prediction",             label: "Predict",    icon: Target },
   { href: "/markets",                label: "Markets",    icon: Activity },
   { href: "/dex",                    label: "Mkt Hub",    icon: Layers },
@@ -436,7 +437,7 @@ export function Layout({ children }: { children: ReactNode }) {
             return (
               <Link
                 key={href}
-                href={href}
+                href={getNavigationDestination(href)}
                 className={cn(
                   "flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold whitespace-nowrap transition-colors shrink-0",
                   exactMatch
@@ -464,7 +465,7 @@ export function Layout({ children }: { children: ReactNode }) {
             {showMoreNav && (
               <div className="absolute top-full left-0 mt-1 w-40 bg-card border border-border rounded-xl shadow-xl z-50 overflow-hidden py-1">
                 {NAV_MORE.map(({ href, label, icon: Icon }) => (
-                  <Link key={href} href={href}
+                  <Link key={href} href={getNavigationDestination(href)}
                     className="flex items-center gap-2 px-3 py-2 text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors"
                     onClick={() => setShowMoreNav(false)}
                     data-testid={href === "/tutorials" ? "link-nav-tutorials" : undefined}>
@@ -490,7 +491,7 @@ export function Layout({ children }: { children: ReactNode }) {
 
           {/* Settings link */}
           <Link
-            href="/settings"
+            href={getNavigationDestination("/settings")}
             className={cn(
               "p-2 rounded-lg transition-colors",
               location.startsWith("/settings")
@@ -934,7 +935,7 @@ export function Layout({ children }: { children: ReactNode }) {
                 return (
                   <Link
                     key={link.href}
-                    href={link.href}
+                    href={getNavigationDestination(link.href)}
                     onClick={() => setIsMobileMenuOpen(false)}
                     className={cn(
                       "flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium transition-all",
@@ -967,7 +968,7 @@ export function Layout({ children }: { children: ReactNode }) {
                     return (
                       <Link
                         key={link.href}
-                        href={link.href}
+                        href={getNavigationDestination(link.href)}
                         onClick={() => setIsMobileMenuOpen(false)}
                         data-testid={link.href === "/tutorials" ? "link-drawer-tutorials" : undefined}
                         className={cn(
@@ -989,7 +990,7 @@ export function Layout({ children }: { children: ReactNode }) {
             {/* Bottom: Settings + wallet CTA */}
             <div className="border-t border-border px-2 py-3 space-y-1">
               <Link
-                href="/settings"
+                href={getNavigationDestination("/settings")}
                 onClick={() => setIsMobileMenuOpen(false)}
                 className={cn(
                   "flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium transition-all",

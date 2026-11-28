@@ -1,3 +1,4 @@
+import { useRememberedView } from "@/hooks/useRememberedView";
 import { useEffect, useMemo, useState, useCallback, type ReactNode } from "react";
 import {
   Wallet as WalletIcon, Download, ArrowDownUp, Copy, Check,
@@ -1019,9 +1020,12 @@ export default function Wallet({ afterActions }: { afterActions?: ReactNode } = 
 
   const _qs = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
   const _qs2 = _qs?.get("tab");
-  const _initialTab = (_qs2 === "dapps" ? "dapps" : _qs2 === "activity" ? "activity" : "portfolio") as "portfolio" | "addresses" | "dapps" | "activity";
+  const _initialTab = (_qs2 === "dapps" ? "dapps" : _qs2 === "activity" ? "activity" : _qs2 === "addresses" ? "addresses" : "portfolio") as "portfolio" | "addresses" | "dapps" | "activity";
   const _initialUri = _qs?.get("uri") ?? "";
-  const [tab, setTab]                         = useState<"portfolio" | "addresses" | "dapps" | "activity">(_initialTab);
+  const [tab, setTab]                         = useRememberedView<"portfolio" | "addresses" | "dapps" | "activity">(
+    "wallet.tab", _initialTab, ["portfolio", "addresses", "dapps", "activity"],
+    _qs2 === "portfolio" || _qs2 === "addresses" || _qs2 === "dapps" || _qs2 === "activity" ? _qs2 : undefined,
+  );
 
   // On-chain tx history — must come AFTER tab is declared (tab is read in the arg)
   const { data: onchainTxs = [], isLoading: txLoading } = useOnChainTxHistory(

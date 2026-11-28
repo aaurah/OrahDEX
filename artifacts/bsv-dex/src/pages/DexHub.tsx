@@ -1,3 +1,4 @@
+import { useRememberedView } from "@/hooks/useRememberedView";
 import { useState, useMemo, Fragment, useEffect, useRef, useCallback, lazy, Suspense } from "react";
 import { useSEO } from "@/hooks/useSEO";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -542,10 +543,10 @@ export function DexHub() {
   const { data: bsvChain } = useBsvChain();
   const { quoteCurrency } = useSettingsStore();
   const qSym = getCurrencySymbol(quoteCurrency);
-  const [view, setView]         = useState<View>("exchanges");
+  const [view, setView]         = useRememberedView<View>("dex.view", "exchanges", ["exchanges", "coins"]);
   const [search, setSearch]     = useState("");
   const [exType, setExType]     = useState<ExType>("all");
-  const [sortBy, setSortBy]     = useState<SortKey>("rank");
+  const [sortBy, setSortBy]     = useRememberedView<SortKey>("dex.sort", "rank", ["rank", "volume", "marketcap", "trust", "name"]);
   const [exSortDir, setExSortDir] = useState<"asc" | "desc">("asc");
 
   /* ── Coin sort / search state ── */

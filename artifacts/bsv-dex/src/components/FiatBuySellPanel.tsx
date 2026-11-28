@@ -1,3 +1,4 @@
+import { useRememberedView } from "@/hooks/useRememberedView";
 /**
  * FiatBuySellPanel — Custom OrahDEX-themed fiat on/off-ramp panel.
  *
@@ -372,12 +373,16 @@ export function FiatBuySellPanel() {
   const reownSolanaAccount = useAppKitAccount({ namespace: "solana" });
   const reownEvmNetwork = useAppKitNetworkCore();
 
-  const [mode, setMode]             = useState<Mode>("buy");
-  const [fiat, setFiat]             = useState(FIATS[0]);         // USD
-  const [coin, setCoin]             = useState(COINS[0]);         // BTC
+  const [mode, setMode]             = useRememberedView<Mode>("buy.mode", "buy", ["buy", "sell"]);
+  const [fiatCode, setFiatCode]     = useRememberedView("buy.fiat", FIATS[0].code, FIATS.map(f => f.code));
+  const [coinSymbol, setCoinSymbol] = useRememberedView("buy.coin", COINS[0].symbol, COINS.map(c => c.symbol));
+  const fiat = FIATS.find(f => f.code === fiatCode) ?? FIATS[0];
+  const coin = COINS.find(c => c.symbol === coinSymbol) ?? COINS[0];
+  const setFiat = (next: typeof FIATS[number]) => setFiatCode(next.code);
+  const setCoin = (next: typeof COINS[number]) => setCoinSymbol(next.symbol);
   const [amount, setAmount]         = useState("250");
-  const [payMethod, setPayMethod]   = useState<PayMethod>("card");
-  const [selectedId, setSelectedId] = useState<string>("transak");
+  const [payMethod, setPayMethod]   = useRememberedView<PayMethod>("buy.method", "card", ["card", "apple", "google", "bank"]);
+  const [selectedId, setSelectedId] = useRememberedView<string>("buy.provider", "transak", [...FEATURED.map(p => p.id), ...PROVIDERS.map(p => p.id)]);
   const [cbLoading, setCbLoading]   = useState(false);
   const [transakReview, setTransakReview] = useState(false);
   const [reownReview, setReownReview] = useState(false);

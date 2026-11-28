@@ -74,6 +74,6 @@ test("desktop and mobile tabs use the remembered-route entry point", async () =>
     assert.match(text, /(?:href|path):\s*"\/trade",\s*(?:matchPrefix:\s*"\/trade",\s*)?label:\s*"Trade"/);
   }
   const app = await readFile(new URL("../src/App.tsx", import.meta.url), "utf8");
-  assert.match(app, /rememberTradeRoute\(location\)/);
+  assert.match(app, /rememberAppPage\(location, search\)/);
   assert.match(app, /path="\/trade"><RedirectTo href=\{getLastTradeRoute\(\)\}/);
 });
