@@ -1,3 +1,4 @@
+import { OrderRetryButton } from "@/components/OrderRetryButton";
 import {
   TrendingUp, TrendingDown,
   ArrowDownToLine,
@@ -1244,6 +1245,7 @@ export function MobilePortfolio({ visibleTabs, hidePreContent }: { visibleTabs?:
                               >
                                 {cancellingId === String(o.id) ? "…" : "Cancel"}
                               </button>
+                              <OrderRetryButton order={o} />
                             </div>
                           </div>
                         );
@@ -1378,6 +1380,7 @@ export function MobilePortfolio({ visibleTabs, hidePreContent }: { visibleTabs?:
                         {o.type ?? "limit"} · {Number(o.quantity).toFixed(4)} @ ${Number(o.price).toLocaleString()}
                       </p>
                     </div>
+                    <OrderRetryButton order={o} />
                     {o.status === "open" || o.status === "pending" ? (
                       <button
                         onClick={() => cancelMutation.mutate({

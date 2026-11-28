@@ -24,6 +24,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useEscrow } from "@/hooks/useEscrow";
 import { readEscrowDeposit } from "@/lib/escrow";
 import { cancelEvmOrderbookOrder } from "@/lib/orderbookCancellation";
+import { OrderRetryButton } from "@/components/OrderRetryButton";
 import { ExternalLink, CheckCircle2, Search, ChevronDown, X, Droplets, TrendingUp, BarChart3, Zap, Building2, ArrowUpDown, ArrowLeftRight, BookOpen, RefreshCw } from "lucide-react";
 import { ContractAddressBadge } from "@/components/ContractAddressBadge";
 import { useWalletPrices } from "@/hooks/useWalletPrices";
@@ -1187,6 +1188,7 @@ export function SpotTrading() {
                               >
                                 {cancellingIds.has(String(o.id)) ? "…" : "Cancel"}
                               </button>
+                              <OrderRetryButton order={o} />
                             </td>
                           </tr>
                         );
