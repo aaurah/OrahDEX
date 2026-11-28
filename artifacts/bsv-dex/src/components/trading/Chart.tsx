@@ -8,6 +8,8 @@ import {
 import type { Candle } from '@workspace/api-client-react';
 import { useThemeStore } from '@/store/useThemeStore';
 import { useSettingsStore } from '@/store/useSettingsStore';
+import { CANDLE_INTERVALS, chartFetchPlan, chartRangeBounds, visibleChartRange, type ChartRange } from "@/lib/chartTimeframes";
+import { ChartTimeControls } from "./ChartTimeControls";
 import {
   Maximize2, ZoomIn, ZoomOut, AlignCenter,
   Camera, ChevronDown, ChevronUp,
@@ -26,6 +28,8 @@ interface ChartProps {
   data?: Candle[];
   interval?: string;
   onIntervalChange?: (interval: string) => void;
+  range?: ChartRange;
+  onRangeChange?: (range: ChartRange) => void;
   hideIntervalBar?: boolean;
   subIndicator?: SubIndicator;
   externalDataOnly?: boolean;
@@ -99,15 +103,7 @@ function isSameVisibleRange(
 }
 
 /* ── Intervals ──────────────────────────────────────────────────────────── */
-const INTERVALS = [
-  { id: '1m', label: '1m' }, { id: '3m', label: '3m' }, { id: '5m', label: '5m' },
-  { id: '15m', label: '15m' }, { id: '30m', label: '30m' }, { id: '1h', label: '1h' },
-  { id: '2h', label: '2h' }, { id: '4h', label: '4h' }, { id: '6h', label: '6h' },
-  { id: '12h', label: '12h' }, { id: '1d', label: '1D' }, { id: '3d', label: '3D' },
-  { id: '1w', label: '1W' }, { id: '1M', label: '1M' },
-  { id: '1Y', label: '1Y' }, { id: '2Y', label: '2Y' },
-  { id: '5Y', label: '5Y' }, { id: '10Y', label: '10Y' }, { id: 'All', label: 'All' },
-];
+const INTERVALS = CANDLE_INTERVALS;
 
 /* Map long-range presets → actual API interval + candle limit */
 const RANGE_PRESET_MAP: Record<string, { apiInterval: string; limit: number }> = {
@@ -336,13 +332,15 @@ function OrahChart({
   symbol = 'BSV/USDT',
   interval = '1h',
   onIntervalChange,
+  range = "All",
+  onRangeChange,
   subIndicator: subIndicatorProp,
   hideIntervalBar,
   data: fallbackData,
   externalDataOnly = false,
   externalDataLoading = false,
   dataSourceLabel,
-  disableAutoInterval = false,
+  disableAutoInterval = true,
   tradeRevision,
 }: ChartProps) {
   const mainRef   = useRef<HTMLDivElement>(null);
@@ -465,7 +463,7 @@ function OrahChart({
     fitAfterIntervalDataRef.current = true;
     candleRequestVersionRef.current += 1;
     if (zoomTimerRef2.current) clearTimeout(zoomTimerRef2.current);
-  }, [interval]);
+  }, [interval, range]);
   useEffect(() => {
     if (!fullscreen) return;
     const previousOverflow = document.body.style.overflow;
@@ -552,11 +550,9 @@ function OrahChart({
   const fetchCandles = useCallback(async () => {
     const requestVersion = ++candleRequestVersionRef.current;
     try {
-      const preset = RANGE_PRESET_MAP[interval];
-      const apiInterval = preset ? preset.apiInterval : interval;
-      const limit = preset
-        ? preset.limit
-        : ['1d','3d','1w','1M'].includes(interval) ? 300 : 500;
+      const plan = chartFetchPlan(interval, range);
+      const apiInterval = plan.interval;
+      const limit = plan.limit;
       // Use the same candle feed for all chart presets. The separate history
       // endpoint can return a shorter range than the regular 1M candles feed.
       const url = `${BASE_URL}/api/markets/${encodeURIComponent(candleSymbol)}/candles?interval=${apiInterval}&limit=${limit}`;
@@ -571,7 +567,7 @@ function OrahChart({
     finally {
       if (requestVersion === candleRequestVersionRef.current) setLoading(false);
     }
-  }, [candleSymbol, interval]);
+  }, [candleSymbol, interval, range]);
 
   const fetchTicker = useCallback(async () => {
     try {
@@ -736,14 +732,14 @@ function OrahChart({
     chartType === 'heikinashi' ? computeHeikinAshi(sanitizedCandles) : sanitizedCandles,
   [sanitizedCandles, chartType]);
   const useLogPriceScale = useMemo(() => {
-    if (!['2Y', '5Y', '10Y', 'All'].includes(interval) || !displayCandles.length) {
+    if (!['2Y', '5Y', '10Y', 'All'].includes(range) || !displayCandles.length) {
       return false;
     }
 
     const lowestPrice = Math.min(...displayCandles.map(candle => candle.low));
     const highestPrice = Math.max(...displayCandles.map(candle => candle.high));
     return lowestPrice > 0 && highestPrice / lowestPrice >= 10;
-  }, [displayCandles, interval]);
+  }, [displayCandles, range]);
 
   /* Keep displayCandlesRef always current */
   useEffect(() => { displayCandlesRef.current = displayCandles; }, [displayCandles]);
@@ -788,11 +784,18 @@ function OrahChart({
     try {
       // The current visible range can be null while new interval data is being
       // laid out. Series data is the reliable signal that fitContent is safe.
-      if (series.data().length > 0) chart.timeScale().fitContent();
+      const data = series.data() as { time: number }[];
+      if (!data.length) return;
+      const visible = visibleChartRange(data.map(bar => Number(bar.time)), range);
+      if (visible) {
+        chart.timeScale().setVisibleRange({ from: visible.from as any, to: visible.to as any });
+      } else {
+        chart.timeScale().fitContent();
+      }
     } catch {
       // Empty indicator panes have no range to fit while candle data refreshes.
     }
-  }, []);
+  }, [range]);
   const applyPendingChartFit = useCallback(() => {
     const element = mainRef.current;
     const series = priceSeriesRef.current;
@@ -1076,17 +1079,17 @@ function OrahChart({
       zoomRangeRef.current = null;
     } else if (externalCandlesReady && (
       fitAfterIntervalDataRef.current ||
-      lastFitKeyRef.current !== `${symbol}:${interval}:${chartType}`
+      lastFitKeyRef.current !== `${symbol}:${interval}:${range}:${chartType}`
     )) {
       fitAfterIntervalDataRef.current = false;
       fitPendingRef.current = true;
-      lastFitKeyRef.current = `${symbol}:${interval}:${chartType}`;
+      lastFitKeyRef.current = `${symbol}:${interval}:${range}:${chartType}`;
       // Wait for both the series update and auto-sized chart layout. The
       // selected timeframe may have been cached, but the chart still needs its
       // local candle state to catch up before fitting the new range.
       requestAnimationFrame(() => requestAnimationFrame(applyPendingChartFit));
     }
-  }, [displayCandles, chartType, externalCandlesReady, applyPendingChartFit, interval, symbol]);
+  }, [displayCandles, chartType, externalCandlesReady, applyPendingChartFit, interval, range, symbol]);
 
   /* ── Push candle data whenever candles change ───────────────────────── */
   useEffect(() => {
@@ -1375,11 +1378,34 @@ function OrahChart({
         </div>
       </div>
 
+      {onRangeChange && (
+        <div className="shrink-0 border-b" style={{ borderColor: col.grid }}>
+          {!hideIntervalBar && <ChartTimeControls kind="candles" value={interval}
+            onChange={value => onIntervalChange?.(value)} />}
+          <ChartTimeControls kind="range" value={range} onChange={value => {
+            if (value === range) {
+              fitPendingRef.current = true;
+              requestAnimationFrame(applyPendingChartFit);
+            } else onRangeChange(value as ChartRange);
+          }} />
+          {(() => {
+            const plan = chartFetchPlan(interval, range);
+            const bounds = chartRangeBounds(range);
+            const partial = bounds && displayCandles.length > 0 &&
+              Number(displayCandles[0].time) > bounds.from + plan.candleSeconds;
+            const notice = plan.shorterThanCandle
+              ? "This view is shorter than one candle. Choose a wider view or smaller candles."
+              : plan.limited ? `History limit: 1,500 recent ${interval} candles. The selected view may not be fully covered; candle size stays unchanged.`
+              : partial ? "Available history is shorter than this view; showing the available candles." : "";
+            return notice ? <p role="status" className="px-3 pb-1 text-[10px] text-amber-400">{notice}</p> : null;
+          })()}
+        </div>
+      )}
       {/* ── TOOLBAR ── */}
       <div className="flex items-center gap-0.5 px-1.5 py-1 border-b shrink-0 overflow-x-auto scrollbar-hide" style={{ borderColor: col.grid }}>
 
         {/* Intervals — hidden when parent provides its own interval UI */}
-        {!hideIntervalBar && (
+        {!hideIntervalBar && !onRangeChange && (
           <>
             <div className="flex items-center gap-0.5 min-w-0 flex-1 overflow-x-auto scrollbar-hide">
               {INTERVALS.map(iv => (
@@ -1413,8 +1439,8 @@ function OrahChart({
         {hideIntervalBar && (
           <button
             onClick={fitContent}
-            title="Fit all candles"
-            aria-label="Fit all candles"
+            title="Reset selected view"
+            aria-label="Reset selected view"
             className={`shrink-0 p-1 rounded ${isLight ? 'text-gray-400 hover:bg-gray-100 hover:text-gray-700' : 'text-muted-foreground hover:bg-white/5 hover:text-foreground'}`}
           >
             <AlignCenter className="w-3.5 h-3.5" />
@@ -1477,7 +1503,7 @@ function OrahChart({
         <button onClick={zoomIn} title="Zoom in" aria-label="Zoom in" className={`shrink-0 p-1 rounded ${isLight ? 'text-gray-400 hover:bg-gray-100 hover:text-gray-700' : 'text-muted-foreground hover:bg-white/5 hover:text-foreground'}`}><ZoomIn className="w-3.5 h-3.5" /></button>
         <button onClick={zoomOut} title="Zoom out" aria-label="Zoom out" className={`shrink-0 p-1 rounded ${isLight ? 'text-gray-400 hover:bg-gray-100 hover:text-gray-700' : 'text-muted-foreground hover:bg-white/5 hover:text-foreground'}`}><ZoomOut className="w-3.5 h-3.5" /></button>
         {!hideIntervalBar && (
-          <button onClick={fitContent} title="Fit" aria-label="Fit all candles" className={`shrink-0 p-1 rounded ${isLight ? 'text-gray-400 hover:bg-gray-100 hover:text-gray-700' : 'text-muted-foreground hover:bg-white/5 hover:text-foreground'}`}><AlignCenter className="w-3.5 h-3.5" /></button>
+          <button onClick={fitContent} title="Reset selected view" aria-label="Reset selected view" className={`shrink-0 p-1 rounded ${isLight ? 'text-gray-400 hover:bg-gray-100 hover:text-gray-700' : 'text-muted-foreground hover:bg-white/5 hover:text-foreground'}`}><AlignCenter className="w-3.5 h-3.5" /></button>
         )}
 
         <div className="w-px h-5 mx-1 shrink-0" style={{ background: col.grid }} />

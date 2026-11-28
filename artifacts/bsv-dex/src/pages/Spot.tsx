@@ -8,6 +8,7 @@ import { useQueryClient, useMutation } from "@tanstack/react-query";
 import type { OrderBookFill } from "@/components/trading/OrderBook";
 import type { OrderFormFill } from "@/components/trading/OrderForm";
 import { Chart } from "@/components/trading/Chart";
+import { chartFetchPlan, readChartPreferences, type ChartRange } from "@/lib/chartTimeframes";
 import { OrderBook } from "@/components/trading/OrderBook";
 import type { ExternalFlash } from "@/components/trading/OrderBook";
 import { OrderForm } from "@/components/trading/OrderForm";
@@ -243,11 +244,11 @@ export function SpotTrading() {
       : null;
   const [bottomTab, setBottomTab] = useState<BottomTab>("open");
   const [sideTab, setSideTab] = useState<SideTab>("usd");
-  const [candleInterval, setCandleInterval] = useState(() => {
-    const saved = localStorage.getItem('orahdex-spot-interval');
-    const valid = ['1m','3m','5m','15m','30m','1h','2h','4h','6h','12h','1d','3d','1w','1M','1Y','2Y','5Y','10Y','All'];
-    return saved && valid.includes(saved) ? saved : "1h";
-  });
+  const [candleInterval, setCandleInterval] = useState(() =>
+    readChartPreferences(localStorage.getItem("orahdex-spot-interval"), localStorage.getItem("orahdex-spot-range")).interval);
+  const [chartRange, setChartRange] = useState<ChartRange>(() =>
+    readChartPreferences(localStorage.getItem("orahdex-spot-interval"), localStorage.getItem("orahdex-spot-range")).range);
+  const candlePlan = chartFetchPlan(candleInterval, chartRange);
   const [marketSearch, setMarketSearch] = useState("");
   const [orderBookFill, setOrderBookFill] = useState<OrderFormFill | null>(null);
   const [obFlash, setObFlash] = useState<ExternalFlash | null>(null);
@@ -284,6 +285,7 @@ export function SpotTrading() {
 
   // Persist candle interval across page refreshes
   useEffect(() => { localStorage.setItem('orahdex-spot-interval', candleInterval); }, [candleInterval]);
+  useEffect(() => { localStorage.setItem("orahdex-spot-range", chartRange); }, [chartRange]);
 
   const handleOrderBookFill = (fill: OrderBookFill) => {
     setOrderBookFill(fill as OrderFormFill);
@@ -311,7 +313,7 @@ export function SpotTrading() {
 
   const noStoreRequest = { cache: "no-store" as const };
   const { data: apiTicker }    = useGetTicker(encodeURIComponent(symbol), { request: noStoreRequest });
-  const { data: apiCandles }   = useGetCandles(encodeURIComponent(symbol), { interval: candleInterval as any, limit: 300 }, { request: noStoreRequest });
+  const { data: apiCandles }   = useGetCandles(encodeURIComponent(symbol), { interval: candlePlan.interval as any, limit: candlePlan.limit }, { request: noStoreRequest });
   const { data: apiOrderBook, refetch: refetchOrderBook } = useGetOrderBook(encodeURIComponent(symbol), { depth: 50 }, {
     request: noStoreRequest,
     query: { refetchInterval: 4000, staleTime: 2000 } as any,
@@ -1056,6 +1058,9 @@ export function SpotTrading() {
               key={symbol}
               symbol={symbol}
               interval={candleInterval}
+              range={chartRange}
+              onRangeChange={setChartRange}
+              disableAutoInterval={true}
               tradeRevision={apiTrades?.[0] ? `${apiTrades[0].id}:${apiTrades[0].quantity}:${apiTrades[0].timestamp}` : ""}
               onIntervalChange={setCandleInterval}
               data={candles}

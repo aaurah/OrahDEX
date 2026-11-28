@@ -6,6 +6,8 @@ import { useSignMessage, useAccount } from "wagmi";
 import { keccak256, toBytes } from "viem";
 import { Bell, Star, Share2, AlignJustify, X, TrendingUp, CheckCircle2, AlertCircle, Info, Zap, Check, Wallet, Clock, ListOrdered, ChevronDown, ChevronRight, Plus, Minus, ArrowLeftRight, Download, Users2, CreditCard, ShoppingCart, Link2, XCircle, ShieldCheck } from "lucide-react";
 import { Chart } from "@/components/trading/Chart";
+import { ChartTimeControls } from "@/components/trading/ChartTimeControls";
+import { chartFetchPlan, readChartPreferences, type ChartRange } from "@/lib/chartTimeframes";
 import { MobileMarketSelector } from "@/components/mobile/MobileMarketSelector";
 import { ContractAddressBadge } from "@/components/ContractAddressBadge";
 import { cn } from "@/lib/utils";
@@ -949,11 +951,11 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     },
   });
 
-  const [interval, setInterval] = useState<string>(() => {
-    const saved = localStorage.getItem('orahdex-mobile-interval');
-    const valid = ['1m','3m','5m','15m','30m','1h','2h','4h','6h','12h','1d','3d','1w','1M','1Y','2Y','5Y','10Y','All'];
-    return saved && valid.includes(saved) ? saved : "1h";
-  });
+  const [interval, setInterval] = useState<string>(() =>
+    readChartPreferences(localStorage.getItem("orahdex-mobile-interval"), localStorage.getItem("orahdex-mobile-range")).interval);
+  const [chartRange, setChartRange] = useState<ChartRange>(() =>
+    readChartPreferences(localStorage.getItem("orahdex-mobile-interval"), localStorage.getItem("orahdex-mobile-range")).range);
+  useEffect(() => { localStorage.setItem("orahdex-mobile-range", chartRange); }, [chartRange]);
   const [activeIndicator, setActiveIndicator] = useState<IndicatorName | null>(null);
   const [bottomTab, setBottomTab] = useState<BottomTab>("orderbook");
   const [starred, setStarred] = useState(false);
@@ -1103,16 +1105,9 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   );
   const liveBridgeRate = leVenuePrice?.rate ?? 0;
 
-  const MOBILE_RANGE_PRESET_MAP: Record<string, { apiInterval: string; limit: number }> = {
-    '1Y':  { apiInterval: '1d', limit: 365 },
-    '2Y':  { apiInterval: '1w', limit: 104 },
-    '5Y':  { apiInterval: '1w', limit: 261 },
-    '10Y': { apiInterval: '1M', limit: 120 },
-    'All': { apiInterval: '1M', limit: 1500 },
-  };
-  const mobilePreset = MOBILE_RANGE_PRESET_MAP[interval];
-  const mobileApiInterval = mobilePreset ? mobilePreset.apiInterval : interval;
-  const mobileCandleLimit = mobilePreset ? mobilePreset.limit : 150;
+  const mobilePlan = chartFetchPlan(interval, chartRange);
+  const mobileApiInterval = mobilePlan.interval;
+  const mobileCandleLimit = mobilePlan.limit;
 
   const { data: candles = [], isLoading: candlesLoading } = useQuery({
     queryKey: ["candles", chartSymbol, mobileApiInterval, mobileCandleLimit],
@@ -1841,18 +1836,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
         {/* ── TIMEFRAME + INDICATOR ROW ── */}
         <div className="flex items-center gap-0 border-b border-border bg-card overflow-x-auto no-scrollbar px-2 py-1.5">
           {/* Timeframe pills */}
-          {(["1m","3m","5m","15m","30m","1h","2h","4h","1d","1w","1M","1Y","2Y","5Y","10Y","All"]).map(iv => (
-            <button
-              key={iv}
-              onClick={() => handleIntervalChange(iv)}
-              className={cn(
-                "shrink-0 px-2.5 py-1 rounded-md text-[12px] font-semibold transition-all mr-0.5",
-                interval === iv
-                  ? "bg-green-500/20 text-green-400 border border-green-500/40"
-                  : "text-muted-foreground hover:text-foreground hover:bg-white/5"
-              )}
-            >{iv}</button>
-          ))}
+          <ChartTimeControls kind="candles" value={interval} onChange={handleIntervalChange} />
 
           {/* Divider */}
           <div className="w-px h-5 mx-2 bg-border shrink-0" />
@@ -1880,6 +1864,9 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
             key={chartSymbol}
             symbol={symbol}
             interval={interval}
+            range={chartRange}
+            onRangeChange={setChartRange}
+            disableAutoInterval={true}
             onIntervalChange={handleIntervalChange}
             hideIntervalBar={true}
             subIndicator={activeIndicator ? (INDICATOR_TO_SUB[activeIndicator] ?? undefined) : undefined}
@@ -1912,6 +1899,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
           }
           return (
             <div className="flex overflow-x-auto no-scrollbar px-4 py-2 gap-5 border-b border-border">
+              <span className="shrink-0 self-center text-[10px] text-muted-foreground">Performance</span>
               {PERIODS.map(({ label, key }) => {
                 const pct = calcPerfPct(PERIOD_DAYS[key] ?? 1);
                 if (pct === null) {
