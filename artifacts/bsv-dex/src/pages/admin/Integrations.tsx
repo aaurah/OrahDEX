@@ -19,6 +19,9 @@ interface IntegrationSettings {
   geckoterm_api_key: string;
   moonpay_api_key: string;
   transak_api_key: string;
+  transak_api_secret: string;
+  transak_environment: string;
+  transak_referrer_domain: string;
   banxa_api_key: string;
   simplex_api_key: string;
   ramp_api_key: string;
@@ -49,6 +52,7 @@ const SECRET_FIELD_KEYS: IntegrationKey[] = [
   "geckoterm_api_key",
   "moonpay_api_key",
   "transak_api_key",
+  "transak_api_secret",
   "banxa_api_key",
   "simplex_api_key",
   "ramp_api_key",
@@ -87,6 +91,9 @@ const DEFAULTS: IntegrationSettings = {
   geckoterm_api_key: "",
   moonpay_api_key: "",
   transak_api_key: "",
+  transak_api_secret: "",
+  transak_environment: "STAGING",
+  transak_referrer_domain: "orahdex.com",
   banxa_api_key: "",
   simplex_api_key: "",
   ramp_api_key: "",
@@ -771,11 +778,11 @@ export function AdminIntegrations() {
       <Section
         icon={<Zap className="w-4 h-4" />}
         title="Fiat On-Ramp Providers"
-        description="API keys for fiat on-ramp provider widgets. All providers work in sandbox mode without a key — add keys to go live."
+        description="Configure payment providers. Transak checkout stays disabled until its API key, secret, environment, and approved domain are set."
         badge="Optional"
         badgeColor="bg-secondary text-muted-foreground border-border"
-        configuredCount={countSet("moonpay_api_key", "transak_api_key", "banxa_api_key", "simplex_api_key", "ramp_api_key")}
-        totalCount={5}
+        configuredCount={countSet("moonpay_api_key", "transak_api_key", "transak_api_secret", "banxa_api_key", "simplex_api_key", "ramp_api_key")}
+        totalCount={6}
       >
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <MaskedField
@@ -792,8 +799,41 @@ export function AdminIntegrations() {
             value={form.transak_api_key}
             onChange={set("transak_api_key")}
             placeholder="xxxxxxxxxxxxxxxxxxxx"
-            hint="Transak partner API key. Low fees (0.99–2.5%). 100+ countries. dashboard.transak.com"
+            hint="Transak partner API key. Stored masked and used to create a one-use widget session."
           />
+          <MaskedField
+            {...secretFieldProps("transak_api_secret")}
+            label="Transak API Secret"
+            value={form.transak_api_secret}
+            onChange={set("transak_api_secret")}
+            placeholder="Saved securely — leave blank to keep"
+            hint="Required with the API key to create secure widget sessions. Never sent to the browser."
+          />
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Transak Environment</label>
+            <select
+              value={form.transak_environment}
+              onChange={e => set("transak_environment")(e.target.value)}
+              className="w-full bg-secondary/60 border border-border rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:border-primary"
+              data-testid="select-transak-environment"
+            >
+              <option value="STAGING">Staging</option>
+              <option value="PRODUCTION">Production</option>
+            </select>
+            <p className="text-[10px] text-muted-foreground/70">Defaults to staging. Use credentials issued for the selected environment.</p>
+          </div>
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Approved Transak Domain</label>
+            <input
+              type="text"
+              value={form.transak_referrer_domain}
+              onChange={e => set("transak_referrer_domain")(e.target.value)}
+              placeholder="orahdex.com"
+              className="w-full bg-secondary/60 border border-border rounded-xl px-4 py-2.5 text-sm font-mono focus:outline-none focus:border-primary"
+              data-testid="input-transak-referrer-domain"
+            />
+            <p className="text-[10px] text-muted-foreground/70">Must exactly match the website domain approved in your Transak dashboard.</p>
+          </div>
           <MaskedField
             {...secretFieldProps("banxa_api_key")}
             label="Banxa API Key"

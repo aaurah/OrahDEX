@@ -1716,6 +1716,9 @@ const INTEGRATION_KEYS = [
   "geckoterm_api_key",
   "moonpay_api_key",
   "transak_api_key",
+  "transak_api_secret",
+  "transak_environment",
+  "transak_referrer_domain",
   "banxa_api_key",
   "simplex_api_key",
   "ramp_api_key",
@@ -1744,6 +1747,8 @@ const INTEGRATION_KEYS = [
 const PUBLIC_KEYS = new Set([
   "reown_project_id",
   "bsv_rpc_url",
+  "transak_environment",
+  "transak_referrer_domain",
   "smtp_host",
   "smtp_port",
   "smtp_from",

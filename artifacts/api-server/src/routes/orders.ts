@@ -21,6 +21,7 @@ import { recordPlatformFee } from "../lib/feeCollector.js";
 import { BoundedMap } from "../lib/boundedMap.js";
 import { TOKEN_REGISTRY } from "../lib/tokenRegistry.js";
 import {
+  EVM_ORDERBOOK_RECOVERY_CURSOR_RETENTION_MS,
   getEvmOrderbookEscrowConfig,
   findActiveEvmOrderbookOrders,
   settleEvmOrderFill,
@@ -2004,11 +2005,59 @@ router.post("/orders/recover-evm", async (req, res) => {
   evmRecoveryLastAttempt.set(walletKey, Date.now());
 
   try {
-    const chainOrders = await findActiveEvmOrderbookOrders(
+    const recoveryCursorKey = `evm_orderbook_recovery_cursor:${walletKey}`;
+    const cursorResult = await pool.query(
+      "UPDATE platform_settings SET updated_at = now() WHERE key = $1 RETURNING value",
+      [recoveryCursorKey],
+    );
+    const savedCursorText = String(cursorResult.rows[0]?.value ?? "");
+    const savedCursor = /^\d{1,20}$/.test(savedCursorText) ? BigInt(savedCursorText) : null;
+    const reorgWindowBlocks = 64n;
+    const scanStartBlock = savedCursor === null
+      ? undefined
+      : savedCursor >= reorgWindowBlocks
+        ? savedCursor - reorgWindowBlocks + 1n
+        : 0n;
+    const recoveredRows = await db
+      .select({ id: ordersTable.id })
+      .from(ordersTable)
+      .where(and(
+        sql`lower(${ordersTable.walletAddress}) = ${walletKey}`,
+        eq(ordersTable.networkType, "evm"),
+        eq(ordersTable.status, "open"),
+        sql`${ordersTable.id} LIKE 'evm-recovered:%'`,
+      ));
+    const knownOrderKeys = recoveredRows
+      .map(({ id }) => String(id).replace(/^evm-recovered:/, ""))
+      .filter((orderKey) => /^0x[0-9a-fA-F]{64}$/.test(orderKey));
+    try {
+      await pool.query(
+        `DELETE FROM platform_settings
+         WHERE key ~ '^evm_orderbook_recovery_cursor:0x[0-9a-f]{40}$'
+           AND updated_at < $1
+           AND key <> $2`,
+        [new Date(Date.now() - EVM_ORDERBOOK_RECOVERY_CURSOR_RETENTION_MS), recoveryCursorKey],
+      );
+    } catch (cleanupError) {
+      req.log.warn({ err: cleanupError }, "evm-order-recovery: stale cursor cleanup failed");
+    }
+    const recoveryScan = await findActiveEvmOrderbookOrders(
       walletAddress,
       lockTxHash ? [lockTxHash] : [],
+      scanStartBlock,
+      knownOrderKeys,
     );
+    const chainOrders = recoveryScan.orders;
     let restoredCount = 0;
+
+    for (const orderKey of recoveryScan.orphanedOrderKeys) {
+      await db.update(ordersTable)
+        .set({ status: "cancelled", updatedAt: new Date() })
+        .where(and(
+          eq(ordersTable.id, `evm-recovered:${orderKey.toLowerCase()}`),
+          eq(ordersTable.status, "open"),
+        ));
+    }
 
     for (const chainOrder of chainOrders) {
       if (chainOrder.expiresAt <= Math.floor(Date.now() / 1000)) continue;
@@ -2090,6 +2139,21 @@ router.post("/orders/recover-evm", async (req, res) => {
         createdAt: recoveredAt,
       }).onConflictDoNothing().returning({ id: ordersTable.id });
       if (inserted) restoredCount += 1;
+    }
+
+    // Persist only after every discovered order has been reconciled with the
+    // database. If the process stops earlier, the next request safely replays
+    // this range and the deterministic order ID/funding reference prevents
+    // duplicate rows.
+    if (recoveryScan.scannedThroughBlock !== null) {
+      await pool.query(
+        `INSERT INTO platform_settings (key, value, updated_at)
+         VALUES ($1, $2, now())
+         ON CONFLICT (key) DO UPDATE
+         SET value = GREATEST(platform_settings.value::numeric, EXCLUDED.value::numeric)::text,
+             updated_at = now()`,
+        [recoveryCursorKey, recoveryScan.scannedThroughBlock.toString()],
+      );
     }
 
     req.log.info(
