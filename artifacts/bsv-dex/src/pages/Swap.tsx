@@ -2223,6 +2223,12 @@ function BuyCryptoPanel({
   );
 }
 
+type ExchangeTab = "buy" | "swap" | "bridge" | "dex";
+
+function getExchangeTab(value: string | null): ExchangeTab {
+  return value === "buy" || value === "bridge" || value === "dex" ? value : "swap";
+}
+
 // ─── Main component ───────────────────────────────────────────────────────────
 
 export function Swap() {
@@ -2241,9 +2247,21 @@ export function Swap() {
   const { toast } = useToast();
 
   const urlTab = searchParams.get("tab");
-  const [activeTab, setActiveTab] = useState<"buy" | "swap" | "bridge" | "dex">(
-    urlTab === "bridge" || urlTab === "dex" || urlTab === "buy" ? urlTab : "swap"
-  );
+  const [activeTab, setActiveTab] = useState<ExchangeTab>(() => getExchangeTab(urlTab));
+
+  useEffect(() => {
+    setActiveTab(getExchangeTab(urlTab));
+  }, [urlTab]);
+
+  function selectTab(tab: ExchangeTab) {
+    if (getExchangeTab(urlTab) === tab) return;
+    setActiveTab(tab);
+    const nextParams = new URLSearchParams(searchStr);
+    if (tab === "swap") nextParams.delete("tab");
+    else nextParams.set("tab", tab);
+    const query = nextParams.toString();
+    setLocation(`/swap${query ? `?${query}` : ""}`);
+  }
 
   // Default: all wallets start in on-chain DEX mode (Uniswap V3).
   // Orah passkey wallets sign transactions via biometric auth — no seed phrase stored.
@@ -2523,7 +2541,7 @@ export function Swap() {
           ] as const).map(tab => (
             <button
               key={tab.key}
-              onClick={() => setActiveTab(tab.key)}
+              onClick={() => selectTab(tab.key)}
               className={cn(
                 "flex-1 py-2.5 rounded-xl text-sm font-semibold transition-all duration-150",
                 activeTab === tab.key
