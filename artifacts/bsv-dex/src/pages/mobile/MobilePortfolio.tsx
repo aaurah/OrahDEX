@@ -1,5 +1,6 @@
 import { useRememberedView } from "@/hooks/useRememberedView";
 import { OrderRetryButton } from "@/components/OrderRetryButton";
+import { SettlementPendingNotice, isPendingEvmOrder } from "@/components/SettlementPendingNotice";
 import {
   TrendingUp, TrendingDown,
   ArrowDownToLine,
@@ -593,7 +594,7 @@ export function MobilePortfolio({ visibleTabs, hidePreContent }: { visibleTabs?:
   // For SELL orders: base asset is reserved (e.g. 0.003 ETH locked for a sell)
   // For BUY  orders: quote asset is reserved (price × qty USDT)
   const STABLES = new Set(["USDT","USDC","DAI","BUSD","TUSD","FDUSD","USDD","oUSD"]);
-  const openOrders = myOrders.filter(o => o.status === "open" || o.status === "pending");
+  const openOrders = myOrders.filter(o => o.status === "open" || o.status === "pending" || isPendingEvmOrder(o));
   const lockedByAsset: Record<string, { amount: number; orders: { id: string; symbol: string; side: string; qty: number; price: number; type: string }[] }> = {};
   for (const order of openOrders) {
     const parts = (order.symbol ?? "").split("/");
@@ -1245,11 +1246,12 @@ export function MobilePortfolio({ visibleTabs, hidePreContent }: { visibleTabs?:
                                   walletAddress: String(o.walletAddress || ledgerAddress || ""),
                                   fundingRef: o.fundingRef,
                                 })}
-                                disabled={cancellingId === String(o.id)}
+                                disabled={cancellingId === String(o.id) || isPendingEvmOrder(o)}
                                 className="mt-1 text-[10px] px-2 py-1 rounded-lg border border-red-500/30 text-red-400 hover:bg-red-500/10 font-semibold disabled:opacity-40 transition-all"
                               >
                                 {cancellingId === String(o.id) ? "…" : "Cancel"}
                               </button>
+                              <SettlementPendingNotice order={o} />
                               <OrderRetryButton order={o} />
                             </div>
                           </div>
@@ -1385,6 +1387,7 @@ export function MobilePortfolio({ visibleTabs, hidePreContent }: { visibleTabs?:
                         {o.type ?? "limit"} · {Number(o.quantity).toFixed(4)} @ ${Number(o.price).toLocaleString()}
                       </p>
                     </div>
+                    <SettlementPendingNotice order={o} />
                     <OrderRetryButton order={o} />
                     {o.status === "open" || o.status === "pending" ? (
                       <button
@@ -1393,7 +1396,7 @@ export function MobilePortfolio({ visibleTabs, hidePreContent }: { visibleTabs?:
                           walletAddress: String(o.walletAddress || ledgerAddress || ""),
                           fundingRef: o.fundingRef,
                         })}
-                        disabled={cancellingId === String(o.id)}
+                        disabled={cancellingId === String(o.id) || isPendingEvmOrder(o)}
                         className="shrink-0 px-3 py-1.5 rounded-xl border border-red-500/40 text-red-400 text-[11px] font-bold active:bg-red-500/10 disabled:opacity-40 transition-all"
                       >
                         {cancellingId === String(o.id) ? "…" : "Cancel"}

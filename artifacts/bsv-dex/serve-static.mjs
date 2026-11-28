@@ -10,6 +10,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, "dist", "public");
 const PORT = Number(process.env.PORT ?? 3000);
 const API_PORT = Number(process.env.API_PORT ?? 8080);
+let apiReady = typeof process.send !== "function";
+process.on("message", message => {
+  if (message?.type === "api-readiness" && typeof message.ready === "boolean") apiReady = message.ready;
+});
+process.on("disconnect", () => { apiReady = false; });
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -65,6 +70,11 @@ const SECURITY_HEADERS = {
 };
 
 function proxyToApi(req, res) {
+  if (!apiReady) {
+    res.writeHead(503, { "Content-Type": "application/json", "Cache-Control": "no-store", "Retry-After": "5" });
+    res.end(JSON.stringify({ error: "API is recovering. No new transaction should be started.", code: "API_NOT_READY" }));
+    return;
+  }
   const options = {
     hostname: "127.0.0.1",
     port:     API_PORT,
@@ -87,8 +97,8 @@ function proxyToApi(req, res) {
         url === "/api"  || url === "/api/"  ||
         url === "/v1"   || url === "/v1/";
       if (isHealthProbe) {
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ status: "starting" }));
+        res.writeHead(503, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+        res.end(JSON.stringify({ status: "starting", apiReady: false }));
       } else {
         console.error("API proxy error:", err.message);
         res.writeHead(502, { "Content-Type": "application/json" });
@@ -96,6 +106,15 @@ function proxyToApi(req, res) {
       }
     }
   });
+  proxyReq.setTimeout(35_000, () => {
+    proxyReq.destroy();
+    if (!res.headersSent) {
+      res.writeHead(503, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      res.end(JSON.stringify({ error: "API response timed out. Keep any submitted transaction hash.", code: "API_TIMEOUT" }));
+    } else res.destroy();
+  });
+  req.on("aborted", () => proxyReq.destroy());
+  res.on("close", () => { if (!res.writableEnded) proxyReq.destroy(); });
 
   req.pipe(proxyReq, { end: true });
 }
@@ -107,7 +126,12 @@ const server = http.createServer((req, res) => {
 
   if (urlPath === "/healthz" || urlPath === "/health") {
     res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ status: "ok", uptime: Math.floor((Date.now() - START_TIME) / 1000) }));
+    res.end(JSON.stringify({ status: apiReady ? "ok" : "degraded", apiReady, uptime: Math.floor((Date.now() - START_TIME) / 1000) }));
+    return;
+  }
+  if (urlPath === "/ready") {
+    res.writeHead(apiReady ? 200 : 503, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(JSON.stringify({ ready: apiReady }));
     return;
   }
 

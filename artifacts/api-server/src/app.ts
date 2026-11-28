@@ -50,6 +50,7 @@ import { startSelfDiagnostic } from "./lib/selfDiagnostic.js";
 import { startErrorWatcher } from "./lib/errorWatcher.js";
 import { pool } from "@workspace/db";
 import { BoundedMap } from "./lib/boundedMap.js";
+import { startSettlementRecovery } from "./lib/evmSettlementRecovery.js";
 
 // Run the chain_id column migration at startup (idempotent — IF NOT EXISTS).
 pool.query(`
@@ -691,6 +692,8 @@ const _s = (ms: number, fn: () => void, label: string) =>
 
 // Hook logger.error / logger.warn immediately so all service errors are captured.
 startErrorWatcher();
+// Read-only Ethereum receipts and idempotent DB reconciliation; never rebroadcast.
+if (process.env.NODE_ENV === "production") startSettlementRecovery(logger);
 
 // ── Process-level crash guards ────────────────────────────────────────────────
 // Node.js 18+ terminates the process on unhandled rejections. Catch them here

@@ -17,6 +17,7 @@ import { CHAIN_TOKEN_ADDRESSES, TOKEN_DECIMALS } from "./onChainLiquidity";
 import { CHAIN_RPC_URLS, CHAIN_RPC_FALLBACKS, getWagmiConfig } from "./reown";
 import { getAppKitWagmiConfig } from "./reown-appkit";
 import { getViemAccountForAddress } from "./walletSigner";
+import { assertTradingApiReady } from "./tradingApiReady";
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
@@ -666,6 +667,7 @@ export async function lockOrderbookOrder(params: {
     kind: "approval" | "lock";
   }) => void;
 }): Promise<{ orderKey: `0x${string}`; txHash: `0x${string}`; explorerUrl: string }> {
+  await assertTradingApiReady();
   if (params.chainId !== 1) throw new Error("Wallet-funded order settlement is currently available on Ethereum mainnet only");
   if (!/^0x[0-9a-fA-F]{40}$/.test(params.escrowAddress)) throw new Error("Ethereum order escrow is not configured");
   const baseAsset = orderbookToken(params.base, params.chainId);
@@ -726,6 +728,8 @@ export async function lockOrderbookOrder(params: {
       BigInt(params.expiresAt),
     ],
   });
+  // Approval can take minutes. Recheck before the separate funding transaction.
+  await assertTradingApiReady();
   params.onStage?.("Confirm escrow lock in wallet…");
   const txHash = await sendOrderbookWalletTx({
     from,
@@ -787,6 +791,7 @@ export async function submitOrderbookRetry(params: {
       !/^[1-9]\d*$/.test(params.baseAmountRaw) || !/^[1-9]\d*$/.test(params.quoteAmountRaw)) {
     throw new Error("Invalid settlement details. No transaction was sent.");
   }
+  await assertTradingApiReady();
   const data = encodeFunctionData({
     abi: [{
       type: "function", name: "settle", stateMutability: "nonpayable",
