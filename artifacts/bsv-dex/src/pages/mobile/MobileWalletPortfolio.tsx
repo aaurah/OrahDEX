@@ -9,16 +9,23 @@
  * and internal state survive tab switches without re-fetching.
  */
 
-import { useEffect, useState } from "react";
+import { useRememberedView } from "@/hooks/useRememberedView";
+import { useLocation } from "wouter";
 import { Briefcase, Wallet } from "lucide-react";
 import { MobilePortfolio } from "./MobilePortfolio";
 import WalletContent from "@/pages/Wallet";
 
 type TopTab = "portfolio" | "wallet";
 
-export function MobileWalletPortfolio({ defaultTab = "portfolio" }: { defaultTab?: TopTab }) {
-  const [topTab, setTopTab] = useState<TopTab>(defaultTab);
-  useEffect(() => setTopTab(defaultTab), [defaultTab]);
+export function MobileWalletPortfolio({ defaultTab }: { defaultTab?: TopTab }) {
+  const [, navigate] = useLocation();
+  const [topTab, rememberTopTab] = useRememberedView<TopTab>(
+    "wallet.segment", defaultTab ?? "portfolio", ["portfolio", "wallet"], defaultTab,
+  );
+  const setTopTab = (tab: TopTab) => {
+    rememberTopTab(tab);
+    navigate(tab === "wallet" ? "/wallet" : "/portfolio");
+  };
 
   return (
     <div className="flex flex-col min-h-full">

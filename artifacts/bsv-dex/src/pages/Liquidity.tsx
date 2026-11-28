@@ -1,3 +1,4 @@
+import { useRememberedView } from "@/hooks/useRememberedView";
 import { useState, useCallback, useEffect } from "react";
 import { useNotificationStore } from "@/store/useNotificationStore";
 import { CoinLogo, COIN_COLORS } from "@/components/CoinLogo";
@@ -1311,8 +1312,8 @@ export function Liquidity() {
     }
   });
 
-  const [tab, setTab]         = useState<Tab>("pools");
-  const [sortBy, setSortBy]   = useState<"apr" | "tvl" | "vol">("tvl");
+  const [tab, setTab]         = useRememberedView<Tab>("liquidity.tab", "pools", ["pools", "positions", "farming"]);
+  const [sortBy, setSortBy]   = useRememberedView<"apr" | "tvl" | "vol">("liquidity.sort", "tvl", ["apr", "tvl", "vol"]);
   const [chainFilter, setChainFilter] = useState<string>("all");
   const [showCreatePool, setShowCreatePool] = useState(false);
   const [modalPool, setModalPool] = useState<Pool | null>(null);

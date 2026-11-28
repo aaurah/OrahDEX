@@ -8,11 +8,12 @@ import { useWalletStore } from "@/store/useWalletStore";
 import { WalletOptionsDropdown } from "@/components/WalletOptionsDropdown";
 import { useThemeStore, type Theme } from "@/store/useThemeStore";
 import { ChatWidget } from "@/components/ChatWidget";
+import { getNavigationDestination } from "@/lib/navigationMemory";
 
 const NAV_TABS = [
   { path: "/swap",                       matchPrefix: "/swap",       label: "Exchange",   Icon: Waves },
   { path: "/trade",                      matchPrefix: "/trade",      label: "Trade",      Icon: ArrowRightLeft },
-  { path: "/futures/BSV-USDT-PERP",      matchPrefix: "/futures",    label: "Futures",    Icon: TrendingUp },
+  { path: "/futures",                   matchPrefix: "/futures",    label: "Futures",    Icon: TrendingUp },
   { path: "/prediction",                 matchPrefix: "/prediction", label: "Predict",    Icon: Target },
   { path: "/markets",                    matchPrefix: "/markets",    label: "Markets",    Icon: BarChart2 },
   { path: "/explorer",                   matchPrefix: "/explorer",   label: "Explorer",   Icon: Blocks },
@@ -141,7 +142,7 @@ export function MobileLayout({ children }: { children: React.ReactNode }) {
                 <button
                   key={tab.path}
                   ref={el => { tabRefs.current[i] = el; }}
-                  onClick={() => navigate(tab.path)}
+                  onClick={() => navigate(getNavigationDestination(tab.path, true))}
                   data-testid={tab.path === "/tutorials" ? "button-mobile-guides" : undefined}
                   className={`
                     flex items-center gap-1.5 shrink-0 rounded-full px-3 py-1.5

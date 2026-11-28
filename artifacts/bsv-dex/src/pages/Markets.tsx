@@ -1,3 +1,4 @@
+import { useRememberedView } from "@/hooks/useRememberedView";
 import { useState, useEffect, useRef, useMemo } from "react";
 import { CoinLogo } from "@/components/CoinLogo";
 import { useStagedMarkets as useGetMarkets, useMarketSearch, useVenueCatalog } from "@/hooks/useStagedMarkets";
@@ -136,8 +137,8 @@ export function Markets() {
   });
 
   const { address, network, chainId } = useWalletStore();
-  const [tab, setTab] = useState<Tab>("usd");
-  const [usdSub, setUsdSub] = useState<UsdSub>("USDT");
+  const [tab, setTab] = useRememberedView<Tab>("markets.category", "usd", TAB_META.map(t => t.id));
+  const [usdSub, setUsdSub] = useRememberedView<UsdSub>("markets.quote", "USDT", USD_SUBS.map(t => t.id));
   const [search, setSearch] = useState("");
   const [catalogScope, setCatalogScope] = useState<"default" | "all">("default");
   const [catalogOffset, setCatalogOffset] = useState(0);

@@ -1,3 +1,4 @@
+import { useRememberedView } from "@/hooks/useRememberedView";
 import { useState, useEffect, useCallback } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useSEO } from "@/hooks/useSEO";
@@ -669,8 +670,8 @@ export function CopyTrading() {
   });
 
   const { address } = useWalletStore();
-  const [tab, setTab] = useState<"explore" | "my">("explore");
-  const [sortBy, setSortBy] = useState<"tvl" | "pnl" | "month" | "followers">("tvl");
+  const [tab, setTab] = useRememberedView<"explore" | "my">("copy.tab", "explore", ["explore", "my"]);
+  const [sortBy, setSortBy] = useRememberedView<"tvl" | "pnl" | "month" | "followers">("copy.sort", "tvl", ["tvl", "pnl", "month", "followers"]);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedVault, setSelectedVault] = useState<Vault | null>(null);
   const [depositVault, setDepositVault] = useState<Vault | null>(null);

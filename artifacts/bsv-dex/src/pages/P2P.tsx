@@ -1,3 +1,4 @@
+import { useRememberedView } from "@/hooks/useRememberedView";
 import { useState, useMemo } from "react";
 import { useSEO } from "@/hooks/useSEO";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -879,7 +880,7 @@ export function P2P() {
     }
   });
 
-  const [mainTab, setMainTab] = useState<"p2p" | "direct">("p2p");
+  const [mainTab, setMainTab] = useRememberedView<"p2p" | "direct">("p2p.tab", "p2p", ["p2p", "direct"]);
   const [side, setSide] = useState<Side>("buy");
   const [coin, setCoin] = useState<Coin>("BTC");
   const [fiat, setFiat] = useState<Fiat>("USD");

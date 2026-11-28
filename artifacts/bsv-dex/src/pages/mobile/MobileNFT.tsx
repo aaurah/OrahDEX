@@ -1,3 +1,4 @@
+import { useRememberedView } from "@/hooks/useRememberedView";
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -3196,7 +3197,7 @@ function NotificationPanel({ address, onClose, onLoaded }: {
 }
 
 export function MobileNFT() {
-  const [activeTab, setActiveTab] = useState<"feed" | "search" | "create" | "chat" | "profile">("feed");
+  const [activeTab, setActiveTab] = useRememberedView<"feed" | "search" | "create" | "chat" | "profile">("nft.mobile.tab", "feed", ["feed", "search", "create", "chat", "profile"]);
   const [likedIds, setLikedIds] = useState<Set<string>>(new Set());
   const [mintPost, setMintPost] = useState<{ post: Post; mode: "buy" | "sell" } | null>(null);
   const [detailPost, setDetailPost] = useState<Post | null>(null);

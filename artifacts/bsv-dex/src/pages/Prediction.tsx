@@ -1,3 +1,4 @@
+import { useRememberedView } from "@/hooks/useRememberedView";
 import { useState, useEffect, useCallback, useRef, lazy, Suspense } from "react";
 import { useSEO } from "@/hooks/useSEO";
 import { useWalletStore } from "@/store/useWalletStore";
@@ -211,7 +212,7 @@ export function PredictionTrading() {
   const [placing, setPlacing] = useState(false);
   const [claiming, setClaiming] = useState(false);
   const [myBets, setMyBets] = useState<BetRecord[]>([]);
-  const [tab, setTab] = useState<"chart" | "rounds" | "history">("chart");
+  const [tab, setTab] = useRememberedView<"chart" | "rounds" | "history">("prediction.tab", "chart", ["chart", "rounds", "history"]);
   const [usdtBalance, setUsdtBalance] = useState(0);
   const [candleInterval, setCandleInterval] = useState(() => {
     const saved = localStorage.getItem('orahdex-prediction-interval');

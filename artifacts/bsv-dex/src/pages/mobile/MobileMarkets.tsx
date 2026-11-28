@@ -1,3 +1,4 @@
+import { useRememberedView } from "@/hooks/useRememberedView";
 import { useState, useRef, useEffect, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Search, X, Star, ChevronUp, ChevronDown, Wallet } from "lucide-react";
@@ -269,10 +270,10 @@ export function MobileMarkets({ active = true }: { active?: boolean }) {
     loading: serverSearchLoading,
     error: serverSearchError,
   } = useMarketSearch(active ? search : "", { debounceMs: 500, limit: 50 });
-  const [cat, setCat]             = useState<Cat>("usd");
-  const [usdSub, setUsdSub]       = useState<UsdSub>("USDT");
-  const [sortKey, setSortKey]     = useState<SortKey>("base");
-  const [sortDir, setSortDir]     = useState<SortDir>("asc");
+  const [cat, setCat]             = useRememberedView<Cat>("markets.category", "usd", CATS.map(c => c.id));
+  const [usdSub, setUsdSub]       = useRememberedView<UsdSub>("markets.quote", "USDT", ["USDT", "USDC", "TUSD", "USDD"]);
+  const [sortKey, setSortKey]     = useRememberedView<SortKey>("markets.sort", "base", ["base", "price", "chg"]);
+  const [sortDir, setSortDir]     = useRememberedView<SortDir>("markets.direction", "asc", ["asc", "desc"]);
   const [favorites, setFavorites] = useState<Set<string>>(() => {
     try {
       const raw = localStorage.getItem("market_favorites");

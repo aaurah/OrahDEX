@@ -1,3 +1,4 @@
+import { useRememberedView } from "@/hooks/useRememberedView";
 import { useState, useEffect, useCallback } from "react";
 import {
   Flame, ExternalLink, Search, ChevronRight, Lock, Unlock,
@@ -85,7 +86,7 @@ function StarRating({ rating }: { rating: number }) {
 // ── Main component ───────────────────────────────────────────────────────────
 
 export function MobileStaking() {
-  const [tab, setTab] = useState<"liquidity" | "earn" | "providers">("liquidity");
+  const [tab, setTab] = useRememberedView<"liquidity" | "earn" | "providers">("staking.tab", "liquidity", ["liquidity", "earn", "providers"]);
 
   const TABS = [
     { id: "liquidity" as const, label: "Liquidity", icon: <Droplets size={13} /> },

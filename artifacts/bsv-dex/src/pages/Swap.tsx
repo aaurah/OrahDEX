@@ -2233,7 +2233,7 @@ function getExchangeTab(value: string | null): ExchangeTab {
 
 export function Swap() {
   useSEO({ title: "Swap · Bridge · DEX — OrahDEX", description: "Swap 6,000+ coins across 30+ chains, bridge between networks, or trade on-chain DEX — all in one place." });
-  const [, setLocation] = useLocation();
+  const [location, setLocation] = useLocation();
   const searchStr = useSearch();
   const searchParams = new URLSearchParams(searchStr);
   const leFrom = searchParams.get("from") ?? undefined;
@@ -2250,8 +2250,9 @@ export function Swap() {
   const [activeTab, setActiveTab] = useState<ExchangeTab>(() => getExchangeTab(urlTab));
 
   useEffect(() => {
-    setActiveTab(getExchangeTab(urlTab));
-  }, [urlTab]);
+    // Mobile keeps Exchange mounted. Another page's query must not reset it.
+    if (location === "/swap") setActiveTab(getExchangeTab(urlTab));
+  }, [location, urlTab]);
 
   function selectTab(tab: ExchangeTab) {
     if (getExchangeTab(urlTab) === tab) return;

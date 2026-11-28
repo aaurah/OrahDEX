@@ -136,7 +136,7 @@ export function MobileTabKeeper() {
   /* Separate symbol state so MobileTrade re-renders when symbol changes
      while the route is still active (e.g. user navigates /trade/A → /trade/B). */
   const [tradeSymbol,   setTradeSymbol]   = useState(() => location.match(/^\/trade\/([^?/]+)/)?.[1] ?? "BSV-USDT");
-  const [futuresSymbol, setFuturesSymbol] = useState("BSV-USDT-PERP");
+  const [futuresSymbol, setFuturesSymbol] = useState(() => location.match(/^\/futures\/([^?/]+)/)?.[1] ?? "BSV-USDT-PERP");
 
   useEffect(() => {
     const tradeMatch = location.match(/^\/trade\/([^?/]+)/);
@@ -173,7 +173,7 @@ export function MobileTabKeeper() {
       {vis("swap")       && <Tab active={act("swap")}>       <Suspense fallback={<Skeleton />}><SwapPage /></Suspense></Tab>}
       {vis("trade")      && <Tab active={act("trade")}>      <Suspense fallback={<Skeleton />}><MobileTrade symbol={tradeSymbol} /></Suspense></Tab>}
       {vis("futures")    && <Tab active={act("futures")}>    <Suspense fallback={<Skeleton />}><MobileTrade symbol={futuresSymbol} /></Suspense></Tab>}
-      {vis("wallet")     && <Tab active={act("wallet")}>     <Suspense fallback={<Skeleton />}><MobileWalletPortfolio defaultTab={location === "/wallet" ? "wallet" : "portfolio"} /></Suspense></Tab>}
+      {vis("wallet")     && <Tab active={act("wallet")}>     <Suspense fallback={<Skeleton />}><MobileWalletPortfolio defaultTab={location === "/wallet" ? "wallet" : location === "/portfolio" ? "portfolio" : undefined} /></Suspense></Tab>}
       {vis("settings")   && <Tab active={act("settings")}>   <Suspense fallback={<Skeleton />}><MobileSettings /></Suspense></Tab>}
       {vis("staking")    && <Tab active={act("staking")}>    <Suspense fallback={<Skeleton />}><MobileStaking /></Suspense></Tab>}
       {vis("nft")        && <Tab active={act("nft")}>        <Suspense fallback={<Skeleton />}><MobileNFT /></Suspense></Tab>}

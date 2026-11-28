@@ -1,3 +1,4 @@
+import { useRememberedView } from "@/hooks/useRememberedView";
 import { OrderRetryButton } from "@/components/OrderRetryButton";
 import {
   TrendingUp, TrendingDown,
@@ -240,7 +241,11 @@ export function MobilePortfolio({ visibleTabs, hidePreContent }: { visibleTabs?:
   const { cancelOrder: cancelOrderOnChain, escrowAvailable } = useEscrow();
   const { open: openWallet } = useWalletModalStore();
   const [, navigate] = useLocation();
-  const [tab, setTab] = useState<Tab | null>(() => hidePreContent ? null : (visibleTabs?.[0] ?? "assets"));
+  const [tab, setTab] = useRememberedView<Tab | null>(
+    `portfolio.tab:${visibleTabs?.join(",") ?? "all"}`,
+    hidePreContent ? null : (visibleTabs?.[0] ?? "assets"),
+    [...(visibleTabs ?? ["assets", "defi", "orders", "history"]), null] as (Tab | null)[],
+  );
   const [receiveOpen, setReceiveOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [cancellingId, setCancellingId] = useState<string | null>(null);

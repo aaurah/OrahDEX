@@ -1,3 +1,4 @@
+import { useRememberedView } from "@/hooks/useRememberedView";
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useSEO } from "@/hooks/useSEO";
 import { createPortal } from "react-dom";
@@ -1851,7 +1852,7 @@ export function NFTPage() {
   });
   const { address, provider, network, internalEvmAddress } = useWalletStore();
   const profileAddress = getNftProfileAddress({ address, provider, network, internalEvmAddress });
-  const [activeTab, setActiveTab] = useState<ActiveTab>("market");
+  const [activeTab, setActiveTab] = useRememberedView<ActiveTab>("nft.desktop.tab", "market", ["market", "feed", "search", "create", "chat", "profile"]);
   const [likedIds, setLikedIds] = useState<Set<string>>(new Set());
   const [mintPost, setMintPost] = useState<{ post: Post; mode: "buy" | "sell" } | null>(null);
   const [detailPost, setDetailPost] = useState<Post | null>(null);
