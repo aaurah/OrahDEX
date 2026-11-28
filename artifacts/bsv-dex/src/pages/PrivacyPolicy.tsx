@@ -1,8 +1,8 @@
-import { ArrowLeft, Shield, Eye, Database, Globe, Lock, Trash2, Mail, RefreshCw } from "lucide-react";
+import { ArrowLeft, Shield, Eye, Database, Globe, Lock, Mail, RefreshCw, FileText } from "lucide-react";
 import { useLocation } from "wouter";
 import { OrahInline } from "@/components/BrandLogo";
 
-const EFFECTIVE_DATE = "25 March 2026";
+const EFFECTIVE_DATE = "28 November 2026";
 const COMPANY = "OrahDEX";
 const DOMAIN = "orahdex.com";
 const CONTACT = "privacy@orahdex.com";
@@ -28,16 +28,6 @@ function Sub({ title, children }: { title: string; children: React.ReactNode }) 
   );
 }
 
-function TableRow({ label, data, purpose }: { label: string; data: string; purpose: string }) {
-  return (
-    <div className="grid grid-cols-3 gap-3 py-2.5 border-b border-border/50 text-xs last:border-0">
-      <span className="font-medium text-foreground">{label}</span>
-      <span className="text-muted-foreground">{data}</span>
-      <span className="text-muted-foreground">{purpose}</span>
-    </div>
-  );
-}
-
 export function PrivacyPolicy() {
   const [, navigate] = useLocation();
 
@@ -49,6 +39,7 @@ export function PrivacyPolicy() {
           <button
             onClick={() => navigate(-1 as any)}
             className="p-2 rounded-xl hover:bg-white/5 text-muted-foreground hover:text-foreground transition-all"
+            aria-label="Go back"
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
@@ -66,196 +57,124 @@ export function PrivacyPolicy() {
           <OrahInline className="text-2xl justify-center" />
           <h1 className="text-2xl font-black">Privacy Policy</h1>
           <p className="text-sm text-muted-foreground max-w-xl mx-auto leading-relaxed">
-            {COMPANY} respects your privacy and is committed to protecting your personal data.
-            This Privacy Policy explains how we collect, use, share, and protect your information when you use the {COMPANY} platform at <span className="text-primary font-mono">{DOMAIN}</span>.
+            This draft describes information that may be processed when you use the {COMPANY} website and its wallet-connected trading features at{" "}
+            <span className="text-primary font-mono">{DOMAIN}</span>.
           </p>
           <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-green-400/10 border border-green-400/20 text-green-400 text-xs font-semibold">
             <Lock className="w-3.5 h-3.5" />
-            Non-custodial — We never hold your private keys or control your funds.
+            Wallet-connected trading · public blockchain data
           </div>
         </div>
 
-        {/* 1. Who We Are */}
-        <Section title="1. Data Controller" icon={Shield}>
+        <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-4 py-3 text-sm text-amber-200">
+          <p className="font-semibold">Draft for review — not legal advice.</p>
+          <p className="mt-1 text-amber-100/80">
+            The registered operator name, country, and address have not been provided. Add and verify those details, the active service providers, and actual retention settings before treating this as a final public notice. Worldwide access does not remove legal requirements that may apply to the operator or to you.
+          </p>
+        </div>
+
+        <Section title="1. About this service" icon={Shield}>
           <p>
-            {COMPANY} operates the decentralised exchange platform accessible at <span className="font-mono text-primary">{DOMAIN}</span>. For the purposes of applicable data protection legislation, {COMPANY} acts as the data controller for personal data collected through this Platform.
+            {COMPANY} is the brand for a wallet-connected cryptocurrency trading platform at <span className="font-mono text-primary">{DOMAIN}</span>. The legal name and location of the person or entity operating the service have not been supplied; this notice must be updated with those details before publication as a final policy.
           </p>
           <p>
-            Contact: <a href={`mailto:${CONTACT}`} className="text-primary hover:underline font-mono">{CONTACT}</a>
+            Some wallet-connected features may be used without creating an {COMPANY} account. This does not mean every feature or independent provider is available without separate registration, identity checks, or other requirements. Availability and legal obligations depend on the feature and the jurisdictions involved.
           </p>
         </Section>
 
-        {/* 2. What We Collect */}
-        <Section title="2. Information We Collect" icon={Database}>
-          <p>
-            Because {COMPANY} is a non-custodial DEX, we collect significantly less personal data than centralised exchanges. We never have access to your private keys, seed phrases, or custody of your funds.
-          </p>
-
-          <Sub title="2.1 Information You Provide">
-            <ul className="list-disc list-inside space-y-1 ml-1">
-              <li><span className="font-medium text-foreground">Wallet Addresses:</span> Your public blockchain address when you connect a wallet. This is public on-chain data and is not private by nature.</li>
-              <li><span className="font-medium text-foreground">Email Address (optional):</span> If you sign up for notifications, newsletters, or support.</li>
-              <li><span className="font-medium text-foreground">KYC/AML Documents (if required):</span> Government-issued ID, proof of address, selfie, if KYC is triggered by regulatory requirements or high-value transactions.</li>
-              <li><span className="font-medium text-foreground">Support Communications:</span> Messages, emails, or tickets you send to our support team.</li>
-            </ul>
-          </Sub>
-
-          <Sub title="2.2 Information Collected Automatically">
-            <div className="bg-secondary/30 rounded-xl overflow-hidden border border-border">
-              <div className="grid grid-cols-3 gap-3 px-3 py-2 border-b border-border bg-secondary/50">
-                <span className="text-[10px] font-black uppercase tracking-wider text-foreground">Category</span>
-                <span className="text-[10px] font-black uppercase tracking-wider text-foreground">Data</span>
-                <span className="text-[10px] font-black uppercase tracking-wider text-foreground">Purpose</span>
-              </div>
-              <div className="px-3">
-                <TableRow label="Device / Browser" data="Browser type, OS, screen size" purpose="Security, compatibility" />
-                <TableRow label="IP Address" data="Anonymised after 24h" purpose="Fraud prevention, geo-restriction" />
-                <TableRow label="Usage Data" data="Pages visited, clicks, session length" purpose="Analytics, UX improvement" />
-                <TableRow label="Cookies" data="Session tokens, theme preference" purpose="Authentication, personalisation" />
-                <TableRow label="Transaction Data" data="On-chain tx hashes (public)" purpose="Trade history display" />
-              </div>
-            </div>
-          </Sub>
-
-          <Sub title="2.3 Blockchain Data">
+        <Section title="2. Information that may be processed" icon={Database}>
+          <Sub title="Wallet, order, and transaction information">
             <p>
-              All transactions you execute through {COMPANY} are recorded on public blockchains (Bitcoin SV, Ethereum, and other EVM-compatible chains). This data is public, permanent, and outside {COMPANY}'s control. {COMPANY} does not share your blockchain address with third parties beyond what is inherently required to broadcast a transaction to the blockchain network.
+              When you connect a wallet or use the orderbook, the platform may process public wallet addresses, signed authorization data, order details (such as pair, side, price, amount, and status), and transaction identifiers needed to display, match, cancel, settle, or support an order. Order and wallet data can be linkable to you even when you do not provide your name.
+            </p>
+          </Sub>
+          <Sub title="Technical and usage information">
+            <p>
+              The website, API, hosting, and security services may process technical request data such as IP address, browser or device details, request time, and the page or API route accessed. This can be used to deliver the service, troubleshoot failures, protect systems, and investigate abuse. Exact logging and deletion periods depend on the active infrastructure configuration and are not stated here as fixed guarantees.
+            </p>
+          </Sub>
+          <Sub title="Information you choose to send">
+            <p>
+              If you contact support, submit feedback, or use an optional feature that requests contact details, the information you include may be processed to respond and operate that feature. Do not send recovery phrases, private keys, passwords, or payment-card details to support.
+            </p>
+          </Sub>
+          <Sub title="Browser storage and optional wallet features">
+            <p>
+              The app may store preferences, wallet connection state, and some locally displayed history in your browser. If you choose the passkey-wallet backup feature, an encrypted wallet backup may be sent to the service for recovery; the feature is designed to encrypt it on your device. Your wallet provider and device ecosystem may also process passkey or wallet data under their own policies.
             </p>
           </Sub>
         </Section>
 
-        {/* 3. Legal Basis */}
-        <Section title="3. Legal Basis for Processing (GDPR / UK GDPR)" icon={Scale}>
-          <p>Where applicable data protection law applies, we process your personal data on the following legal bases:</p>
-          <ul className="list-disc list-inside space-y-1.5 ml-1">
-            <li><span className="font-medium text-foreground">Contract Performance:</span> Processing necessary to provide you with the trading services you have requested.</li>
-            <li><span className="font-medium text-foreground">Legal Obligation:</span> AML/KYC compliance, sanctions screening, and regulatory reporting.</li>
-            <li><span className="font-medium text-foreground">Legitimate Interests:</span> Security, fraud prevention, product improvement, and technical operations — where not overridden by your interests or rights.</li>
-            <li><span className="font-medium text-foreground">Consent:</span> Marketing communications, optional analytics (where we ask for consent).</li>
-          </ul>
-        </Section>
-
-        {/* 4. How We Use Data */}
-        <Section title="4. How We Use Your Information" icon={Eye}>
-          <ul className="list-disc list-inside space-y-1.5 ml-1">
-            <li>To operate, maintain, and improve the Platform and its features.</li>
-            <li>To verify identity and comply with AML/KYC obligations where required by law.</li>
-            <li>To screen against international sanctions lists.</li>
-            <li>To detect, prevent, and investigate fraud, market manipulation, or other prohibited conduct.</li>
-            <li>To send transactional notifications (trade confirmations, liquidation alerts, security alerts).</li>
-            <li>To respond to support queries and legal requests.</li>
-            <li>To analyse usage patterns and improve the user experience (using anonymised data where possible).</li>
-            <li>To enforce our Terms of Service.</li>
-          </ul>
-          <p className="pt-1">
-            We do not sell, rent, or trade your personal data to third parties for their marketing purposes.
+        <Section title="3. Public blockchains and custody" icon={Lock}>
+          <p>
+            Blockchain transactions and smart-contract events are public and generally permanent. Network validators, RPC services, explorers, and other blockchain participants can receive or observe addresses, transaction data, and network requests. {COMPANY} cannot remove or edit data already written to a public blockchain.
+          </p>
+          <p>
+            In direct wallet-to-wallet trading flows, you authorize transactions with your wallet; the platform does not need your wallet password, recovery phrase, or private key to process a wallet signature. Some trades can use smart-contract escrow, which may lock assets in a contract temporarily. Other features, internal services, or third-party routes can have different fund flows. Review the selected route, wallet prompt, contract, and provider terms before signing; this policy does not promise that every feature has the same custody model.
           </p>
         </Section>
 
-        {/* 5. Sharing */}
-        <Section title="5. Data Sharing and Third Parties" icon={Globe}>
-          <p>We may share your information in the following circumstances:</p>
-          <Sub title="5.1 Service Providers">
-            <p>We engage trusted third-party service providers to support the Platform's operation, including cloud hosting, analytics, KYC/AML verification, and customer support. These providers are contractually bound to process data only on our instructions and in compliance with applicable law.</p>
-          </Sub>
-          <Sub title="5.2 Fiat On-Ramp Partners">
-            <p>If you use fiat on-ramp features (MoonPay, Transak, Banxa, Simplex, Ramp Network), you will be redirected to those providers' platforms. Your use of those services is subject to their respective privacy policies. {COMPANY} does not receive or store the card details or banking information you provide to these partners.</p>
-          </Sub>
-          <Sub title="5.3 Legal and Regulatory Disclosure">
-            <p>We may disclose your information where required by law, court order, regulatory body, or government authority, including for AML/CTF compliance, law enforcement requests, or to protect the rights, property, or safety of {COMPANY} or its users.</p>
-          </Sub>
-          <Sub title="5.4 Business Transfers">
-            <p>In the event of a merger, acquisition, or sale of all or part of {COMPANY}'s business, your data may be transferred to the acquiring entity, subject to equivalent privacy protections.</p>
-          </Sub>
+        <Section title="4. Why information is used" icon={Eye}>
+          <ul className="list-disc list-inside space-y-1.5 ml-1">
+            <li>To display markets and orders and operate requested wallet-connected features.</li>
+            <li>To relay order and transaction information to the relevant blockchain, wallet, API, or provider.</li>
+            <li>To maintain service reliability, prevent abuse, and investigate security incidents.</li>
+            <li>To respond to support requests and communicate important service changes.</li>
+            <li>To comply with a legal request where the operator is legally required to do so.</li>
+          </ul>
+          <p>
+            This draft does not claim that {COMPANY} performs identity verification or stores identity documents for every wallet-to-wallet trade. A provider may request identity or payment information for its own service.
+          </p>
         </Section>
 
-        {/* 6. Cookies */}
-        <Section title="6. Cookies and Tracking Technologies">
+        <Section title="5. Services that may receive information" icon={Globe}>
           <p>
-            {COMPANY} uses cookies and similar technologies to operate the Platform. These include:
+            Depending on the feature you use, information may be sent to or received from:
           </p>
           <ul className="list-disc list-inside space-y-1.5 ml-1">
-            <li><span className="font-medium text-foreground">Essential Cookies:</span> Required for authentication, security, and basic functionality. Cannot be disabled without breaking the Platform.</li>
-            <li><span className="font-medium text-foreground">Preference Cookies:</span> Store your theme, language, and trading settings locally in your browser.</li>
-            <li><span className="font-medium text-foreground">Analytics Cookies:</span> Used (where consent is given) to understand how users interact with the Platform via tools such as Google Analytics.</li>
-          </ul>
-          <p>You can manage cookies through your browser settings. Disabling certain cookies may affect Platform functionality.</p>
-        </Section>
-
-        {/* 7. Data Retention */}
-        <Section title="7. Data Retention" icon={Trash2}>
-          <p>
-            We retain personal data for as long as necessary to fulfil the purposes for which it was collected, including for legal, accounting, and regulatory obligations:
-          </p>
-          <ul className="list-disc list-inside space-y-1.5 ml-1">
-            <li><span className="font-medium text-foreground">Account data:</span> Retained for the duration of your relationship with {COMPANY} plus 5 years for AML record-keeping obligations.</li>
-            <li><span className="font-medium text-foreground">KYC/AML records:</span> Retained for a minimum of 5 years as required by applicable AML regulations.</li>
-            <li><span className="font-medium text-foreground">Transaction logs:</span> Retained for 7 years for financial record-keeping.</li>
-            <li><span className="font-medium text-foreground">Analytics data:</span> Anonymised after 26 months.</li>
-            <li><span className="font-medium text-foreground">Support communications:</span> Retained for 3 years after the resolution of the matter.</li>
-          </ul>
-        </Section>
-
-        {/* 8. Your Rights */}
-        <Section title="8. Your Privacy Rights" icon={Lock}>
-          <p>Depending on your jurisdiction, you may have the following rights regarding your personal data:</p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-            {[
-              { right: "Right to Access", desc: "Request a copy of the personal data we hold about you." },
-              { right: "Right to Rectification", desc: "Request correction of inaccurate or incomplete data." },
-              { right: "Right to Erasure", desc: "Request deletion of your data (subject to legal obligations)." },
-              { right: "Right to Restriction", desc: "Request we restrict processing of your data in certain circumstances." },
-              { right: "Right to Portability", desc: "Receive your data in a structured, machine-readable format." },
-              { right: "Right to Object", desc: "Object to processing based on legitimate interests or for direct marketing." },
-              { right: "Withdraw Consent", desc: "Withdraw consent at any time where processing is consent-based." },
-              { right: "Lodge a Complaint", desc: "Complain to your local data protection authority." },
-            ].map(({ right, desc }) => (
-              <div key={right} className="p-3 bg-secondary/40 rounded-xl border border-border">
-                <p className="text-xs font-semibold text-foreground mb-0.5">{right}</p>
-                <p className="text-xs text-muted-foreground">{desc}</p>
-              </div>
-            ))}
-          </div>
-          <p className="pt-1">
-            To exercise any of these rights, contact us at <a href={`mailto:${CONTACT}`} className="text-primary hover:underline font-mono">{CONTACT}</a>. We will respond within 30 days.
-          </p>
-        </Section>
-
-        {/* 9. Security */}
-        <Section title="9. Security" icon={Shield}>
-          <p>
-            We implement industry-standard technical and organisational security measures to protect your personal data against unauthorised access, alteration, disclosure, or destruction. These include:
-          </p>
-          <ul className="list-disc list-inside space-y-1 ml-1">
-            <li>TLS/SSL encryption for all data in transit.</li>
-            <li>Encryption at rest for sensitive data stored in our databases.</li>
-            <li>Two-factor authentication for admin access to systems containing personal data.</li>
-            <li>Regular security audits and penetration testing.</li>
-            <li>Strict access controls — data is accessible only to personnel who need it.</li>
+            <li>Wallet software and wallet-connection services you select.</li>
+            <li>Public blockchains, validators, RPC endpoints, and market-data services needed to load or submit transactions.</li>
+            <li>Hosting, API, database, security, and support infrastructure used to operate the website.</li>
+            <li>Independent swap, bridge, fiat on-ramp, or other providers when you choose their route. Those providers control their own collection and use, and may request account, identity, contact, or payment information directly.</li>
           </ul>
           <p>
-            However, no Internet transmission or electronic storage method is 100% secure. We cannot guarantee absolute security of your data. In the event of a data breach affecting your rights, we will notify you as required by applicable law.
+            The specific providers can change. Review the provider name and its privacy notice before proceeding. {COMPANY} does not control the privacy practices of independent wallets, blockchains, or providers.
           </p>
         </Section>
 
-        {/* 10. International Transfers */}
-        <Section title="10. International Data Transfers" icon={Globe}>
+        <Section title="6. Cookies and local storage">
           <p>
-            {COMPANY} may transfer your personal data to countries outside your country of residence, including countries that may not provide the same level of data protection as your home jurisdiction. Where we transfer data internationally, we implement appropriate safeguards such as Standard Contractual Clauses (SCCs) approved by the European Commission, or rely on other lawful transfer mechanisms.
+            The app uses browser storage for settings and functionality such as wallet connection preferences and locally displayed history. Hosting, security, wallet, and provider services may use their own cookies or similar technologies. You can manage browser storage and cookies in your browser, but clearing them may disconnect a wallet or remove locally stored preferences and history. This notice does not claim that optional analytics or advertising cookies are active.
           </p>
         </Section>
 
-        {/* 11. Children */}
-        <Section title="11. Children's Privacy">
+        <Section title="7. Retention and deletion" icon={Database}>
           <p>
-            The Platform is not directed to persons under 18 years of age. We do not knowingly collect personal data from children. If you believe we have inadvertently collected data about a minor, please contact us immediately at <a href={`mailto:${CONTACT}`} className="text-primary hover:underline font-mono">{CONTACT}</a> and we will delete it promptly.
+            Off-chain information is kept only as long as needed for the feature, security, support, and any applicable legal obligations. The operator must confirm actual retention periods before this policy is finalized. Deleting browser storage may remove local preferences, but it does not delete server records held by infrastructure providers or public blockchain data.
+          </p>
+          <p>
+            You may ask about, correct, or request deletion of personal information by contacting the address below. The response and available rights depend on applicable law, verification of the request, and whether the information can be separated from public blockchain records or must be retained.
           </p>
         </Section>
 
-        {/* 12. Changes */}
-        <Section title="12. Changes to This Policy" icon={RefreshCw}>
+        <Section title="8. Security" icon={Shield}>
           <p>
-            We may update this Privacy Policy from time to time to reflect changes in our practices, technology, legal requirements, or other factors. We will post the updated policy on this page with a new effective date. For significant changes, we will provide prominent notice on the Platform. Your continued use of the Platform after the effective date constitutes your acceptance of the updated policy.
+            The service uses technical and operational safeguards intended to protect information. No internet service or storage method can be guaranteed completely secure. Keep your device and wallet secure, verify transaction details before signing, and never share your recovery phrase or private key.
+          </p>
+        </Section>
+
+        <Section title="9. International use and legal rights" icon={Globe}>
+          <p>
+            The website may be accessible from multiple countries, but access does not mean the service is licensed, available, or lawful in every location. Privacy rights, permitted uses, and any registration or identity requirements depend on applicable law and the feature or provider used. Where required, you may also contact your local privacy regulator.
+          </p>
+        </Section>
+
+        <Section title="10. Children and policy updates" icon={RefreshCw}>
+          <p>
+            The platform is not intended for people under 18. If you believe a child has provided personal information, contact us so the request can be reviewed.
+          </p>
+          <p>
+            This notice may change as the service, providers, or applicable requirements change. The updated version and date will be posted on this page. Material changes may also be announced through the platform where appropriate.
           </p>
         </Section>
 
@@ -266,12 +185,21 @@ export function PrivacyPolicy() {
             <p className="font-semibold text-sm">Contact & Data Requests</p>
           </div>
           <p className="text-sm text-muted-foreground">
-            For all privacy-related queries, data subject requests, or to report a privacy concern, contact our Data Protection Officer at{" "}
+            For privacy questions or requests, contact{" "}
             <a href={`mailto:${CONTACT}`} className="text-primary hover:underline font-mono">{CONTACT}</a>.
           </p>
           <p className="text-xs text-muted-foreground/70 pt-1">
-            Last updated: {EFFECTIVE_DATE} · Version 1.0 · Compliant with GDPR, UK GDPR, and CCPA where applicable.
+            Last updated: {EFFECTIVE_DATE} · Draft pending operator, provider, and retention details.
           </p>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-center gap-4 border-t border-border pt-5 text-sm">
+          <button onClick={() => navigate("/settings")} className="inline-flex items-center gap-2 text-primary hover:underline">
+            <ArrowLeft className="h-4 w-4" /> Settings
+          </button>
+          <button onClick={() => navigate("/terms")} className="inline-flex items-center gap-2 text-primary hover:underline">
+            <FileText className="h-4 w-4" /> Terms of Service
+          </button>
         </div>
       </div>
     </div>

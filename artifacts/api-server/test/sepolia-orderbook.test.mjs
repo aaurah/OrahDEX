@@ -2,17 +2,23 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
+import ts from "typescript";
 
 const source = await readFile(new URL("../src/routes/orders.ts", import.meta.url), "utf8");
 const routeStart = source.indexOf('router.post("/orders/recover-evm"');
 const routeEnd = source.indexOf('router.post("/orders/recover-locked"', routeStart);
 assert.ok(routeStart >= 0 && routeEnd > routeStart, "EVM recovery route must be found");
 const recoveryRouteSource = source.slice(routeStart, routeEnd);
+const scannerSource = await readFile(new URL("../src/lib/evmOrderbookEscrow.ts", import.meta.url), "utf8");
+const compiledScanner = ts.transpileModule(scannerSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText;
 
 const walletAddress = `0x${"1".repeat(40)}`;
 const orderKey = `0x${"4".repeat(64)}`;
 const escrowAddress = `0x${"3".repeat(40)}`;
 const lockTxHash = `0x${"2".repeat(64)}`;
+const laterChunkTxHash = `0x${"9".repeat(64)}`;
 const recoveredOrder = {
   orderKey,
   lockTxHash,
@@ -25,6 +31,119 @@ const recoveredOrder = {
   limitPriceX18: "2000000000000000000",
   expiresAt: Math.floor(Date.now() / 1000) + 3600,
 };
+
+function createScannerHarness({ failAtRequest, logChunks = new Map() } = {}) {
+  const requests = [];
+  const decodedEvents = new Map();
+  const orderEvent = {
+    orderId: orderKey,
+    maker: walletAddress,
+    side: 0,
+    baseToken: `0x${"0".repeat(40)}`,
+    quoteToken: `0x${"5".repeat(40)}`,
+    baseAmount: 100n,
+    escrowAmount: 200n,
+    limitPriceX18: 200n,
+    expiresAt: BigInt(recoveredOrder.expiresAt),
+  };
+  const eventLog = { address: escrowAddress, data: "0xopened", topics: [] };
+  decodedEvents.set(eventLog.data, orderEvent);
+  const rpcClient = {
+    async getBytecode() {
+      return "0x1234";
+    },
+    async readContract({ functionName }) {
+      if (functionName === "feeBps") return 25n;
+      return [
+        walletAddress,
+        orderEvent.baseToken,
+        orderEvent.quoteToken,
+        orderEvent.baseAmount,
+        orderEvent.baseAmount,
+        orderEvent.escrowAmount,
+        orderEvent.limitPriceX18,
+        orderEvent.expiresAt,
+        orderEvent.side,
+        true,
+      ];
+    },
+    async getBlockNumber() {
+      return 125n;
+    },
+    async request({ method, params }) {
+      assert.equal(method, "eth_getLogs");
+      const filter = params[0];
+      const fromBlock = BigInt(filter.fromBlock);
+      const toBlock = BigInt(filter.toBlock);
+      requests.push({ fromBlock, toBlock });
+      if (requests.length === failAtRequest) throw new Error("simulated failed log chunk");
+      return logChunks.get(fromBlock) ?? [];
+    },
+    async getTransactionReceipt({ hash }) {
+      return {
+        status: "success",
+        blockNumber: 120n,
+        logs: [{ ...eventLog, transactionHash: hash }],
+      };
+    },
+  };
+  class TestBoundedMap {
+    constructor() {}
+  }
+  const dependencyStubs = {
+    createPublicClient: () => rpcClient,
+    createWalletClient: () => ({}),
+    decodeEventLog: ({ data }) => {
+      const args = decodedEvents.get(data);
+      if (!args) throw new Error("unrecognized test event");
+      return { args };
+    },
+    encodeAbiParameters: () => `0x${"0".repeat(24)}${walletAddress.slice(2)}`,
+    formatEther: String,
+    formatUnits: String,
+    http: () => ({}),
+    isAddress: (value) => /^0x[0-9a-fA-F]{40}$/.test(value),
+    keccak256: () => `0x${"a".repeat(64)}`,
+    parseAbi: (entries) => entries.map((entry) => ({
+      type: entry.startsWith("event ") ? "event" : "function",
+      name: entry.match(/^(?:event |function )(\w+)/)?.[1],
+    })),
+    parseAbiParameters: () => ({}),
+    parseUnits: () => 1n,
+    stringToHex: (value) => value,
+    toBytes: () => new Uint8Array(),
+    TransactionReceiptNotFoundError: class TransactionReceiptNotFoundError extends Error {},
+  };
+  const context = vm.createContext({
+    exports: {},
+    require: (moduleName) => {
+      if (moduleName === "viem") return dependencyStubs;
+      if (moduleName === "viem/chains") return { mainnet: {} };
+      if (moduleName === "viem/accounts") return { privateKeyToAccount: () => ({}) };
+      if (moduleName === "./tokenRegistry.js") return { getTokenInfo: () => null, isNativeAsset: () => false };
+      if (moduleName === "./boundedMap.js") return { BoundedMap: TestBoundedMap };
+      throw new Error(`Unexpected scanner dependency: ${moduleName}`);
+    },
+    process: {
+      env: {
+        EVM_ORDERBOOK_ESCROW_ENABLED: "true",
+        EVM_ORDERBOOK_ESCROW_ETH: escrowAddress,
+        EVM_ORDERBOOK_ESCROW_ETH_DEPLOY_BLOCK: "100",
+        ETH_RPC_URL: "https://rpc.example.invalid",
+      },
+    },
+    setTimeout: (callback) => {
+      callback();
+      return 0;
+    },
+  });
+  vm.runInContext(compiledScanner, context);
+  return {
+    findOrders: context.exports.findActiveEvmOrderbookOrders,
+    requests,
+    decodedEvents,
+  };
+}
 
 function createDatabase(shared) {
   const ordersTable = new Proxy({}, { get: (_target, key) => String(key) });
@@ -184,6 +303,40 @@ async function postRecovery(handler) {
   }, response);
   return response;
 }
+
+test("Ethereum recovery queries adjacent log chunks through latest and recovers later-chunk orders", async () => {
+  const logChunks = new Map([[
+    120n,
+    [{ blockNumber: "120", transactionHash: laterChunkTxHash }],
+  ]]);
+  const scanner = createScannerHarness({ logChunks });
+
+  const result = await scanner.findOrders(walletAddress, [], 100n);
+
+  assert.deepEqual(
+    scanner.requests.map(({ fromBlock, toBlock }) => [fromBlock, toBlock]),
+    [[100n, 109n], [110n, 119n], [120n, 125n]],
+    "every adjacent ten-block chunk, including the final partial chunk, must be queried",
+  );
+  assert.equal(result.scannedThroughBlock, 125n, "the cursor should reach the latest scanned block");
+  assert.equal(result.orders.length, 1, "the order found in the later chunk should be recovered");
+  assert.equal(result.orders[0].orderKey, orderKey);
+  assert.equal(result.orders[0].lockTxHash, laterChunkTxHash);
+});
+
+test("Ethereum recovery rejects a failed later log chunk so the cursor can be retried", async () => {
+  const scanner = createScannerHarness({ failAtRequest: 2 });
+
+  await assert.rejects(
+    scanner.findOrders(walletAddress, [], 100n),
+    /simulated failed log chunk/,
+  );
+  assert.deepEqual(
+    scanner.requests.map(({ fromBlock, toBlock }) => [fromBlock, toBlock]),
+    [[100n, 109n], [110n, 119n]],
+    "a failed chunk must stop the scan before it can claim the latest block",
+  );
+});
 
 test("EVM recovery resumes from a saved block after route recreation and safely replays orders", async () => {
   const shared = {

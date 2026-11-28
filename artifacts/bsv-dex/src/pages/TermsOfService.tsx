@@ -2,7 +2,7 @@ import { ArrowLeft, FileText, AlertTriangle, Shield, Scale, Globe, Ban, RefreshC
 import { useLocation } from "wouter";
 import { OrahInline } from "@/components/BrandLogo";
 
-const EFFECTIVE_DATE = "25 March 2026";
+const EFFECTIVE_DATE = "28 November 2026";
 const COMPANY = "OrahDEX";
 const DOMAIN = "orahdex.com";
 const CONTACT = "legal@orahdex.com";
@@ -46,7 +46,7 @@ export function TermsOfService() {
             <FileText className="w-4 h-4 text-primary" />
             <span className="font-bold text-sm">Terms of Service</span>
           </div>
-          <span className="ml-auto text-xs text-muted-foreground">Effective: {EFFECTIVE_DATE}</span>
+          <span className="ml-auto text-xs text-muted-foreground">Draft · Updated: {EFFECTIVE_DATE}</span>
         </div>
       </div>
 
@@ -56,54 +56,62 @@ export function TermsOfService() {
           <OrahInline className="text-2xl justify-center" />
           <h1 className="text-2xl font-black">Terms of Service</h1>
           <p className="text-sm text-muted-foreground max-w-xl mx-auto leading-relaxed">
-            These Terms of Service govern your access to and use of the {COMPANY} decentralised exchange platform at <span className="text-primary font-mono">{DOMAIN}</span>.
-            By using {COMPANY}, you agree to be bound by these Terms.
+            These draft Terms describe use of the {COMPANY} wallet-connected cryptocurrency platform at <span className="text-primary font-mono">{DOMAIN}</span>.
+            The operator's registered legal name and jurisdiction have not yet been supplied.
           </p>
           <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-amber-400/10 border border-amber-400/20 text-amber-400 text-xs font-semibold">
             <AlertTriangle className="w-3.5 h-3.5" />
-            Please read carefully before using the platform. Trading cryptocurrency involves significant risk.
+            Draft for review — not legal advice. Digital-asset trading involves significant risk.
           </div>
+        </div>
+
+        <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-4 py-3 text-sm text-amber-200">
+          <p className="font-semibold">Not ready as final public terms.</p>
+          <p className="mt-1 text-amber-100/80">
+            The registered operator name, country, address, and governing law were not provided. Worldwide access does not mean the service is licensed or lawful everywhere, or that no registration or other legal duties apply. Complete these details and obtain qualified legal review before relying on or publishing this draft.
+          </p>
         </div>
 
         {/* 1. Acceptance */}
         <Section title="1. Acceptance of Terms" icon={Scale}>
           <p>
-            By accessing or using {COMPANY} (the "Platform"), you confirm that you are at least 18 years of age (or the age of majority in your jurisdiction), have full legal capacity to enter into these Terms, and have read, understood, and agreed to be bound by them and all applicable laws.
+            By accessing or using {COMPANY} (the "Platform"), you confirm that you are at least 18 years old (or the age of majority where you live, if higher), have capacity to use the Platform, and will comply with laws that apply to you. Whether use of these Terms forms an agreement depends on applicable law.
           </p>
           <p>
-            If you do not agree to these Terms, you must immediately cease all use of the Platform. {COMPANY} reserves the right to modify these Terms at any time. Continued use of the Platform after any modification constitutes your acceptance of the updated Terms.
+            If you do not agree with these Terms, do not use the Platform. The operator may update these Terms by posting a new version. Any legal effect of continued use after an update depends on applicable law.
           </p>
         </Section>
 
         {/* 2. Nature of the Platform */}
         <Section title="2. Nature of the Platform" icon={Globe}>
           <p>
-            {COMPANY} is a non-custodial, decentralised exchange (DEX) protocol. This means:
+            {COMPANY} provides a website and software interfaces for cryptocurrency markets and wallet-connected features. The peer-to-peer orderbook is intended to let users submit orders and interact with counterparties; not every product area or route is necessarily peer-to-peer, on-chain, or available on every network.
           </p>
           <ul className="list-disc list-inside space-y-1.5 ml-1">
-            <li>{COMPANY} does not hold, control, or take custody of your digital assets at any time.</li>
-            <li>All trades are executed on-chain via smart contracts or Bitcoin SV (BSV) HTLC settlement scripts.</li>
-            <li>You retain sole control of your private keys and wallet. {COMPANY} cannot recover lost keys, reverse transactions, or freeze funds.</li>
-            <li>The Platform facilitates peer-to-peer trading between users; {COMPANY} is not a counterparty to any trade.</li>
-            <li>Cross-chain settlements use Hash Time-Locked Contracts (HTLCs). Once submitted to the blockchain, transactions are irreversible.</li>
+            <li>Some wallet-connected routes use transactions authorized by your wallet. The wallet prompt and selected route determine what you are approving.</li>
+            <li>Some orders may use a smart contract or other escrow mechanism that can lock assets until settlement, cancellation, or contract rules release them.</li>
+            <li>Other features may use service-managed systems or independent providers and can have different funding, custody, and settlement behavior. Do not assume every feature is direct wallet-to-wallet.</li>
+            <li>A market listing, quote, or open order does not guarantee a counterparty, fill, exchange rate, or settlement.</li>
+            <li>Blockchain transactions may be irreversible once confirmed. {COMPANY} cannot promise that a lost key, mistaken transfer, or failed third-party transaction can be recovered.</li>
           </ul>
+          <p>Never provide a recovery phrase or private key to {COMPANY} or enter it into a support request. Do not send funds to an address unless the selected feature clearly displays and explains the required transaction.</p>
         </Section>
 
         {/* 3. Eligibility */}
         <Section title="3. Eligibility and Prohibited Persons" icon={Ban}>
           <Sub title="3.1 Age and Legal Capacity">
-            <p>You must be at least 18 years old and legally capable of entering binding contracts in your jurisdiction.</p>
+            <p>You must be at least 18 years old (or the higher age of majority where you live) and legally able to use the Platform.</p>
           </Sub>
           <Sub title="3.2 Prohibited Jurisdictions">
             <p>
-              You may not use {COMPANY} if you are located in, a citizen of, or resident of any jurisdiction where cryptocurrency trading, DEX use, or the services offered by {COMPANY} are prohibited, restricted, or require licensing not held by {COMPANY}. This includes, but is not limited to, the United States of America (US persons), Iran, North Korea, Cuba, Syria, and any territory subject to comprehensive sanctions by the UN, EU, UK, or US OFAC.
+              You may not use a feature where doing so would violate laws or restrictions that apply to you or the operator. The operator has not provided a complete list of supported or restricted jurisdictions. Global website access is not a representation that every service is lawful or available in every location.
             </p>
             <p>
-              By using the Platform you represent and warrant that you are not a Prohibited Person. {COMPANY} may implement geo-blocking and other technical measures to enforce these restrictions but makes no guarantee of their completeness.
+              Technical location checks, if present, may be incomplete and are not legal advice. You are responsible for checking your eligibility before using a feature.
             </p>
           </Sub>
           <Sub title="3.3 Sanctioned Persons">
-            <p>You may not use the Platform if you are listed on any government sanctions list, including OFAC SDN, EU Consolidated Financial Sanctions List, or HM Treasury Consolidated List.</p>
+            <p>Do not use the Platform where a sanctions restriction or other legal prohibition applicable to you or the operator bars that use.</p>
           </Sub>
         </Section>
 
@@ -115,7 +123,8 @@ export function TermsOfService() {
           <ul className="list-disc list-inside space-y-1.5 ml-1">
             <li><span className="font-medium text-foreground">Market Risk:</span> Cryptocurrency prices are highly volatile and can move sharply in short timeframes due to market conditions, regulatory announcements, technology failures, or speculative activity.</li>
             <li><span className="font-medium text-foreground">Leverage Risk:</span> Futures and margin trading amplify both gains and losses. You may lose more than your initial deposit and be subject to liquidation.</li>
-            <li><span className="font-medium text-foreground">Smart Contract Risk:</span> Bugs or exploits in smart contracts may result in loss of funds. {COMPANY}'s contracts have been developed with care but are not guaranteed to be free from vulnerabilities.</li>
+            <li><span className="font-medium text-foreground">Smart Contract Risk:</span> Bugs or exploits may result in loss of funds. Do not assume a contract has been independently audited unless a current audit is published for the exact deployed contract and version; an audit is not a guarantee.</li>
+            <li><span className="font-medium text-foreground">Escrow and Settlement Risk:</span> Contract escrow, relayers, wallet software, API services, or internal systems can fail or behave differently by route. Funds may be locked while contract or network conditions are pending.</li>
             <li><span className="font-medium text-foreground">Liquidity Risk:</span> Thin order books may result in significant slippage. AMM pools are subject to impermanent loss.</li>
             <li><span className="font-medium text-foreground">Regulatory Risk:</span> Cryptocurrency regulation is rapidly evolving. Changes in laws may adversely affect the value of your assets or your ability to use the Platform.</li>
             <li><span className="font-medium text-foreground">Technology Risk:</span> Network outages, protocol upgrades, or 51% attacks on underlying blockchains may disrupt trading.</li>
@@ -137,29 +146,26 @@ export function TermsOfService() {
               <li>Use the Platform to launder money, finance terrorism, or engage in any activity prohibited under AML/CTF laws.</li>
               <li>Manipulate markets, including wash trading, spoofing, layering, or front-running.</li>
               <li>Attempt to reverse-engineer, hack, or exploit the Platform, smart contracts, or API.</li>
-              <li>Use bots, scrapers, or automated tools without explicit written permission from {COMPANY}.</li>
-              <li>Circumvent access restrictions, including geo-blocking, using VPNs or proxies.</li>
-              <li>Create multiple accounts to circumvent usage limits or sanctions checks.</li>
+            <li>Use automated access except through a documented API or other method the operator permits, and do not evade rate limits or security controls.</li>
+            <li>Circumvent access restrictions or use the Platform where you are not eligible.</li>
               <li>Impersonate {COMPANY} or any other person or entity.</li>
               <li>Use the Platform to trade assets that are securities without appropriate licensing.</li>
             </ul>
           </Sub>
           <Sub title="5.3 Know Your Customer (KYC) / Anti-Money Laundering (AML)">
-            <p>
-              While {COMPANY} is a non-custodial protocol, {COMPANY} reserves the right to implement KYC/AML procedures at any time for any user or transaction as required by applicable law. Users who do not complete required verification may have access to certain features suspended.
-            </p>
+            <p>Some features or independent providers may require a separate account, identity checks, or other information. This draft does not promise that every route is available without registration or verification, and does not claim that the operator is exempt from applicable legal duties.</p>
           </Sub>
         </Section>
 
         {/* 6. Fees */}
         <Section title="6. Fees and Charges">
           <p>
-            {COMPANY} charges trading fees as displayed in the Platform interface at the time of trading. Fees are deducted automatically from the relevant transaction. {COMPANY} reserves the right to change its fee schedule at any time with reasonable notice posted on the Platform.
+            Fees, spreads, network costs, contract charges, and provider charges vary by route and may change. Before signing or confirming, review the current quote, fee breakdown, wallet prompt, and provider terms. A displayed estimate is not a guarantee of the final amount.
           </p>
           <p>
-            In addition to Platform fees, you are responsible for all network fees (gas fees, miner fees, BSV transaction fees) required to execute transactions on-chain. These fees are set by the underlying blockchain networks and are not controlled by {COMPANY}.
+            You are responsible for applicable network fees and any charges disclosed by a selected provider or route.
           </p>
-          <p>All fees are non-refundable once a transaction is submitted to the blockchain.</p>
+          <p>Network transactions may not be reversible. Whether a platform or provider charge can be refunded depends on the applicable route, its terms, and mandatory law.</p>
         </Section>
 
         {/* 7. Intellectual Property */}
@@ -185,37 +191,34 @@ export function TermsOfService() {
             <li>Losses from your reliance on any information, content, or data on the Platform.</li>
           </ul>
           <p>
-            Where liability cannot be excluded by law, {COMPANY}'s total liability to you shall not exceed USD $100 or the equivalent in any digital asset.
+            Nothing in this draft is intended to exclude or limit liability or consumer rights where applicable law does not permit that exclusion or limitation. Any lawful liability cap or dispute term must be completed by the operator after jurisdiction-specific legal review.
           </p>
         </Section>
 
         {/* 9. Indemnification */}
         <Section title="9. Indemnification">
           <p>
-            You agree to indemnify, defend, and hold harmless {COMPANY} and its officers, directors, employees, contractors, and agents from and against any claims, damages, obligations, losses, liabilities, costs, or debt arising from: (a) your use of the Platform; (b) your violation of these Terms; (c) your violation of any law or the rights of a third party; or (d) your digital assets or trading activity.
+            To the extent permitted by applicable law, you are responsible for losses or claims caused by your unlawful use of the Platform, violation of these Terms, or infringement of another person's rights. This draft does not create an indemnity that overrides mandatory consumer protections.
           </p>
         </Section>
 
         {/* 10. Termination */}
         <Section title="10. Termination and Suspension">
           <p>
-            {COMPANY} reserves the right to suspend or terminate your access to the Platform at any time, with or without notice, for any reason including but not limited to violation of these Terms, suspicious activity, regulatory requirement, or technical necessity.
+            The operator may limit or suspend website or feature access for security, maintenance, suspected abuse, legal requirements, or operational reasons, subject to applicable law.
           </p>
           <p>
-            Because {COMPANY} is a non-custodial protocol, suspension of your Platform account does not affect your on-chain assets. Smart contracts deployed on public blockchains remain accessible through other interfaces.
+            Website access and on-chain state are different. A website restriction does not itself change a confirmed blockchain transaction, but the operator cannot guarantee that a contract, asset, or recovery path will remain accessible through another interface.
           </p>
         </Section>
 
         {/* 11. Governing Law */}
         <Section title="11. Governing Law and Dispute Resolution" icon={Scale}>
           <p>
-            These Terms shall be governed by and construed in accordance with the laws of the jurisdiction in which {COMPANY} is incorporated, without regard to conflict of laws principles.
+            The operator has not supplied its legal entity, registered location, governing law, or courts for disputes. These terms must be completed with the correct jurisdiction-specific provisions before publication.
           </p>
           <p>
-            Any dispute arising out of or in connection with these Terms shall first be subject to good-faith negotiation for a period of 30 days. If unresolved, disputes shall be submitted to binding arbitration under the rules of an internationally recognised arbitration body as determined by {COMPANY}.
-          </p>
-          <p>
-            You waive any right to a class action lawsuit or class-wide arbitration against {COMPANY}.
+            Nothing in this draft selects an arbitration forum or waives a right to bring a claim. Any dispute process must comply with applicable law and be reviewed by qualified counsel.
           </p>
         </Section>
 
@@ -230,14 +233,20 @@ export function TermsOfService() {
 
         {/* Contact */}
         <div className="mt-8 p-5 bg-card border border-border rounded-2xl space-y-2">
-          <p className="font-semibold text-sm">Contact</p>
+          <div className="flex items-center gap-2 mb-2">
+            <AlertTriangle className="w-4 h-4 text-primary" />
+            <p className="font-semibold text-sm">Contact & related policy</p>
+          </div>
           <p className="text-sm text-muted-foreground">
-            For questions about these Terms of Service, please contact us at{" "}
+            For questions about these draft Terms, contact{" "}
             <a href={`mailto:${CONTACT}`} className="text-primary hover:underline font-mono">{CONTACT}</a>
             {" "}or visit <span className="font-mono text-primary">{DOMAIN}</span>.
           </p>
+          <p className="text-sm text-muted-foreground">
+            Read the <button onClick={() => navigate("/privacy")} className="text-primary hover:underline">Privacy Policy</button>.
+          </p>
           <p className="text-xs text-muted-foreground/70">
-            Last updated: {EFFECTIVE_DATE} · Version 1.0
+            Last updated: {EFFECTIVE_DATE} · Draft pending operator and jurisdiction details.
           </p>
         </div>
       </div>
