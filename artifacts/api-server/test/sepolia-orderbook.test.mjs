@@ -75,12 +75,27 @@ function createDatabase(shared) {
 
 function createRouteProcess(shared) {
   let recoveryHandler;
+  shared.settingUpdatedAt ??= new Map();
   const { db, ordersTable } = createDatabase(shared);
   const pool = {
     async query(query, params) {
-      if (query.startsWith("SELECT value FROM platform_settings")) {
+      if (query.startsWith("UPDATE platform_settings SET updated_at = now()")) {
+        const key = params[0];
         const value = shared.settings.get(params[0]);
+        if (value !== undefined) shared.settingUpdatedAt.set(key, Date.now());
         return { rows: value === undefined ? [] : [{ value }] };
+      }
+      if (query.includes("DELETE FROM platform_settings") && query.includes("evm_orderbook_recovery_cursor")) {
+        const [cutoff, activeKey] = params;
+        for (const [key, updatedAt] of shared.settingUpdatedAt) {
+          if (/^evm_orderbook_recovery_cursor:0x[0-9a-f]{40}$/.test(key)
+            && key !== activeKey
+            && updatedAt < cutoff.getTime()) {
+            shared.settings.delete(key);
+            shared.settingUpdatedAt.delete(key);
+          }
+        }
+        return { rows: [] };
       }
       if (query.includes("INSERT INTO platform_settings")) {
         if (shared.failNextCursorSave) {
@@ -90,6 +105,7 @@ function createRouteProcess(shared) {
         const [key, value] = params;
         const current = shared.settings.get(key);
         shared.settings.set(key, current === undefined ? value : String(Math.max(Number(current), Number(value))));
+        shared.settingUpdatedAt.set(key, Date.now());
         return { rows: [] };
       }
       throw new Error(`Unexpected SQL in recovery test: ${query}`);
@@ -108,6 +124,7 @@ function createRouteProcess(shared) {
     pool,
     evmRecoveryLastAttempt: new Map(),
     EVM_RECOVERY_COOLDOWN_MS: 15_000,
+    EVM_ORDERBOOK_RECOVERY_CURSOR_RETENTION_MS: 90 * 24 * 60 * 60 * 1000,
     ordersTable,
     and: (...conditions) => conditions,
     eq: (column, value) => ({ column, value }),
@@ -199,4 +216,34 @@ test("EVM recovery retries the same block after an Ethereum RPC failure", async 
   assert.deepEqual(shared.scans, ["101", "101"], "retry must rescan the same first uncommitted block");
   assert.equal(shared.settings.get(cursorKey), "110");
   assert.equal(shared.orders.size, 1);
+});
+
+test("EVM recovery deletes dormant cursors but preserves active and recently used cursors", async () => {
+  const cursorKey = `evm_orderbook_recovery_cursor:${walletAddress}`;
+  const recentWallet = `0x${"6".repeat(40)}`;
+  const recentCursorKey = `evm_orderbook_recovery_cursor:${recentWallet}`;
+  const staleWallet = `0x${"7".repeat(40)}`;
+  const staleCursorKey = `evm_orderbook_recovery_cursor:${staleWallet}`;
+  const now = Date.now();
+  const retentionMs = 90 * 24 * 60 * 60 * 1000;
+  const shared = {
+    settings: new Map([[cursorKey, "100"], [recentCursorKey, "200"], [staleCursorKey, "300"]]),
+    settingUpdatedAt: new Map([
+      [cursorKey, now - retentionMs - 1],
+      [recentCursorKey, now - 10 * 24 * 60 * 60 * 1000],
+      [staleCursorKey, now - retentionMs - 1],
+    ]),
+    orders: new Map(),
+    scans: [],
+  };
+
+  const response = await postRecovery(createRouteProcess(shared));
+  assert.equal(response.statusCode, 200);
+  assert.equal(shared.settings.get(cursorKey), "110", "the active recovery cursor remains and advances");
+  assert.equal(shared.settings.get(recentCursorKey), "200", "a recently used wallet cursor is retained");
+  assert.equal(shared.settings.has(staleCursorKey), false, "an expired inactive cursor is removed");
+  assert.ok(
+    shared.settingUpdatedAt.get(cursorKey) >= now,
+    "the active cursor is marked as recently used before cleanup",
+  );
 });

@@ -21,6 +21,7 @@ import { recordPlatformFee } from "../lib/feeCollector.js";
 import { BoundedMap } from "../lib/boundedMap.js";
 import { TOKEN_REGISTRY } from "../lib/tokenRegistry.js";
 import {
+  EVM_ORDERBOOK_RECOVERY_CURSOR_RETENTION_MS,
   getEvmOrderbookEscrowConfig,
   findActiveEvmOrderbookOrders,
   settleEvmOrderFill,
@@ -2006,12 +2007,23 @@ router.post("/orders/recover-evm", async (req, res) => {
   try {
     const recoveryCursorKey = `evm_orderbook_recovery_cursor:${walletKey}`;
     const cursorResult = await pool.query(
-      "SELECT value FROM platform_settings WHERE key = $1 LIMIT 1",
+      "UPDATE platform_settings SET updated_at = now() WHERE key = $1 RETURNING value",
       [recoveryCursorKey],
     );
     const savedCursorText = String(cursorResult.rows[0]?.value ?? "");
     const savedCursor = /^\d{1,20}$/.test(savedCursorText) ? BigInt(savedCursorText) : null;
     const scanStartBlock = savedCursor === null ? undefined : savedCursor + 1n;
+    try {
+      await pool.query(
+        `DELETE FROM platform_settings
+         WHERE key ~ '^evm_orderbook_recovery_cursor:0x[0-9a-f]{40}$'
+           AND updated_at < $1
+           AND key <> $2`,
+        [new Date(Date.now() - EVM_ORDERBOOK_RECOVERY_CURSOR_RETENTION_MS), recoveryCursorKey],
+      );
+    } catch (cleanupError) {
+      req.log.warn({ err: cleanupError }, "evm-order-recovery: stale cursor cleanup failed");
+    }
     const recoveryScan = await findActiveEvmOrderbookOrders(
       walletAddress,
       lockTxHash ? [lockTxHash] : [],
@@ -2108,8 +2120,8 @@ router.post("/orders/recover-evm", async (req, res) => {
     // duplicate rows.
     if (recoveryScan.scannedThroughBlock !== null) {
       await pool.query(
-        `INSERT INTO platform_settings (key, value)
-         VALUES ($1, $2)
+        `INSERT INTO platform_settings (key, value, updated_at)
+         VALUES ($1, $2, now())
          ON CONFLICT (key) DO UPDATE
          SET value = GREATEST(platform_settings.value::numeric, EXCLUDED.value::numeric)::text,
              updated_at = now()`,

@@ -26,6 +26,9 @@ const CHAIN_ID = 1;
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000" as Address;
 const PRICE_SCALE = 10n ** 18n;
 const MIN_CONFIRMATIONS = 3n;
+// Recovery scans are user-triggered; retain dormant per-wallet cursors long
+// enough to cover normal usage while bounding abandoned platform settings.
+export const EVM_ORDERBOOK_RECOVERY_CURSOR_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 
 export const ORDERBOOK_ESCROW_ABI = parseAbi([
   "function feeBps() view returns (uint16)",
