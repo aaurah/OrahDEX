@@ -79,13 +79,14 @@ process.on("unhandledRejection", (reason: unknown) => {
    Loading the full Express app bundle (~6 MB) takes ~9 s on a production VM.
    We bind a minimal http.Server first so the platform's port-detection window
    is satisfied, then hot-swap the request handler once Express finishes loading.
-   Health probes return 200 during the loading window so the startup check passes.
+   The frontend supplies platform liveness separately. API requests return 503
+   during loading; only the fully loaded app can return the real 204 ping.
 ─ */
 type RequestHandler = http.RequestListener;
 
 let currentHandler: RequestHandler = (_req, res) => {
-  res.writeHead(200, { "Content-Type": "application/json" });
-  res.end(JSON.stringify({ ok: true, status: "starting" }));
+  res.writeHead(503, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+  res.end(JSON.stringify({ ok: false, status: "starting" }));
 };
 
 const server = http.createServer((req, res) => currentHandler(req, res));

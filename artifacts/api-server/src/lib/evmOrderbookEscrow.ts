@@ -3,6 +3,7 @@ import {
   createWalletClient,
   decodeEventLog,
   encodeAbiParameters,
+  encodeFunctionData,
   formatEther,
   formatUnits,
   http,
@@ -21,6 +22,7 @@ import { mainnet } from "viem/chains";
 import { privateKeyToAccount } from "viem/accounts";
 import { getTokenInfo, isNativeAsset } from "./tokenRegistry.js";
 import { BoundedMap } from "./boundedMap.js";
+import { serializedSettlementSubmission } from "./evmSettlementSubmission.js";
 
 const CHAIN_ID = 1;
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000" as Address;
@@ -79,7 +81,7 @@ function getDeploymentBlock(): bigint | null {
 export function publicClient() {
   return createPublicClient({
     chain: mainnet,
-    transport: http(getEthRpcUrl()),
+    transport: http(getEthRpcUrl(), { timeout: 8_000, retryCount: 0 }),
   });
 }
 
@@ -697,7 +699,7 @@ export async function settleEvmOrderFill(params: {
   quote: string;
   baseAmount: string | number;
   grossQuoteAmount: string | number;
-}, onSubmitted?: (txHash: Hex) => Promise<void>): Promise<{ txHash: Hex; alreadySettled: boolean; feeAmount: string }> {
+}, retainProof: (txHash: Hex) => Promise<void>): Promise<{ txHash: Hex; alreadySettled: boolean; feeAmount: string }> {
   const config = await getEvmOrderbookEscrowConfig();
   if (!config.available) throw new Error("Ethereum order escrow is not available");
   const client = publicClient();
@@ -711,7 +713,7 @@ export async function settleEvmOrderFill(params: {
   if (wasSettled) {
     const existing = await getConfirmedEvmOrderSettlement(params.settlementId);
     if (!existing) throw new Error("Settlement is awaiting Ethereum confirmations");
-    await onSubmitted?.(existing.txHash);
+    await retainProof(existing.txHash);
     return { txHash: existing.txHash, alreadySettled: true, feeAmount: existing.feeAmount };
   }
 
@@ -723,14 +725,24 @@ export async function settleEvmOrderFill(params: {
   const baseAmount = toUnits(params.baseAmount, baseAsset.decimals);
   const grossQuoteAmount = toUnits(params.grossQuoteAmount, quoteAsset.decimals, true);
   const account = getRelayerAccount();
-  const wallet = createWalletClient({ account, chain: mainnet, transport: http(getEthRpcUrl()) });
-  const txHash = await wallet.writeContract({
-    address: config.address,
-    abi: ORDERBOOK_ESCROW_ABI,
-    functionName: "settle",
-    args: [params.settlementId, params.buyOrderKey, params.sellOrderKey, baseAmount, grossQuoteAmount],
+  const wallet = createWalletClient({ account, chain: mainnet, transport: http(getEthRpcUrl(), { timeout: 8_000, retryCount: 0 }) });
+  const txHash = await serializedSettlementSubmission(async () => {
+    const request = await wallet.prepareTransactionRequest({
+      account, to: config.address,
+      data: encodeFunctionData({
+        abi: ORDERBOOK_ESCROW_ABI, functionName: "settle",
+        args: [params.settlementId, params.buyOrderKey, params.sellOrderKey, baseAmount, grossQuoteAmount],
+      }),
+    });
+    const signed = await wallet.signTransaction(request);
+    const expectedHash = keccak256(signed);
+    // A DB failure here prevents broadcast. A failure after this point retains
+    // both claims, even when the RPC's send response is lost.
+    await retainProof(expectedHash);
+    const actualHash = await wallet.sendRawTransaction({ serializedTransaction: signed });
+    if (actualHash.toLowerCase() !== expectedHash.toLowerCase()) throw new Error("Unexpected settlement transaction hash");
+    return expectedHash;
   });
-  await onSubmitted?.(txHash);
   const receipt = await client.waitForTransactionReceipt({
     hash: txHash,
     confirmations: Number(MIN_CONFIRMATIONS),

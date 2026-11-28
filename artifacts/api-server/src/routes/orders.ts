@@ -39,6 +39,7 @@ import {
 } from "../lib/walletAuth.js";
 import { invalidateMarketOrderCaches } from "./markets.js";
 import orderRetryRouter from "./orderRetry.js";
+import { ownSettlementOrders, retainSettlementProof } from "../lib/evmSettlementRecovery.js";
 
 const router: IRouter = Router();
 router.use(orderRetryRouter);
@@ -324,6 +325,7 @@ router.post("/orders/sol-challenge", (req, res) => {
 // On match, a BSV OP_RETURN settlement transaction is generated and both orders
 // are marked filled with the txid.
 router.post("/orders", async (req, res) => {
+  const releaseSettlementOwners: Array<() => void> = [];
   try {
     const body = req.body;
     if (!body.walletAddress || !body.symbol || !body.side || !body.type || !body.quantity) {
@@ -954,7 +956,7 @@ router.post("/orders", async (req, res) => {
         const fillValue = parseFloat(fillValueStr);
         const isBot = match.walletAddress === BOT_ADDRESS;
 
-        const tradeId       = crypto.randomUUID();
+        let tradeId: string  = crypto.randomUUID();
         let historyFeeRaw: bigint | null = null;
         const buyerNetwork  = side === "buy" ? networkType : (match.networkType ?? "evm");
         const sellerNetwork = side === "sell" ? networkType : (match.networkType ?? "evm");
@@ -1063,9 +1065,11 @@ router.post("/orders", async (req, res) => {
         }
 
         let fillResult: Awaited<ReturnType<typeof settleSpotFill>>;
+        let retainedSettlementHash: `0x${string}` | undefined;
 
         try {
           if (bothEvmOrderbookEscrow && incomingOrderbookFunding && matchOrderbookFunding) {
+            releaseSettlementOwners.push(ownSettlementOrders([id, match.id]));
             const buyFunding = side === "buy" ? incomingOrderbookFunding : matchOrderbookFunding;
             const sellFunding = side === "sell" ? incomingOrderbookFunding : matchOrderbookFunding;
             const matchFilledBeforeRaw = parseUnits(match.filledQuantity ?? "0", LEDGER_DECIMALS);
@@ -1078,6 +1082,7 @@ router.post("/orders", async (req, res) => {
               fillQtyRaw.toString(),
               fillValueRaw.toString(),
             ].join(":")).digest("hex")}` as `0x${string}`;
+            tradeId = `evm-settlement:${settlementId.toLowerCase()}`;
             const settled = await settleEvmOrderFill({
               settlementId,
               buyOrderKey: buyFunding.orderKey,
@@ -1086,6 +1091,9 @@ router.post("/orders", async (req, res) => {
               quote: quoteAsset,
               baseAmount: fillQtyStr,
               grossQuoteAmount: fillValueStr,
+            }, async txHash => {
+              await retainSettlementProof(id, match.id, txHash);
+              retainedSettlementHash = txHash;
             });
             historyFeeRaw = parseUnits(settled.feeAmount, LEDGER_DECIMALS);
             totalEvmOrderbookFeeRaw += historyFeeRaw;
@@ -1135,6 +1143,18 @@ router.post("/orders", async (req, res) => {
             });
           }
         } catch (fillErr: any) {
+          if (retainedSettlementHash) {
+            req.log.warn({ orderId: id, matchId: match.id, txHash: retainedSettlementHash },
+              "Ethereum proof retained; receipt reconciliation will continue without resubmission");
+            invalidateMarketOrderCaches(symbol);
+            const [waiting] = await db.select().from(ordersTable).where(eq(ordersTable.id, id));
+            res.status(202).json({
+              ...serializeOrder(waiting), matched: false, settlementTxid: retainedSettlementHash,
+              code: "SETTLEMENT_CONFIRMATION_PENDING",
+              message: "Settlement proof saved. Waiting for confirmed on-chain status; do not resend.",
+            });
+            return;
+          }
           // Release the matcher claim before trying the next counter-order.
           await db.update(ordersTable)
             .set({ status: "open", matchedOrderId: null, updatedAt: new Date() })
@@ -1174,8 +1194,9 @@ router.post("/orders", async (req, res) => {
         const isMatchFullyFilled = newMatchRemainingRaw === 0n;
         const claimedByMe = and(
           eq(ordersTable.id, match.id),
-          eq(ordersTable.status, "pending"),
+          eq(ordersTable.status, bothEvmOrderbookEscrow ? "processing" : "pending"),
           eq(ordersTable.matchedOrderId, id),
+          ...(retainedSettlementHash ? [eq(ordersTable.txid, retainedSettlementHash)] : []),
         );
 
         if (isBot) {
@@ -1205,6 +1226,11 @@ router.post("/orders", async (req, res) => {
             .returning({ id: ordersTable.id });
 
           if (!updatedMatch) {
+            if (bothEvmOrderbookEscrow) {
+              res.status(202).json({ code: "SETTLEMENT_CONFIRMATION_PENDING", settlementTxid: broadcastTxid,
+                message: "Settlement proof retained. Refresh order status; do not resend." });
+              return;
+            }
             req.log.error(
               { matchId: match.id, tradeId },
               "orders: claimed counter-order missing during finalize — investigate immediately",
@@ -1567,8 +1593,14 @@ router.post("/orders", async (req, res) => {
             // Settlement already succeeded. Do not turn a completed wallet/ledger
             // transfer into an HTTP failure; retain the failure in server logs.
             req.log.error({ err: tradeRecordErr, tradeId, symbol }, "Could not persist settled orderbook fill in market trade history");
+            // Leave the incoming proof processing so receipt recovery also
+            // repairs history, rather than silently losing the executed fill.
+            if (bothEvmOrderbookEscrow) throw tradeRecordErr;
           }
         }
+        // Finalize this request before another Ethereum fill can replace its
+        // durable proof. Remaining size stays open for subsequent matches.
+        if (bothEvmOrderbookEscrow) break;
       }
 
       // ── Release the slippage buffer after a fully-filled market buy ──────────
@@ -1617,7 +1649,11 @@ router.post("/orders", async (req, res) => {
             matchedOrderId:    lastMatchId,
             updatedAt:         new Date(),
           })
-          .where(and(eq(ordersTable.id, id), eq(ordersTable.status, "pending")));
+          .where(and(eq(ordersTable.id, id),
+            incomingOrderbookFunding
+              ? and(eq(ordersTable.status, "processing"), eq(ordersTable.txid, lastTxid!),
+                  eq(ordersTable.matchedOrderId, lastMatchId!))
+              : eq(ordersTable.status, "pending")));
 
         const fillSymbol = symbol;
         const fillBase = fillSymbol.split("/")[0];
@@ -1732,6 +1768,8 @@ router.post("/orders", async (req, res) => {
   } catch (err) {
     req.log.error({ err }, "Failed to place order");
     res.status(500).json({ error: "Internal server error" });
+  } finally {
+    for (const release of releaseSettlementOwners) release();
   }
 });
 

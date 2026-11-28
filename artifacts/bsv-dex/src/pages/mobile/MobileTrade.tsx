@@ -29,6 +29,7 @@ import { CrossChainSwapPanel } from "@/components/trading/CrossChainSwapPanel";
 import { hasEscrow, chainLabel, checkEscrowDeposit, readEscrowDeposit, resolveEscrowAsset, lockOrderbookOrder, cancelOrderbookOrder } from "@/lib/escrow";
 import { cancelEvmOrderbookOrder, hasPendingEvmOrderbookCancellation, reconcileEvmOrderbookCancellation, retryPendingEvmOrderbookCancellations } from "@/lib/orderbookCancellation";
 import { OrderRetryButton } from "@/components/OrderRetryButton";
+import { SettlementPendingNotice, isPendingEvmOrder } from "@/components/SettlementPendingNotice";
 import { getViemAccountForAddress } from "@/lib/walletSigner";
 import { buildOrderIntentMessage, buildOrderActionMessage, signWalletMessage } from "@/lib/tradeAuth";
 import { CoinInfoSheet } from "@/components/mobile/CoinInfoSheet";
@@ -451,12 +452,12 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     });
   }, [myOrdersData, altOrdersData, address, altAddress]);
   const openOrders   = myOrders.filter(o =>
-    (o.status === "open" || (o.status === "processing" && String(o.fundingRef ?? "").startsWith("evm-order:1:"))) &&
+    (o.status === "open" || isPendingEvmOrder(o)) &&
     o.symbol === symbol
   );
   const historyOrders = myOrders.filter(o =>
     o.status !== "open" &&
-    !(o.status === "processing" && String(o.fundingRef ?? "").startsWith("evm-order:1:")) &&
+    !isPendingEvmOrder(o) &&
     o.symbol === symbol
   );
 
@@ -2248,10 +2249,11 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                           </div>
                         </div>
                         <div className="flex shrink-0 flex-col items-end gap-2">
+                        <SettlementPendingNotice order={o} />
                         <OrderRetryButton order={o} />
                         <button
                           onClick={() => handleCancelOrder(o)}
-                          disabled={cancelMutation.isPending || !!syncingCancellationId}
+                          disabled={cancelMutation.isPending || !!syncingCancellationId || isPendingEvmOrder(o)}
                           className="shrink-0 px-3 py-1.5 rounded-lg border border-red-500/40 text-red-400 text-[11px] font-bold active:bg-red-500/10 disabled:opacity-40 transition-all"
                         >
                           {cancellingId === String(o.id) ? "…" : hasPendingEvmOrderbookCancellation(String(o.id), getOrderWalletAddress(o)) ? "Retry sync" : "Cancel"}

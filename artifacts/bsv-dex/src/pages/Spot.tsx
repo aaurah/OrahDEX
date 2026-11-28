@@ -25,6 +25,7 @@ import { useEscrow } from "@/hooks/useEscrow";
 import { readEscrowDeposit } from "@/lib/escrow";
 import { cancelEvmOrderbookOrder } from "@/lib/orderbookCancellation";
 import { OrderRetryButton } from "@/components/OrderRetryButton";
+import { SettlementPendingNotice, isPendingEvmOrder } from "@/components/SettlementPendingNotice";
 import { ExternalLink, CheckCircle2, Search, ChevronDown, X, Droplets, TrendingUp, BarChart3, Zap, Building2, ArrowUpDown, ArrowLeftRight, BookOpen, RefreshCw } from "lucide-react";
 import { ContractAddressBadge } from "@/components/ContractAddressBadge";
 import { useWalletPrices } from "@/hooks/useWalletPrices";
@@ -593,7 +594,7 @@ export function SpotTrading() {
       return true;
     });
   }, [apiOrders, altOrders]);
-  const openOrders   = allOrders.filter((o: any) => o.status === "open");
+  const openOrders   = allOrders.filter((o: any) => o.status === "open" || isPendingEvmOrder(o));
   const filledOrders = allOrders.filter((o: any) =>
     o.status === "filled" ||
     o.status === "cancelled" ||
@@ -1183,11 +1184,12 @@ export function SpotTrading() {
                                     fundingRef: o.fundingRef,
                                   });
                                 }}
-                                disabled={cancellingIds.has(String(o.id))}
+                                disabled={cancellingIds.has(String(o.id)) || isPendingEvmOrder(o)}
                                 className="text-[10px] font-semibold px-2 py-0.5 rounded border border-red-500/40 text-red-400 hover:bg-red-500/10 hover:border-red-500 transition-all disabled:opacity-40"
                               >
                                 {cancellingIds.has(String(o.id)) ? "…" : "Cancel"}
                               </button>
+                              <SettlementPendingNotice order={o} />
                               <OrderRetryButton order={o} />
                             </td>
                           </tr>
