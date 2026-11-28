@@ -2004,10 +2004,20 @@ router.post("/orders/recover-evm", async (req, res) => {
   evmRecoveryLastAttempt.set(walletKey, Date.now());
 
   try {
-    const chainOrders = await findActiveEvmOrderbookOrders(
+    const recoveryCursorKey = `evm_orderbook_recovery_cursor:${walletKey}`;
+    const cursorResult = await pool.query(
+      "SELECT value FROM platform_settings WHERE key = $1 LIMIT 1",
+      [recoveryCursorKey],
+    );
+    const savedCursorText = String(cursorResult.rows[0]?.value ?? "");
+    const savedCursor = /^\d{1,20}$/.test(savedCursorText) ? BigInt(savedCursorText) : null;
+    const scanStartBlock = savedCursor === null ? undefined : savedCursor + 1n;
+    const recoveryScan = await findActiveEvmOrderbookOrders(
       walletAddress,
       lockTxHash ? [lockTxHash] : [],
+      scanStartBlock,
     );
+    const chainOrders = recoveryScan.orders;
     let restoredCount = 0;
 
     for (const chainOrder of chainOrders) {
@@ -2090,6 +2100,21 @@ router.post("/orders/recover-evm", async (req, res) => {
         createdAt: recoveredAt,
       }).onConflictDoNothing().returning({ id: ordersTable.id });
       if (inserted) restoredCount += 1;
+    }
+
+    // Persist only after every discovered order has been reconciled with the
+    // database. If the process stops earlier, the next request safely replays
+    // this range and the deterministic order ID/funding reference prevents
+    // duplicate rows.
+    if (recoveryScan.scannedThroughBlock !== null) {
+      await pool.query(
+        `INSERT INTO platform_settings (key, value)
+         VALUES ($1, $2)
+         ON CONFLICT (key) DO UPDATE
+         SET value = GREATEST(platform_settings.value::numeric, EXCLUDED.value::numeric)::text,
+             updated_at = now()`,
+        [recoveryCursorKey, recoveryScan.scannedThroughBlock.toString()],
+      );
     }
 
     req.log.info(

@@ -419,29 +419,39 @@ export async function findConfirmedEvmOrderbookCancellation(params: {
 export async function findActiveEvmOrderbookOrders(
   walletAddress: string,
   knownLockTxHashes: string[] = [],
-): Promise<Array<{
-  orderKey: Hex;
-  lockTxHash: Hex;
-  escrowAddress: Address;
-  side: "buy" | "sell";
-  baseToken: Address;
-  quoteToken: Address;
-  originalBaseAmountRaw: string;
-  remainingBaseAmountRaw: string;
-  limitPriceX18: string;
-  expiresAt: number;
-}>> {
+  requestedStartBlock?: bigint,
+): Promise<{
+  orders: Array<{
+    orderKey: Hex;
+    lockTxHash: Hex;
+    escrowAddress: Address;
+    side: "buy" | "sell";
+    baseToken: Address;
+    quoteToken: Address;
+    originalBaseAmountRaw: string;
+    remainingBaseAmountRaw: string;
+    limitPriceX18: string;
+    expiresAt: number;
+  }>;
+  scannedThroughBlock: bigint | null;
+}> {
   if (!/^0x[0-9a-fA-F]{40}$/.test(walletAddress)) {
     throw new Error("A valid Ethereum wallet address is required");
   }
   const config = await getDeployedOrderbookEscrowConfig();
   const deploymentBlock = getDeploymentBlock();
-  if (!config.available || deploymentBlock == null) return [];
+  if (!config.available || deploymentBlock == null) {
+    return { orders: [], scannedThroughBlock: null };
+  }
 
   const client = publicClient();
   const latestBlock = await client.getBlockNumber();
   const recentScanFloor = latestBlock > 999n ? latestBlock - 999n : 0n;
-  const scanFromBlock = deploymentBlock > recentScanFloor ? deploymentBlock : recentScanFloor;
+  const defaultStartBlock = deploymentBlock > recentScanFloor ? deploymentBlock : recentScanFloor;
+  const requestedOrDefaultStart = requestedStartBlock ?? defaultStartBlock;
+  const scanFromBlock = deploymentBlock > requestedOrDefaultStart
+    ? deploymentBlock
+    : requestedOrDefaultStart;
   const logsByTx = new Map<string, { blockNumber: string; transactionHash: Hex }>();
   for (const txHash of knownLockTxHashes) {
     if (!/^0x[0-9a-fA-F]{64}$/.test(txHash)) continue;
@@ -554,7 +564,10 @@ export async function findActiveEvmOrderbookOrders(
       }
     }
   }
-  return [...recovered.values()];
+  return {
+    orders: [...recovered.values()],
+    scannedThroughBlock: scanFromBlock <= latestBlock ? latestBlock : null,
+  };
 }
 
 function getRelayerAccount() {
