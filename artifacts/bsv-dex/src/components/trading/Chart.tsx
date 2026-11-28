@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useCallback, useMemo } from 'react';
+import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
   createChart, ColorType, PriceScaleMode,
@@ -31,6 +32,7 @@ interface ChartProps {
   range?: ChartRange;
   onRangeChange?: (range: ChartRange) => void;
   hideIntervalBar?: boolean;
+  candleControls?: ReactNode;
   subIndicator?: SubIndicator;
   externalDataOnly?: boolean;
   externalDataLoading?: boolean;
@@ -336,6 +338,7 @@ function OrahChart({
   onRangeChange,
   subIndicator: subIndicatorProp,
   hideIntervalBar,
+  candleControls,
   data: fallbackData,
   externalDataOnly = false,
   externalDataLoading = false,
@@ -1338,7 +1341,7 @@ function OrahChart({
       }}
     >
       {/* ── TOP STATS BAR ── */}
-      <div className="flex items-center gap-2 px-3 py-1.5 border-b shrink-0 overflow-x-auto scrollbar-hide" style={{ borderColor: col.grid }}>
+      <div data-testid="chart-market-summary" className="flex items-center gap-2 px-3 py-1.5 border-b shrink-0 overflow-x-auto scrollbar-hide" style={{ borderColor: col.grid }}>
         <span className="text-xs font-black text-green-400 shrink-0">{symbol.replace(/-PERP/i, '')}</span>
         {lastP > 0 && (
           <>
@@ -1380,8 +1383,8 @@ function OrahChart({
 
       {onRangeChange && (
         <div className="shrink-0 border-b" style={{ borderColor: col.grid }}>
-          {!hideIntervalBar && <ChartTimeControls kind="candles" value={interval}
-            onChange={value => onIntervalChange?.(value)} />}
+          {candleControls ?? (!hideIntervalBar && <ChartTimeControls kind="candles" value={interval}
+            onChange={value => onIntervalChange?.(value)} />)}
           <ChartTimeControls kind="range" value={range} onChange={value => {
             if (value === range) {
               fitPendingRef.current = true;

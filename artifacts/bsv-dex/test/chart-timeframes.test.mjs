@@ -100,3 +100,16 @@ test("both mobile and desktop persist a separate range and disable automatic can
   }
   assert.doesNotMatch(mobile, /MOBILE_RANGE_PRESET_MAP/);
 });
+test("market summary stays above the adjacent candle and view controls on both layouts", async () => {
+  const chart = await readFile(new URL("../src/components/trading/Chart.tsx", import.meta.url), "utf8");
+  const mobile = await readFile(new URL("../src/pages/mobile/MobileTrade.tsx", import.meta.url), "utf8");
+  const summary = chart.indexOf('data-testid="chart-market-summary"');
+  const candles = chart.indexOf("{candleControls ??");
+  const view = chart.indexOf('<ChartTimeControls kind="range"');
+  assert.ok(summary >= 0 && summary < candles && candles < view);
+  const chartStart = mobile.indexOf("<Chart\n");
+  const mobileCandles = mobile.indexOf('<ChartTimeControls kind="candles"');
+  assert.ok(chartStart >= 0 && mobileCandles > chartStart);
+  assert.match(mobile.slice(chartStart, mobileCandles), /candleControls=\{/);
+  assert.equal((mobile.match(/<ChartTimeControls kind="candles"/g) ?? []).length, 1);
+});
