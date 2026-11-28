@@ -29,7 +29,7 @@ const THEME_LABELS = { dark: "Dark", light: "Light", amoled: "Amoled", system: "
 
 const NAV_LINKS = [
   { href: "/swap",                   label: "Exchange",   icon: Waves },
-  { href: "/trade/BSV-USDT",         label: "Trade",      icon: ArrowRightLeft },
+  { href: "/trade",                  label: "Trade",      icon: ArrowRightLeft },
   { href: "/futures/BSV-USDT-PERP",  label: "Futures",    icon: LineChart },
   { href: "/prediction",             label: "Predict",    icon: Target },
   { href: "/markets",                label: "Markets",    icon: Activity },

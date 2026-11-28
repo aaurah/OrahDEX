@@ -19,6 +19,7 @@ import { useInternalEvmWallet } from "@/hooks/useInternalEvmWallet";
 import { useInternalBsvWallet } from "@/hooks/useInternalBsvWallet";
 import { useInactivityLock } from "@/hooks/useInactivityLock";
 import { usePageMeta } from "@/hooks/usePageMeta";
+import { getLastTradeRoute, rememberTradeRoute } from "@/lib/lastTradeRoute";
 
 const AdminLayout  = lazy(() => import("@/components/AdminLayout").then(m => ({ default: m.AdminLayout })));
 const MobileLayout = lazy(() => import("@/components/mobile/MobileLayout").then(m => ({ default: m.MobileLayout })));
@@ -273,6 +274,8 @@ function AdminRoute({ children }: { children: ReactNode }) {
 
 function Router() {
   const isMobile = useIsMobile();
+  const [location] = useLocation();
+  useEffect(() => { rememberTradeRoute(location); }, [location]);
   usePageMeta();
 
   const { refresh: refreshBsvBalance } = useBsvBalance();
@@ -554,8 +557,8 @@ function Router() {
       </Route>
 
       {/* ── Redirects ── */}
-      <Route path="/spot"><RedirectTo href="/trade/BSV-USDT" /></Route>
-      <Route path="/trade"><RedirectTo href="/trade/BSV-USDT" /></Route>
+      <Route path="/spot"><RedirectTo href={getLastTradeRoute()} /></Route>
+      <Route path="/trade"><RedirectTo href={getLastTradeRoute()} /></Route>
       <Route path="/futures"><RedirectTo href="/futures/BSV-USDT-PERP" /></Route>
 
       {/* ── Standalone legal / info pages (no nav wrapper) ── */}

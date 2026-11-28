@@ -135,7 +135,7 @@ export function MobileTabKeeper() {
 
   /* Separate symbol state so MobileTrade re-renders when symbol changes
      while the route is still active (e.g. user navigates /trade/A → /trade/B). */
-  const [tradeSymbol,   setTradeSymbol]   = useState("BSV-USDT");
+  const [tradeSymbol,   setTradeSymbol]   = useState(() => location.match(/^\/trade\/([^?/]+)/)?.[1] ?? "BSV-USDT");
   const [futuresSymbol, setFuturesSymbol] = useState("BSV-USDT-PERP");
 
   useEffect(() => {
