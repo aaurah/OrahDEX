@@ -15,6 +15,7 @@ import {
 import { cn } from "@/lib/utils";
 import { CoinLogo } from "@/components/CoinLogo";
 import { useWalletStore } from "@/store/useWalletStore";
+import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { TransakCheckoutAction } from "@/components/TransakCheckoutAction";
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
@@ -346,6 +347,7 @@ function CoinPicker({ selected, onChange }: { selected: typeof COINS[0]; onChang
 
 export function FiatBuySellPanel() {
   const { address, network, chainId } = useWalletStore();
+  const openWalletModal = useWalletModalStore(s => s.open);
 
   const [mode, setMode]             = useState<Mode>("buy");
   const [fiat, setFiat]             = useState(FIATS[0]);         // USD
@@ -397,6 +399,9 @@ export function FiatBuySellPanel() {
     network === requiredWalletNetwork[coin.symbol] &&
     (network !== "evm" || chainId === requiredEvmChain[coin.symbol]) &&
     (network !== "evm" || /^0x[a-fA-F0-9]{40}$/.test(address)),
+  );
+  const selectedWalletFamilyMatchesTransakNetwork = Boolean(
+    address && network === requiredWalletNetwork[coin.symbol],
   );
   const selectedProviderSupported =
     selectedFeatured.coins.includes(coin.symbol) &&
@@ -677,6 +682,18 @@ export function FiatBuySellPanel() {
             testId="button-transak-panel-checkout"
           />
         </div>
+      ) : selectedId === "transak" &&
+        coin.symbol !== "BSV" &&
+        selectedFeatured.coins.includes(coin.symbol) &&
+        !selectedWalletFamilyMatchesTransakNetwork ? (
+        <button
+          type="button"
+          onClick={() => openWalletModal()}
+          data-testid="button-connect-transak-wallet"
+          className="w-full py-4 rounded-2xl font-bold text-base transition-colors bg-orange-500/10 text-orange-200 border border-orange-400/30 hover:bg-orange-500/20"
+        >
+          Connect {coin.network} wallet
+        </button>
       ) : canLaunch && selectedProviderSupported ? (
         <button
           type="button"
@@ -703,8 +720,10 @@ export function FiatBuySellPanel() {
         </button>
       ) : (
         <div className="w-full py-4 rounded-2xl font-bold text-base flex items-center justify-center gap-2 mt-0.5 bg-muted/50 text-muted-foreground/40 cursor-not-allowed">
-          {selectedId === "transak" && !selectedWalletMatchesTransakNetwork
-            ? "Connect a supported wallet"
+          {selectedId === "transak" && !selectedFeatured.coins.includes(coin.symbol)
+            ? `Transak does not support ${coin.symbol}`
+            : selectedId === "transak" && !selectedWalletMatchesTransakNetwork
+              ? "Switch to the required wallet network"
             : !selectedProviderSupported
               ? "Choose a supported provider"
               : "Enter a supported amount"}
