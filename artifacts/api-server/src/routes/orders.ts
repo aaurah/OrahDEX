@@ -13,6 +13,7 @@ import { unlockFunds, getBalances } from "../lib/ledger.js";
 import { verifyAndLockFunding }  from "../lib/fundingVerifier.js";
 import { settleSpotFill }        from "../lib/spotSettlement.js";
 import { parseUnits, formatUnits, mulPriceQty, mulDiv, pow10 } from "../lib/money.js";
+import { orderDecimal, planEvmOrderbookFill } from "../lib/orderMatchingAmounts.js";
 import { initiateEvmHtlcSession, EVM_CHAINS } from "../lib/evmHtlc.js";
 import { settleEscrowMatch, isEscrowChain, findEscrowChain, ESCROW_ADDRESSES } from "../lib/escrowRelayer.js";
 import type { WalletSource }     from "../lib/orderIntent.js";
@@ -355,6 +356,24 @@ router.post("/orders", async (req, res) => {
     }
 
     const stopPrice = body.stopPrice != null ? parseFloat(body.stopPrice) : undefined;
+    let quantityText: string;
+    let priceText: string | undefined;
+    let stopPriceText: string | undefined;
+    try {
+      quantityText = orderDecimal(body.quantity);
+      priceText = body.price == null ? undefined : orderDecimal(body.price);
+      stopPriceText = body.stopPrice == null ? undefined : orderDecimal(body.stopPrice);
+      // Existing wallet signatures use Number.toString(). Do not accept extra
+      // unsigned precision that cannot be represented by that signed value.
+      if (quantityText !== orderDecimal(quantity) ||
+          (priceText != null && priceText !== orderDecimal(rawPrice!)) ||
+          (stopPriceText != null && stopPriceText !== orderDecimal(stopPrice!))) {
+        throw new Error("Order amount exceeds supported signing precision");
+      }
+    } catch (amountErr: any) {
+      res.status(400).json({ error: String(amountErr?.message ?? "Invalid order amount") });
+      return;
+    }
     if (type === "stop" && (stopPrice == null || !Number.isFinite(stopPrice) || stopPrice <= 0)) {
       res.status(400).json({ error: "Stop orders require a valid stopPrice" });
       return;
@@ -643,7 +662,7 @@ router.post("/orders", async (req, res) => {
             base: baseAsset!,
             quote: quoteAsset,
             quantity: body.quantity,
-            price: rawPrice!,
+            price: priceText!,
             expiresAt,
           });
           fundingRef = verified.fundingRef;
@@ -702,11 +721,11 @@ router.post("/orders", async (req, res) => {
       side,                                      // "buy" | "sell"
       type,                                      // "limit" | "market" | "stop"
       status:            "open",
-      price:             price != null ? price.toFixed(18) : undefined,
-      stopPrice:         stopPrice != null ? stopPrice.toFixed(18) : undefined,
-      quantity:          quantity.toFixed(18),
+      price:             priceText,
+      stopPrice:         stopPriceText,
+      quantity:          quantityText,
       filledQuantity:    "0",
-      remainingQuantity: quantity.toFixed(18),
+      remainingQuantity: quantityText,
       total:             total != null ? total.toFixed(18) : undefined,
       fee:               fee.toFixed(18),
       feeAsset:          symbol.split("/")[1] || "USDT",
@@ -870,7 +889,7 @@ router.post("/orders", async (req, res) => {
       // entire bot order when only a fraction of it is needed).
       const LEDGER_DECIMALS = 18;
       let remainingQty = quantity;
-      let remainingQtyRawTotal = parseUnits(quantity.toFixed(LEDGER_DECIMALS), LEDGER_DECIMALS);
+      let remainingQtyRawTotal = parseUnits(quantityText, LEDGER_DECIMALS);
       let totalFilledRaw = 0n;
       let totalFillValueRaw = 0n;
       let lastFillPrice  = 0;
@@ -890,13 +909,13 @@ router.post("/orders", async (req, res) => {
         if (matchAvailRaw <= 0n) continue;
         const matchAvail = parseFloat(formatUnits(matchAvailRaw, LEDGER_DECIMALS));
 
-        const fillQtyRaw = remainingQtyRawTotal < matchAvailRaw ? remainingQtyRawTotal : matchAvailRaw;
+        let fillQtyRaw = remainingQtyRawTotal < matchAvailRaw ? remainingQtyRawTotal : matchAvailRaw;
         const fillPriceRaw = match.price
           ? parseUnits(match.price, LEDGER_DECIMALS)
           : price
-            ? parseUnits(price.toFixed(LEDGER_DECIMALS), LEDGER_DECIMALS)
+            ? parseUnits(priceText!, LEDGER_DECIMALS)
             : 0n;
-        const fillValueRaw = mulPriceQty({
+        let fillValueRaw = mulPriceQty({
           priceRaw: fillPriceRaw,
           priceDecimals: LEDGER_DECIMALS,
           quantityRaw: fillQtyRaw,
@@ -904,6 +923,25 @@ router.post("/orders", async (req, res) => {
           outputDecimals: LEDGER_DECIMALS,
           rounding: "ceil",
         });
+
+        const matchOrderbookFunding = parseEvmOrderbookFundingRef(match.fundingRef ?? "");
+        const bothEvmOrderbookEscrow = Boolean(
+          incomingOrderbookFunding &&
+          matchOrderbookFunding &&
+          incomingOrderbookFunding.escrowAddress.toLowerCase() === matchOrderbookFunding.escrowAddress.toLowerCase()
+        );
+        if (bothEvmOrderbookEscrow) {
+          const incomingPriceRaw = parseUnits(priceText!, LEDGER_DECIMALS);
+          const planned = planEvmOrderbookFill({
+            maxBaseAmount: fillQtyRaw,
+            buyPrice: side === "buy" ? incomingPriceRaw : fillPriceRaw,
+            sellPrice: side === "sell" ? incomingPriceRaw : fillPriceRaw,
+            makerPrice: fillPriceRaw,
+          });
+          if (!planned) continue;
+          fillQtyRaw = planned.baseAmount;
+          fillValueRaw = planned.quoteAmount;
+        }
 
         // Exact values for settlement; legacy numeric mirrors for existing loop accounting.
         const fillQtyStr = formatUnits(fillQtyRaw, LEDGER_DECIMALS);
@@ -940,12 +978,6 @@ router.post("/orders", async (req, res) => {
            !matchFundingRef0.startsWith("margin:"))
         );
         const bothEvmExternal = incomingIsEvmExternal && matchIsEvmExternal;
-        const matchOrderbookFunding = parseEvmOrderbookFundingRef(matchFundingRef0);
-        const bothEvmOrderbookEscrow = Boolean(
-          incomingOrderbookFunding &&
-          matchOrderbookFunding &&
-          incomingOrderbookFunding.escrowAddress.toLowerCase() === matchOrderbookFunding.escrowAddress.toLowerCase()
-        );
 
         // ─────────────────────────────────────────────────────────────────────
         // ESCROW INTEGRITY PRECHECK — runs BEFORE any DB writes / fillResult.
