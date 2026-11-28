@@ -12,6 +12,7 @@ import {
   parseAbiParameters,
   parseUnits,
   stringToHex,
+  TransactionReceiptNotFoundError,
   toBytes,
   type Address,
   type Hex,
@@ -455,31 +456,33 @@ export async function findActiveEvmOrderbookOrders(
   const logsByTx = new Map<string, { blockNumber: string; transactionHash: Hex }>();
   for (const txHash of knownLockTxHashes) {
     if (!/^0x[0-9a-fA-F]{64}$/.test(txHash)) continue;
+    let receipt;
     try {
-      const receipt = await client.getTransactionReceipt({ hash: txHash as Hex });
-      if (receipt.status !== "success") continue;
-      const hasMatchingOrder = receipt.logs.some((entry) => {
-        if (entry.address.toLowerCase() !== config.address.toLowerCase()) return false;
-        try {
-          const decoded = decodeEventLog({
-            abi: ORDERBOOK_ESCROW_ABI,
-            eventName: "OrderOpened",
-            data: entry.data,
-            topics: entry.topics,
-          });
-          return decoded.args.maker.toLowerCase() === walletAddress.toLowerCase();
-        } catch {
-          return false;
-        }
-      });
-      if (hasMatchingOrder) {
-        logsByTx.set(txHash.toLowerCase(), {
-          blockNumber: receipt.blockNumber.toString(),
-          transactionHash: txHash as Hex,
+      receipt = await client.getTransactionReceipt({ hash: txHash as Hex });
+    } catch (error) {
+      if (error instanceof TransactionReceiptNotFoundError) continue;
+      throw error;
+    }
+    if (receipt.status !== "success") continue;
+    const hasMatchingOrder = receipt.logs.some((entry) => {
+      if (entry.address.toLowerCase() !== config.address.toLowerCase()) return false;
+      try {
+        const decoded = decodeEventLog({
+          abi: ORDERBOOK_ESCROW_ABI,
+          eventName: "OrderOpened",
+          data: entry.data,
+          topics: entry.topics,
         });
+        return decoded.args.maker.toLowerCase() === walletAddress.toLowerCase();
+      } catch {
+        return false;
       }
-    } catch {
-      // An invalid or stale supplied reference must not block the normal scan.
+    });
+    if (hasMatchingOrder) {
+      logsByTx.set(txHash.toLowerCase(), {
+        blockNumber: receipt.blockNumber.toString(),
+        transactionHash: txHash as Hex,
+      });
     }
   }
   const makerTopic = encodeAbiParameters(parseAbiParameters("address"), [walletAddress as Address]);
@@ -521,47 +524,49 @@ export async function findActiveEvmOrderbookOrders(
 
     for (const entry of receipt.logs) {
       if (entry.address.toLowerCase() !== config.address.toLowerCase()) continue;
+      let decoded;
       try {
-        const decoded = decodeEventLog({
+        decoded = decodeEventLog({
           abi: ORDERBOOK_ESCROW_ABI,
           eventName: "OrderOpened",
           data: entry.data,
           topics: entry.topics,
         });
-        const args = decoded.args;
-        if (args.maker.toLowerCase() !== walletAddress.toLowerCase()) continue;
-        const order = await client.readContract({
-          address: config.address,
-          abi: ORDERBOOK_ESCROW_ABI,
-          functionName: "orders",
-          args: [args.orderId],
-        });
-        if (
-          !order[9] ||
-          order[0].toLowerCase() !== walletAddress.toLowerCase() ||
-          order[1].toLowerCase() !== args.baseToken.toLowerCase() ||
-          order[2].toLowerCase() !== args.quoteToken.toLowerCase() ||
-          order[3] !== args.baseAmount ||
-          order[6] !== args.limitPriceX18 ||
-          order[7] !== args.expiresAt ||
-          order[8] !== args.side
-        ) continue;
-
-        recovered.set(args.orderId.toLowerCase(), {
-          orderKey: args.orderId,
-          lockTxHash: log.transactionHash,
-          escrowAddress: config.address,
-          side: args.side === 0 ? "buy" : "sell",
-          baseToken: args.baseToken,
-          quoteToken: args.quoteToken,
-          originalBaseAmountRaw: args.baseAmount.toString(),
-          remainingBaseAmountRaw: order[4].toString(),
-          limitPriceX18: args.limitPriceX18.toString(),
-          expiresAt: Number(args.expiresAt),
-        });
       } catch {
         // Ignore unrelated or malformed escrow logs.
+        continue;
       }
+      const args = decoded.args;
+      if (args.maker.toLowerCase() !== walletAddress.toLowerCase()) continue;
+      const order = await client.readContract({
+        address: config.address,
+        abi: ORDERBOOK_ESCROW_ABI,
+        functionName: "orders",
+        args: [args.orderId],
+      });
+      if (
+        !order[9] ||
+        order[0].toLowerCase() !== walletAddress.toLowerCase() ||
+        order[1].toLowerCase() !== args.baseToken.toLowerCase() ||
+        order[2].toLowerCase() !== args.quoteToken.toLowerCase() ||
+        order[3] !== args.baseAmount ||
+        order[6] !== args.limitPriceX18 ||
+        order[7] !== args.expiresAt ||
+        order[8] !== args.side
+      ) continue;
+
+      recovered.set(args.orderId.toLowerCase(), {
+        orderKey: args.orderId,
+        lockTxHash: log.transactionHash,
+        escrowAddress: config.address,
+        side: args.side === 0 ? "buy" : "sell",
+        baseToken: args.baseToken,
+        quoteToken: args.quoteToken,
+        originalBaseAmountRaw: args.baseAmount.toString(),
+        remainingBaseAmountRaw: order[4].toString(),
+        limitPriceX18: args.limitPriceX18.toString(),
+        expiresAt: Number(args.expiresAt),
+      });
     }
   }
   return {

@@ -114,6 +114,10 @@ function createRouteProcess(shared) {
     sql: (strings, ...values) => ({ sql: strings.join("?"), values }),
     findActiveEvmOrderbookOrders: async (_wallet, _hashes, startBlock) => {
       scans.push(startBlock === undefined ? null : startBlock.toString());
+      if (shared.failNextScan) {
+        shared.failNextScan = false;
+        throw new Error("simulated temporary Ethereum RPC failure");
+      }
       const replayOrder = startBlock === undefined || BigInt(startBlock) <= 110n;
       return {
         orders: replayOrder ? [recoveredOrder] : [],
@@ -174,5 +178,25 @@ test("EVM recovery resumes from a saved block after route recreation and safely 
   assert.equal(resumedResponse.statusCode, 200);
   assert.deepEqual(shared.scans, [null, null, "111"]);
   assert.equal(shared.settings.get(`evm_orderbook_recovery_cursor:${walletAddress}`), "120");
+  assert.equal(shared.orders.size, 1);
+});
+
+test("EVM recovery retries the same block after an Ethereum RPC failure", async () => {
+  const cursorKey = `evm_orderbook_recovery_cursor:${walletAddress}`;
+  const shared = {
+    settings: new Map([[cursorKey, "100"]]),
+    orders: new Map(),
+    scans: [],
+    failNextScan: true,
+  };
+
+  const failedResponse = await postRecovery(createRouteProcess(shared));
+  assert.equal(failedResponse.statusCode, 502);
+  assert.equal(shared.settings.get(cursorKey), "100", "RPC failure must not advance the recovery cursor");
+
+  const retryResponse = await postRecovery(createRouteProcess(shared));
+  assert.equal(retryResponse.statusCode, 200);
+  assert.deepEqual(shared.scans, ["101", "101"], "retry must rescan the same first uncommitted block");
+  assert.equal(shared.settings.get(cursorKey), "110");
   assert.equal(shared.orders.size, 1);
 });
