@@ -71,9 +71,9 @@ const POLONIEX_INTERVAL_MAP: Record<string, string> = {
 
 /* ── Gate.io interval map ─────────────────────────────────────────────────── */
 const GATE_INTERVAL_MAP: Record<string, string> = {
-  "1m":"1m","3m":"5m","5m":"5m","15m":"15m","30m":"30m",
-  "1h":"1h","2h":"4h","4h":"4h","6h":"8h","12h":"1d",
-  "1d":"1d","3d":"1d","1w":"7d","1M":"30d",
+  "1m":"1m","3m":"1m","5m":"5m","15m":"15m","30m":"30m",
+  "1h":"1h","2h":"1h","4h":"4h","6h":"1h","12h":"4h",
+  "1d":"1d","3d":"1d","1w":"1d","1M":"1d",
 };
 
 interface Candle {
@@ -100,7 +100,7 @@ const candleRefreshBackoff = new BoundedMap<string, number>(200);
 const emptyCandleRetryCache = new BoundedMap<string, number>(200);
 
 const COINGECKO_VS_CURRENCY: Record<string, string> = {
-  USD: "usd", USDT: "usd", USDC: "usd", TUSD: "usd", USDD: "usd",
+  USD: "usd", USDT: "usd", USDC: "usd",
   BUSD: "usd", DAI: "usd", FDUSD: "usd",
   ETH: "eth", WETH: "eth",
   BTC: "btc", WBTC: "btc",
@@ -392,12 +392,15 @@ async function fetchGateCandles(
   limit:    number,
 ): Promise<Candle[]> {
   const gInterval = GATE_INTERVAL_MAP[interval] || "1h";
-  const url = `https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=${pair}&interval=${gInterval}&limit=${Math.min(limit, 1000)}`;
+  const resampling = gInterval !== interval;
+  const factor = interval === "1M" ? 31 : Math.ceil((INTERVAL_SECONDS[interval] || 3600) / (INTERVAL_SECONDS[gInterval] || 3600));
+  const sourceLimit = resampling ? (limit + 1) * factor : limit;
+  const url = `https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=${pair}&interval=${gInterval}&limit=${Math.min(sourceLimit, 1000)}`;
   const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
   if (!res.ok) throw new Error(`Gate.io candles HTTP ${res.status}`);
   const data = await res.json() as string[][];
   // Format: [ts_sec, quote_vol, close, high, low, open, base_vol, closed]
-  return data
+  const candles = data
     .filter(k => k.length >= 6)
     .map(k => ({
       time:   Number(k[0]),
@@ -408,6 +411,59 @@ async function fetchGateCandles(
       volume: parseFloat(k[6]),
     }))
     .sort((a, b) => a.time - b.time);
+  if (!resampling || !candles.length) return candles.slice(-limit);
+  // Aggregate genuine smaller bars instead of silently changing the selected
+  // candle duration. UTC calendar buckets also align both cross-rate legs.
+  const buckets = new Map<number, Candle>();
+  for (const candle of candles) {
+    const time = candleBucket(candle.time, interval);
+    const previous = buckets.get(time);
+    if (!previous) buckets.set(time, { ...candle, time });
+    else {
+      previous.high = Math.max(previous.high, candle.high);
+      previous.low = Math.min(previous.low, candle.low);
+      previous.close = candle.close;
+      previous.volume += candle.volume;
+    }
+  }
+  // The oldest source page can start partway through a completed bucket.
+  // Do not represent that truncated observation as a complete historical bar.
+  const currentBucket = candleBucket(Math.floor(Date.now() / 1000), interval);
+  return [...buckets.values()]
+    .filter(candle => candle.time >= candles[0]!.time || candle.time === currentBucket)
+    .slice(-limit);
+}
+
+async function fetchStableQuoteReference(
+  base: string, quote: string, interval: string, limit: number,
+): Promise<Candle[]> {
+  const referenceLeg = async (asset: string) => {
+    // Live MATIC pricing already follows polygon-ecosystem-token (POL) in
+    // priceUpdater. Use the same migrated reference, not a delisted ticker.
+    // This changes reference history only, never order assets or contracts.
+    const referenceAsset = asset === "MATIC" ? "POL" : asset;
+    const key = `gate-reference:${referenceAsset}/USDT:${interval}:${limit}`;
+    const cached = getCached(key);
+    if (cached !== null) return cached;
+    const candles = await fetchGateCandles(`${referenceAsset}_USDT`, interval, limit);
+    if (isValidCandleSet(candles, Math.min(3, limit))) setCached(key, candles, "gateio-reference");
+    return candles;
+  };
+  // Both legs use the same venue, numeraire and candle boundaries. Neither
+  // local executions nor a presumed one-dollar stablecoin peg enter this rate.
+  const [baseCandles, quoteCandles] = await Promise.all([
+    base === "USDT" ? Promise.resolve(null) : referenceLeg(base),
+    referenceLeg(quote),
+  ]);
+  if (!isValidCandleSet(quoteCandles, Math.min(3, limit))) return [];
+  if (baseCandles === null) {
+    return quoteCandles.map(candle => ({
+      time: candle.time, open: 1 / candle.open, high: 1 / candle.low,
+      low: 1 / candle.high, close: 1 / candle.close, volume: 0,
+    })).slice(-limit);
+  }
+  if (!isValidCandleSet(baseCandles, Math.min(3, limit))) return [];
+  return buildCandlesFromCrossReference(baseCandles, quoteCandles, limit);
 }
 
 /* ── 5. Poloniex public candles ─────────────────────────────────────────────────── */
@@ -659,12 +715,15 @@ function pinLastCandle(candles: Candle[], lastPrice: number, interval = "1h"): C
 /* ── Validate that a candle array looks like real price data ─────────────────── */
 function isValidCandleSet(candles: Candle[], minCount: number): boolean {
   if (candles.length < minCount) return false;
-  // Reject flat data using relative precision so tiny-priced tokens are not
-  // rounded to zero by a fixed decimal comparison.
-  const closes = candles.map(c => c.close);
-  const minClose = Math.min(...closes);
-  const maxClose = Math.max(...closes);
-  return maxClose - minClose > Math.max(Math.abs(maxClose) * 1e-10, 1e-30);
+  // Genuine stablecoin feeds can be flat. Validate the actual OHLC structure,
+  // rather than requiring market movement that may never have happened.
+  return candles.every(candle =>
+    Number.isFinite(candle.time) && candle.time > 0 &&
+    [candle.open, candle.high, candle.low, candle.close].every(value => Number.isFinite(value) && value > 0) &&
+    candle.high >= Math.max(candle.open, candle.close) &&
+    candle.low <= Math.min(candle.open, candle.close) &&
+    candle.low <= candle.high
+  );
 }
 
 /* ── Main export ───────────────────────────────────────────────────────────────── */
@@ -819,6 +878,21 @@ export async function fetchRealCandles(
       }
     } catch (err) {
       logger.debug({ symbol, err }, "Gate.io cross-pair candles unavailable");
+    }
+  }
+
+  // TUSD and USDD are separate assets, not aliases for USD. If the exact
+  // market is unavailable, divide aligned real USDT history for both assets.
+  if ((quote === "TUSD" || quote === "USDD") && base && base !== quote) {
+    try {
+      const candles = await fetchStableQuoteReference(base, quote, interval, limit);
+      if (isValidCandleSet(candles, minRequired)) {
+        setCached(cacheKey, candles, "cross-reference");
+        onSource?.("cross-reference");
+        return candles;
+      }
+    } catch (err) {
+      logger.debug({ err, symbol }, "Stable-quote reference history unavailable");
     }
   }
 
