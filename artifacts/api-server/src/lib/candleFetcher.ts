@@ -434,18 +434,26 @@ async function fetchGateCandles(
     .slice(-limit);
 }
 
-async function fetchStableQuoteReference(
+async function fetchGateCrossReference(
   base: string, quote: string, interval: string, limit: number,
 ): Promise<Candle[]> {
   const referenceLeg = async (asset: string) => {
     // Live MATIC pricing already follows polygon-ecosystem-token (POL) in
     // priceUpdater. Use the same migrated reference, not a delisted ticker.
     // This changes reference history only, never order assets or contracts.
-    const referenceAsset = asset === "MATIC" ? "POL" : asset;
-    const key = `gate-reference:${referenceAsset}/USDT:${interval}:${limit}`;
+    const referenceAsset = asset === "MATIC" ? "POL" : asset === "1000SATS" ? "SATS" : asset;
+    const priceScale = asset === "1000SATS" ? 1000 : 1;
+    // Unit-qualified keys keep a 1000SATS price from contaminating SATS.
+    // Numeric prefixes are not stripped generally: 0G is a distinct ticker.
+    const key = `gate-reference:${referenceAsset}:unit-${priceScale}/USDT:${interval}:${limit}`;
     const cached = getCached(key);
     if (cached !== null) return cached;
-    const candles = await fetchGateCandles(`${referenceAsset}_USDT`, interval, limit);
+    const raw = await fetchGateCandles(`${referenceAsset}_USDT`, interval, limit);
+    const candles = priceScale === 1 ? raw : raw.map(candle => ({
+      ...candle, open: candle.open * priceScale, high: candle.high * priceScale,
+      low: candle.low * priceScale, close: candle.close * priceScale,
+      volume: candle.volume / priceScale,
+    }));
     if (isValidCandleSet(candles, Math.min(3, limit))) setCached(key, candles, "gateio-reference");
     return candles;
   };
@@ -881,18 +889,22 @@ export async function fetchRealCandles(
     }
   }
 
-  // TUSD and USDD are separate assets, not aliases for USD. If the exact
-  // market is unavailable, divide aligned real USDT history for both assets.
-  if ((quote === "TUSD" || quote === "USDD") && base && base !== quote) {
+  // A shared venue keeps both reference legs on the same UTC boundaries.
+  // Mixing independent feeds can leave daily/monthly crosses with no aligned
+  // bars, even though each asset has genuine, available history.
+  const stableQuotes = new Set(["USD", "USDT", "USDC", "BUSD", "TUSD", "USDD", "DAI", "FDUSD"]);
+  const isCryptoCross = Boolean(base && quote && !stableQuotes.has(quote) && !stableQuotes.has(base));
+  const bundledReference = base === "1000SATS" || quote === "1000SATS";
+  if ((quote === "TUSD" || quote === "USDD" || isCryptoCross) && base && base !== quote) {
     try {
-      const candles = await fetchStableQuoteReference(base, quote, interval, limit);
+      const candles = await fetchGateCrossReference(base, quote, interval, limit);
       if (isValidCandleSet(candles, minRequired)) {
         setCached(cacheKey, candles, "cross-reference");
         onSource?.("cross-reference");
         return candles;
       }
     } catch (err) {
-      logger.debug({ err, symbol }, "Stable-quote reference history unavailable");
+      logger.debug({ err, symbol }, "Aligned cross-reference history unavailable");
     }
   }
 
@@ -901,7 +913,8 @@ export async function fetchRealCandles(
   // precedence; reference candles are labeled separately in the chart.
   const coinId = await resolveCoinGeckoId(base);
   const vsCurrency = COINGECKO_VS_CURRENCY[quote];
-  if (coinId && vsCurrency) {
+  // Bundled units need a verified conversion, not an ambiguous per-token feed.
+  if (coinId && vsCurrency && !bundledReference) {
     const days: "1" | "30" | "365" =
       ["1m", "3m", "5m", "15m", "30m", "1h"].includes(interval) ? "1" :
       ["1d", "3d", "1w", "1M"].includes(interval) ? "365" : "30";
@@ -927,13 +940,18 @@ export async function fetchRealCandles(
 
   // Derive a genuine cross-rate reference series when the exact pair is not
   // listed by a candle provider but both assets have candles against USDT.
-  const stableQuotes = new Set(["USD", "USDT", "USDC", "BUSD", "TUSD", "USDD", "DAI", "FDUSD"]);
-  if (base && quote && !stableQuotes.has(quote) && !stableQuotes.has(base)) {
+  if (isCryptoCross && !bundledReference) {
     try {
+      let baseSource = "", quoteSource = "";
       const [baseCandles, quoteCandles] = await Promise.all([
-        fetchRealCandles(`${base}/USDT`, 0, interval, limit),
-        fetchRealCandles(`${quote}/USDT`, 0, interval, limit),
+        fetchRealCandles(`${base}/USDT`, 0, interval, limit, source => { baseSource = source; }, undefined, true),
+        fetchRealCandles(`${quote}/USDT`, 0, interval, limit, source => { quoteSource = source; }, undefined, true),
       ]);
+      // CoinGecko's USDT fallback is USD-denominated; never divide it by
+      // an exchange's USDT series as though their numeraires were identical.
+      if ((baseSource === "coingecko") !== (quoteSource === "coingecko")) {
+        throw new Error("Reference legs use different quote currencies");
+      }
       const crossCandles = buildCandlesFromCrossReference(baseCandles, quoteCandles, limit);
       if (isValidCandleSet(crossCandles, minRequired)) {
         setCached(cacheKey, crossCandles, "cross-reference");

@@ -14,7 +14,7 @@ export function formatPrice(price: number, decimals?: number): string {
     abs >= 0.1   ? 4 :
     abs >= 0.01  ? 4 :
     abs >= 0.001 ? 6 :
-    8
+    abs < 0.000001 ? Math.min(16, Math.ceil(-Math.log10(abs)) + 3) : 8
   );
   return new Intl.NumberFormat("en-US", {
     minimumFractionDigits: d,
