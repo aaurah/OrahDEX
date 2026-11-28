@@ -1,7 +1,6 @@
 import { cancelOrderbookOrder } from "@/lib/escrow";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
-const TERMINAL_STATUSES = new Set(["cancelled", "filled"]);
 const PENDING_CANCELLATIONS_KEY = "orahdex:pending-evm-orderbook-cancellations:v1";
 
 type PendingCancellation = {
@@ -215,10 +214,13 @@ export async function cancelEvmOrderbookOrder(params: {
   if (String(currentOrder.walletAddress ?? "").toLowerCase() !== params.walletAddress.toLowerCase()) {
     throw new Error("This order does not belong to the connected wallet.");
   }
-  if (TERMINAL_STATUSES.has(String(currentOrder.status))) {
-    return { id: params.orderId, status: String(currentOrder.status) };
+  if (String(currentOrder.status) === "cancelled") {
+    throw new Error("The server lists this order as cancelled, but that alone does not prove a wallet refund. Use Recover Ethereum orders to check active escrow, or sync an existing cancellation transaction. No new transaction was submitted.");
   }
-  if (!["open", "processing"].includes(String(currentOrder.status))) {
+  if (String(currentOrder.status) === "filled") {
+    throw new Error("This order is already filled. No cancellation transaction was submitted.");
+  }
+  if (!["open", "pending", "processing", "partial"].includes(String(currentOrder.status))) {
     throw new Error("Order status changed. Refresh My Orders before retrying.");
   }
 

@@ -6,7 +6,7 @@
  *                         Force-breaks stuck locks, tracks health, backs off on failure.
  *   2. withRetry        — exponential-backoff wrapper for DB / network calls.
  *   3. getHealthReport  — per-service status snapshot for /api/health.
- *   4. startOrderReconciler — detects and auto-cancels orders stuck in bad states.
+ *   4. startOrderReconciler — reports old open orders without changing custody state.
  */
 
 import { logger } from "./logger.js";
@@ -291,16 +291,13 @@ export async function withRetry<T>(
 /* ── Order reconciler ────────────────────────────────────────────────────── */
 
 /**
- * Scans for orders stuck in terminal-adjacent states and auto-cancels them.
- * Runs every 5 minutes. Uses dynamic import to avoid circular deps.
+ * Reports old open orders. Age alone is not cancellation or settlement proof:
+ * a legitimate GTC order may remain open while its funds are held in escrow.
+ * This monitor must never change order status or release ledger balances.
  */
 export function startOrderReconciler(): void {
   const RECONCILE_INTERVAL_MS = 5 * 60_000;
   const STUCK_ORDER_AGE_MS    = 30 * 60_000;
-  // Process-local lock to avoid duplicate in-flight cancellation attempts
-  // in a single API instance. Cross-instance idempotency is enforced by the
-  // SQL WHERE status='open' predicate in the UPDATE below.
-  const cancellingOrders = new Set<string>();
 
   const reconcile = async () => {
     try {
@@ -324,41 +321,8 @@ export function startOrderReconciler(): void {
 
       if (stuck.length === 0) return;
 
-      let cancelled = 0;
-      const cancelledSymbols = new Set<string>();
-
-      for (const order of stuck) {
-        if (cancellingOrders.has(order.id)) {
-          logger.debug({ orderId: order.id }, "[SelfHeal] Order reconciler: skip in-flight cancel lock");
-          continue;
-        }
-        cancellingOrders.add(order.id);
-        try {
-          const rows = await db
-            .update(ordersTable)
-            .set({ status: "cancelled", updatedAt: new Date() })
-            .where(
-              and(
-                eq(ordersTable.id, order.id),
-                eq(ordersTable.status, "open"),
-              )
-            )
-            .returning({ id: ordersTable.id });
-          if (rows.length > 0) {
-            cancelled++;
-            cancelledSymbols.add(order.symbol);
-          } else {
-            logger.debug({ orderId: order.id }, "[SelfHeal] Order reconciler: skip already-processed order");
-          }
-        } finally {
-          cancellingOrders.delete(order.id);
-        }
-      }
-
-      if (cancelled > 0) {
-        logger.warn({ count: cancelled, symbols: [...cancelledSymbols] },
-          `[SelfHeal] Order reconciler: auto-cancelled ${cancelled} stuck order(s)`);
-      }
+      logger.info({ count: stuck.length, symbols: [...new Set(stuck.map(order => order.symbol))] },
+        "[SelfHeal] Older open orders observed; preserved pending explicit cancellation or verified settlement");
     } catch (err) {
       logger.warn({ err }, "[SelfHeal] Order reconciler: cycle failed");
     }

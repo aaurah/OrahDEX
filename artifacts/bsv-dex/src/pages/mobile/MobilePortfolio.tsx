@@ -497,26 +497,14 @@ export function MobilePortfolio({ visibleTabs, hidePreContent }: { visibleTabs?:
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ walletAddress: orderWalletAddress, signature, nonce, expiry }),
       });
-      // 404 = already cancelled — treat as success.
-      if (res.status === 404) return { id: orderId, status: "cancelled" };
+      if (res.status === 404) throw new Error("Order not found for this wallet. Refresh its status; cancellation and refund have not been confirmed.");
       if (!res.ok) throw new Error("Failed to cancel");
       return res.json();
     },
-    onMutate: async ({ orderId }) => {
+    onMutate: ({ orderId }) => {
       setCancellingId(orderId);
-      await queryClient.cancelQueries({ queryKey: ["portfolio-orders", ledgerAddress] });
-      const prev = queryClient.getQueryData(["portfolio-orders", ledgerAddress]);
-      queryClient.setQueryData(["portfolio-orders", ledgerAddress], (old: any) =>
-        Array.isArray(old)
-          ? old.map((o: any) => String(o.id) === orderId ? { ...o, status: "cancelled", updatedAt: new Date().toISOString() } : o)
-          : old
-      );
-      return { prev };
     },
-    onError: (error: any, _vars, context: any) => {
-      if (context?.prev !== undefined) {
-        queryClient.setQueryData(["portfolio-orders", ledgerAddress], context.prev);
-      }
+    onError: (error: any) => {
       toast({
         title: "Cancel failed",
         description: String(error?.message ?? "Could not cancel this order."),
