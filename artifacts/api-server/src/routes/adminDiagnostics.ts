@@ -8,9 +8,9 @@
  * GET  /admin/alerts                — recent alert events
  * GET  /admin/alerts/summary        — alert counts by severity/category
  * POST /admin/alerts/:id/resolve    — mark an alert resolved
- * POST /admin/repair/stuck-orders   — force-cancel orders stuck >30min
+ * POST /admin/repair/stuck-orders   — rejects unverified age-based cancellation
  * POST /admin/repair/sync-le-swaps  — force-sync all pending LE swaps
- * POST /admin/repair/cancel-ghost-orders — cancel ghost processing orders
+ * POST /admin/repair/cancel-ghost-orders — rejects unverified age-based failure
  * POST /admin/repair/rebuild-price  — force a price engine run
  */
 
@@ -94,68 +94,23 @@ router.post("/alerts/:id/resolve", async (req, res) => {
 });
 
 /* ── POST /admin/repair/stuck-orders ─────────────────────────────────────── */
-// Force-cancel orders that are open for longer than threshold.
+// Never infer cancellation/refunds from the age of an order.
 
 router.post("/repair/stuck-orders", async (req, res) => {
-  try {
-    const thresholdMin = Math.max(5, parseInt((req.body?.thresholdMinutes as string) ?? "30", 10));
-    const cutoff = new Date(Date.now() - thresholdMin * 60_000);
-
-    const { rows } = await pool.query<{ id: string; symbol: string; status: string }>(
-      `UPDATE orders
-         SET status = 'cancelled', updated_at = NOW()
-       WHERE status = 'open'
-         AND created_at < $1
-         AND wallet_address != 'BOT_LIQUIDITY_ENGINE'
-       RETURNING id, symbol, status`,
-      [cutoff],
-    );
-
-    logger.warn({ cancelled: rows.length, thresholdMin }, "admin: repair/stuck-orders executed");
-    alertInfo("reconciler", `Admin repair: cancelled ${rows.length} stuck open order(s) (>${thresholdMin}min)`);
-
-    res.json({
-      ok:          true,
-      cancelled:   rows.length,
-      thresholdMin,
-      orders:      rows.map(r => ({ id: r.id, symbol: r.symbol })),
-    });
-  } catch (err: any) {
-    logger.error({ err: err?.message }, "admin: repair/stuck-orders failed");
-    res.status(500).json({ error: "Internal server error" });
-  }
+  res.status(409).json({
+    error: "Age-based cancellation is disabled. Cancel through the owning wallet and verify the on-chain refund; use escrow recovery to repair an incorrect order status.",
+    code: "VERIFIED_CANCELLATION_REQUIRED",
+  });
 });
 
 /* ── POST /admin/repair/cancel-ghost-orders ──────────────────────────────── */
-// Force-cancel orders stuck in 'processing' for longer than threshold.
+// A processing timeout does not prove failure or unlock contract-held funds.
 
 router.post("/repair/cancel-ghost-orders", async (req, res) => {
-  try {
-    const thresholdHr = Math.max(1, parseInt((req.body?.thresholdHours as string) ?? "2", 10));
-    const cutoff = new Date(Date.now() - thresholdHr * 3_600_000);
-
-    const { rows } = await pool.query<{ id: string; symbol: string }>(
-      `UPDATE orders
-         SET status = 'failed', updated_at = NOW()
-       WHERE status = 'processing'
-         AND created_at < $1
-         AND wallet_address != 'BOT_LIQUIDITY_ENGINE'
-       RETURNING id, symbol`,
-      [cutoff],
-    );
-
-    logger.warn({ cancelled: rows.length, thresholdHr }, "admin: repair/cancel-ghost-orders executed");
-    alertInfo("reconciler", `Admin repair: cancelled ${rows.length} ghost processing order(s) (>${thresholdHr}h)`);
-
-    res.json({
-      ok:          true,
-      cancelled:   rows.length,
-      thresholdHr,
-      orders:      rows,
-    });
-  } catch (err: any) {
-    res.status(500).json({ error: "Internal server error" });
-  }
+  res.status(409).json({
+    error: "Age-based order failure is disabled. Verify settlement or cancellation on-chain before changing a funded order.",
+    code: "VERIFIED_CANCELLATION_REQUIRED",
+  });
 });
 
 /* ── POST /admin/repair/sync-le-swaps ────────────────────────────────────── */

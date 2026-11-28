@@ -1751,10 +1751,6 @@ router.delete("/orders/:orderId", async (req, res) => {
         res.status(400).json({ error: "A confirmed Ethereum escrow cancellation transaction is required.", code: "ORDERBOOK_CANCEL_INVALID" });
         return;
       }
-      if (existingOrder.status === "cancelled") {
-        res.json(serializeOrder(existingOrder));
-        return;
-      }
       if (existingOrder.status === "filled") {
         res.status(409).json({ error: "This order has already filled and cannot be cancelled.", code: "ORDERBOOK_CANCEL_INVALID" });
         return;
@@ -1780,7 +1776,7 @@ router.delete("/orders/:orderId", async (req, res) => {
           WHERE id = $1
             AND LOWER(wallet_address) = LOWER($2)
             AND funding_ref = $4
-            AND status IN ('open', 'pending', 'processing')
+            AND status IN ('open', 'pending', 'processing', 'partial', 'cancelled')
           RETURNING *`,
         [req.params.orderId, body.walletAddress, cancelTxHash, existingOrder.fundingRef],
       );
@@ -2030,6 +2026,26 @@ router.post("/orders/recover-evm", async (req, res) => {
     const knownOrderKeys = recoveredRows
       .map(({ id }) => String(id).replace(/^evm-recovered:/, ""))
       .filter((orderKey) => /^0x[0-9a-fA-F]{64}$/.test(orderKey));
+    // Older repair jobs could hide an active escrow behind a DB-only cancelled
+    // status. Include a bounded set of its lock receipts even when the recovery
+    // cursor has moved past them. The scanner still verifies maker and live
+    // contract state; a database row alone cannot reopen an order.
+    const suspectRows = await db
+      .select({ fundingRef: ordersTable.fundingRef })
+      .from(ordersTable)
+      .where(and(
+        sql`lower(${ordersTable.walletAddress}) = ${walletKey}`,
+        eq(ordersTable.status, "cancelled"),
+        sql`${ordersTable.fundingRef} LIKE 'evm-order:1:%'`,
+        sql`${ordersTable.txid} IS NULL`,
+      ))
+      .orderBy(desc(ordersTable.updatedAt))
+      .limit(50);
+    const knownLockTxHashes = [...new Set([
+      ...(lockTxHash ? [lockTxHash] : []),
+      ...suspectRows.map(row => String(row.fundingRef ?? "").split(":")[4] ?? "")
+        .filter(hash => /^0x[0-9a-fA-F]{64}$/.test(hash)),
+    ])];
     try {
       await pool.query(
         `DELETE FROM platform_settings
@@ -2043,7 +2059,7 @@ router.post("/orders/recover-evm", async (req, res) => {
     }
     const recoveryScan = await findActiveEvmOrderbookOrders(
       walletAddress,
-      lockTxHash ? [lockTxHash] : [],
+      knownLockTxHashes,
       scanStartBlock,
       knownOrderKeys,
     );

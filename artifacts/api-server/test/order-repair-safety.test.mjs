@@ -1,0 +1,97 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import vm from "node:vm";
+import ts from "typescript";
+
+const compile = source => ts.transpileModule(source, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText;
+
+test("old open orders are observed without status mutations or wallet transactions", async () => {
+  const source = await readFile(new URL("../src/lib/selfHealing.ts", import.meta.url), "utf8");
+  const entry = source.slice(source.indexOf("export function startOrderReconciler"));
+  const orders = [
+    { id: "funded", symbol: "A8/ETH", status: "open" },
+    { id: "ledger", symbol: "BSV/USDT", status: "open" },
+  ];
+  let cycle;
+  let mutations = 0;
+  const db = {
+    select: () => ({ from: () => ({ where: () => ({ limit: async n => orders.slice(0, n) }) }) }),
+    update: () => { mutations++; throw new Error("Unverified order mutation"); },
+  };
+  const exports = {};
+  const operators = Object.fromEntries(["lt", "eq", "and", "not"].map(name => [name, (...args) => args]));
+  vm.runInNewContext(compile(entry), {
+    exports,
+    require: name => {
+      if (name === "@workspace/db") return { db };
+      if (name === "@workspace/db/schema") return { ordersTable: {} };
+      if (name === "drizzle-orm") return operators;
+      throw new Error(`Unexpected dependency: ${name}`);
+    },
+    logger: { info() {}, warn(error) { throw error; }, debug() {} },
+    guardedInterval: (_name, callback) => { cycle = callback; },
+  });
+  exports.startOrderReconciler();
+  await cycle();
+  assert.equal(mutations, 0);
+  assert.equal(orders[0].status, "open");
+  assert.equal(orders[1].status, "open");
+});
+
+test("admin bulk repair endpoints reject without touching funds or database", async () => {
+  const source = await readFile(new URL("../src/routes/adminDiagnostics.ts", import.meta.url), "utf8");
+  const handlers = new Map();
+  let queries = 0;
+  const router = {
+    get() {},
+    post: (path, handler) => handlers.set(path, handler),
+  };
+  vm.runInNewContext(compile(source), {
+    exports: {},
+    require: name => {
+      if (name === "express") return { Router: () => router };
+      if (name === "@workspace/db") return { pool: { query() { queries++; throw new Error("Unsafe mutation"); } } };
+      return {};
+    },
+  });
+  for (const path of ["/repair/stuck-orders", "/repair/cancel-ghost-orders"]) {
+    const res = { code: 200, status(code) { this.code = code; return this; }, json(body) { this.body = body; } };
+    await handlers.get(path)({ body: {} }, res);
+    assert.equal(res.code, 409);
+    assert.equal(res.body.code, "VERIFIED_CANCELLATION_REQUIRED");
+  }
+  assert.equal(queries, 0);
+});
+
+test("Ethereum cancellation verifies proof even for a previously cancelled database row", async () => {
+  const source = await readFile(new URL("../src/routes/orders.ts", import.meta.url), "utf8");
+  const start = source.indexOf('if (existingOrder.fundingRef?.startsWith("evm-order:"))');
+  const end = source.indexOf('\n    if (existingOrder.status === "cancelled")', start);
+  const handler = source.slice(start, end);
+  assert.ok(handler.includes("await verifyEvmOrderbookCancelTx("));
+  assert.ok(!handler.slice(0, handler.indexOf("await verifyEvmOrderbookCancelTx(")).includes('existingOrder.status === "cancelled"'));
+  assert.match(handler, /status IN \('open', 'pending', 'processing', 'partial', 'cancelled'\)/);
+});
+
+for (const file of ["Spot.tsx", "mobile/MobileTrade.tsx", "mobile/MobilePortfolio.tsx"]) {
+  test(`${file} leaves the real order status intact while cancellation is pending`, async () => {
+    const source = await readFile(new URL(`../../bsv-dex/src/pages/${file}`, import.meta.url), "utf8");
+    const start = source.indexOf("onMutate:");
+    const end = source.indexOf("onError:", start);
+    assert.ok(start > 0 && end > start);
+    const callback = source.slice(start + "onMutate:".length, end).trim().replace(/,$/, "");
+    const cache = [{ id: "funded", status: "open" }];
+    let pendingId;
+    const onMutate = vm.runInNewContext(`(${callback})`, {
+      setCancellingId: id => { pendingId = id; },
+      setCancellingIds: setter => { pendingId = [...setter(new Set())][0]; },
+      queryClient: { setQueryData() { throw new Error("Unconfirmed order mutation"); } },
+    });
+    await onMutate({ orderId: "funded" });
+    assert.equal(pendingId, "funded");
+    assert.equal(cache[0].status, "open");
+  });
+}

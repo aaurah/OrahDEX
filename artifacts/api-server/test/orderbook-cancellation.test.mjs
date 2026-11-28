@@ -102,3 +102,27 @@ test("a rejected manual proof cannot remove the order or submit a transaction", 
   assert.equal(h.walletTransactions(), 0);
   assert.equal(h.pending().length, 0);
 });
+
+test("a DB-only cancelled status cannot report a wallet refund", async () => {
+  const h = harness({ responses: [{ status: 200, body: { walletAddress, status: "cancelled" } }] });
+  await assert.rejects(h.api.cancelEvmOrderbookOrder(params), /does not prove a wallet refund/);
+  assert.equal(h.walletTransactions(), 0);
+  assert.equal(h.requests.length, 1);
+});
+
+test("a filled order is not reported as a successful cancellation", async () => {
+  const h = harness({ responses: [{ status: 200, body: { walletAddress, status: "filled" } }] });
+  await assert.rejects(h.api.cancelEvmOrderbookOrder(params), /already filled/);
+  assert.equal(h.walletTransactions(), 0);
+});
+
+test("a saved proof can reconcile an incorrectly cancelled server row", async () => {
+  const h = harness({
+    saved: [{ orderId: params.orderId, walletAddress, txHash, createdAt: Date.now() }],
+    responses: [successResponse],
+  });
+  const result = await h.api.cancelEvmOrderbookOrder(params);
+  assert.equal(result.txHash, txHash);
+  assert.equal(h.walletTransactions(), 0);
+  assert.equal(h.requests[0].method, "DELETE");
+});

@@ -599,33 +599,12 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       }
       return res.json();
     },
-    onMutate: async ({ orderId }) => {
+    onMutate: ({ orderId }) => {
       setCancellingId(orderId);
-      await queryClient.cancelQueries({ queryKey: ["orders", address] });
-      if (altAddress) await queryClient.cancelQueries({ queryKey: ["orders", altAddress] });
-      const prev = queryClient.getQueryData(["orders", address]);
-      const prevAlt = altAddress ? queryClient.getQueryData(["orders", altAddress]) : undefined;
-      queryClient.setQueryData(["orders", address], (old: any) =>
-        Array.isArray(old)
-          ? old.map((o: any) => String(o.id) === orderId ? { ...o, status: "cancelled", updatedAt: new Date().toISOString() } : o)
-          : old
-      );
-      if (altAddress) {
-        queryClient.setQueryData(["orders", altAddress], (old: any) =>
-          Array.isArray(old)
-            ? old.map((o: any) => String(o.id) === orderId ? { ...o, status: "cancelled", updatedAt: new Date().toISOString() } : o)
-            : old
-        );
-      }
-      return { prev, prevAlt };
+      // Keep the order visible/open until wallet confirmation AND API proof
+      // verification succeed. A pending prompt is not a completed refund.
     },
-    onError: (err: any, _vars, context: any) => {
-      if (context?.prev !== undefined) {
-        queryClient.setQueryData(["orders", address], context.prev);
-      }
-      if (altAddress && context?.prevAlt !== undefined) {
-        queryClient.setQueryData(["orders", altAddress], context.prevAlt);
-      }
+    onError: (err: any, _vars) => {
       toast({
         title: hasPendingEvmOrderbookCancellation(_vars.orderId, _vars.walletAddress) ? "Cancellation sync pending" : "Cancel failed",
         description: String(err?.message ?? "Could not cancel order"),
