@@ -1833,33 +1833,8 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
           </div>
         </div>
 
-        {/* ── TIMEFRAME + INDICATOR ROW ── */}
-        <div className="flex items-center gap-0 border-b border-border bg-card overflow-x-auto no-scrollbar px-2 py-1.5">
-          {/* Timeframe pills */}
-          <ChartTimeControls kind="candles" value={interval} onChange={handleIntervalChange} />
-
-          {/* Divider */}
-          <div className="w-px h-5 mx-2 bg-border shrink-0" />
-
-          {/* Indicator pills */}
-          {INDICATORS.map(ind => (
-            <button
-              key={ind}
-              onClick={() => setActiveIndicator(ind === activeIndicator ? null : ind)}
-              className={cn(
-                "shrink-0 px-2.5 py-1 rounded-md text-[12px] font-semibold transition-all mr-0.5",
-                activeIndicator === ind
-                  ? "bg-primary/20 text-primary border border-primary/40"
-                  : "text-muted-foreground hover:text-foreground hover:bg-white/5"
-              )}
-            >
-              {ind}
-            </button>
-          ))}
-        </div>
-
         {/* ── CHART ── */}
-        <div className="h-[340px] overflow-hidden">
+        <div className="h-[384px] overflow-hidden">
           <Chart
             key={chartSymbol}
             symbol={symbol}
@@ -1869,6 +1844,26 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
             disableAutoInterval={true}
             onIntervalChange={handleIntervalChange}
             hideIntervalBar={true}
+            candleControls={
+              <div className="flex items-center gap-0 border-b border-border bg-card overflow-x-auto no-scrollbar px-2 py-1.5">
+                <ChartTimeControls kind="candles" value={interval} onChange={handleIntervalChange} />
+                <div className="w-px h-5 mx-2 bg-border shrink-0" />
+                {INDICATORS.map(ind => (
+                  <button
+                    key={ind}
+                    onClick={() => setActiveIndicator(ind === activeIndicator ? null : ind)}
+                    className={cn(
+                      "shrink-0 px-2.5 py-1 rounded-md text-[12px] font-semibold transition-all mr-0.5",
+                      activeIndicator === ind
+                        ? "bg-primary/20 text-primary border border-primary/40"
+                        : "text-muted-foreground hover:text-foreground hover:bg-white/5"
+                    )}
+                  >
+                    {ind}
+                  </button>
+                ))}
+              </div>
+            }
             subIndicator={activeIndicator ? (INDICATOR_TO_SUB[activeIndicator] ?? undefined) : undefined}
             data={chartCandles}
             externalDataOnly={true}
