@@ -1,7 +1,7 @@
 /**
  * FiatBuySellPanel — Custom OrahDEX-themed fiat on/off-ramp panel.
  *
- * Buy mode:  fiat → crypto  (routes to best provider: MoonPay, Transak, Ramp…)
+ * Buy mode:  fiat → crypto  (Transak only; destination is the user's wallet)
  * Sell mode: crypto → fiat  (routes to sell URL of best provider)
  *
  * Same two-card layout as the Swap tab. No external iframes.
@@ -15,6 +15,7 @@ import {
 import { cn } from "@/lib/utils";
 import { CoinLogo } from "@/components/CoinLogo";
 import { useWalletStore } from "@/store/useWalletStore";
+import { TransakCheckoutAction } from "@/components/TransakCheckoutAction";
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
 
@@ -114,6 +115,12 @@ async function fetchCoinbaseToken(address?: string): Promise<string | null> {
 
 const PROVIDERS: Provider[] = [
   {
+    id: "transak", name: "Transak", fee: "0.5–2%", minUSD: 1, maxUSD: 50000,
+    methods: ["card", "google"],
+    coins: ["BTC","ETH","SOL","XRP","BNB","ADA","DOGE","AVAX","MATIC","LINK","DOT","UNI","ATOM","LTC","BCH","NEAR","ARB","OP","APT","SUI","INJ"],
+    buyUrl: () => "",
+  },
+  {
     id: "moonpay", name: "MoonPay", fee: "1–4.5%", minUSD: 30, maxUSD: 50000,
     methods: ["card","apple","google","bank"],
     coins: ["BTC","ETH","SOL","XRP","BNB","ADA","DOGE","AVAX","MATIC","LINK","DOT","LTC","BCH","UNI","NEAR","ARB","OP","SUI","BSV","USDT","USDC"],
@@ -163,6 +170,13 @@ const PROVIDERS: Provider[] = [
 ];
 
 const FEATURED: FeaturedProvider[] = [
+  {
+    ...PROVIDERS.find(p => p.id === "transak")!,
+    badge: "🔶", color: "text-orange-400",
+    accentBg: "bg-orange-500/10", accentBorder: "border-orange-500/30",
+    kycLevel: "light", sellSupported: false,
+    tagline: "Wallet delivery · payment options depend on eligibility",
+  },
   {
     ...PROVIDERS.find(p => p.id === "coinbase")!,
     badge: "🔵", color: "text-blue-400",
@@ -331,35 +345,87 @@ function CoinPicker({ selected, onChange }: { selected: typeof COINS[0]; onChang
 // ─── Main panel ────────────────────────────────────────────────────────────────
 
 export function FiatBuySellPanel() {
-  const { address } = useWalletStore();
+  const { address, network, chainId } = useWalletStore();
 
   const [mode, setMode]             = useState<Mode>("buy");
   const [fiat, setFiat]             = useState(FIATS[0]);         // USD
   const [coin, setCoin]             = useState(COINS[0]);         // BTC
   const [amount, setAmount]         = useState("250");
   const [payMethod, setPayMethod]   = useState<PayMethod>("card");
-  const [selectedId, setSelectedId] = useState<string>("moonpay");
+  const [selectedId, setSelectedId] = useState<string>("transak");
   const [cbLoading, setCbLoading]   = useState(false);
+  const [transakReview, setTransakReview] = useState(false);
 
   const numAmt  = parseFloat(amount) || 0;
   const receive = estimateReceive(numAmt, fiat.code, coin.symbol);
 
-  // Pick best provider for current selection
+  // Purchases use Transak only; sell routes retain the existing provider options.
   const provider = useMemo(() => {
-    return PROVIDERS.find(p =>
+    if (mode === "buy") {
+      return PROVIDERS.find(p => p.id === "transak" && p.methods.includes(payMethod) && p.coins.includes(coin.symbol)) ?? null;
+    }
+    return PROVIDERS.find(p => p.id === selectedId && p.id !== "transak" && p.methods.includes(payMethod) && p.coins.includes(coin.symbol))
+      ?? PROVIDERS.find(p =>
+      p.id !== "transak" &&
       p.methods.includes(payMethod) &&
-      p.coins.includes(coin.symbol) &&
-      (mode === "buy" ? numAmt >= p.minUSD : true)
-    ) ?? PROVIDERS[0];
-  }, [payMethod, coin.symbol, mode, numAmt]);
+      p.coins.includes(coin.symbol)
+    ) ?? null;
+  }, [selectedId, payMethod, coin.symbol, mode]);
 
   const selectedFeatured = useMemo(() =>
     FEATURED.find(p => p.id === selectedId) ?? FEATURED[0],
   [selectedId]);
+  const visibleFeatured = mode === "buy"
+    ? FEATURED.filter(provider => provider.id === "transak")
+    : FEATURED.filter(provider => provider.id !== "transak");
 
-  const canLaunch = numAmt >= (mode === "buy" ? 5 : 0);
+  const canLaunch = mode === "buy"
+    ? numAmt >= selectedFeatured.minUSD && numAmt <= selectedFeatured.maxUSD
+    : numAmt > 0 && selectedFeatured.sellSupported;
+
+  const requiredWalletNetwork: Record<string, string> = {
+    BTC: "btc", ETH: "evm", SOL: "sol", XRP: "xrp", BNB: "evm", ADA: "cardano",
+    DOGE: "doge", AVAX: "evm", MATIC: "evm", LINK: "evm", DOT: "polkadot",
+    UNI: "evm", ATOM: "cosmos", LTC: "ltc", BCH: "bch", NEAR: "near",
+    ARB: "evm", OP: "evm", APT: "aptos", SUI: "sui", INJ: "injective",
+  };
+  const requiredEvmChain: Record<string, number> = {
+    ETH: 1, BNB: 56, AVAX: 43114, MATIC: 137, LINK: 1, UNI: 1, ARB: 42161, OP: 10,
+  };
+  const selectedWalletMatchesTransakNetwork = Boolean(
+    address &&
+    network === requiredWalletNetwork[coin.symbol] &&
+    (network !== "evm" || chainId === requiredEvmChain[coin.symbol]) &&
+    (network !== "evm" || /^0x[a-fA-F0-9]{40}$/.test(address)),
+  );
+  const selectedProviderSupported =
+    selectedFeatured.coins.includes(coin.symbol) &&
+    selectedFeatured.methods.includes(payMethod) &&
+    (mode === "buy" || selectedFeatured.sellSupported) &&
+    (selectedFeatured.id !== "transak" || selectedWalletMatchesTransakNetwork);
+
+  function selectProvider(id: string) {
+    setSelectedId(id);
+    setTransakReview(false);
+    if (id === "transak" && payMethod !== "card" && payMethod !== "google") setPayMethod("card");
+  }
+
+  function selectMode(nextMode: Mode) {
+    setMode(nextMode);
+    setTransakReview(false);
+    if (nextMode === "buy") {
+      setSelectedId("transak");
+      if (payMethod !== "card" && payMethod !== "google") setPayMethod("card");
+    } else if (selectedId === "transak") {
+      setSelectedId("moonpay");
+    }
+  }
 
   async function handleLaunch() {
+    if (selectedFeatured.id === "transak") {
+      setTransakReview(true);
+      return;
+    }
     const url = buildUrl(selectedFeatured);
     if (selectedFeatured.id === "coinbase") {
       setCbLoading(true);
@@ -392,7 +458,7 @@ export function FiatBuySellPanel() {
       {/* ── Buy / Sell toggle ── */}
       <div className="flex items-center gap-0.5 p-1 bg-muted/20 rounded-2xl border border-border/30">
         {(["buy","sell"] as Mode[]).map(m => (
-          <button key={m} type="button" onClick={() => setMode(m)}
+          <button key={m} type="button" onClick={() => selectMode(m)}
             className={cn(
               "flex-1 py-2.5 rounded-xl text-sm font-semibold transition-all duration-150",
               mode === m
@@ -406,7 +472,7 @@ export function FiatBuySellPanel() {
 
       {/* ── Payment method pills ── */}
       <div className="flex items-center gap-1.5">
-        {PAY_METHODS.map(pm => (
+        {PAY_METHODS.filter(pm => mode === "sell" || pm.id === "card" || pm.id === "google").map(pm => (
           <button key={pm.id} type="button" onClick={() => setPayMethod(pm.id)}
             className={cn(
               "flex-1 flex items-center justify-center gap-1 py-2 rounded-xl border text-xs font-semibold transition-all",
@@ -466,7 +532,7 @@ export function FiatBuySellPanel() {
 
       {/* ── Swap icon ── */}
       <div className="flex justify-center">
-        <button type="button" onClick={() => setMode(m => m === "buy" ? "sell" : "buy")}
+        <button type="button" onClick={() => selectMode(mode === "buy" ? "sell" : "buy")}
           className="w-8 h-8 rounded-full bg-card border border-border/60 flex items-center justify-center shadow-sm hover:border-primary/50 hover:bg-primary/10 transition-all active:scale-95">
           <RefreshCw className="w-3.5 h-3.5 text-muted-foreground" />
         </button>
@@ -521,17 +587,24 @@ export function FiatBuySellPanel() {
 
       {/* ── Featured provider selector ── */}
       <div>
-        <p className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider mb-2 px-0.5">Choose provider</p>
-        <div className="grid grid-cols-3 gap-2">
-          {FEATURED.map(fp => {
-            const supported = fp.coins.includes(coin.symbol);
+        <p className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider mb-2 px-0.5">
+          {mode === "buy" ? "Buy with Transak" : "Choose provider"}
+        </p>
+        <div className={cn("grid gap-2", mode === "buy" ? "grid-cols-1" : "grid-cols-3")}>
+          {visibleFeatured.map(fp => {
+            const supported =
+              fp.coins.includes(coin.symbol) &&
+              (fp.id === "transak" || fp.methods.includes(payMethod)) &&
+              (mode === "buy" || fp.sellSupported) &&
+              (fp.id !== "transak" || selectedWalletMatchesTransakNetwork);
             const sel = selectedId === fp.id;
             return (
               <button
                 key={fp.id}
                 type="button"
                 disabled={!supported}
-                onClick={() => setSelectedId(fp.id)}
+                onClick={() => selectProvider(fp.id)}
+                data-testid={`button-provider-${fp.id}`}
                 className={cn(
                   "flex flex-col items-center gap-1.5 py-3 px-2 rounded-2xl border text-center transition-all",
                   sel
@@ -544,19 +617,67 @@ export function FiatBuySellPanel() {
                 <span className={cn("text-[11px] font-bold leading-tight", sel ? fp.color : "text-foreground")}>{fp.name}</span>
                 <span className="text-[9px] text-muted-foreground leading-tight">{fp.fee}</span>
                 <span className={cn("text-[9px] font-semibold", KYC_COLOR[fp.kycLevel])}>{KYC_LABEL[fp.kycLevel]}</span>
+                {fp.id === "transak" && <span className="text-[8px] leading-tight text-orange-200/70">{fp.tagline}</span>}
               </button>
             );
           })}
         </div>
         {selectedFeatured && !selectedFeatured.coins.includes(coin.symbol) && (
           <p className="text-[10px] text-yellow-400 mt-1.5 px-1">
-            {selectedFeatured.name} doesn't support {coin.symbol} — pick another provider or coin.
+            {selectedFeatured.name} doesn't support {coin.symbol} — choose another supported asset.
+          </p>
+        )}
+        {coin.symbol !== "BSV" && !selectedWalletMatchesTransakNetwork && (
+          <p className="text-[10px] text-amber-300 mt-1.5 px-1" data-testid="status-transak-wallet-unavailable">
+            Transak requires a connected wallet on the {coin.network} network to receive {coin.symbol} directly. It will not use an OrahDEX deposit address.
+          </p>
+        )}
+        {coin.symbol === "BSV" && (
+          <p className="text-[10px] text-amber-300 mt-1.5 px-1" data-testid="status-transak-asset-unavailable">
+            Transak does not support BSV checkout in this flow.
+          </p>
+        )}
+        {selectedId === "transak" && payMethod !== "card" && payMethod !== "google" && (
+          <p className="text-[10px] text-amber-300 mt-1.5 px-1">
+            Choose card or Google Pay here. Transak shows other eligible methods in its checkout.
           </p>
         )}
       </div>
 
       {/* ── CTA button ── */}
-      {canLaunch ? (
+      {selectedId === "transak" && transakReview && mode === "buy" ? (
+        <div className="space-y-3 rounded-2xl border border-orange-400/20 bg-orange-500/5 p-4" data-testid="panel-transak-review">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <p className="text-sm font-bold text-foreground">Review Transak purchase</p>
+              <p className="mt-1 text-xs text-muted-foreground">Estimated amounts and fees are not final; Transak confirms the quote before payment.</p>
+            </div>
+            <button type="button" onClick={() => setTransakReview(false)} className="text-xs font-semibold text-muted-foreground hover:text-foreground" data-testid="button-edit-transak-purchase">Edit</button>
+          </div>
+          <dl className="space-y-2 text-xs">
+            <div className="flex justify-between gap-3"><dt className="text-muted-foreground">You pay</dt><dd className="font-semibold" data-testid="text-transak-amount">{fiat.code} {numAmt.toLocaleString()}</dd></div>
+            <div className="flex justify-between gap-3"><dt className="text-muted-foreground">Asset</dt><dd className="font-semibold" data-testid="text-transak-asset">{coin.name} ({coin.symbol})</dd></div>
+            <div className="flex justify-between gap-3"><dt className="text-muted-foreground">Network</dt><dd className="font-semibold" data-testid="text-transak-network">{coin.network}</dd></div>
+            <div className="flex justify-between gap-3"><dt className="text-muted-foreground">Payment method</dt><dd className="font-semibold" data-testid="text-transak-payment-method">{payMethod === "google" ? "Google Pay" : "Card"}</dd></div>
+            <div className="space-y-1"><dt className="text-muted-foreground">Destination wallet</dt><dd className="break-all font-mono text-[10px]" data-testid="text-transak-destination">{address}</dd></div>
+          </dl>
+          <p className="text-[11px] leading-relaxed text-muted-foreground" data-testid="text-transak-apple-pay-eligibility">
+            Payment options are confirmed by Transak for your account and region. Apple Pay is shown in Transak only when its eligibility checks and your device support it.
+          </p>
+          <TransakCheckoutAction
+            purchase={{
+              asset: coin.symbol,
+              fiat: fiat.code,
+              amount: numAmt,
+              address: address ?? "",
+              paymentMethod: payMethod === "google" ? "google" : "card",
+            }}
+            label="Continue to Transak"
+            disabled={!selectedWalletMatchesTransakNetwork || !selectedProviderSupported}
+            testId="button-transak-panel-checkout"
+          />
+        </div>
+      ) : canLaunch && selectedProviderSupported ? (
         <button
           type="button"
           disabled={cbLoading}
@@ -582,12 +703,16 @@ export function FiatBuySellPanel() {
         </button>
       ) : (
         <div className="w-full py-4 rounded-2xl font-bold text-base flex items-center justify-center gap-2 mt-0.5 bg-muted/50 text-muted-foreground/40 cursor-not-allowed">
-          Enter amount
+          {selectedId === "transak" && !selectedWalletMatchesTransakNetwork
+            ? "Connect a supported wallet"
+            : !selectedProviderSupported
+              ? "Choose a supported provider"
+              : "Enter a supported amount"}
         </div>
       )}
 
       {/* ── Other providers row ── */}
-      <div className="flex items-center justify-between px-1">
+      {mode === "sell" && <div className="flex items-center justify-between px-1">
         <span className="text-[10px] text-muted-foreground/50">Also available:</span>
         <div className="flex items-center gap-2">
           {PROVIDERS.filter(p =>
@@ -607,7 +732,7 @@ export function FiatBuySellPanel() {
             </a>
           ))}
         </div>
-      </div>
+      </div>}
 
     </div>
   );

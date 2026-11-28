@@ -7,6 +7,8 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useWalletStore } from "@/store/useWalletStore";
+import { TransakCheckoutAction } from "@/components/TransakCheckoutAction";
+import { validateClientTransakPurchase } from "@/lib/transakCheckout";
 
 interface Props {
   open: boolean;
@@ -93,16 +95,6 @@ interface PayMethodDef {
 
 const PAY_METHODS: PayMethodDef[] = [
   {
-    id: "apple",
-    label: "Apple Pay",
-    sublabel: "Instant · Touch/Face ID",
-    icon: <span className="text-2xl leading-none">🍎</span>,
-    bg: "bg-black hover:bg-neutral-900",
-    border: "border-neutral-700",
-    text: "text-white",
-    badge: "INSTANT",
-  },
-  {
     id: "google",
     label: "Google Pay",
     sublabel: "Instant · Google account",
@@ -123,24 +115,6 @@ const PAY_METHODS: PayMethodDef[] = [
     border: "border-blue-500/30",
     text: "text-white",
     badge: "POPULAR",
-  },
-  {
-    id: "bank",
-    label: "Bank Transfer",
-    sublabel: "SEPA · ACH · Wire · SWIFT",
-    icon: <Building2 className="w-7 h-7 text-emerald-400" />,
-    bg: "bg-gradient-to-br from-emerald-950/60 to-emerald-900/40 hover:from-emerald-950/80",
-    border: "border-emerald-500/30",
-    text: "text-white",
-  },
-  {
-    id: "crypto",
-    label: "Pay with Crypto",
-    sublabel: "BTC · ETH · USDT · stablecoins",
-    icon: <span className="text-2xl leading-none">₿</span>,
-    bg: "bg-gradient-to-br from-green-950/60 to-green-900/40 hover:from-green-950/80",
-    border: "border-green-500/30",
-    text: "text-white",
   },
 ];
 
@@ -165,7 +139,7 @@ const COINBASE_SLUGS: Record<string, string> = {
 const PROVIDERS: ProviderDef[] = [
   {
     id:"transak", name:"Transak", badge:"🔶", color:"text-orange-400", fee:"0.5–2%", feeAvgPct:1.25, minUSD:1, maxUSD:50000, rating:4.6, kycLevel:"light",
-    methods:["card","apple","google","bank"],
+    methods:["card","google"],
     coins:["BTC","ETH","SOL","XRP","BNB","ADA","DOGE","AVAX","MATIC","LINK","DOT","UNI","ATOM","LTC","BCH","NEAR","ARB","OP","APT","SUI","INJ"],
     baseUrl:"https://global.transak.com",
     params:(coin,fiat,amt,_m,addr)=>({ defaultCryptoCurrency:coin, fiatAmount:amt, fiatCurrency:fiat, ...(addr?{walletAddress:addr}:{}) }),
@@ -277,6 +251,7 @@ const PROVIDERS: ProviderDef[] = [
     params:(coin,fiat,amt)=>({ crypto_currency:coin, fiat_currency:fiat, requested_amount:amt, requested_currency:fiat }),
   },
 ];
+const BUY_PROVIDERS = PROVIDERS.filter(provider => provider.id === "transak");
 
 // ── Coin catalogue ─────────────────────────────────────────────────────────────
 interface CoinDef { symbol:string; name:string; color:string }
@@ -409,11 +384,11 @@ export function BuyCryptoModal({ open, onClose, defaultCoin = "BTC", defaultPayM
   const coinNet  = COIN_NETWORKS[coin] ?? { type:"native", name:coin, nativeSymbol:coin, addressHint:"Enter your address" };
   const coinDef  = COINS.find(c => c.symbol === coin);
 
-  const supportedProviders = PROVIDERS
+  const supportedProviders = BUY_PROVIDERS
     .filter(p => p.coins.includes(coin) && p.methods.includes(payMethod))
     .sort((a, b) => a.feeAvgPct - b.feeAvgPct);
-  const allProvidersForCoin = PROVIDERS.filter(p => p.coins.includes(coin));
-  const selectedProvider   = PROVIDERS.find(p => p.id === providerId) ?? supportedProviders[0];
+  const allProvidersForCoin = BUY_PROVIDERS.filter(p => p.coins.includes(coin));
+  const selectedProvider   = BUY_PROVIDERS.find(p => p.id === providerId) ?? supportedProviders[0];
   const filteredCoins = COINS.filter(c => !search || c.symbol.toLowerCase().includes(search.toLowerCase()) || c.name.toLowerCase().includes(search.toLowerCase()));
 
   const effectiveAddr = coinNet.type === "native" ? nativeAddr : (address ?? "");
@@ -568,14 +543,14 @@ export function BuyCryptoModal({ open, onClose, defaultCoin = "BTC", defaultPayM
 
   function selectMethod(m: PayMethod) {
     setPayMethod(m);
-    const prov = PROVIDERS.find(p => p.coins.includes(coin) && p.methods.includes(m));
+    const prov = BUY_PROVIDERS.find(p => p.coins.includes(coin) && p.methods.includes(m));
     setProviderId(prov?.id ?? "");
     setStep("quote");
   }
 
   function getProviderUrl(pId: string) {
-    const p = PROVIDERS.find(x => x.id === pId);
-    if (!p) return "#";
+    const p = BUY_PROVIDERS.find(x => x.id === pId);
+    if (!p || pId === "transak") return "#";
     const baseParams = p.params(coin,fiat,amount,payMethod,effectiveAddr) as Record<string,string>;
     return `${p.baseUrl}?${new URLSearchParams(baseParams)}`;
   }
@@ -584,6 +559,20 @@ export function BuyCryptoModal({ open, onClose, defaultCoin = "BTC", defaultPayM
     if (coinNet.type === "native") {
       if (!nativeAddr.trim()) { setAddrErr(`Enter your ${coin} address to continue.`); return; }
       if (nativeAddr.trim().length < 20) { setAddrErr("Address looks too short — double-check it."); return; }
+    }
+    if (selectedProvider?.id === "transak") {
+      if (coinNet.type === "evm" && targetChainId && activeChainId !== targetChainId) {
+        setSwitchErr(`Transak will deliver ${coin} on ${targetChain?.name ?? coinNet.name}. Switch the wallet to that network before continuing.`);
+        return;
+      }
+      const error = validateClientTransakPurchase({
+        asset: coin,
+        fiat,
+        amount,
+        address: effectiveAddr,
+        paymentMethod: payMethod === "google" ? "google" : "card",
+      });
+      if (error) { setAddrErr(error); return; }
     }
     setAddrErr(null);
     if (!providerId && supportedProviders.length > 0) setProviderId(supportedProviders[0].id);
@@ -928,7 +917,7 @@ export function BuyCryptoModal({ open, onClose, defaultCoin = "BTC", defaultPayM
               <div className="space-y-1.5">
                 {filteredCoins.map(c => {
                   const net = COIN_NETWORKS[c.symbol];
-                  const pCount = PROVIDERS.filter(p => p.coins.includes(c.symbol)).length;
+                  const pCount = BUY_PROVIDERS.filter(p => p.coins.includes(c.symbol)).length;
                   return (
                     <button key={c.symbol} onClick={()=>selectCoin(c.symbol)}
                       className="w-full flex items-center gap-3 p-3 rounded-xl border border-border hover:border-primary/50 hover:bg-primary/5 transition-all text-left group">
@@ -973,7 +962,7 @@ export function BuyCryptoModal({ open, onClose, defaultCoin = "BTC", defaultPayM
               {/* Big payment method cards */}
               <div className="grid grid-cols-1 gap-2.5">
                 {PAY_METHODS.map(m => {
-                  const provCount = PROVIDERS.filter(p => p.coins.includes(coin) && p.methods.includes(m.id)).length;
+                    const provCount = BUY_PROVIDERS.filter(p => p.coins.includes(coin) && p.methods.includes(m.id)).length;
                   return (
                     <button key={m.id} onClick={()=>selectMethod(m.id)}
                       disabled={provCount === 0}
@@ -993,7 +982,7 @@ export function BuyCryptoModal({ open, onClose, defaultCoin = "BTC", defaultPayM
                           )}
                         </div>
                         <div className={cn("text-[11px] mt-0.5 opacity-70")}>{m.sublabel}</div>
-                        <div className="text-[10px] mt-1 opacity-50">{provCount} provider{provCount!==1?"s":""} · {PROVIDERS.filter(p=>p.coins.includes(coin)&&p.methods.includes(m.id)).map(p=>p.name).join(", ")}</div>
+                        <div className="text-[10px] mt-1 opacity-50">{provCount} provider{provCount!==1?"s":""} · {BUY_PROVIDERS.filter(p=>p.coins.includes(coin)&&p.methods.includes(m.id)).map(p=>p.name).join(", ")}</div>
                       </div>
                       <ChevronRight className={cn("w-5 h-5 shrink-0 opacity-60 group-hover:opacity-100 transition-opacity", provCount===0?"hidden":"")}/>
                     </button>
@@ -1003,7 +992,7 @@ export function BuyCryptoModal({ open, onClose, defaultCoin = "BTC", defaultPayM
 
               <div className="flex items-center gap-2 p-3 bg-secondary/40 border border-border rounded-xl">
                 <Shield className="w-4 h-4 text-green-400 shrink-0"/>
-                <p className="text-[11px] text-muted-foreground">All payment providers are regulated and use bank-grade encryption. OrahDEX never sees your payment details.</p>
+                <p className="text-[11px] text-muted-foreground">Transak handles payment details in its checkout. OrahDEX never sees your payment details.</p>
               </div>
             </div>
           )}
@@ -1193,7 +1182,8 @@ export function BuyCryptoModal({ open, onClose, defaultCoin = "BTC", defaultPayM
                         return (
                           <button key={p.id} onClick={()=>setProviderId(p.id)}
                             className={cn("w-full flex items-start gap-3 p-3.5 rounded-xl border text-left transition-all",
-                              sel?"border-primary bg-primary/8 shadow-sm":"border-border hover:border-primary/40 hover:bg-white/5")}>
+                              sel?"border-primary bg-primary/8 shadow-sm":"border-border hover:border-primary/40 hover:bg-white/5")}
+                            data-testid={`button-provider-${p.id}`}>
                             <div className="w-10 h-10 rounded-xl bg-secondary/60 flex items-center justify-center text-xl shrink-0">{p.badge}</div>
                             <div className="flex-1 min-w-0">
                               <div className="flex items-center gap-2 flex-wrap">
@@ -1252,7 +1242,8 @@ export function BuyCryptoModal({ open, onClose, defaultCoin = "BTC", defaultPayM
                     ["Fee",        selectedProvider.fee,                              ""],
                     ["KYC",        KYC_LABEL[selectedProvider.kycLevel],             KYC_COLOR[selectedProvider.kycLevel]],
                   ].map(([l,v,c])=>(
-                    <div key={l} className="flex justify-between text-sm">
+                    <div key={l} className="flex justify-between text-sm"
+                      data-testid={selectedProvider.id === "transak" ? `text-transak-summary-${String(l).toLowerCase().replace(/\s+/g, "-")}` : undefined}>
                       <span className="text-muted-foreground">{l}</span>
                       <span className={cn("font-semibold text-right max-w-[60%]",c)}>{v}</span>
                     </div>
@@ -1293,7 +1284,7 @@ export function BuyCryptoModal({ open, onClose, defaultCoin = "BTC", defaultPayM
                   )}
                 </div>
                 <div className="font-mono text-[11px] text-muted-foreground break-all bg-black/20 rounded-lg p-2 select-all cursor-text">
-                  {effectiveAddr || <span className="text-muted-foreground/50 italic">No address set — go back to step 4</span>}
+                  <span data-testid="text-transak-destination">{effectiveAddr || "No address set — go back to step 4"}</span>
                 </div>
                 {effectiveAddr && (
                   <p className="text-[10px] text-green-400/60 mt-1.5">Tap the address to select all · use Copy button or paste directly into the provider</p>
@@ -1319,18 +1310,33 @@ export function BuyCryptoModal({ open, onClose, defaultCoin = "BTC", defaultPayM
               </div>
 
               {/* Primary CTA */}
-              <button type="button" disabled={cbLoading}
-                onClick={() => {
-                  const url = getProviderUrl(selectedProvider.id);
-                  if (selectedProvider.id === "coinbase") openCoinbase(url);
-                  else window.open(url, "_blank", "noopener,noreferrer");
-                }}
-                className="flex items-center justify-center gap-2 w-full bg-primary text-primary-foreground py-4 rounded-xl font-black text-sm hover:opacity-90 transition-opacity shadow-lg shadow-primary/20 disabled:opacity-60">
-                {cbLoading && selectedProvider.id === "coinbase"
-                  ? <><RefreshCw className="w-4 h-4 animate-spin"/>Connecting to Coinbase…</>
-                  : <><span className="text-xl">{selectedProvider.badge}</span>Buy {coin} via {selectedProvider.name}<ExternalLink className="w-4 h-4"/></>
-                }
-              </button>
+              {selectedProvider.id === "transak" ? (
+                <TransakCheckoutAction
+                  purchase={{
+                    asset: coin,
+                    fiat,
+                    amount,
+                    address: effectiveAddr,
+                    paymentMethod: payMethod === "google" ? "google" : "card",
+                  }}
+                  label={`Buy ${coin} via Transak`}
+                  className="py-4 text-sm"
+                  testId="button-transak-checkout"
+                />
+              ) : (
+                <button type="button" disabled={cbLoading}
+                  onClick={() => {
+                    const url = getProviderUrl(selectedProvider.id);
+                    if (selectedProvider.id === "coinbase") openCoinbase(url);
+                    else window.open(url, "_blank", "noopener,noreferrer");
+                  }}
+                  className="flex items-center justify-center gap-2 w-full bg-primary text-primary-foreground py-4 rounded-xl font-black text-sm hover:opacity-90 transition-opacity shadow-lg shadow-primary/20 disabled:opacity-60">
+                  {cbLoading && selectedProvider.id === "coinbase"
+                    ? <><RefreshCw className="w-4 h-4 animate-spin"/>Connecting to Coinbase…</>
+                    : <><span className="text-xl">{selectedProvider.badge}</span>Buy {coin} via {selectedProvider.name}<ExternalLink className="w-4 h-4"/></>
+                  }
+                </button>
+              )}
 
               {/* Other providers */}
               {supportedProviders.filter(p=>p.id!==selectedProvider.id).length > 0 && (
@@ -1338,18 +1344,28 @@ export function BuyCryptoModal({ open, onClose, defaultCoin = "BTC", defaultPayM
                   <p className="text-[11px] text-muted-foreground font-semibold uppercase tracking-wider mb-2">Other providers</p>
                   <div className="space-y-1.5">
                     {supportedProviders.filter(p=>p.id!==selectedProvider.id).map(p=>(
-                      <button key={p.id} type="button"
-                        onClick={() => {
-                          const url = getProviderUrl(p.id);
-                          if (p.id === "coinbase") openCoinbase(url);
-                          else window.open(url, "_blank", "noopener,noreferrer");
-                        }}
-                        className="flex items-center gap-3 w-full bg-secondary/40 border border-border py-2.5 px-3.5 rounded-xl text-sm hover:border-primary/50 transition-colors">
-                        <span className="text-lg">{p.badge}</span>
-                        <span className="flex-1 font-medium text-left">{p.name}</span>
-                        <span className="text-xs text-muted-foreground">{p.fee}</span>
-                        <ExternalLink className="w-3 h-3 text-muted-foreground"/>
-                      </button>
+                      p.id === "transak" ? (
+                        <button key={p.id} type="button" onClick={() => setProviderId(p.id)}
+                          className="flex items-center gap-3 w-full bg-orange-500/5 border border-orange-400/20 py-2.5 px-3.5 rounded-xl text-sm hover:border-orange-400/50 transition-colors"
+                          data-testid="button-transak-alternative">
+                          <span className="text-lg">{p.badge}</span>
+                          <span className="flex-1 font-medium text-left">Review with {p.name}</span>
+                          <span className="text-xs text-muted-foreground">{p.fee}</span>
+                        </button>
+                      ) : (
+                        <button key={p.id} type="button"
+                          onClick={() => {
+                            const url = getProviderUrl(p.id);
+                            if (p.id === "coinbase") openCoinbase(url);
+                            else window.open(url, "_blank", "noopener,noreferrer");
+                          }}
+                          className="flex items-center gap-3 w-full bg-secondary/40 border border-border py-2.5 px-3.5 rounded-xl text-sm hover:border-primary/50 transition-colors">
+                          <span className="text-lg">{p.badge}</span>
+                          <span className="flex-1 font-medium text-left">{p.name}</span>
+                          <span className="text-xs text-muted-foreground">{p.fee}</span>
+                          <ExternalLink className="w-3 h-3 text-muted-foreground"/>
+                        </button>
+                      )
                     ))}
                   </div>
                 </div>
@@ -1361,6 +1377,11 @@ export function BuyCryptoModal({ open, onClose, defaultCoin = "BTC", defaultPayM
                   {selectedProvider.name} sends {coin} to your {coinNet.name} address. Typically within 5–30 minutes of payment confirmation. OrahDEX never handles your funds.
                 </p>
               </div>
+              {selectedProvider.id === "transak" && (
+                <div className="rounded-xl border border-orange-400/20 bg-orange-500/5 p-3 text-[11px] leading-relaxed text-muted-foreground" data-testid="text-transak-payment-eligibility">
+                  Transak shows payment options based on your region and account. Apple Pay appears in its checkout only when Transak and your device make it available. The receive estimate and fees are indicative; Transak confirms the final quote. Purchased crypto goes directly to this wallet and is not credited to an OrahDEX exchange balance.
+                </div>
+              )}
             </div>
           )}
 
