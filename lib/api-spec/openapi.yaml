@@ -1675,6 +1675,16 @@ components:
           format: date-time
         onChain:
           type: boolean
+          description: A recognized chain transaction reference is available; this does not prove confirmation.
+        chainId:
+          type: integer
+          nullable: true
+          description: EVM chain ID from stored order evidence, when unambiguous.
+        transactionUrl:
+          type: string
+          format: uri
+          nullable: true
+          description: Chain-specific public explorer link. BSV references use the built-in BSV lookup.
       required:
         - id
         - category

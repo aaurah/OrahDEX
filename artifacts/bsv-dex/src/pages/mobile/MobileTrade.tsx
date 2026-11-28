@@ -1142,13 +1142,13 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     staleTime: 240_000,
   });
 
-  const { data: orderBook, dataUpdatedAt: orderBookUpdatedAt } = useQuery({
+  const { data: orderBook } = useQuery({
     queryKey: ["orderbook", symbol],
     queryFn: () => fetch(`${BASE}/api/markets/${encodedSymbol}/orderbook`).then(r => r.json()),
     refetchInterval: 5000,
   });
 
-  const { data: recentTrades = [], dataUpdatedAt: recentTradesUpdatedAt } = useQuery({
+  const { data: recentTrades = [] } = useQuery({
     queryKey: ["trades", symbol],
     queryFn: async () => {
       const r = await fetch(`${BASE}/api/markets/${encodedSymbol}/trades`);
@@ -1181,6 +1181,16 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     staleTime: 60_000,
     retry: false,
   });
+
+  const lastExecution = Array.isArray(recentTrades) ? recentTrades[0] : undefined;
+  const executionRevision = lastExecution
+    ? `${chartSymbol}:${lastExecution.id}:${lastExecution.quantity}:${lastExecution.timestamp}` : "";
+  const lastExecutionRevisionRef = useRef("");
+  useEffect(() => {
+    if (isFutures || !executionRevision || lastExecutionRevisionRef.current === executionRevision) return;
+    lastExecutionRevisionRef.current = executionRevision;
+    void queryClient.invalidateQueries({ queryKey: ["candles", chartSymbol] });
+  }, [executionRevision, chartSymbol, queryClient, isFutures]);
 
   const lastPrice = parseFloat(ticker?.lastPrice) || lePairPrice || liveBridgeRate || 0;
 
@@ -1217,25 +1227,9 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   // Bridge pairs cannot synthesize fillable depth, but confirmed wallet-escrow
   // orders returned by the API are real and must remain visible.
   const hasRealOB = rawOB?.bids?.length > 0 || rawOB?.asks?.length > 0;
-  const bestBid = Number(rawOB?.bids?.[0]?.[0] ?? 0);
-  const bestAsk = Number(rawOB?.asks?.[0]?.[0] ?? 0);
-  const bookIsHealthy =
-    hasRealOB &&
-    bestBid > 0 &&
-    bestAsk > 0 &&
-    bestBid <= bestAsk &&
-    Date.now() - orderBookUpdatedAt < 15_000;
-  const latestOrderbookTradePrice = bookIsHealthy && Date.now() - recentTradesUpdatedAt < 15_000
-    ? (Array.isArray(recentTrades) ? recentTrades : [])
-        .filter((trade: any) => {
-          const price = Number(trade?.price);
-          const txid = String(trade?.txid ?? "").toLowerCase();
-          return Number.isFinite(price) && price > 0 && !txid.startsWith("htlc-pending-");
-        })
-        .sort((a: any, b: any) => Number(b?.timestamp ?? 0) - Number(a?.timestamp ?? 0))[0]
-        ?.price ?? 0
-    : 0;
-  const chartPrice = latestOrderbookTradePrice > 0 ? Number(latestOrderbookTradePrice) : fallbackPrice;
+  // The API preserves completed fills in their timestamped candle ranges.
+  // Keep following the live rate rather than pinning to an old last fill.
+  const chartPrice = fallbackPrice;
   const chartCandles = useMemo(() => {
     if (!candleRows.length || !Number.isFinite(chartPrice) || chartPrice <= 0) return candleRows;
     const last = candleRows[candleRows.length - 1];

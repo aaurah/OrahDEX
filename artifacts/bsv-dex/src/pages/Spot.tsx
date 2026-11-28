@@ -931,14 +931,14 @@ export function SpotTrading() {
           <span className="text-sm font-mono text-foreground mt-0.5">{formatVolume(ticker.volume)}</span>
         </div>
 
-        {/* BSV Settlement Badge — always visible, since all trades settle on BSV */}
+        {/* Settlement depends on the selected route; do not label EVM trades as BSV. */}
         <div className="ml-auto flex items-center gap-1.5 px-3 py-1.5 bg-green-500/10 border border-green-500/25 rounded-xl shrink-0">
           <span className="text-sm leading-none animate-pulse">⚡</span>
           <div className="hidden sm:block">
-            <p className="text-[10px] font-black text-green-400 uppercase tracking-wider leading-tight">BSV Settlement</p>
-            <p className="text-[9px] text-green-300/60 leading-tight">Fastest · &lt;5s · ~$0.001</p>
+            <p className="text-[10px] font-black text-green-400 uppercase tracking-wider leading-tight">{tradeMode === "swap" ? "Swap settlement" : "Orderbook settlement"}</p>
+            <p className="text-[9px] text-green-300/60 leading-tight">See transaction network</p>
           </div>
-          <span className="sm:hidden text-[10px] font-bold text-green-400">BSV</span>
+          <span className="sm:hidden text-[10px] font-bold text-green-400">Route-specific</span>
         </div>
       </div>
 
@@ -1056,6 +1056,7 @@ export function SpotTrading() {
               key={symbol}
               symbol={symbol}
               interval={candleInterval}
+              tradeRevision={apiTrades?.[0] ? `${apiTrades[0].id}:${apiTrades[0].quantity}:${apiTrades[0].timestamp}` : ""}
               onIntervalChange={setCandleInterval}
               data={candles}
             />

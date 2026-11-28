@@ -8,9 +8,8 @@
  *   4. No history → unsupported pairs remain empty rather than inventing movement
  */
 
-import { db, pool } from "@workspace/db";
-import { tradesTable } from "@workspace/db/schema";
-import { gte, and, eq } from "drizzle-orm";
+import { pool } from "@workspace/db";
+import { candleBucket, fetchExecutedCandleRanges } from "./executedCandleRanges.js";
 import { logger } from "./logger.js";
 import { getCoinGeckoApiKey, resolveCoinGeckoId } from "./priceUpdater.js";
 import { BoundedMap } from "./boundedMap.js";
@@ -266,8 +265,9 @@ async function buildCandlesFromOrderbookSnapshots(
   if (!rows.length) return [];
 
   const buckets = new Map<number, Candle>();
+  const bucketInterval = Object.keys(INTERVAL_SECONDS).find(key => INTERVAL_SECONDS[key] === intervalSec) ?? "1h";
   for (const row of rows) {
-    const time = Math.floor(Number(row.bucket_sec) / intervalSec) * intervalSec;
+    const time = candleBucket(Number(row.bucket_sec), bucketInterval);
     const open = Number(row.open);
     const high = Number(row.high);
     const low = Number(row.low);
@@ -312,37 +312,8 @@ async function buildCandlesFromOwnTrades(
   intervalSec: number,
   limit: number,
 ): Promise<Candle[]> {
-  const lookback = intervalSec * limit;
-  const since    = new Date(Date.now() - lookback * 1000);
-
-  const rows = await db
-    .select()
-    .from(tradesTable)
-    .where(and(eq(tradesTable.symbol, symbol), gte(tradesTable.timestamp, since)));
-
-  if (!rows.length) return [];
-
-  const buckets = new Map<number, { o: number; h: number; l: number; c: number; v: number }>();
-  for (const row of rows) {
-    const ts     = Math.floor(row.timestamp.getTime() / 1000);
-    const bucket = Math.floor(ts / intervalSec) * intervalSec;
-    const price  = parseFloat(row.price);
-    const qty    = parseFloat(row.quantity);
-    const e = buckets.get(bucket);
-    if (!e) {
-      buckets.set(bucket, { o: price, h: price, l: price, c: price, v: qty });
-    } else {
-      e.h = Math.max(e.h, price);
-      e.l = Math.min(e.l, price);
-      e.c = price;
-      e.v += qty;
-    }
-  }
-
-  return [...buckets.entries()]
-    .sort((a, b) => a[0] - b[0])
-    .slice(-limit)
-    .map(([t, b]) => ({ time: t, open: b.o, high: b.h, low: b.l, close: b.c, volume: b.v }));
+  const interval = Object.keys(INTERVAL_SECONDS).find(key => INTERVAL_SECONDS[key] === intervalSec) ?? "1h";
+  return fetchExecutedCandleRanges(symbol, interval, limit);
 }
 
 /* ── 2. OKX public candles (primary real-data source — not geo-blocked) ─────── */
@@ -671,9 +642,11 @@ export function resampleCandles(candles: Candle[], targetInterval: '1w' | '1M'):
 }
 
 /* ── Pin the last candle's close to the live price ──────────────────────────── */
-function pinLastCandle(candles: Candle[], lastPrice: number): Candle[] {
+function pinLastCandle(candles: Candle[], lastPrice: number, interval = "1h"): Candle[] {
   if (!candles.length || !(lastPrice > 0)) return candles;
   const last = candles[candles.length - 1]!;
+  // Do not apply today's quote to a candle from an earlier time bucket.
+  if (candleBucket(last.time, interval) !== candleBucket(Math.floor(Date.now() / 1000), interval)) return candles;
   candles[candles.length - 1] = {
     ...last,
     close: lastPrice,
@@ -701,8 +674,10 @@ export async function fetchRealCandles(
   interval:  string,
   limit:     number,
   onSource?: (source: string) => void,
+  ownCandlesOverride?: Candle[],
+  referenceOnly = false,
 ): Promise<Candle[]> {
-  const cacheKey = `${symbol}:${interval}:${limit}`;
+  const cacheKey = `${symbol}:${interval}:${limit}${referenceOnly ? ":reference" : ""}`;
   const cached   = getCached(cacheKey);
   if (cached !== null) {
     const source = candleSourceCache.get(cacheKey) ?? "unknown";
@@ -711,7 +686,7 @@ export async function fetchRealCandles(
       if (source === "coingecko" || source === "orderbook-snapshots" || source === "cross-reference") {
         return cached.map((candle) => ({ ...candle }));
       }
-      return pinLastCandle([...cached.slice(0, -1), { ...cached[cached.length - 1]! }], lastPrice);
+      return pinLastCandle([...cached.slice(0, -1), { ...cached[cached.length - 1]! }], lastPrice, interval);
     }
     // Older server instances cached empty results for the full positive-cache
     // TTL. Drop those entries so a transient provider outage can recover now.
@@ -742,11 +717,11 @@ export async function fetchRealCandles(
   // ── 1. Own trades (sovereign source of truth) ──────────────────────────────
   try {
     const intervalSec = INTERVAL_SECONDS[interval] || 3600;
-    const ownCandles  = await buildCandlesFromOwnTrades(symbol, intervalSec, limit);
+    const ownCandles  = referenceOnly ? [] : ownCandlesOverride ?? await buildCandlesFromOwnTrades(symbol, intervalSec, limit);
     if (isValidCandleSet(ownCandles, minRequired)) {
       setCached(cacheKey, ownCandles, "orahdex-trades");
       onSource?.("orahdex-trades");
-      return pinLastCandle(ownCandles, lastPrice);
+      return pinLastCandle(ownCandles, lastPrice, interval);
     }
   } catch (err) {
     logger.warn({ err, symbol }, "Own-trades candle build failed");
@@ -755,7 +730,7 @@ export async function fetchRealCandles(
   // ── 2. First-party live order-book quotes, never reported as traded volume ──
   try {
     const intervalSec = INTERVAL_SECONDS[interval] || 3600;
-    const quoteCandles = await buildCandlesFromOrderbookSnapshots(symbol, intervalSec, limit);
+    const quoteCandles = referenceOnly ? [] : await buildCandlesFromOrderbookSnapshots(symbol, intervalSec, limit);
     if (isValidCandleSet(quoteCandles, minRequired)) {
       setCached(cacheKey, quoteCandles, "orderbook-snapshots");
       onSource?.("orderbook-snapshots");
@@ -779,7 +754,7 @@ export async function fetchRealCandles(
         setCached(cacheKey, candles, "okx");
         onSource?.("okx");
         logger.debug({ symbol, count: candles.length, source: "okx" }, "Candles from OKX");
-        return pinLastCandle(candles, lastPrice);
+        return pinLastCandle(candles, lastPrice, interval);
       }
     } catch (err) {
       logger.warn({ err, symbol }, "OKX candle fetch failed — trying Binance");
@@ -794,7 +769,7 @@ export async function fetchRealCandles(
         setCached(cacheKey, candles, "binance");
         onSource?.("binance");
         logger.debug({ symbol, count: candles.length, source: "binance" }, "Candles from Binance");
-        return pinLastCandle(candles, lastPrice);
+        return pinLastCandle(candles, lastPrice, interval);
       }
     } catch (err) {
       logger.warn({ err, symbol }, "Binance candle fetch failed — trying Gate.io");
@@ -809,7 +784,7 @@ export async function fetchRealCandles(
         setCached(cacheKey, candles, "gateio");
         onSource?.("gateio");
         logger.debug({ symbol, count: candles.length, source: "gateio" }, "Candles from Gate.io");
-        return pinLastCandle(candles, lastPrice);
+        return pinLastCandle(candles, lastPrice, interval);
       }
     } catch (err) {
       logger.warn({ err, symbol }, "Gate.io candle fetch failed — trying Poloniex");
@@ -824,7 +799,7 @@ export async function fetchRealCandles(
         setCached(cacheKey, candles, "poloniex");
         onSource?.("poloniex");
         logger.debug({ symbol, count: candles.length, source: "poloniex" }, "Candles from Poloniex");
-        return pinLastCandle(candles, lastPrice);
+        return pinLastCandle(candles, lastPrice, interval);
       }
     } catch (err) {
       logger.warn({ err, symbol }, "Poloniex candle fetch failed");
@@ -840,7 +815,7 @@ export async function fetchRealCandles(
         setCached(cacheKey, candles, "gateio");
         onSource?.("gateio");
         logger.debug({ symbol, count: candles.length, source: "gateio-cross" }, "Cross-pair candles from Gate.io");
-        return pinLastCandle(candles, lastPrice);
+        return pinLastCandle(candles, lastPrice, interval);
       }
     } catch (err) {
       logger.debug({ symbol, err }, "Gate.io cross-pair candles unavailable");

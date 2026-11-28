@@ -106,7 +106,11 @@ function ActivityRow({ item, onInspect }: { item: ExplorerActivity; onInspect: (
         <div className="activity-meta"><span>{privacySafe(item.category)}</span>{item.pair && <><i />{privacySafe(item.pair)}</>}{item.network && <><i />{privacySafe(item.network)}</>}</div>
       </div>
       <div className="activity-value">{item.amount && <strong>{privacySafe(formatAmount(item.amount))}{item.asset ? ` ${privacySafe(item.asset)}` : ""}</strong>}<span>{relativeTime(item.createdAt)}</span></div>
-      {item.onChain && item.txid && <button type="button" className="activity-link" onClick={() => onInspect(item.txid!)} aria-label="Inspect public BSV transaction" data-testid={`button-activity-tx-${item.id}`}><ExternalLink size={14} /></button>}
+      {item.onChain && item.txid && (
+        item.transactionUrl
+          ? <a className="activity-link" href={item.transactionUrl} target="_blank" rel="noopener noreferrer" aria-label={`Inspect ${item.network ?? "network"} transaction`} data-testid={`button-activity-tx-${item.id}`}><ExternalLink size={14} /></a>
+          : item.network?.toLowerCase() === "bsv" && <button type="button" className="activity-link" onClick={() => onInspect(item.txid!)} aria-label="Inspect public BSV transaction" data-testid={`button-activity-tx-${item.id}`}><ExternalLink size={14} /></button>
+      )}
     </article>
   );
 }
@@ -203,7 +207,7 @@ export function ExplorerPage() {
           <div className="search-intro">
             <div className="search-kicker"><Fingerprint size={14} /> PUBLIC BSV LEDGER</div>
             <h2>Find a record.<br /><em>Follow it on-chain.</em></h2>
-            <p>Search a transaction ID, block height, or Base58 BSV address.</p>
+            <p>Search a BSV transaction ID, block height or address. <a href="#activity-heading" className="underline underline-offset-2">View OrahDEX trade activity across networks.</a></p>
           </div>
           <form className="explorer-search" onSubmit={handleSearch} data-testid="form-explorer-search">
             <Search size={18} className="search-leading" />
@@ -297,7 +301,7 @@ export function ExplorerPage() {
             <div><div className="section-label"><Waypoints size={14} /> ORAHDEX / STORED ACTIVITY</div><h2 id="activity-heading">OrahDEX activity <span className="record-count">{activityQuery.data?.items.length ?? 0} records</span></h2></div>
             <div className="activity-caption"><ShieldCheck size={15} /><span>Wallet addresses are never shown</span></div>
           </div>
-          <div className="activity-disclosure" data-testid="text-activity-disclosure"><CircleAlert size={14} /><p>These are records stored by OrahDEX. Open orders and internal activity are not confirmed blockchain transactions; only entries with a transaction ID can be verified on-chain. This is not a complete event audit.</p></div>
+          <div className="activity-disclosure" data-testid="text-activity-disclosure"><CircleAlert size={14} /><p>Customer orders and recorded trades across networks are shown here; generated liquidity quotes are excluded. A transaction reference is not proof of confirmation. BSV links use this explorer; Ethereum and other EVM links open their own network explorer. A trade on Ethereum is not automatically a BSV settlement. Wallet addresses are omitted. This is not a complete event audit.</p></div>
           {activityQuery.isLoading ? <LoadingRows count={4} /> : activityQuery.isError ? <ErrorState testId="button-retry-activity" onRetry={() => void activityQuery.refetch()} /> : activity.length ? (
             <>
               <div className="activity-list">{activity.map((item) => <ActivityRow key={item.id} item={item} onInspect={(txid) => { setSubmittedValue(txid); setSearchInput(txid); setLookupKind("tx"); setSelectedBlock(null); }} />)}</div>

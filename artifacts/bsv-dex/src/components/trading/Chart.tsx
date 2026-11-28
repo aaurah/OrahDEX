@@ -21,6 +21,7 @@ type ChartType = 'candle' | 'heikinashi' | 'bar' | 'line' | 'area' | 'baseline';
 type SubIndicator = 'none' | 'rsi' | 'macd' | 'stoch' | 'cci' | 'williams';
 
 interface ChartProps {
+  tradeRevision?: string;
   symbol?: string;
   data?: Candle[];
   interval?: string;
@@ -342,6 +343,7 @@ function OrahChart({
   externalDataLoading = false,
   dataSourceLabel,
   disableAutoInterval = false,
+  tradeRevision,
 }: ChartProps) {
   const mainRef   = useRef<HTMLDivElement>(null);
   const subRef    = useRef<HTMLDivElement>(null);
@@ -638,6 +640,17 @@ function OrahChart({
     return () => { if (timerRef.current) clearInterval(timerRef.current); };
   }, [fetchCandles, fetchTicker, externalDataOnly]);
 
+  const lastTradeRevisionRef = useRef("");
+  useEffect(() => {
+    if (externalDataOnly || !tradeRevision) return;
+    const revision = `${candleSymbol}:${tradeRevision}`;
+    if (lastTradeRevisionRef.current === revision) return;
+    lastTradeRevisionRef.current = revision;
+    // Existing recent-trade polling detects a fill; refresh its candle without
+    // increasing the frequency of provider/history polling.
+    void fetchCandles();
+  }, [tradeRevision, candleSymbol, fetchCandles, externalDataOnly]);
+
   /* Mobile owns candle fetching. Accept only complete, ordered OHLC rows and
      never clear the last good chart merely because a refetch is in flight. */
   const normalizedExternalCandles = useMemo(
@@ -703,8 +716,8 @@ function OrahChart({
     };
   }, [closes, candles]);
 
-  /* Sanitize candles — strip zeros, NaN, and statistical outliers that
-     would cause the chart to zoom out to extreme scales               */
+  /* Reject malformed OHLC, but never hide a valid execution because its
+     price is far from the reference history's median. */
   const sanitizedCandles = useMemo(() => {
     if (!candles.length) return candles;
     // Step 1: basic validity
@@ -716,17 +729,7 @@ function OrahChart({
       Number.isFinite(Number((c as any).volume ?? 0)) &&
       Number((c as any).volume ?? 0) >= 0
     );
-    if (!valid.length) return [];
-    // Step 2: compute median close to detect extreme outliers
-    const sorted = [...valid].map(c => c.close).sort((a, b) => a - b);
-    const median = sorted[Math.floor(sorted.length / 2)];
-    // Allow candles within 20x of median (catches real crashes/pumps but blocks garbage data)
-    const filtered = valid.filter(c =>
-      c.close >= median / 20 && c.close <= median * 20 &&
-      c.open  >= median / 20 && c.open  <= median * 20 &&
-      c.high  <= median * 25 && c.low   >= median / 25
-    );
-    return filtered.length >= 5 ? filtered : valid;
+    return valid;
   }, [candles]);
 
   const displayCandles = useMemo(() =>
