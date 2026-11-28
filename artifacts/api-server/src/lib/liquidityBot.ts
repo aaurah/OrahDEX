@@ -14,6 +14,7 @@ import { db, pool, withDbRetry } from "@workspace/db";
 import { ordersTable, marketsTable, platformSettingsTable } from "@workspace/db/schema";
 import { eq, and, inArray } from "drizzle-orm";
 import crypto from "node:crypto";
+import { setImmediate as yieldToRequests } from "node:timers/promises";
 import { logger } from "./logger.js";
 import { guardedInterval } from "./selfHealing.js";
 import { FALLBACK_PRICES, seedMarketsIfNeeded } from "./priceUpdater.js";
@@ -215,8 +216,40 @@ function buildMarketOrders(
   }));
 }
 
+// The scheduler's timeout does not cancel a running promise. Keep our own
+// lock until the actual cycle settles, even if the scheduler has timed out.
+let cycleRunning = false;
+const INSERT_CHUNK = 1_000;
+
+async function insertOrderBatch(chunk: (typeof ordersTable.$inferInsert)[]): Promise<void> {
+  await pool.query(
+    `INSERT INTO orders
+       (id, symbol, wallet_address, network_type, side, type, status,
+        price, stop_price, quantity, filled_quantity, remaining_quantity,
+        total, fee, fee_asset, time_in_force, is_bot, is_synthetic)
+     SELECT
+       t.id, t.symbol, $8, 'bsv', t.side, 'limit', 'open',
+       t.price, NULL, t.qty, 0, t.qty,
+       t.total, 0, t.fee_asset, 'GTC', TRUE, FALSE
+     FROM unnest($1::text[], $2::text[], $3::text[],
+                 $4::numeric[], $5::numeric[], $6::numeric[], $7::text[])
+          AS t(id, symbol, side, price, qty, total, fee_asset)
+     ON CONFLICT (id) DO NOTHING`,
+    [
+      chunk.map(o => o.id), chunk.map(o => o.symbol), chunk.map(o => o.side),
+      chunk.map(o => o.price ?? "0"), chunk.map(o => o.quantity),
+      chunk.map(o => o.total ?? "0"), chunk.map(o => o.feeAsset ?? "USDT"),
+      BOT_ADDRESS,
+    ],
+  );
+  // Allow interactive order, candle and price requests between batches.
+  await yieldToRequests();
+}
+
 /* ── Full cycle: iterate all active markets ─────────────────────────────── */
 async function runCycle(): Promise<void> {
+  if (cycleRunning) return;
+  cycleRunning = true;
   try {
     const markets = await withDbRetry(() =>
       db.select({
@@ -287,11 +320,7 @@ async function runCycle(): Promise<void> {
       }
     }
 
-    // ── Step 3: Build all new orders in memory (pure CPU, zero DB round-trips)
-    // Previously: N×DELETE + N×INSERT + N×150ms delay = O(N) queries + O(N) latency.
-    // Now: 1×DELETE (all bot orders) + chunked bulk INSERT = ~3 queries total.
-    // This prevents the guardedInterval timeout that occurs once active markets
-    // grow beyond ~80 (150ms × N markets eventually exceeds the 110s budget).
+    // ── Step 3: Build only a bounded batch, not an entire 80K-order cycle.
     const usdtVolByBase = new Map<string, number>();
     for (const m of active) {
       if (m.quoteAsset === "USDT" && m.type === "spot") {
@@ -300,7 +329,25 @@ async function runCycle(): Promise<void> {
       }
     }
 
-    const allOrders: (typeof ordersTable.$inferInsert)[] = [];
+    // Delete only this bot's stale open orders. Never touch customer orders.
+    const DELETE_CHUNK = 1_000;
+    let deletedCount: number;
+    do {
+      const result = await pool.query(
+        `DELETE FROM orders
+         WHERE id IN (
+           SELECT id FROM orders
+           WHERE wallet_address = $1 AND status = $2
+           LIMIT $3
+         )`,
+        [BOT_ADDRESS, "open", DELETE_CHUNK],
+      );
+      deletedCount = result.rowCount ?? 0;
+      await yieldToRequests();
+    } while (deletedCount >= DELETE_CHUNK);
+
+    const pendingOrders: (typeof ordersTable.$inferInsert)[] = [];
+    let ordersLen = 0;
     for (const m of active) {
       const baseUSD  = usdMap.get(m.baseAsset)  ?? FALLBACK_PRICES[m.baseAsset]  ?? 0;
       const quoteUSD = usdMap.get(m.quoteAsset) ?? FALLBACK_PRICES[m.quoteAsset] ?? 1;
@@ -321,78 +368,26 @@ async function runCycle(): Promise<void> {
       }
 
       const marketOrders = buildMarketOrders(m.symbol, m.quoteAsset, midPrice, vol, baseUSD);
-      for (const o of marketOrders) allOrders.push(o);
-    }
-
-    // Chunked DELETE — avoids a single 48k-row operation that exceeds the
-    // query_timeout on the production DB (large table + 4 indexes + WAL).
-    // Each chunk deletes ≤5 000 rows, completing in < 500 ms per round-trip.
-    const DELETE_CHUNK = 5_000;
-    let deletedCount: number;
-    do {
-      const result = await pool.query<{ id: string }>(
-        `DELETE FROM orders
-         WHERE id IN (
-           SELECT id FROM orders
-           WHERE wallet_address = $1 AND status = $2
-           LIMIT $3
-         )`,
-        [BOT_ADDRESS, "open", DELETE_CHUNK],
-      );
-      deletedCount = result.rowCount ?? 0;
-    } while (deletedCount >= DELETE_CHUNK);
-
-    // Chunked UNNEST bulk INSERT — split into 10 000-row batches.
-    // A single 80 000-row UNNEST sends ~560 000 values in one pg protocol
-    // message; over Neon's serverless proxy this takes 90–110 s to transmit,
-    // causing the guardedInterval timeout every cycle and holding the pool
-    // slot the entire time.  10 K-row chunks send ~70 K values each, completing
-    // in ~3–8 s per chunk (8 chunks × ~5 s ≈ 40–60 s total) — well within the
-    // expanded 300 s timeout and releasing the connection frequently enough
-    // that other services can acquire the pool.
-    const INSERT_CHUNK = 10_000;
-    if (allOrders.length > 0) {
-      for (let ci = 0; ci < allOrders.length; ci += INSERT_CHUNK) {
-        const chunk     = allOrders.slice(ci, ci + INSERT_CHUNK);
-        const ids       = chunk.map(o => o.id);
-        const symbols   = chunk.map(o => o.symbol);
-        const sides     = chunk.map(o => o.side);
-        const prices    = chunk.map(o => o.price    ?? "0");
-        const qtys      = chunk.map(o => o.quantity);
-        const totals    = chunk.map(o => o.total    ?? "0");
-        const feeAssets = chunk.map(o => o.feeAsset ?? "USDT");
-
-        await pool.query(
-          `INSERT INTO orders
-             (id, symbol, wallet_address, network_type, side, type, status,
-              price, stop_price, quantity, filled_quantity, remaining_quantity,
-              total, fee, fee_asset, time_in_force, is_bot, is_synthetic)
-           SELECT
-             t.id, t.symbol, $8, 'bsv', t.side, 'limit', 'open',
-             t.price, NULL, t.qty, 0, t.qty,
-             t.total, 0, t.fee_asset, 'GTC', TRUE, FALSE
-           FROM unnest($1::text[], $2::text[], $3::text[],
-                       $4::numeric[], $5::numeric[], $6::numeric[], $7::text[])
-                AS t(id, symbol, side, price, qty, total, fee_asset)
-           ON CONFLICT (id) DO NOTHING`,
-          [ids, symbols, sides, prices, qtys, totals, feeAssets, BOT_ADDRESS],
-        ).catch(err => {
-          if (isDbConnError(err)) {
-            logger.warn("liquidityBot: UNNEST insert chunk skipped — transient DB connection error");
-          } else {
-            logger.warn({ err, chunkStart: ci, chunkSize: chunk.length }, "Bot: UNNEST bulk insert chunk failed");
-          }
-        });
+      for (const order of marketOrders) {
+        pendingOrders.push(order);
+        if (pendingOrders.length === INSERT_CHUNK) {
+          await insertOrderBatch(pendingOrders);
+          ordersLen += pendingOrders.length;
+          pendingOrders.length = 0;
+        }
       }
+    }
+    if (pendingOrders.length) {
+      await insertOrderBatch(pendingOrders);
+      ordersLen += pendingOrders.length;
+      pendingOrders.length = 0;
     }
 
     const activeLen = active.length;
-    const ordersLen = allOrders.length;
     await accumulateCycleProfit(active);
     // Release large arrays before the next GC boundary
     (active as unknown[]).length = 0;
     crossUpdates.length = 0;
-    allOrders.length = 0;
     usdMap.clear();
     usdtVolByBase.clear();
     // Hint V8 to collect now while the heap is clear (--expose-gc flag required)
@@ -406,6 +401,8 @@ async function runCycle(): Promise<void> {
     } else {
       logger.error({ err }, "Liquidity bot cycle failed");
     }
+  } finally {
+    cycleRunning = false;
   }
 }
 
@@ -430,10 +427,8 @@ export function startLiquidityBot(): void {
   // after startup previously, immediately saturating the pool and causing every
   // other service to fail and be marked DEAD before they even got a chance to run.
   //
-  // timeoutMs=300_000: the chunked UNNEST insert for 80 000 orders runs
-  // 8 × 10 K-row batches, each taking ~3–8 s over Neon → ~40–60 s total.
-  // The old 110 s limit was hit every single cycle; the bot timed out without
-  // ever completing, leaving the order book in a partial-delete state.
+  // Smaller batches leave memory and connection headroom for interactive APIs.
+  // runCycle retains its own lock if the scheduler's timeout elapses.
   guardedInterval("liquidity-bot", runCycle, 120_000, {
     timeoutMs:      300_000,
     initialDelayMs: 180_000,
