@@ -1,5 +1,8 @@
 import { Router, type IRouter, type Response as ExpressResponse } from "express";
 import { pool } from "@workspace/db";
+import { BOT_ADDRESS } from "../lib/liquidityBot.js";
+import { activityTransaction, fetchActivityChainIds, fetchActivityBsvIds } from "../lib/explorerActivityNetwork.js";
+import { SingleFlight } from "../lib/singleFlight.js";
 import { BSV_NET } from "../lib/bsvNetworkConfig.js";
 
 const router: IRouter = Router();
@@ -31,6 +34,7 @@ interface CacheEntry<T> {
 }
 
 const responseCache = new Map<string, CacheEntry<unknown>>();
+const activityReads = new SingleFlight<unknown>();
 const recentBlocksStaleCache = new Map<string, CacheEntry<Record<string, unknown>>>();
 const recentBlocksInFlight = new Map<string, Promise<Record<string, unknown>>>();
 let wocApiKeyCache: CacheEntry<string> = { value: "", expiresAt: 0 };
@@ -410,6 +414,11 @@ router.get("/explorer/activity", async (req, res) => {
   const scanLimit = offset + limit + 1;
 
   try {
+    res.setHeader("Cache-Control", "public, max-age=10, stale-while-revalidate=20");
+    const cacheKey = `activity:${limit}:${offset}`;
+    const cached = getCached(cacheKey);
+    if (cached) { res.json(cached); return; }
+    const payload = await activityReads.run(cacheKey, async () => {
     const result = await pool.query<{
       id: string;
       category: string;
@@ -428,18 +437,21 @@ router.get("/explorer/activity", async (req, res) => {
                t.side || ' ' || t.symbol AS summary, 'completed'::text AS status,
                t.symbol AS pair, t.quantity::text AS amount,
                split_part(t.symbol, '/', 1) AS asset, 'Exchange'::text AS network,
-               CASE WHEN t.txid ~* '^[a-f0-9]{64}$' THEN lower(t.txid) ELSE NULL END AS txid,
+               CASE WHEN t.txid ~* '^(0x)?[a-f0-9]{64}$' THEN lower(t.txid) ELSE NULL END AS txid,
                NULL::integer AS block_height, t.timestamp::timestamptz AS created_at
           FROM (SELECT id, side, symbol, quantity, txid, timestamp
-                  FROM trades ORDER BY timestamp DESC LIMIT $1) t
+                  FROM trades WHERE wallet_address IS DISTINCT FROM $4
+                  ORDER BY timestamp DESC LIMIT $1) t
         UNION ALL
         SELECT md5('order:' || o.id), 'Order'::text,
                o.side || ' ' || o.symbol, o.status, o.symbol, o.quantity::text,
                split_part(o.symbol, '/', 1), COALESCE(o.network_type, 'exchange'),
-               CASE WHEN o.txid ~* '^[a-f0-9]{64}$' THEN lower(o.txid) ELSE NULL END,
+               CASE WHEN o.txid ~* '^(0x)?[a-f0-9]{64}$' THEN lower(o.txid) ELSE NULL END,
                NULL::integer, o.created_at::timestamptz
           FROM (SELECT id, side, symbol, status, quantity, network_type, txid, created_at
-                  FROM orders ORDER BY created_at DESC LIMIT $1) o
+                  FROM orders WHERE NOT is_bot AND NOT is_synthetic
+                    AND wallet_address IS DISTINCT FROM $4
+                  ORDER BY created_at DESC LIMIT $1) o
         UNION ALL
         SELECT md5('withdrawal:' || w.id::text), 'Withdrawal'::text,
                w.asset || ' withdrawal', w.status, NULL::text, w.amount::text,
@@ -557,9 +569,13 @@ router.get("/explorer/activity", async (req, res) => {
         FROM activity
        ORDER BY created_at DESC, id ASC
        LIMIT $2 OFFSET $3`,
-      [scanLimit, limit + 1, offset],
+      [scanLimit, limit + 1, offset, BOT_ADDRESS],
     );
     const hasMore = result.rows.length > limit && offset + limit < 2_000;
+    const displayedTxids = result.rows.slice(0, limit).map(row => row.txid);
+    const [chainEvidence, bsvEvidence] = await Promise.all([
+      fetchActivityChainIds(displayedTxids), fetchActivityBsvIds(displayedTxids),
+    ]);
     const items = result.rows.slice(0, limit).map(row => ({
       id: row.id,
       category: row.category,
@@ -568,14 +584,15 @@ router.get("/explorer/activity", async (req, res) => {
       pair: row.pair,
       amount: row.amount,
       asset: row.asset,
-      network: row.network,
-      txid: row.txid,
+      ...activityTransaction(row, chainEvidence, bsvEvidence),
       blockHeight: row.block_height,
       createdAt: row.created_at,
-       onChain: Boolean(row.txid && row.network?.toLowerCase() === "bsv"),
     }));
-    res.setHeader("Cache-Control", "public, max-age=10, stale-while-revalidate=20");
-    res.json({ items, limit, offset, hasMore, scope: "public exchange activity" });
+    const page = { items, limit, offset, hasMore, scope: "public exchange activity" };
+    setCached(cacheKey, page, 10_000);
+    return page;
+    });
+    res.json(payload);
   } catch {
     res.status(500).json({ error: "Exchange activity is temporarily unavailable." });
   }

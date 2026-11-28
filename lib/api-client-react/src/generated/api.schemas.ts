@@ -632,7 +632,12 @@ export interface ExplorerActivity {
   txid: string | null;
   blockHeight: number | null;
   createdAt: string;
+  /** A recognized chain transaction reference is available; this does not prove confirmation. */
   onChain: boolean;
+  /** EVM chain ID from stored order evidence, when unambiguous. */
+  chainId?: number | null;
+  /** Chain-specific public explorer link. BSV references use the built-in BSV lookup. */
+  transactionUrl?: string | null;
 }
 
 export interface ExplorerActivityPage {

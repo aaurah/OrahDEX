@@ -540,7 +540,9 @@ export const GetExplorerActivityResponse = zod.object({
   "txid": zod.string().nullable(),
   "blockHeight": zod.number().nullable(),
   "createdAt": zod.date(),
-  "onChain": zod.boolean()
+  "onChain": zod.boolean().describe('A recognized chain transaction reference is available; this does not prove confirmation.'),
+  "chainId": zod.number().nullish().describe('EVM chain ID from stored order evidence, when unambiguous.'),
+  "transactionUrl": zod.url().nullish().describe('Chain-specific public explorer link. BSV references use the built-in BSV lookup.')
 })),
   "limit": zod.number(),
   "offset": zod.number(),

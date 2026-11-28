@@ -16,6 +16,7 @@ import { getVirtualCatalogPage } from "../lib/universalMarkets.js";
 import { BOT_ADDRESS } from "../lib/liquidityBot.js";
 import { BoundedMap } from "../lib/boundedMap.js";
 import { SingleFlight } from "../lib/singleFlight.js";
+import { fetchExecutedCandleRanges, mergeExecutedCandleRanges } from "../lib/executedCandleRanges.js";
 
 const router: IRouter = Router();
 
@@ -41,7 +42,6 @@ const marketLoads = new SingleFlight<any[]>();
 const orderbookCache  = new TtlCache<any>(2_000, 200);     //  2 s
 const tradesCache     = new TtlCache<any[]>(5_000, 200);   //  5 s
 const tickerCache     = new TtlCache<any>(5_000, 20);      //  5 s
-const orderbookTradeCache = new TtlCache<{ healthy: boolean; price: number; timestamp: number }>(5_000, 200);
 const swapReferenceCache = new TtlCache<{
   lastPrice: number; high24h: number; low24h: number;
   priceChange24h: number; priceChangePercent24h: number;
@@ -54,7 +54,6 @@ export function invalidateMarketOrderCaches(rawSymbol: string): void {
   orderbookCache.delete(`${symbol}:50`);
   tradesCache.delete(symbol);
   tickerCache.delete(symbol);
-  orderbookTradeCache.delete(symbol);
 }
 
 // ETag store for markets — maps cacheKey → weak ETag string
@@ -697,7 +696,7 @@ async function resolveSimpleSwapReference(symbol: string) {
   let candleSource = "unknown";
   const referenceCandles = await fetchRealCandles(symbol, 0, "1h", 48, (source) => {
     candleSource = source;
-  });
+  }, undefined, true);
   const nowSec = Math.floor(Date.now() / 1000);
   const latest = referenceCandles.at(-1);
   if (
@@ -783,82 +782,6 @@ async function resolveOrderbookPrice(symbol: string): Promise<number> {
   }
 }
 
-async function resolveHealthyOrderbookLastTrade(symbol: string): Promise<{
-  healthy: boolean;
-  price: number;
-  timestamp: number;
-}> {
-  const cached = orderbookTradeCache.get(symbol);
-  if (cached) return cached;
-
-  try {
-    const book = orderbookCache.get(`${symbol}:20`) ?? await fetchVerifiedEscrowOrderbook(symbol, 20);
-    const bestBid = Number(book.bids?.[0]?.[0] ?? 0);
-    const bestAsk = Number(book.asks?.[0]?.[0] ?? 0);
-    const healthy = Number.isFinite(bestBid) && bestBid > 0 &&
-      Number.isFinite(bestAsk) && bestAsk > 0 && bestBid <= bestAsk;
-
-    if (!healthy) {
-      const result = { healthy: false, price: 0, timestamp: 0 };
-      orderbookTradeCache.set(symbol, result);
-      return result;
-    }
-
-    // A filled limit order carries its execution price. Ignore synthetic
-    // liquidity and pending HTLC placeholders, which are not completed trades.
-    const tradeRowsQuery = db.select({
-        price: ordersTable.price,
-        updatedAt: ordersTable.updatedAt,
-      })
-        .from(ordersTable)
-        .where(and(
-          eq(ordersTable.symbol, symbol),
-          inArray(ordersTable.status, ["open", "filled"]),
-          eq(ordersTable.type, "limit"),
-          sql`${ordersTable.filledQuantity} > 0`,
-          sql`${ordersTable.txid} IS NOT NULL AND ${ordersTable.txid} NOT LIKE 'htlc-pending-%'`,
-          ne(ordersTable.walletAddress, BOT_ADDRESS),
-        ))
-        .orderBy(desc(ordersTable.updatedAt))
-        .limit(20);
-    const rows = await Promise.race([
-      tradeRowsQuery,
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("last orderbook trade lookup timed out")), 3_000)
-      ),
-    ]) as Awaited<typeof tradeRowsQuery>;
-
-    const latestTrade = rows.find((row: any) => Number(row.price) > 0);
-    const result = {
-      healthy: true,
-      price: Number(latestTrade?.price ?? 0),
-      timestamp: latestTrade?.updatedAt instanceof Date ? latestTrade.updatedAt.getTime() : 0,
-    };
-    orderbookTradeCache.set(symbol, result);
-    return result;
-  } catch (error) {
-    logger.debug({ err: error, symbol }, "Healthy orderbook last trade unavailable");
-    const result = { healthy: false, price: 0, timestamp: 0 };
-    orderbookTradeCache.set(symbol, result);
-    return result;
-  }
-}
-
-function pinLatestCandlePrice(candles: any[], price: number): any[] {
-  if (!candles.length || !Number.isFinite(price) || price <= 0) return candles;
-  const result = candles.map(candle => ({ ...candle }));
-  const last = result[result.length - 1];
-  const high = Number(last.high);
-  const low = Number(last.low);
-  result[result.length - 1] = {
-    ...last,
-    close: price,
-    high: Math.max(Number.isFinite(high) && high > 0 ? high : price, price),
-    low: Math.min(Number.isFinite(low) && low > 0 ? low : price, price),
-  };
-  return result;
-}
-
 router.get("/markets/:symbol/ticker", async (req, res) => {
   try {
     const symbol = normSymbol(req.params.symbol);
@@ -883,13 +806,12 @@ router.get("/markets/:symbol/ticker", async (req, res) => {
     let priceChange24h: number;
     let pctChange: number;
     let sym: string;
-    let usesOrderbookPrice = false;
 
     if (!market) {
       // Unknown pair — derive price from cross-rate fallback prices (same as candles)
       lastPrice = await resolveLiveCrossPrice(symbol, 0);
-      high24h       = usesOrderbookPrice ? lastPrice : lastPrice * 1.02;
-      low24h        = usesOrderbookPrice ? lastPrice : lastPrice * 0.98;
+      high24h       = lastPrice * 1.02;
+      low24h        = lastPrice * 0.98;
       volume24h     = 0;
       priceChange24h = 0;
       pctChange     = 0;
@@ -910,22 +832,14 @@ router.get("/markets/:symbol/ticker", async (req, res) => {
         }
       }
 
-      high24h       = parseFloat(market.high24h) || (usesOrderbookPrice ? lastPrice : lastPrice * 1.02);
-      low24h        = parseFloat(market.low24h)  || (usesOrderbookPrice ? lastPrice : lastPrice * 0.98);
+      high24h       = parseFloat(market.high24h) || lastPrice * 1.02;
+      low24h        = parseFloat(market.low24h)  || lastPrice * 0.98;
       volume24h     = parseFloat(market.volume24h);
       priceChange24h = parseFloat(market.priceChange24h);
       sym           = market.symbol;
     }
 
-    const orderbookTrade = await resolveHealthyOrderbookLastTrade(sym);
-    if (orderbookTrade.healthy && orderbookTrade.price > 0) {
-      lastPrice = orderbookTrade.price;
-      usesOrderbookPrice = true;
-      if (!market) {
-        high24h = lastPrice;
-        low24h = lastPrice;
-      }
-    } else if (market?.type === "simpleswap" || market?.type === "letsexchange") {
+    if (market?.type === "simpleswap" || market?.type === "letsexchange") {
       // Use the same current reference series as the chart for conversion-only
       // pairs; never pin historical candles to a separate swap quote.
       try {
@@ -988,10 +902,11 @@ router.get("/markets/:symbol/history", async (req, res) => {
     } catch (_) {
       price = await resolveLiveCrossPrice(symbol, 0);
     }
-    const orderbookTrade = await resolveHealthyOrderbookLastTrade(symbol);
-    if (orderbookTrade.healthy && orderbookTrade.price > 0) price = orderbookTrade.price;
+    const reference = await resolveSimpleSwapReference(symbol);
+    if (reference) price = reference.lastPrice;
     let candles = await fetchFullHistoryCandles(symbol, price);
-    candles = pinLatestCandlePrice(candles, price);
+    const executions = await fetchExecutedCandleRanges(symbol, "1d", 1500);
+    candles = mergeExecutedCandleRanges(candles, executions, "1d", price, Math.max(candles.length, 1500));
 
     /* Resample daily candles into weekly/monthly for long-range chart views */
     if (resample === "1w" || resample === "1M") {
@@ -1010,7 +925,7 @@ router.get("/markets/:symbol/candles", async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     const symbol   = normSymbol(req.params.symbol);
     const interval = (req.query.interval as string) || "1h";
-    const limit    = Math.min(parseInt(req.query.limit as string) || 200, 1500);
+    const limit    = Math.max(1, Math.min(parseInt(req.query.limit as string) || 200, 1500));
 
     // Wrap DB lookup so a transient DB failure falls through to FALLBACK_PRICES
     let market: (typeof marketsTable.$inferSelect) | undefined;
@@ -1033,19 +948,27 @@ router.get("/markets/:symbol/candles", async (req, res) => {
       sym   = market.symbol;
     }
 
-    const orderbookTrade = await resolveHealthyOrderbookLastTrade(sym);
-    const chartPrice = orderbookTrade.healthy && orderbookTrade.price > 0
-      ? orderbookTrade.price
-      : price;
+    // Execution extremes and the live close are separate data. An old fill
+    // must remain in its candle, not hold the current quote at its price.
+    let chartPrice = price;
+    if (market?.type === "simpleswap" || market?.type === "letsexchange") {
+      // Same reference as the ticker: never introduce a separate stored
+      // cross-rate into its OHLC range as though it were a real price spike.
+      const reference = await resolveSimpleSwapReference(sym);
+      if (reference) chartPrice = reference.lastPrice;
+    }
+    const executions = await fetchExecutedCandleRanges(sym, interval, limit);
     let candleSource = "unknown";
     const candles = await fetchRealCandles(sym, chartPrice, interval, limit, (source) => {
       candleSource = source;
-    });
+    }, executions);
     res.setHeader(
       "X-Candle-Source",
-      orderbookTrade.healthy && orderbookTrade.price > 0 ? "orderbook-last-trade" : candleSource,
+      executions.length
+        ? (candles.length && candleSource !== "orahdex-trades" ? `${candleSource}+orahdex-trades` : "orahdex-trades")
+        : candleSource,
     );
-    res.json(pinLatestCandlePrice(candles, chartPrice));
+    res.json(mergeExecutedCandleRanges(candles, executions, interval, chartPrice, limit));
   } catch (err) {
     req.log.error({ err }, "Failed to get candles");
     res.status(500).json({ error: "Internal server error" });
