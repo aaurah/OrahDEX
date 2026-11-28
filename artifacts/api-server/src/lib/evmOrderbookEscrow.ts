@@ -424,6 +424,7 @@ export async function findActiveEvmOrderbookOrders(
   walletAddress: string,
   knownLockTxHashes: string[] = [],
   requestedStartBlock?: bigint,
+  knownOrderKeys: string[] = [],
 ): Promise<{
   orders: Array<{
     orderKey: Hex;
@@ -438,6 +439,7 @@ export async function findActiveEvmOrderbookOrders(
     expiresAt: number;
   }>;
   scannedThroughBlock: bigint | null;
+  orphanedOrderKeys: Hex[];
 }> {
   if (!/^0x[0-9a-fA-F]{40}$/.test(walletAddress)) {
     throw new Error("A valid Ethereum wallet address is required");
@@ -445,7 +447,7 @@ export async function findActiveEvmOrderbookOrders(
   const config = await getDeployedOrderbookEscrowConfig();
   const deploymentBlock = getDeploymentBlock();
   if (!config.available || deploymentBlock == null) {
-    return { orders: [], scannedThroughBlock: null };
+    return { orders: [], scannedThroughBlock: null, orphanedOrderKeys: [] };
   }
 
   const client = publicClient();
@@ -572,9 +574,25 @@ export async function findActiveEvmOrderbookOrders(
       });
     }
   }
+  const orphanedOrderKeys: Hex[] = [];
+  for (const orderKey of knownOrderKeys) {
+    if (!/^0x[0-9a-fA-F]{64}$/.test(orderKey)) continue;
+    const order = await client.readContract({
+      address: config.address,
+      abi: ORDERBOOK_ESCROW_ABI,
+      functionName: "orders",
+      args: [orderKey as Hex],
+    });
+    // An order removed by a reorganization has the zero-address maker in the
+    // canonical mapping. A normally cancelled or filled order retains its maker.
+    if (order[0].toLowerCase() !== walletAddress.toLowerCase()) {
+      orphanedOrderKeys.push(orderKey as Hex);
+    }
+  }
   return {
     orders: [...recovered.values()],
     scannedThroughBlock: scanFromBlock <= latestBlock ? latestBlock : null,
+    orphanedOrderKeys,
   };
 }
 

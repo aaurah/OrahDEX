@@ -34,12 +34,23 @@ function createDatabase(shared) {
         from: () => query,
         where: (conditions) => {
           const fundingCondition = conditions.flat().find((condition) => condition?.column === "fundingRef");
+          query.recoveryRows = conditions.flat().some((condition) =>
+            condition?.sql?.includes("evm-recovered:%"),
+          );
           query.fundingRef = fundingCondition?.value;
           return query;
         },
         limit: async () => {
+          if (query.recoveryRows) {
+            return [...shared.orders.values()]
+              .filter((order) => order.status === "open" && order.id.startsWith("evm-recovered:"))
+              .map(({ id }) => ({ id }));
+          }
           const row = [...shared.orders.values()].find((order) => order.fundingRef === query.fundingRef);
           return row ? [{ id: row.id }] : [];
+        },
+        then(resolve, reject) {
+          return query.limit().then(resolve, reject);
         },
       };
       return query;
@@ -47,8 +58,11 @@ function createDatabase(shared) {
     update: () => ({
       set: (fields) => ({
         where: async (condition) => {
-          const row = shared.orders.get(condition.value);
-          if (row) Object.assign(row, fields);
+          const conditions = Array.isArray(condition) ? condition : [condition];
+          const id = conditions.find((entry) => entry?.column === "id")?.value;
+          const status = conditions.find((entry) => entry?.column === "status")?.value;
+          const row = shared.orders.get(id);
+          if (row && (!status || row.status === status)) Object.assign(row, fields);
         },
       }),
     }),
@@ -129,16 +143,17 @@ function createRouteProcess(shared) {
     and: (...conditions) => conditions,
     eq: (column, value) => ({ column, value }),
     sql: (strings, ...values) => ({ sql: strings.join("?"), values }),
-    findActiveEvmOrderbookOrders: async (_wallet, _hashes, startBlock) => {
+    findActiveEvmOrderbookOrders: async (_wallet, _hashes, startBlock, knownOrderKeys = []) => {
       scans.push(startBlock === undefined ? null : startBlock.toString());
       if (shared.failNextScan) {
         shared.failNextScan = false;
         throw new Error("simulated temporary Ethereum RPC failure");
       }
-      const replayOrder = startBlock === undefined || BigInt(startBlock) <= 110n;
+      const orders = shared.chainOrders ?? [recoveredOrder];
       return {
-        orders: replayOrder ? [recoveredOrder] : [],
-        scannedThroughBlock: replayOrder ? 110n : 120n,
+        orders,
+        scannedThroughBlock: shared.scanThroughBlock ?? (startBlock === undefined ? 110n : 120n),
+        orphanedOrderKeys: knownOrderKeys.filter((orderKey) => shared.orphanedOrderKeys?.includes(orderKey)),
       };
     },
     ethereumSymbolForAddress: (address) => address === recoveredOrder.baseToken ? "ETH" : "USDT",
@@ -193,7 +208,7 @@ test("EVM recovery resumes from a saved block after route recreation and safely 
   // Recreate the route again to simulate an API restart after a successful save.
   const resumedResponse = await postRecovery(createRouteProcess(shared));
   assert.equal(resumedResponse.statusCode, 200);
-  assert.deepEqual(shared.scans, [null, null, "111"]);
+  assert.deepEqual(shared.scans, [null, null, "47"]);
   assert.equal(shared.settings.get(`evm_orderbook_recovery_cursor:${walletAddress}`), "120");
   assert.equal(shared.orders.size, 1);
 });
@@ -205,6 +220,7 @@ test("EVM recovery retries the same block after an Ethereum RPC failure", async 
     orders: new Map(),
     scans: [],
     failNextScan: true,
+    scanThroughBlock: 110n,
   };
 
   const failedResponse = await postRecovery(createRouteProcess(shared));
@@ -213,9 +229,46 @@ test("EVM recovery retries the same block after an Ethereum RPC failure", async 
 
   const retryResponse = await postRecovery(createRouteProcess(shared));
   assert.equal(retryResponse.statusCode, 200);
-  assert.deepEqual(shared.scans, ["101", "101"], "retry must rescan the same first uncommitted block");
+  assert.deepEqual(shared.scans, ["37", "37"], "retry must repeat the bounded overlapping range");
   assert.equal(shared.settings.get(cursorKey), "110");
   assert.equal(shared.orders.size, 1);
+});
+
+test("EVM recovery reconciles a removed event and recovers replacement-chain orders", async () => {
+  const cursorKey = `evm_orderbook_recovery_cursor:${walletAddress}`;
+  const replacementOrder = {
+    ...recoveredOrder,
+    orderKey: `0x${"8".repeat(64)}`,
+    lockTxHash: `0x${"9".repeat(64)}`,
+  };
+  const shared = {
+    settings: new Map([[cursorKey, "110"]]),
+    orders: new Map([[
+      `evm-recovered:${orderKey}`,
+      {
+        id: `evm-recovered:${orderKey}`,
+        ...recoveredOrder,
+        fundingRef: `evm-order:1:${escrowAddress}:${orderKey}:${lockTxHash}`,
+        status: "open",
+      },
+    ]]),
+    scans: [],
+    chainOrders: [replacementOrder],
+    orphanedOrderKeys: [orderKey],
+    scanThroughBlock: 120n,
+  };
+
+  const response = await postRecovery(createRouteProcess(shared));
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(shared.scans, ["47"], "recovery must revisit the 64-block overlap");
+  assert.equal(shared.orders.get(`evm-recovered:${orderKey}`).status, "cancelled");
+  assert.equal(shared.orders.get(`evm-recovered:${replacementOrder.orderKey}`).status, "open");
+  assert.equal(shared.orders.size, 2, "the replacement-chain order is recorded once");
+  assert.equal(shared.settings.get(cursorKey), "120");
+
+  const replayResponse = await postRecovery(createRouteProcess(shared));
+  assert.equal(replayResponse.statusCode, 200);
+  assert.equal(shared.orders.size, 2, "replaying the overlap must not duplicate valid orders");
 });
 
 test("EVM recovery deletes dormant cursors but preserves active and recently used cursors", async () => {
@@ -235,6 +288,7 @@ test("EVM recovery deletes dormant cursors but preserves active and recently use
     ]),
     orders: new Map(),
     scans: [],
+    scanThroughBlock: 110n,
   };
 
   const response = await postRecovery(createRouteProcess(shared));

@@ -2012,7 +2012,24 @@ router.post("/orders/recover-evm", async (req, res) => {
     );
     const savedCursorText = String(cursorResult.rows[0]?.value ?? "");
     const savedCursor = /^\d{1,20}$/.test(savedCursorText) ? BigInt(savedCursorText) : null;
-    const scanStartBlock = savedCursor === null ? undefined : savedCursor + 1n;
+    const reorgWindowBlocks = 64n;
+    const scanStartBlock = savedCursor === null
+      ? undefined
+      : savedCursor >= reorgWindowBlocks
+        ? savedCursor - reorgWindowBlocks + 1n
+        : 0n;
+    const recoveredRows = await db
+      .select({ id: ordersTable.id })
+      .from(ordersTable)
+      .where(and(
+        sql`lower(${ordersTable.walletAddress}) = ${walletKey}`,
+        eq(ordersTable.networkType, "evm"),
+        eq(ordersTable.status, "open"),
+        sql`${ordersTable.id} LIKE 'evm-recovered:%'`,
+      ));
+    const knownOrderKeys = recoveredRows
+      .map(({ id }) => String(id).replace(/^evm-recovered:/, ""))
+      .filter((orderKey) => /^0x[0-9a-fA-F]{64}$/.test(orderKey));
     try {
       await pool.query(
         `DELETE FROM platform_settings
@@ -2028,9 +2045,19 @@ router.post("/orders/recover-evm", async (req, res) => {
       walletAddress,
       lockTxHash ? [lockTxHash] : [],
       scanStartBlock,
+      knownOrderKeys,
     );
     const chainOrders = recoveryScan.orders;
     let restoredCount = 0;
+
+    for (const orderKey of recoveryScan.orphanedOrderKeys) {
+      await db.update(ordersTable)
+        .set({ status: "cancelled", updatedAt: new Date() })
+        .where(and(
+          eq(ordersTable.id, `evm-recovered:${orderKey.toLowerCase()}`),
+          eq(ordersTable.status, "open"),
+        ));
+    }
 
     for (const chainOrder of chainOrders) {
       if (chainOrder.expiresAt <= Math.floor(Date.now() / 1000)) continue;
