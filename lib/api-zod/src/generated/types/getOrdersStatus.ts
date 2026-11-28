@@ -14,4 +14,7 @@ export const GetOrdersStatus = {
   filled: 'filled',
   cancelled: 'cancelled',
   partial: 'partial',
+  expired: 'expired',
+  pending: 'pending',
+  processing: 'processing',
 } as const;

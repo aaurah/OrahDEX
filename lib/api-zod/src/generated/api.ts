@@ -202,12 +202,21 @@ export const GetRecentTradesResponse = zod.array(GetRecentTradesResponseItem)
  * @summary Get user orders
  */
 export const getOrdersQueryLimitDefault = 50;
+export const getOrdersQueryLimitMax = 200;
+
+export const getOrdersQueryOffsetDefault = 0;
+export const getOrdersQueryOffsetMin = 0;
+
+export const getOrdersQueryIncludeTotalsDefault = false;
 
 export const GetOrdersQueryParams = zod.object({
   "walletAddress": zod.coerce.string(),
   "symbol": zod.coerce.string().optional(),
-  "status": zod.enum(['open', 'filled', 'cancelled', 'partial']).optional(),
-  "limit": zod.coerce.number().default(getOrdersQueryLimitDefault)
+  "status": zod.enum(['open', 'filled', 'cancelled', 'partial', 'expired', 'pending', 'processing']).optional(),
+  "limit": zod.coerce.number().min(1).max(getOrdersQueryLimitMax).default(getOrdersQueryLimitDefault),
+  "offset": zod.coerce.number().min(getOrdersQueryOffsetMin).default(getOrdersQueryOffsetDefault),
+  "prioritizeSymbol": zod.coerce.string().optional().describe('Put this pair first without excluding any other pairs.'),
+  "includeTotals": zod.coerce.boolean().default(getOrdersQueryIncludeTotalsDefault)
 })
 
 export const GetOrdersResponseItem = zod.object({

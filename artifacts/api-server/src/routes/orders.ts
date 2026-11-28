@@ -197,6 +197,7 @@ router.get("/orders/challenge", (req, res) => {
 // ── GET /orders ───────────────────────────────────────────────────────────────
 router.get("/orders", async (req, res) => {
   try {
+    res.setHeader("Cache-Control", "no-store");
     const walletAddress = req.query.walletAddress as string;
     if (!walletAddress) {
       res.status(400).json({ error: "walletAddress is required" });
@@ -242,12 +243,19 @@ router.get("/orders", async (req, res) => {
       return;
     }
 
-    const limit  = Math.min(parseInt(req.query.limit as string) || 50, 200);
+    const limit = Math.max(1, Math.min(parseInt(req.query.limit as string) || 50, 200));
+    const offset = Number(req.query.offset ?? 0);
+    if (!Number.isSafeInteger(offset) || offset < 0) {
+      res.status(400).json({ error: "offset must be a non-negative integer" });
+      return;
+    }
+    const priority = typeof req.query.prioritizeSymbol === "string"
+      ? req.query.prioritizeSymbol.trim().replace(/-/g, "/").slice(0, 100) : "";
     // Normalize symbol: accept both "BSV-USDT" (URL/dash) and "BSV/USDT" (DB/slash)
     const rawSym = req.query.symbol as string | undefined;
     const symbol = rawSym ? rawSym.replace(/-/g, "/") : undefined;
     const rawStatus = req.query.status as string | undefined;
-    const VALID_STATUSES = new Set(["open", "filled", "cancelled", "partial", "expired", "pending"]);
+    const VALID_STATUSES = new Set(["open", "filled", "cancelled", "partial", "expired", "pending", "processing"]);
     if (rawStatus && !VALID_STATUSES.has(rawStatus)) {
       res.status(400).json({ error: `Invalid status '${rawStatus}'. Allowed values: ${[...VALID_STATUSES].join(", ")}` });
       return;
@@ -261,10 +269,24 @@ router.get("/orders", async (req, res) => {
     if (symbol) conditions.push(eq(ordersTable.symbol, symbol));
     if (status) conditions.push(eq(ordersTable.status, status));
 
+    if (req.query.includeTotals === "true") {
+      const [totals] = await db.select({
+        total: sql<number>`count(*)::int`,
+        active: sql<number>`count(*) FILTER (WHERE ${ordersTable.status} IN ('open','partial','pending','processing','settlement_pending'))::int`,
+        selected: sql<number>`count(*) FILTER (WHERE ${ordersTable.symbol} = ${priority})::int`,
+      }).from(ordersTable).where(and(...conditions));
+      res.setHeader("X-Orders-Total", String(totals.total));
+      res.setHeader("X-Orders-Active", String(totals.active));
+      res.setHeader("X-Orders-Selected-Pair", String(totals.selected));
+      res.setHeader("Access-Control-Expose-Headers", "X-Orders-Total, X-Orders-Active, X-Orders-Selected-Pair");
+    }
+    const ordering = priority
+      ? [sql`CASE WHEN ${ordersTable.symbol} = ${priority} THEN 0 ELSE 1 END`, desc(ordersTable.createdAt), desc(ordersTable.id)]
+      : [desc(ordersTable.createdAt), desc(ordersTable.id)];
     const orders = await db.select().from(ordersTable)
       .where(and(...conditions))
-      .orderBy(desc(ordersTable.createdAt))
-      .limit(limit);
+      .orderBy(...ordering)
+      .limit(limit).offset(offset);
 
     res.json(orders.map(serializeOrder));
   } catch (err) {

@@ -2,7 +2,7 @@ import { useParams, Link } from "wouter";
 import { CoinLogo } from "@/components/CoinLogo";
 import { useSEO } from "@/hooks/useSEO";
 import { useState, useMemo, useRef, useEffect, useCallback } from "react";
-import { useGetTicker, useGetCandles, useGetOrderBook, useGetRecentTrades, useGetOrders, useCancelOrder, getGetOrdersQueryKey } from "@workspace/api-client-react";
+import { useGetTicker, useGetCandles, useGetOrderBook, useGetRecentTrades, useCancelOrder } from "@workspace/api-client-react";
 import { useStagedMarkets as useGetMarkets, useMarketSearch } from "@/hooks/useStagedMarkets";
 import { useQueryClient, useMutation } from "@tanstack/react-query";
 import type { OrderBookFill } from "@/components/trading/OrderBook";
@@ -26,6 +26,9 @@ import { readEscrowDeposit } from "@/lib/escrow";
 import { cancelEvmOrderbookOrder } from "@/lib/orderbookCancellation";
 import { OrderRetryButton } from "@/components/OrderRetryButton";
 import { SettlementPendingNotice, isPendingEvmOrder } from "@/components/SettlementPendingNotice";
+import { useWalletOrderPages } from "@/hooks/useWalletOrderPages";
+import { WalletOrdersSummary } from "@/components/WalletOrdersSummary";
+import { isActiveOrder } from "@/lib/walletOrderPages";
 import { ExternalLink, CheckCircle2, Search, ChevronDown, X, Droplets, TrendingUp, BarChart3, Zap, Building2, ArrowUpDown, ArrowLeftRight, BookOpen, RefreshCw } from "lucide-react";
 import { ContractAddressBadge } from "@/components/ContractAddressBadge";
 import { useWalletPrices } from "@/hooks/useWalletPrices";
@@ -251,7 +254,6 @@ export function SpotTrading() {
   const [pairDropOpen, setPairDropOpen] = useState(false);
   const [dropSearch, setDropSearch] = useState("");
   const [dropChain, setDropChain] = useState<number | null>(null);
-  const [hideOtherPairs, setHideOtherPairs] = useState(false);
   const [cancelPairOnly, setCancelPairOnly] = useState(false);
   // Track whether to highlight the LE panel (set when user clicks LE orderbook rows)
   const [lePanelKey, setLePanelKey] = useState(0);
@@ -318,15 +320,8 @@ export function SpotTrading() {
     request: noStoreRequest,
     query: { refetchInterval: 2000, staleTime: 1000 } as any,
   });
-  const { data: apiOrders, refetch: refetchOrders } = useGetOrders(
-    { walletAddress: address || '' },
-    { query: { enabled: !!address, refetchInterval: 5000 } as any }
-  );
-  // Also fetch orders placed under the alternate address (BSV ↔ EVM cross-network)
-  const { data: altOrders, refetch: refetchAltOrders } = useGetOrders(
-    { walletAddress: altAddress || '' },
-    { query: { enabled: !!altAddress, refetchInterval: 5000 } as any }
-  );
+  const orderPages = useWalletOrderPages([address, altAddress], symbol);
+  const refetchOrders = orderPages.refetch;
   const { data: apiMarkets } = useGetMarkets();
 
   // ── LetsExchange integration ──────────────────────────────────────────────
@@ -574,8 +569,7 @@ export function SpotTrading() {
     onSettled: (_d, _e, vars) => {
       setCancellingIds(prev => { const n = new Set(prev); n.delete(vars.orderId); return n; });
       // Reconcile order ownership and refresh the live market views.
-      queryClient.invalidateQueries({ queryKey: getGetOrdersQueryKey({ walletAddress: address || "" }) });
-      if (altAddress) queryClient.invalidateQueries({ queryKey: getGetOrdersQueryKey({ walletAddress: altAddress }) });
+      void refetchOrders();
       void refetchOrderBook();
       void refetchTrades();
     },
@@ -583,23 +577,9 @@ export function SpotTrading() {
 
   // Merge orders from both addresses, deduplicated by id, so BSV-network orders
   // remain visible even when the user's active network is EVM (and vice versa).
-  const allOrders = useMemo(() => {
-    const primary = (apiOrders as any[]) || [];
-    const alt     = (altOrders  as any[]) || [];
-    const seen    = new Set<string>();
-    return [...primary, ...alt].filter(o => {
-      const key = String(o.id);
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-  }, [apiOrders, altOrders]);
-  const openOrders   = allOrders.filter((o: any) => o.status === "open" || isPendingEvmOrder(o));
-  const filledOrders = allOrders.filter((o: any) =>
-    o.status === "filled" ||
-    o.status === "cancelled" ||
-    (Number(o.filledQuantity ?? 0) > 0 && !String(o.txid ?? "").startsWith("htlc-pending-"))
-  );
+  const allOrders = orderPages.orders;
+  const openOrders = allOrders.filter(isActiveOrder);
+  const filledOrders = allOrders.filter(o => !isActiveOrder(o));
 
   // Market list for pair selector — base is the full mock catalogue (all chains/quotes)
   // then API data replaces any matching pair with live data.
@@ -1085,8 +1065,8 @@ export function SpotTrading() {
             <div className="flex items-center justify-between px-2 border-b border-border shrink-0">
               <div className="flex gap-0">
                 {([
-                  { key: "open",      label: `Open Orders(${openOrders.length})` },
-                  { key: "history",   label: `Order History(${filledOrders.length})` },
+                  { key: "open",      label: `Open Orders(${orderPages.active})` },
+                  { key: "history",   label: `Order History(${Math.max(0, orderPages.total - orderPages.active)})` },
                   { key: "trades",    label: "Trade History" },
                   { key: "liquidity", label: "Liquidity & CEX" },
                 ] as { key: BottomTab; label: string }[]).map(t => (
@@ -1117,28 +1097,18 @@ export function SpotTrading() {
                     Cancel orders of the current trading pair
                   </label>
                 )}
-                <label className="flex items-center gap-1.5 cursor-pointer hover:text-foreground transition-colors">
-                  <input
-                    type="checkbox"
-                    checked={hideOtherPairs}
-                    onChange={e => setHideOtherPairs(e.target.checked)}
-                    className="w-3 h-3 accent-primary"
-                  />
-                  Hide Other Pairs
-                </label>
               </div>
             </div>
 
             {/* Tab content */}
             <div className="flex-1 overflow-auto">
+              {["open", "history", "trades"].includes(bottomTab) && <WalletOrdersSummary data={orderPages} symbol={symbol} />}
               {/* ── Open Orders ── */}
               {bottomTab === "open" && (() => {
-                const rows = hideOtherPairs
-                  ? openOrders.filter((o: any) => o.symbol === symbol)
-                  : openOrders;
+                const rows = openOrders;
                 return rows.length === 0 ? (
                   <div className="h-full flex items-center justify-center text-muted-foreground text-xs">
-                    {address ? "No open orders." : "Log in or connect wallet to view open orders."}
+                    {orderPages.isPending && address ? "Loading orders…" : orderPages.isError ? "Orders unavailable—retry above." : address ? "No open orders in the loaded pages." : "Log in or connect wallet to view open orders."}
                   </div>
                 ) : (
                   <table className="w-full text-left text-[11px] font-mono">
@@ -1184,7 +1154,7 @@ export function SpotTrading() {
                                     fundingRef: o.fundingRef,
                                   });
                                 }}
-                                disabled={cancellingIds.has(String(o.id)) || isPendingEvmOrder(o)}
+                                disabled={cancellingIds.has(String(o.id)) || isPendingEvmOrder(o) || !["open", "partial"].includes(o.status)}
                                 className="text-[10px] font-semibold px-2 py-0.5 rounded border border-red-500/40 text-red-400 hover:bg-red-500/10 hover:border-red-500 transition-all disabled:opacity-40"
                               >
                                 {cancellingIds.has(String(o.id)) ? "…" : "Cancel"}
@@ -1202,12 +1172,10 @@ export function SpotTrading() {
 
               {/* ── Order History ── */}
               {bottomTab === "history" && (() => {
-                const rows = hideOtherPairs
-                  ? filledOrders.filter((o: any) => o.symbol === symbol)
-                  : filledOrders;
+                const rows = filledOrders;
                 return rows.length === 0 ? (
                   <div className="h-full flex items-center justify-center text-muted-foreground text-xs">
-                    {!address ? "Log in or connect wallet to view order history." : "No completed orders yet."}
+                    {!address ? "Log in or connect wallet to view order history." : orderPages.isPending ? "Loading orders…" : orderPages.isError ? "Orders unavailable—retry above." : "No history in the loaded pages."}
                   </div>
                 ) : (
                   <table className="w-full text-left text-[11px] font-mono">
@@ -1271,10 +1239,7 @@ export function SpotTrading() {
 
               {/* ── Trade History (user's own filled orders) ── */}
               {bottomTab === "trades" && (() => {
-                const myTrades = (hideOtherPairs
-                  ? filledOrders.filter((o: any) => o.symbol === symbol)
-                  : filledOrders
-                ).filter((o: any) =>
+                const myTrades = allOrders.filter((o: any) =>
                   Number(o.filledQuantity ?? 0) > 0 &&
                   o.status !== "cancelled" &&
                   !String(o.txid ?? "").startsWith("htlc-pending-")
@@ -1549,7 +1514,6 @@ export function SpotTrading() {
                   externalFill={orderBookFill}
                   onOrderPlaced={() => {
                     void refetchOrders();
-                    void refetchAltOrders();
                     void refetchTrades();
                     void refetchOrderBook();
                   }}

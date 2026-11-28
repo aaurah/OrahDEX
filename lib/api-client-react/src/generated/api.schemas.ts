@@ -673,7 +673,20 @@ export type GetOrdersParams = {
 walletAddress: string;
 symbol?: string;
 status?: GetOrdersStatus;
+/**
+ * @minimum 1
+ * @maximum 200
+ */
 limit?: number;
+/**
+ * @minimum 0
+ */
+offset?: number;
+/**
+ * Put this pair first without excluding any other pairs.
+ */
+prioritizeSymbol?: string;
+includeTotals?: boolean;
 };
 
 export type GetOrdersStatus = typeof GetOrdersStatus[keyof typeof GetOrdersStatus];
@@ -684,6 +697,9 @@ export const GetOrdersStatus = {
   filled: 'filled',
   cancelled: 'cancelled',
   partial: 'partial',
+  expired: 'expired',
+  pending: 'pending',
+  processing: 'processing',
 } as const;
 
 export type GetTradeHistoryParams = {
