@@ -48,7 +48,9 @@ export function OrahWalletDialog({ open, onClose }: Props) {
       applyOrahWallet(result.address, result.chains);
       toast({
         title: "Passkey wallet created",
-        description: `${result.address.slice(0, 6)}…${result.address.slice(-4)} · BSV, BTC, ETH, SOL + 6 more chains ready`,
+        description: result.cloudBackupSaved
+          ? `${result.address.slice(0, 6)}…${result.address.slice(-4)} · encrypted backup saved; restore requires a synced passkey`
+          : "Wallet saved on this device, but cloud backup was not confirmed. Save your recovery phrase before changing devices.",
       });
       onClose();
     } catch (err: any) {
@@ -70,10 +72,14 @@ export function OrahWalletDialog({ open, onClose }: Props) {
       const result = await loginWithPasskey(opts);
       applyOrahWallet(result.address, result.chains);
       toast({
-        title: result.restoredFromBackup ? "Wallet restored" : `Welcome back${result.label ? ` · ${result.label}` : ""}`,
-        description: result.restoredFromBackup
-          ? "Restored from cloud backup — all chains available"
-          : `${result.address.slice(0, 6)}…${result.address.slice(-4)}`,
+        title: result.securityUpgradeRequired
+          ? "Legacy passkey wallet unlocked"
+          : result.restoredFromBackup ? "Wallet restored" : `Welcome back${result.label ? ` · ${result.label}` : ""}`,
+        description: result.securityUpgradeRequired
+          ? "Its old cloud backup is not protected by the passkey secret. Move funds to a new secure wallet after saving your recovery phrase."
+          : result.restoredFromBackup
+            ? "Restored from encrypted backup. Keep this passkey synced for future device changes."
+            : `${result.address.slice(0, 6)}…${result.address.slice(-4)}`,
       });
       onClose();
     } catch (err: any) {

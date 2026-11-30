@@ -212,7 +212,12 @@ function PasskeyPanel({ onDone, onViewSeed, fromSocial }: { onDone: () => void; 
     try {
       const result = await registerPasskeyWallet("OrahDEX Wallet");
       applyOrahWallet(result.address, result.chains);
-      toast({ title: "Passkey wallet created", description: `${result.address.slice(0, 6)}…${result.address.slice(-4)} · BSV, BTC, ETH, SOL + more` });
+      toast({
+        title: "Passkey wallet created",
+        description: result.cloudBackupSaved
+          ? `${result.address.slice(0, 6)}…${result.address.slice(-4)} · encrypted backup saved; restore requires a synced passkey`
+          : `Wallet saved on this device, but cloud backup was not confirmed. Save your recovery phrase before changing devices.`,
+      });
       onDone();
     } catch (err: any) {
       const msg: string = err?.message ?? "";
@@ -230,8 +235,14 @@ function PasskeyPanel({ onDone, onViewSeed, fromSocial }: { onDone: () => void; 
       const result = await loginWithPasskey();
       applyOrahWallet(result.address, result.chains);
       toast({
-        title: result.restoredFromBackup ? "Wallet restored" : `Welcome back${result.label ? ` · ${result.label}` : ""}`,
-        description: result.restoredFromBackup ? "Restored from cloud backup" : `${result.address.slice(0, 6)}…${result.address.slice(-4)}`,
+        title: result.securityUpgradeRequired
+          ? "Legacy passkey wallet unlocked"
+          : result.restoredFromBackup ? "Wallet restored" : `Welcome back${result.label ? ` · ${result.label}` : ""}`,
+        description: result.securityUpgradeRequired
+          ? "Its old cloud backup is not protected by the passkey secret. Move funds to a new secure wallet after saving your recovery phrase."
+          : result.restoredFromBackup
+            ? "Restored from encrypted backup. Keep this passkey synced for future device changes."
+            : `${result.address.slice(0, 6)}…${result.address.slice(-4)}`,
       });
       onDone();
     } catch (err: any) {
@@ -252,8 +263,14 @@ function PasskeyPanel({ onDone, onViewSeed, fromSocial }: { onDone: () => void; 
       const result = await loginWithPasskey({ hybrid: true });
       applyOrahWallet(result.address, result.chains);
       toast({
-        title: result.restoredFromBackup ? "Wallet restored" : `Welcome back${result.label ? ` · ${result.label}` : ""}`,
-        description: result.restoredFromBackup ? "Restored from cloud backup" : `${result.address.slice(0, 6)}…${result.address.slice(-4)}`,
+        title: result.securityUpgradeRequired
+          ? "Legacy passkey wallet unlocked"
+          : result.restoredFromBackup ? "Wallet restored" : `Welcome back${result.label ? ` · ${result.label}` : ""}`,
+        description: result.securityUpgradeRequired
+          ? "Its old cloud backup is not protected by the passkey secret. Move funds to a new secure wallet after saving your recovery phrase."
+          : result.restoredFromBackup
+            ? "Restored from encrypted backup. Keep this passkey synced for future device changes."
+            : `${result.address.slice(0, 6)}…${result.address.slice(-4)}`,
       });
       onDone();
     } catch (err: any) {
@@ -285,9 +302,7 @@ function PasskeyPanel({ onDone, onViewSeed, fromSocial }: { onDone: () => void; 
               {fromSocial} → Passkey Wallet
             </p>
             <p className="text-[11px] text-muted-foreground leading-relaxed">
-              On iOS your passkey is secured by your <span className="text-foreground font-medium">Apple ID & iCloud</span>.
-              On Android it uses your <span className="text-foreground font-medium">Google account</span>.
-              No separate login needed — tap Face ID or Touch ID below.
+              Your device's passkey manager handles syncing. Restoring on another browser or device depends on that provider making the same passkey available.
             </p>
           </div>
         </div>
@@ -317,7 +332,7 @@ function PasskeyPanel({ onDone, onViewSeed, fromSocial }: { onDone: () => void; 
         </div>
         <div className="flex-1">
           <div className="text-sm font-semibold text-foreground">Use Existing Passkey</div>
-          <div className="text-[11px] text-muted-foreground mt-0.5">This device · paired cloud backup</div>
+          <div className="text-[11px] text-muted-foreground mt-0.5">This browser · cloud restore needs the synced passkey</div>
         </div>
         <ChevronRight className="w-4 h-4 text-muted-foreground/30 group-hover:text-muted-foreground/60 group-hover:translate-x-0.5 transition-all shrink-0" />
       </button>
@@ -495,7 +510,7 @@ function ImportPanel({ onDone }: { onDone: () => void }) {
       <div className="flex items-start gap-2 px-1 pt-1">
         <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-500" />
         <p className="text-[11px] text-muted-foreground leading-relaxed">
-          Your PIN and passkeys are stored on <strong>this device</strong> and tied to <strong>this website URL</strong>. A PIN set on one domain (e.g. dev) won't work on another (e.g. orahdex.com) — just set a new one there.
+          Your PIN is stored only on this browser. Passkey recovery on another browser or device depends on your passkey provider syncing the credential; preview and orahdex.com are separate sites.
         </p>
       </div>
 
@@ -511,7 +526,12 @@ function ImportPanel({ onDone }: { onDone: () => void }) {
       // (orahdex_passkey_wallets_v1) so BSV signing can find it via listPasskeyWallets()
       const result = await importPasskeyWallet(mnemonicRef.current, walletName.trim() || "OrahDEX Wallet");
       finishWithAddrs(result.addrs);
-      toast({ title: "Wallet imported!", description: `${walletName.trim() || "OrahDEX Wallet"} · Face/Touch protected · ${result.address.slice(0, 6)}…${result.address.slice(-4)}` });
+      toast({
+        title: "Wallet imported!",
+        description: result.cloudBackupSaved
+          ? `${walletName.trim() || "OrahDEX Wallet"} · encrypted backup saved; restore requires a synced passkey`
+          : "Wallet saved on this device, but cloud backup was not confirmed. Save your recovery phrase before changing devices.",
+      });
       onDone();
     } catch (err: any) {
       const msg: string = err?.message ?? "";
@@ -621,7 +641,12 @@ function CreateWalletPanel({ onDone }: { onDone: () => void }) {
     try {
       const result = await registerPasskeyWallet("OrahDEX Wallet");
       applyOrahWallet(result.address, result.chains);
-      toast({ title: "Wallet created!", description: `${result.address.slice(0, 6)}…${result.address.slice(-4)} · BSV, BTC, ETH, SOL + more` });
+      toast({
+        title: "Wallet created!",
+        description: result.cloudBackupSaved
+          ? `${result.address.slice(0, 6)}…${result.address.slice(-4)} · encrypted backup saved; restore requires a synced passkey`
+          : "Wallet saved on this device, but cloud backup was not confirmed. Save your recovery phrase before changing devices.",
+      });
       onDone();
     } catch (err: any) {
       const msg: string = err?.message ?? "";
