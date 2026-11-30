@@ -1851,7 +1851,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
         </div>
 
         {/* ── CHART ── */}
-        <div className="h-[384px] overflow-hidden">
+        <div className="h-[440px] overflow-hidden">
           <Chart
             key={chartSymbol}
             symbol={symbol}
