@@ -160,7 +160,7 @@ test("market list builds are shared without sharing per-request pagination or ET
     marketsCache: cache, marketsETag: etags, marketLoads: new SingleFlight(),
     makeETag: rows => `"rows-${rows.length}"`,
     marketsTable: {},
-    eq() {}, and() {}, ne() {}, inArray() {},
+    eq() {}, and() {}, ne() {}, or() {}, inArray() {},
     withDbRetry: fn => fn(),
     db: { select: () => ({ from: () => ({ where: async () => {
       reads++;

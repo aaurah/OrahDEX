@@ -217,9 +217,12 @@ router.get("/markets", async (req, res) => {
     // 'catalog' (1.24 M rows, served via /api/markets/search) to prevent OOM on
     // JSON.stringify of the full table.
     const bigExclude = and(ne(marketsTable.type, "letsexchange"), ne(marketsTable.type, "catalog"));
+    // BASE is a network name, not an asset ticker: Base's native asset is ETH.
+    // Do not list synthetic spot pairs quoted in BASE as if they were tradeable.
+    const invalidBaseQuote = or(ne(marketsTable.type, "spot"), ne(marketsTable.quoteAsset, "BASE"));
     const conditions = types.length
-      ? and(eq(marketsTable.enabled, true), bigExclude, inArray(marketsTable.type, types))
-      : and(eq(marketsTable.enabled, true), bigExclude);
+      ? and(eq(marketsTable.enabled, true), bigExclude, invalidBaseQuote, inArray(marketsTable.type, types))
+      : and(eq(marketsTable.enabled, true), bigExclude, invalidBaseQuote);
 
     const markets = await withDbRetry(() => db.select().from(marketsTable).where(conditions));
 
@@ -327,14 +330,17 @@ router.get("/markets", async (req, res) => {
 router.get("/markets/count", async (_req, res) => {
   const cached = marketsCache.get("all");
   if (cached) {
-    res.json({ count: cached.length });
+    res.json({ count: cached.filter(m => !(m.type === "spot" && m.quoteAsset === "BASE")).length });
     return;
   }
   try {
     const rows = await db
       .select({ count: sql<number>`count(*)` })
       .from(marketsTable)
-      .where(eq(marketsTable.enabled, true));
+      .where(and(
+        eq(marketsTable.enabled, true),
+        or(ne(marketsTable.type, "spot"), ne(marketsTable.quoteAsset, "BASE")),
+      ));
     res.json({ count: Number(rows[0]?.count ?? 0) });
   } catch {
     res.json({ count: 0 });
@@ -377,6 +383,7 @@ router.get("/markets/search", async (req, res) => {
       .from(marketsTable)
       .where(and(
         eq(marketsTable.enabled, true),
+        or(ne(marketsTable.type, "spot"), ne(marketsTable.quoteAsset, "BASE")),
         sql`(${marketsTable.baseAsset} = ${rawQ} OR ${marketsTable.quoteAsset} = ${rawQ}
              OR ${marketsTable.baseAsset} ILIKE ${rawQ + "%"}
              OR ${marketsTable.quoteAsset} ILIKE ${rawQ + "%"})`,
@@ -464,7 +471,11 @@ router.get("/markets/catalog", async (req, res) => {
   const includeVirtualCatalog = scope === "all" && types.includes("catalog");
 
   const params: unknown[] = [types];
-  const where: string[] = ["enabled = true", `type = ANY($${params.length}::text[])`];
+  const where: string[] = [
+    "enabled = true",
+    `type = ANY($${params.length}::text[])`,
+    "NOT (type = 'spot' AND quote_asset = 'BASE')",
+  ];
 
   if (rawQ) {
     params.push(`${rawQ}%`);

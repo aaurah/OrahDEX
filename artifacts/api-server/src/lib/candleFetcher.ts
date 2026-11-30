@@ -82,6 +82,40 @@ const GATE_INTERVAL_MAP: Record<string, string> = {
   "1d":"1d","3d":"1d","1w":"1d","1M":"1d",
 };
 
+/* ── Public fallback interval maps ─────────────────────────────────────────── */
+const KRAKEN_INTERVAL_MAP: Record<string, { minutes: number; source: string }> = {
+  "1m": { minutes: 1, source: "1m" },
+  "3m": { minutes: 1, source: "1m" },
+  "5m": { minutes: 5, source: "5m" },
+  "15m": { minutes: 15, source: "15m" },
+  "30m": { minutes: 30, source: "30m" },
+  "1h": { minutes: 60, source: "1h" },
+  "2h": { minutes: 60, source: "1h" },
+  "4h": { minutes: 240, source: "4h" },
+  "6h": { minutes: 60, source: "1h" },
+  "12h": { minutes: 240, source: "4h" },
+  "1d": { minutes: 1440, source: "1d" },
+  "3d": { minutes: 1440, source: "1d" },
+  "1w": { minutes: 1440, source: "1d" },
+  "1M": { minutes: 1440, source: "1d" },
+};
+const COINBASE_INTERVAL_MAP: Record<string, { seconds: number; source: string }> = {
+  "1m": { seconds: 60, source: "1m" },
+  "3m": { seconds: 60, source: "1m" },
+  "5m": { seconds: 300, source: "5m" },
+  "15m": { seconds: 900, source: "15m" },
+  "30m": { seconds: 900, source: "15m" },
+  "1h": { seconds: 3600, source: "1h" },
+  "2h": { seconds: 3600, source: "1h" },
+  "4h": { seconds: 3600, source: "1h" },
+  "6h": { seconds: 21600, source: "6h" },
+  "12h": { seconds: 21600, source: "6h" },
+  "1d": { seconds: 86400, source: "1d" },
+  "3d": { seconds: 86400, source: "1d" },
+  "1w": { seconds: 86400, source: "1d" },
+  "1M": { seconds: 86400, source: "1d" },
+};
+
 interface Candle {
   time:   number;
   open:   number;
@@ -104,6 +138,14 @@ let coingeckoBackoffUntil = 0;
 const candleSourceCache = new BoundedMap<string, string>(200);
 const candleRefreshBackoff = new BoundedMap<string, number>(200);
 const emptyCandleRetryCache = new BoundedMap<string, number>(200);
+const fallbackCandleCache = new BoundedMap<string, CacheEntry>(500);
+const fallbackCandlePending = new BoundedMap<string, Promise<Candle[]>>(200);
+let krakenPairCache: { pairs: Map<string, string>; ts: number } | null = null;
+let krakenPairPending: Promise<Map<string, string>> | null = null;
+let coinbasePairCache: { pairs: Set<string>; ts: number } | null = null;
+let coinbasePairPending: Promise<Set<string>> | null = null;
+const FALLBACK_CANDLE_TTL_MS = 30 * 1000;
+const PROVIDER_PAIR_LIST_TTL_MS = 15 * 60 * 1000;
 
 const COINGECKO_VS_CURRENCY: Record<string, string> = {
   USD: "usd", USDT: "usd", USDC: "usd",
@@ -508,6 +550,279 @@ async function fetchPoloniexCandles(
       volume: parseFloat(k[5]),
     }))
     .sort((a, b) => a.time - b.time);
+}
+
+function normalizeKrakenAsset(asset: string): string {
+  const normalized = asset.toUpperCase();
+  if (normalized === "XBT") return "BTC";
+  if (normalized === "XDG") return "DOGE";
+  return normalized;
+}
+
+async function getKrakenPairMap(): Promise<Map<string, string>> {
+  if (krakenPairCache && Date.now() - krakenPairCache.ts < PROVIDER_PAIR_LIST_TTL_MS) {
+    return krakenPairCache.pairs;
+  }
+  if (krakenPairPending) return krakenPairPending;
+
+  const pending = (async () => {
+    const response = await fetch("https://api.kraken.com/0/public/AssetPairs", {
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!response.ok) throw new Error(`Kraken pair-list HTTP ${response.status}`);
+    const payload = await response.json() as {
+      error?: string[];
+      result?: Record<string, { altname?: string; wsname?: string; status?: string }>;
+    };
+    if (payload.error?.length || !payload.result) {
+      throw new Error(`Kraken pair-list failed: ${payload.error?.join(", ") || "invalid response"}`);
+    }
+
+    const pairs = new Map<string, string>();
+    for (const pair of Object.values(payload.result)) {
+      if (pair.status !== "online" || !pair.wsname || !pair.altname) continue;
+      const [base, quote] = pair.wsname.split("/");
+      if (base && quote) {
+        pairs.set(`${normalizeKrakenAsset(base)}/${normalizeKrakenAsset(quote)}`, pair.altname);
+      }
+    }
+    krakenPairCache = { pairs, ts: Date.now() };
+    return pairs;
+  })();
+  krakenPairPending = pending;
+  try {
+    return await pending;
+  } finally {
+    if (krakenPairPending === pending) krakenPairPending = null;
+  }
+}
+
+async function getCoinbasePairSet(): Promise<Set<string>> {
+  if (coinbasePairCache && Date.now() - coinbasePairCache.ts < PROVIDER_PAIR_LIST_TTL_MS) {
+    return coinbasePairCache.pairs;
+  }
+  if (coinbasePairPending) return coinbasePairPending;
+
+  const pending = (async () => {
+    const response = await fetch("https://api.exchange.coinbase.com/products", {
+      headers: { Accept: "application/json", "User-Agent": "OrahDEX-candle-fallback" },
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!response.ok) throw new Error(`Coinbase product-list HTTP ${response.status}`);
+    const products = await response.json() as Array<{
+      base_currency?: string; quote_currency?: string; status?: string;
+    }>;
+    if (!Array.isArray(products)) throw new Error("Coinbase product-list was not an array");
+
+    const pairs = new Set<string>();
+    for (const product of products) {
+      if (product.status === "online" && product.base_currency && product.quote_currency) {
+        pairs.add(`${product.base_currency.toUpperCase()}/${product.quote_currency.toUpperCase()}`);
+      }
+    }
+    coinbasePairCache = { pairs, ts: Date.now() };
+    return pairs;
+  })();
+  coinbasePairPending = pending;
+  try {
+    return await pending;
+  } finally {
+    if (coinbasePairPending === pending) coinbasePairPending = null;
+  }
+}
+
+function resampleProviderCandles(candles: Candle[], targetInterval: string, limit: number): Candle[] {
+  const ordered = [...candles].sort((a, b) => a.time - b.time);
+  if (!ordered.length) return [];
+  const buckets = new Map<number, Candle>();
+  for (const candle of ordered) {
+    const time = candleBucket(candle.time, targetInterval);
+    const previous = buckets.get(time);
+    if (!previous) buckets.set(time, { ...candle, time });
+    else {
+      previous.high = Math.max(previous.high, candle.high);
+      previous.low = Math.min(previous.low, candle.low);
+      previous.close = candle.close;
+      previous.volume += candle.volume;
+    }
+  }
+
+  const firstTime = ordered[0]!.time;
+  const firstBucket = candleBucket(firstTime, targetInterval);
+  const currentBucket = candleBucket(Math.floor(Date.now() / 1000), targetInterval);
+  return [...buckets.values()]
+    .filter(candle =>
+      candle.time > firstBucket ||
+      (candle.time === firstBucket && firstTime === firstBucket) ||
+      candle.time === currentBucket,
+    )
+    .slice(-limit);
+}
+
+async function fetchKrakenMarketCandles(
+  base: string, quote: string, interval: string, limit: number,
+): Promise<Candle[]> {
+  const providerBase = CANDLE_PROVIDER_ASSET_ALIASES[base] ?? base;
+  const normalizedBase = normalizeKrakenAsset(providerBase);
+  const normalizedQuote = normalizeKrakenAsset(quote);
+  const cacheKey = `kraken:${normalizedBase}/${normalizedQuote}:${interval}:${limit}`;
+  const cached = fallbackCandleCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < FALLBACK_CANDLE_TTL_MS) return cached.data;
+  const pending = fallbackCandlePending.get(cacheKey);
+  if (pending) return pending;
+
+  const request = (async () => {
+    const pair = (await getKrakenPairMap()).get(`${normalizedBase}/${normalizedQuote}`);
+    if (!pair) return [];
+    const granularity = KRAKEN_INTERVAL_MAP[interval] ?? KRAKEN_INTERVAL_MAP["1h"]!;
+    const url = `https://api.kraken.com/0/public/OHLC?pair=${encodeURIComponent(pair)}&interval=${granularity.minutes}`;
+    const response = await fetch(url, {
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!response.ok) throw new Error(`Kraken OHLC HTTP ${response.status}`);
+    const payload = await response.json() as {
+      error?: string[];
+      result?: Record<string, unknown>;
+    };
+    if (payload.error?.length || !payload.result) {
+      throw new Error(`Kraken OHLC failed: ${payload.error?.join(", ") || "invalid response"}`);
+    }
+    const rows = Object.entries(payload.result)
+      .find(([key, value]) => key !== "last" && Array.isArray(value))?.[1] as unknown[] | undefined;
+    const sourceCandles = (rows ?? [])
+      .filter((row): row is unknown[] => Array.isArray(row) && row.length >= 7)
+      .map(row => ({
+        time: Number(row[0]),
+        open: Number(row[1]),
+        high: Number(row[2]),
+        low: Number(row[3]),
+        close: Number(row[4]),
+        volume: Number(row[6]),
+      }))
+      .filter(candle =>
+        Number.isFinite(candle.time) &&
+        Number.isFinite(candle.volume) && candle.volume >= 0 &&
+        [candle.open, candle.high, candle.low, candle.close].every(value => Number.isFinite(value) && value > 0),
+      )
+      .sort((a, b) => a.time - b.time);
+    const candles = granularity.source === interval
+      ? sourceCandles.slice(-limit)
+      : resampleProviderCandles(sourceCandles, interval, limit);
+    if (candles.length) fallbackCandleCache.set(cacheKey, { data: candles, ts: Date.now() });
+    return candles;
+  })();
+
+  fallbackCandlePending.set(cacheKey, request);
+  try {
+    return await request;
+  } finally {
+    fallbackCandlePending.delete(cacheKey);
+  }
+}
+
+async function fetchCoinbaseMarketCandles(
+  base: string, quote: string, interval: string, limit: number,
+): Promise<Candle[]> {
+  const normalizedBase = base.toUpperCase();
+  const normalizedQuote = quote.toUpperCase();
+  const cacheKey = `coinbase:${normalizedBase}/${normalizedQuote}:${interval}:${limit}`;
+  const cached = fallbackCandleCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < FALLBACK_CANDLE_TTL_MS) return cached.data;
+  const pending = fallbackCandlePending.get(cacheKey);
+  if (pending) return pending;
+
+  const request = (async () => {
+    const pairs = await getCoinbasePairSet();
+    const pair = `${normalizedBase}/${normalizedQuote}`;
+    if (!pairs.has(pair)) return [];
+    const product = `${normalizedBase}-${normalizedQuote}`;
+    const granularity = COINBASE_INTERVAL_MAP[interval] ?? COINBASE_INTERVAL_MAP["1h"]!;
+    const url = `https://api.exchange.coinbase.com/products/${encodeURIComponent(product)}/candles?granularity=${granularity.seconds}`;
+    const response = await fetch(url, {
+      headers: { Accept: "application/json", "User-Agent": "OrahDEX-candle-fallback" },
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!response.ok) throw new Error(`Coinbase candles HTTP ${response.status}`);
+    const rows = await response.json() as number[][];
+    if (!Array.isArray(rows)) throw new Error("Coinbase candles response was not an array");
+    const sourceCandles = rows
+      .filter(row => Array.isArray(row) && row.length >= 6)
+      .map(([time, low, high, open, close, volume]) => ({
+        time: Number(time),
+        open: Number(open),
+        high: Number(high),
+        low: Number(low),
+        close: Number(close),
+        volume: Number(volume),
+      }))
+      .filter(candle =>
+        Number.isFinite(candle.time) &&
+        Number.isFinite(candle.volume) && candle.volume >= 0 &&
+        [candle.open, candle.high, candle.low, candle.close].every(value => Number.isFinite(value) && value > 0),
+      )
+      .sort((a, b) => a.time - b.time);
+    const candles = granularity.source === interval
+      ? sourceCandles.slice(-limit)
+      : resampleProviderCandles(sourceCandles, interval, limit);
+    if (candles.length) fallbackCandleCache.set(cacheKey, { data: candles, ts: Date.now() });
+    return candles;
+  })();
+
+  fallbackCandlePending.set(cacheKey, request);
+  try {
+    return await request;
+  } finally {
+    fallbackCandlePending.delete(cacheKey);
+  }
+}
+
+async function fetchVerifiedFallbackCandles(
+  base: string, quote: string, interval: string, limit: number,
+): Promise<{ candles: Candle[]; source: string } | null> {
+  const providers = [
+    { name: "kraken", fetch: fetchKrakenMarketCandles },
+    { name: "coinbase", fetch: fetchCoinbaseMarketCandles },
+  ];
+  const minRequired = Math.min(3, limit);
+  for (const provider of providers) {
+    try {
+      const direct = await provider.fetch(base, quote, interval, limit);
+      if (isValidCandleSet(direct, minRequired)) {
+        return { candles: direct, source: provider.name };
+      }
+
+      const inverse = await provider.fetch(quote, base, interval, limit);
+      if (isValidCandleSet(inverse, minRequired)) {
+        return {
+          candles: inverse.map(candle => ({
+            time: candle.time,
+            open: 1 / candle.open,
+            high: 1 / candle.low,
+            low: 1 / candle.high,
+            close: 1 / candle.close,
+            volume: 0,
+          })),
+          source: `${provider.name}-inverse`,
+        };
+      }
+
+      const [baseUsd, quoteUsd] = await Promise.all([
+        provider.fetch(base, "USD", interval, limit),
+        provider.fetch(quote, "USD", interval, limit),
+      ]);
+      if (isValidCandleSet(baseUsd, minRequired) && isValidCandleSet(quoteUsd, minRequired)) {
+        const candles = buildCandlesFromCrossReference(baseUsd, quoteUsd, limit);
+        if (isValidCandleSet(candles, minRequired)) {
+          return { candles, source: `${provider.name}-cross-reference` };
+        }
+      }
+    } catch (err) {
+      logger.debug({ err, base, quote, provider: provider.name }, "Alternative candle source unavailable");
+    }
+  }
+  return null;
 }
 
 /* ── Bitfinex symbol map (our base → Bitfinex pair suffix, no t-prefix) ─────── */
@@ -917,6 +1232,23 @@ export async function fetchRealCandles(
     } catch (err) {
       logger.debug({ err, symbol }, "Aligned cross-reference history unavailable");
     }
+  }
+
+  // Kraken and Coinbase cover exact spot pairs missing from the primary feeds.
+  // If only USD legs exist, derive the requested cross from aligned candles
+  // instead of assuming USD and USDT have identical prices.
+  try {
+    const fallback = await fetchVerifiedFallbackCandles(base, quote, interval, limit);
+    if (fallback && isValidCandleSet(fallback.candles, minRequired)) {
+      const candles = fallback.candles.slice(-limit);
+      setCached(cacheKey, candles, fallback.source);
+      onSource?.(fallback.source);
+      return fallback.source.endsWith("cross-reference")
+        ? candles
+        : pinLastCandle(candles, lastPrice, interval);
+    }
+  } catch (err) {
+    logger.debug({ err, symbol }, "Verified alternative candle sources unavailable");
   }
 
   // Known non-USDT markets can use genuine CoinGecko OHLC as a reference

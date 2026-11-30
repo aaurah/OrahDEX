@@ -406,9 +406,6 @@ export const FTM_PAIRS = buildChainPairs("FTM");
 // CRO (Cronos) — all bases
 export const CRO_PAIRS = buildChainPairs("CRO");
 
-// BASE (Coinbase L2) — all bases + bridged stables
-export const BASE_PAIRS = buildChainPairs("BASE", ["USDC","DAI"]);
-
 // LINEA (MetaMask L2) — all bases + bridged stables
 export const LINEA_PAIRS = buildChainPairs("LINEA", ["USDC","DAI"]);
 
@@ -1202,9 +1199,8 @@ export async function seedMarketsIfNeeded() {
       }
     }
 
-    // New L2 chain quote pairs (BASE, LINEA, ZK, SCR, MNT)
+    // New L2 token quote pairs. Base uses ETH as its native asset, not BASE.
     const L2_QUOTE_CHAINS: [string[], string, number][] = [
-      [BASE_PAIRS,  "BASE",  FALLBACK_PRICES["BASE"]  ?? 0.85],
       [LINEA_PAIRS, "LINEA", FALLBACK_PRICES["LINEA"] ?? 0.80],
       [ZK_PAIRS,    "ZK",   FALLBACK_PRICES["ZK"]    ?? 0.18],
       [SCR_PAIRS,   "SCR",  FALLBACK_PRICES["SCR"]   ?? 1.20],
