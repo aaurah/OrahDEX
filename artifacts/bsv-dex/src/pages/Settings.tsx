@@ -11,6 +11,7 @@ import { API_BASE } from "@/lib/api";
 import { getImportedWallet } from "@/lib/walletPin";
 import { listPasskeyWallets } from "@/lib/passkeyWallet";
 import { RevealSecretSheet } from "@/components/wallet/RevealSecretSheet";
+import { ImportedWalletRecoveryDialog } from "@/components/wallet/ImportedWalletRecoveryDialog";
 import { NotificationAdvancedRows } from "@/components/NotificationAdvancedRows";
 import { useLocation } from "wouter";
 import { useWalletStore } from "@/store/useWalletStore";
@@ -146,6 +147,7 @@ export function WebSettings() {
   const [showCurrencyPicker, setShowCurrencyPicker] = useState(false);
   const [currencySearch, setCurrencySearch] = useState("");
   const [revealOpen, setRevealOpen] = useState(false);
+  const [recoveryOpen, setRecoveryOpen] = useState(false);
   const imported = address ? getImportedWallet(address) : null;
   const passkeyOwned = address
     ? listPasskeyWallets().some(w => w.address.toLowerCase() === address.toLowerCase())
@@ -203,6 +205,15 @@ export function WebSettings() {
                   label="Back up wallet"
                   value={`Reveal recovery phrase / private key · ${imported?.protectedBy === "pin" ? "PIN" : "passkey"} required`}
                   onClick={() => setRevealOpen(true)}
+                />
+              )}
+              {imported && (
+                <Row
+                  icon={Shield}
+                  iconColor="#22c55e"
+                  label="Set up cross-device recovery"
+                  value="Create a secure passkey backup for this imported wallet"
+                  onClick={() => setRecoveryOpen(true)}
                 />
               )}
               <Row
@@ -545,6 +556,11 @@ export function WebSettings() {
         );
       })()}
       <RevealSecretSheet open={revealOpen} onClose={() => setRevealOpen(false)} address={address ?? null} />
+      <ImportedWalletRecoveryDialog
+        open={recoveryOpen}
+        onOpenChange={setRecoveryOpen}
+        address={address ?? null}
+      />
     </div>
   );
 }
