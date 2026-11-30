@@ -24,6 +24,29 @@ export function orderDecimal(value: string | number): string {
   return formatUnits(raw, 18);
 }
 
+/** Check an incoming buy/sell limit against the actual counterparty fill price. */
+export function orderPriceAllowsFill(
+  side: "buy" | "sell",
+  limitPriceRaw: bigint,
+  fillPriceRaw: bigint,
+): boolean {
+  if (limitPriceRaw <= 0n || fillPriceRaw <= 0n) return false;
+  return side === "buy" ? fillPriceRaw <= limitPriceRaw : fillPriceRaw >= limitPriceRaw;
+}
+
+/** Remaining ledger reserve after an immediate-or-cancel market order partially fills. */
+export function remainingIocLockRaw(params: {
+  side: "buy" | "sell";
+  reservedRaw: bigint;
+  filledBaseRaw: bigint;
+  filledQuoteRaw: bigint;
+}): bigint {
+  const remaining = params.side === "buy"
+    ? params.reservedRaw - params.filledQuoteRaw
+    : params.reservedRaw - params.filledBaseRaw;
+  return remaining > 0n ? remaining : 0n;
+}
+
 function gcd(a: bigint, b: bigint): bigint {
   while (b !== 0n) [a, b] = [b, a % b];
   return a;

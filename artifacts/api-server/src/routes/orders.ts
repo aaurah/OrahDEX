@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
 import { db, pool } from "@workspace/db";
 import { ordersTable, marketsTable, tradesTable } from "@workspace/db/schema";
-import { eq, and, lte, gte, ne, isNotNull, desc, asc, sql } from "drizzle-orm";
+import { eq, and, lte, gte, ne, isNotNull, isNull, like, notLike, or, desc, asc, sql } from "drizzle-orm";
 import crypto from "node:crypto";
 import { recoverMessageAddress } from "viem";
 import { BOT_ADDRESS } from "../lib/liquidityBot.js";
@@ -13,7 +13,12 @@ import { unlockFunds, getBalances } from "../lib/ledger.js";
 import { verifyAndLockFunding }  from "../lib/fundingVerifier.js";
 import { settleSpotFill }        from "../lib/spotSettlement.js";
 import { parseUnits, formatUnits, mulPriceQty, mulDiv, pow10 } from "../lib/money.js";
-import { orderDecimal, planEvmOrderbookFill } from "../lib/orderMatchingAmounts.js";
+import {
+  orderDecimal,
+  orderPriceAllowsFill,
+  planEvmOrderbookFill,
+  remainingIocLockRaw,
+} from "../lib/orderMatchingAmounts.js";
 import { initiateEvmHtlcSession, EVM_CHAINS } from "../lib/evmHtlc.js";
 import { settleEscrowMatch, isEscrowChain, findEscrowChain, ESCROW_ADDRESSES } from "../lib/escrowRelayer.js";
 import type { WalletSource }     from "../lib/orderIntent.js";
@@ -139,6 +144,71 @@ function parseEvmOrderbookFundingRef(ref: string | null | undefined): EvmOrderbo
     orderKey: orderKey as `0x${string}`,
     lockTxHash: lockTxHash as `0x${string}`,
   };
+}
+
+async function finalizeIocRemainder(params: {
+  orderId: string;
+  walletAddress: string;
+  lockAsset: string;
+  unlockAmount: string;
+  filledQuantity: string;
+  remainingQuantity: string;
+  price: string;
+  total: string;
+  fee: string;
+  txid: string | null;
+  matchedOrderId: string | null;
+}): Promise<void> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const unlockAmount = parseUnits(params.unlockAmount, 18);
+    if (unlockAmount > 0n) {
+      const walletAddress = /^0x/i.test(params.walletAddress)
+        ? params.walletAddress.toLowerCase()
+        : params.walletAddress;
+      const { rows } = await client.query(
+        `UPDATE user_balances
+         SET locked = locked - $1::numeric,
+             available = available + $1::numeric,
+             updated_at = NOW()
+         WHERE wallet_address = $2 AND asset_symbol = $3 AND locked >= $1::numeric
+         RETURNING wallet_address`,
+        [formatUnits(unlockAmount, 18), walletAddress, params.lockAsset],
+      );
+      if (!rows.length) throw new Error("The remaining market-order reserve is not available to unlock.");
+    }
+    const { rows: cancelled } = await client.query(
+      `UPDATE orders
+       SET status = 'cancelled',
+           filled_quantity = $2,
+           remaining_quantity = $3,
+           price = $4,
+           total = $5,
+           fee = $6,
+           txid = $7,
+           matched_order_id = $8,
+           updated_at = NOW()
+       WHERE id = $1 AND status = 'pending' RETURNING id`,
+      [
+        params.orderId,
+        params.filledQuantity,
+        params.remainingQuantity,
+        params.price,
+        params.total,
+        params.fee,
+        params.txid,
+        params.matchedOrderId,
+      ],
+    );
+    if (!cancelled.length) throw new Error("Market order state changed before its unfilled remainder was cancelled.");
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 function ethereumSymbolForAddress(address: string): string | null {
@@ -844,14 +914,38 @@ router.post("/orders", async (req, res) => {
     if (isMarket || isLimit || isStopTriggered) {
       const counterSide = side === "buy" ? "sell" : "buy";
 
-      // For limit orders restrict by price; market/stop orders accept any price
-      // Format price safely — avoid scientific notation (e.g. 1e-8) which
-      // breaks numeric DB comparisons on very small asset prices.
-      const safePriceStr = price != null ? price.toFixed(8) : undefined;
+      // Stop orders become limit orders when triggered; use the exact signed
+      // decimal for both limit and triggered-stop price filtering.
+      const hasIncomingPriceLimit = isLimit || isStopTriggered;
+      const incomingLimitPriceText = hasIncomingPriceLimit ? priceText : undefined;
+      const requiresDefiWalletToWallet = walletSource === "external" && networkType === "evm";
+      const walletToWalletCandidateConditions = requiresDefiWalletToWallet
+        ? [
+            ne(ordersTable.walletAddress, BOT_ADDRESS),
+            ...(chainId == null ? [sql`false`] : [eq(ordersTable.chainId, chainId)]),
+            or(
+              like(ordersTable.fundingRef, "evm-sig:%"),
+              like(ordersTable.fundingRef, "evm-balance:%"),
+              and(
+                sql`LOWER(${ordersTable.walletAddress}) LIKE '0x%'`,
+                or(eq(ordersTable.networkType, "evm"), isNull(ordersTable.networkType)),
+                or(
+                  isNull(ordersTable.fundingRef),
+                  and(
+                    notLike(ordersTable.fundingRef, "ledger:%"),
+                    notLike(ordersTable.fundingRef, "margin:%"),
+                  ),
+                ),
+              ),
+            ),
+            incomingOrderbookFunding
+              ? sql`LOWER(${ordersTable.fundingRef}) ~ ${`^evm-order:1:${incomingOrderbookFunding.escrowAddress.toLowerCase()}:0x[0-9a-f]{64}:0x[0-9a-f]{64}$`}`
+              : or(isNull(ordersTable.fundingRef), notLike(ordersTable.fundingRef, "evm-order:%")),
+          ]
+        : [];
 
-      // Fetch counter-orders sorted by best price, capped at 500 rows.
-      // ORDER BY pushes sorting into the DB so only the cheapest sells / most
-      // expensive buys are loaded — avoids reading the entire order book in memory.
+      // Apply wallet/chain/escrow compatibility in SQL before the 500-row cap,
+      // so incompatible high-priority orders cannot hide eligible liquidity.
       const counterOrders = await db.select().from(ordersTable).where(
         and(
           eq(ordersTable.symbol, symbol),
@@ -860,11 +954,11 @@ router.post("/orders", async (req, res) => {
           // P1: expired orders must never be matchable before/without the expiry worker
           sql`${ordersTable.expiry} > ${String(Math.floor(Date.now() / 1000))}`,
           ne(ordersTable.walletAddress, body.walletAddress),
-          // Limit orders have price constraints; market + triggered-stop orders take any price
-          ...(isLimit && safePriceStr
+          ...walletToWalletCandidateConditions,
+          ...(incomingLimitPriceText
             ? [side === "buy"
-                ? lte(ordersTable.price, safePriceStr)
-                : gte(ordersTable.price, safePriceStr)]
+                ? lte(ordersTable.price, incomingLimitPriceText)
+                : gte(ordersTable.price, incomingLimitPriceText)]
             : []),
         )
       )
@@ -878,7 +972,6 @@ router.post("/orders", async (req, res) => {
       // so settlement remains wallet-to-wallet via HTLC, not synthetic ledger fill.
       // When both the incoming order and a candidate have a chainId, they must match —
       // cross-chain EVM fills (e.g. Ethereum vs Arbitrum) are rejected here.
-      const requiresDefiWalletToWallet = walletSource === "external" && networkType === "evm";
       const eligibleMatches = requiresDefiWalletToWallet
         ? sorted.filter((candidate) => {
             const isBot = candidate.walletAddress === BOT_ADDRESS;
@@ -941,6 +1034,10 @@ router.post("/orders", async (req, res) => {
           : price
             ? parseUnits(priceText!, LEDGER_DECIMALS)
             : 0n;
+        if (
+          hasIncomingPriceLimit &&
+          !orderPriceAllowsFill(side, parseUnits(priceText!, LEDGER_DECIMALS), fillPriceRaw)
+        ) continue;
         let fillValueRaw = mulPriceQty({
           priceRaw: fillPriceRaw,
           priceDecimals: LEDGER_DECIMALS,
@@ -1655,36 +1752,102 @@ router.post("/orders", async (req, res) => {
           : mulDiv(totalFillValueRaw, feeFractionRaw, pow10(LEDGER_DECIMALS), "ceil");
         const correctFee = formatUnits(correctFeeRaw, LEDGER_DECIMALS);
         const isFullyFilled = remainingQtyRawTotal === 0n;
+        const cancelIocRemainder = isMarket && timeInForce === "IOC" && !isFullyFilled;
+        const filledQuantityText = formatUnits(totalFilledRaw, LEDGER_DECIMALS);
+        const remainingQuantityText = formatUnits(
+          remainingQtyRawTotal < 0n ? 0n : remainingQtyRawTotal,
+          LEDGER_DECIMALS,
+        );
+        const averagePriceText = formatUnits(avgFillPriceRaw, LEDGER_DECIMALS);
+        const totalText = formatUnits(totalFillValueRaw, LEDGER_DECIMALS);
 
         const feeAssetSymbol = symbol.split("/")[1] ?? "USDT";
         recordPlatformFee({ source: "orderbook", amount: correctFee, asset: feeAssetSymbol, txRef: id });
 
-        await db.update(ordersTable)
-          .set({
-            status:            isFullyFilled ? "filled" : "open",
-            filledQuantity:    formatUnits(totalFilledRaw, LEDGER_DECIMALS),
-            remainingQuantity: formatUnits(remainingQtyRawTotal < 0n ? 0n : remainingQtyRawTotal, LEDGER_DECIMALS),
-            price:             (isMarket || isStopTriggered) ? formatUnits(avgFillPriceRaw, LEDGER_DECIMALS) : undefined,
-            total:             formatUnits(totalFillValueRaw, LEDGER_DECIMALS),
-            fee:               correctFee,
-            txid:              lastTxid,
-            matchedOrderId:    lastMatchId,
-            updatedAt:         new Date(),
-          })
-          .where(and(eq(ordersTable.id, id),
-            incomingOrderbookFunding
-              ? and(eq(ordersTable.status, "processing"), eq(ordersTable.txid, lastTxid!),
-                  eq(ordersTable.matchedOrderId, lastMatchId!))
-              : eq(ordersTable.status, "pending")));
+        if (cancelIocRemainder) {
+          const remainingLockRaw = remainingIocLockRaw({
+            side,
+            reservedRaw: parseUnits(lockAmount, LEDGER_DECIMALS),
+            filledBaseRaw: totalFilledRaw,
+            filledQuoteRaw: totalFillValueRaw,
+          });
+          try {
+            await finalizeIocRemainder({
+              orderId: id,
+              walletAddress: body.walletAddress,
+              lockAsset: lockAsset!,
+              unlockAmount: fundingRef.startsWith("ledger:")
+                ? formatUnits(remainingLockRaw, LEDGER_DECIMALS)
+                : "0",
+              filledQuantity: filledQuantityText,
+              remainingQuantity: remainingQuantityText,
+              price: averagePriceText,
+              total: totalText,
+              fee: correctFee,
+              txid: lastTxid,
+              matchedOrderId: lastMatchId,
+            });
+          } catch (unlockErr: any) {
+            req.log.error(
+              { err: unlockErr?.message, orderId: id, remainingLock: formatUnits(remainingLockRaw, LEDGER_DECIMALS) },
+              "orders: matched IOC remainder could not be released; order kept non-matchable",
+            );
+            await db.update(ordersTable)
+              .set({
+                status: "processing",
+                filledQuantity: filledQuantityText,
+                remainingQuantity: remainingQuantityText,
+                price: averagePriceText,
+                total: totalText,
+                fee: correctFee,
+                txid: lastTxid,
+                matchedOrderId: lastMatchId,
+                updatedAt: new Date(),
+              })
+              .where(and(eq(ordersTable.id, id), eq(ordersTable.status, "pending")))
+              .catch((stateErr: any) => req.log.error(
+                { err: stateErr?.message, orderId: id },
+                "orders: unable to persist the settled portion of a market order",
+              ));
+            const [waiting] = await db.select().from(ordersTable).where(eq(ordersTable.id, id));
+            invalidateMarketOrderCaches(symbol);
+            res.status(202).json({
+              ...serializeOrder(waiting),
+              matched: true,
+              settlementTxid,
+              code: "ORDER_REMAINDER_UNLOCK_PENDING",
+              message: "The filled portion is recorded. The unfilled remainder is not matchable; its reserve needs reconciliation. Do not resubmit this order.",
+            });
+            return;
+          }
+        } else {
+          await db.update(ordersTable)
+            .set({
+              status:            isFullyFilled ? "filled" : "open",
+              filledQuantity:    filledQuantityText,
+              remainingQuantity: remainingQuantityText,
+              price:             (isMarket || isStopTriggered) ? averagePriceText : undefined,
+              total:             totalText,
+              fee:               correctFee,
+              txid:              lastTxid,
+              matchedOrderId:    lastMatchId,
+              updatedAt:         new Date(),
+            })
+            .where(and(eq(ordersTable.id, id),
+              incomingOrderbookFunding
+                ? and(eq(ordersTable.status, "processing"), eq(ordersTable.txid, lastTxid!),
+                    eq(ordersTable.matchedOrderId, lastMatchId!))
+                : eq(ordersTable.status, "pending")));
+        }
 
         const fillSymbol = symbol;
         const fillBase = fillSymbol.split("/")[0];
-        const totalFilledText = formatUnits(totalFilledRaw, LEDGER_DECIMALS);
-        const avgFillPriceText = formatUnits(avgFillPriceRaw, LEDGER_DECIMALS);
         pushNotification(body.walletAddress, {
           type:  isFullyFilled ? "order_filled" : "order_partial",
-          title: isFullyFilled ? "Order Filled ✓" : `Partial Fill — ${totalFilledText} ${fillBase}`,
-          body:  `${totalFilledText} ${fillBase} @ $${avgFillPriceText} avg · ${incomingOrderbookFunding ? "Ethereum escrow settled on-chain" : "settled on-chain"}`,
+          title: isFullyFilled ? "Order Filled ✓" : cancelIocRemainder
+            ? `Partially Filled — remainder cancelled`
+            : `Partial Fill — ${filledQuantityText} ${fillBase}`,
+          body:  `${filledQuantityText} ${fillBase} @ $${averagePriceText} avg · ${incomingOrderbookFunding ? "Ethereum escrow settled on-chain" : "settled on-chain"}`,
           pair:  fillSymbol,
           txid:  lastTxid ?? undefined,
           side,

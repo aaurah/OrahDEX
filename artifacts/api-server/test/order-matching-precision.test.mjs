@@ -21,7 +21,7 @@ async function loadModule(path, dependencies = {}) {
 }
 
 const money = await loadModule("../src/lib/money.ts");
-const { orderDecimal, planEvmOrderbookFill } = await loadModule(
+const { orderDecimal, orderPriceAllowsFill, planEvmOrderbookFill, remainingIocLockRaw } = await loadModule(
   "../src/lib/orderMatchingAmounts.ts", { "./money.js": money },
 );
 const { parseUnits, formatUnits } = money;
@@ -60,6 +60,28 @@ test("rejects invalid, zero, excessive precision and unbounded amounts", () => {
   for (const value of ["", "1foo", "-1", "0", "1e1000000", "1e-19", Infinity, NaN, "1e18"]) {
     assert.throws(() => orderDecimal(value), undefined, String(value));
   }
+});
+
+test("exact limit comparisons reject prices beyond either side's signed limit", () => {
+  const buyLimit = parseUnits("0.123456789012345678", 18);
+  const sellLimit = parseUnits("0.123456789012345678", 18);
+  assert.equal(orderPriceAllowsFill("buy", buyLimit, buyLimit), true);
+  assert.equal(orderPriceAllowsFill("buy", buyLimit, buyLimit + 1n), false);
+  assert.equal(orderPriceAllowsFill("sell", sellLimit, sellLimit), true);
+  assert.equal(orderPriceAllowsFill("sell", sellLimit, sellLimit - 1n), false);
+  assert.equal(orderPriceAllowsFill("buy", 0n, buyLimit), false);
+});
+
+test("IOC reserve release subtracts filled quote for buys and filled base for sells", () => {
+  assert.equal(remainingIocLockRaw({
+    side: "buy", reservedRaw: 1_005n, filledBaseRaw: 7n, filledQuoteRaw: 700n,
+  }), 305n);
+  assert.equal(remainingIocLockRaw({
+    side: "sell", reservedRaw: 10n, filledBaseRaw: 6n, filledQuoteRaw: 7n,
+  }), 4n);
+  assert.equal(remainingIocLockRaw({
+    side: "buy", reservedRaw: 10n, filledBaseRaw: 1n, filledQuoteRaw: 11n,
+  }), 0n);
 });
 
 test("new equal-price 374.08 A8 order fills exactly for 0.000392784 ETH", () => {
@@ -135,11 +157,12 @@ test("actual route plans both directions before deriving settlement and accounti
     const counter = side === "buy" ? "374.08020941" : "374.08";
     const incoming = side === "buy" ? "374.08" : "374.08020941";
     const context = {
-      ...money, planEvmOrderbookFill, side,
+      ...money, planEvmOrderbookFill, orderPriceAllowsFill, side,
       match: { remainingQuantity: counter, price: "0.00000105", fundingRef: "funded" },
       parseEvmOrderbookFundingRef: () => ({ escrowAddress: "0xabc" }),
       incomingOrderbookFunding: { escrowAddress: "0xabc" },
       result: null,
+      hasIncomingPriceLimit: true,
       remainingQtyRawTotal: parseUnits(incoming, 18),
       price: 0.00000105, priceText: "0.00000105", LEDGER_DECIMALS: 18,
     };
@@ -163,4 +186,28 @@ test("order storage and matching use the same validated decimal, not toFixed", (
   assert.match(route, /price:\s+priceText,/);
   assert.match(route, /parseUnits\(quantityText, LEDGER_DECIMALS\)/);
   assert.doesNotMatch(route, /quantity\.toFixed\(18\)|quantity\.toFixed\(LEDGER_DECIMALS\)|price\.toFixed\(LEDGER_DECIMALS\)/);
+});
+
+test("matching applies exact limits to triggered stops and screens EVM candidates before its cap", () => {
+  assert.match(route, /const hasIncomingPriceLimit = isLimit \|\| isStopTriggered;/);
+  assert.match(route, /incomingLimitPriceText = hasIncomingPriceLimit \? priceText : undefined;/);
+  assert.match(route, /orderPriceAllowsFill\(side, parseUnits\(priceText!, LEDGER_DECIMALS\), fillPriceRaw\)/);
+  assert.doesNotMatch(route, /price\.toFixed\(8\)/);
+
+  const candidateStart = route.indexOf("const walletToWalletCandidateConditions");
+  const queryStart = route.indexOf("const counterOrders =", candidateStart);
+  const queryEnd = route.indexOf(".limit(500)", queryStart);
+  assert.ok(candidateStart >= 0 && queryStart > candidateStart && queryEnd > queryStart);
+  const candidateQuery = route.slice(candidateStart, queryEnd);
+  assert.match(candidateQuery, /ordersTable\.chainId/);
+  assert.match(candidateQuery, /ordersTable\.fundingRef/);
+  assert.match(candidateQuery, /BOT_ADDRESS/);
+  assert.match(candidateQuery, /walletToWalletCandidateConditions/);
+});
+
+test("partially filled IOC market orders atomically cancel and release their remainder", () => {
+  assert.match(route, /const cancelIocRemainder = isMarket && timeInForce === "IOC" && !isFullyFilled;/);
+  assert.match(route, /await finalizeIocRemainder\(\{/);
+  assert.match(route, /status = 'cancelled'[\s\S]*filled_quantity = \$2[\s\S]*WHERE id = \$1 AND status = 'pending'/);
+  assert.match(route, /ORDER_REMAINDER_UNLOCK_PENDING/);
 });
