@@ -25,6 +25,7 @@ interface UseChartDrawingsOptions {
   chartRef: MutableRefObject<IChartApi | null>;
   priceSeriesRef: MutableRefObject<any>;
   chartReady: boolean;
+  enabled: boolean;
 }
 
 const DRAWING_LIMIT = 100;
@@ -73,6 +74,7 @@ export function useChartDrawings({
   chartRef,
   priceSeriesRef,
   chartReady,
+  enabled,
 }: UseChartDrawingsOptions) {
   const [stored, setStored] = useState<StoredDrawings>(() => ({
     symbol,
@@ -87,8 +89,15 @@ export function useChartDrawings({
   const currentDrawingsRef = useRef(currentDrawings);
   const drawingsReady = stored.symbol === symbol;
 
-  modeRef.current = drawingMode;
+  modeRef.current = drawingMode && enabled;
   currentDrawingsRef.current = currentDrawings;
+
+  useEffect(() => {
+    if (enabled) return;
+    pendingPointRef.current = null;
+    setAwaitingEndPoint(false);
+    setDrawingMode(false);
+  }, [enabled]);
 
   useEffect(() => {
     setDrawingMode(false);
@@ -108,7 +117,7 @@ export function useChartDrawings({
 
   useEffect(() => {
     const chart = chartRef.current;
-    if (!chart || !chartReady) return;
+    if (!chart || !chartReady || !enabled) return;
 
     const onChartClick = (param: any) => {
       if (!modeRef.current || !param?.point || typeof param.time !== "number") return;
@@ -160,11 +169,11 @@ export function useChartDrawings({
         // The chart may already have been disposed during a fullscreen change.
       }
     };
-  }, [chartReady, chartRef, priceSeriesRef, symbol]);
+  }, [chartReady, chartRef, enabled, priceSeriesRef, symbol]);
 
   useEffect(() => {
     const chart = chartRef.current;
-    if (!chart || !chartReady || !drawingsReady) return;
+    if (!chart || !chartReady || !drawingsReady || !enabled) return;
 
     for (const series of drawingSeriesRef.current) {
       try {
@@ -200,7 +209,7 @@ export function useChartDrawings({
       }
       drawingSeriesRef.current = [];
     };
-  }, [chartReady, chartRef, currentDrawings, drawingsReady]);
+  }, [chartReady, chartRef, currentDrawings, drawingsReady, enabled]);
 
   const toggleDrawingMode = useCallback(() => {
     if (drawingMode) {
