@@ -8,6 +8,7 @@ import { SocialBar } from "@/components/SocialBar";
 import { API_BASE } from "@/lib/api";
 import { useSEO } from "@/hooks/useSEO";
 import { CAPABILITY_STATUS } from "@/lib/capabilityStatus";
+import { TopMovers } from "@/components/markets/TopMovers";
 
 /* ── Theme cycle helpers ─────────────────────────────────────────────────── */
 const LAND_THEME_CYCLE = ["amoled", "dark", "light"] as const;
@@ -653,6 +654,7 @@ export function LandingPage() {
       return { markets: Array.isArray(rows) ? rows : [] };
     },
     staleTime: 60_000,
+    refetchInterval: 30_000,
   });
 
   const markets     = marketsData?.markets ?? [];
@@ -816,6 +818,8 @@ export function LandingPage() {
       <div className="relative z-0">
         <TickerStrip markets={markets ?? []} animated={!lowMotionMode} />
       </div>
+
+      <TopMovers markets={markets} loading={marketsLoading} />
 
       {/* ── PROTOCOL SNAPSHOT ─────────────────────────────────────────────── */}
       <section className="relative z-10 px-6 lg:px-12 pb-8 -mt-2">

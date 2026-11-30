@@ -32,6 +32,7 @@ import { useBaseTokenList } from "@/hooks/useBaseTokenList";
 import { useBaseTokenPrices } from "@/hooks/useBaseTokenPrices";
 import { cn } from "@/lib/utils";
 import { hasCategory } from "@/lib/market-categories";
+import { TopMovers } from "@/components/markets/TopMovers";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -312,7 +313,7 @@ export function MobileMarkets({ active = true }: { active?: boolean }) {
   const showWalletBanner = false;
   const walletChainLabel = "";
 
-  const { data: apiData } = useQuery({
+  const { data: apiData, isLoading: marketsLoading } = useQuery({
     queryKey: ["markets"],
     queryFn: async () => {
       const r = await fetch(`${BASE}/api/markets?pricedOnly=true`);
@@ -374,6 +375,19 @@ export function MobileMarkets({ active = true }: { active?: boolean }) {
   const apiRows = useMemo<MktRow[]>(
     () => (Array.isArray(apiData) ? apiData : []).map(normalise).filter((market) => market.price > 0),
     [apiData]
+  );
+  const topMoverMarkets = useMemo(
+    () => apiRows.map((market) => ({
+      symbol: market.symbol,
+      baseAsset: market.base,
+      quoteAsset: market.quote,
+      lastPrice: market.price,
+      priceChangePercent24h: market.chg,
+      volume24h: market.vol,
+      status: "active",
+      type: market.type,
+    })),
+    [apiRows],
   );
 
   const livePrice = useMemo(() => new Map<string, MktRow>(
@@ -592,6 +606,10 @@ export function MobileMarkets({ active = true }: { active?: boolean }) {
         <MobileCoinVote />
       ) : (
         <>
+          {!search && (
+            <TopMovers markets={topMoverMarkets} loading={marketsLoading} limit={3} compact />
+          )}
+
           {/* ── Column headers ── */}
           <div className="flex items-center px-4 py-2 border-b border-border/30 bg-background/80">
             <div className="w-[23px] mr-2.5 shrink-0" />

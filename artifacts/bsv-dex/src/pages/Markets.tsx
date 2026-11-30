@@ -28,6 +28,7 @@ import { getCoinInfo, getTagColor } from "@/lib/coinInfo";
 import { useGeckoTerminalPools } from "@/hooks/useGeckoTerminalPools";
 import { useBaseTokenList } from "@/hooks/useBaseTokenList";
 import { useBaseTokenPrices } from "@/hooks/useBaseTokenPrices";
+import { TopMovers } from "@/components/markets/TopMovers";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -187,8 +188,11 @@ export function Markets() {
     navigate(href);
   };
 
-  const { data: apiMarkets } = useGetMarkets({ query: { refetchInterval: 30_000, staleTime: 25_000 } as any });
-  const raw = ((apiMarkets && (apiMarkets as any[]).length > 0 ? apiMarkets : []) as any[]).map(normalise);
+  const { data: apiMarkets, isLoading: marketsLoading } = useGetMarkets({ query: { refetchInterval: 30_000, staleTime: 25_000 } as any });
+  const raw = useMemo(
+    () => ((apiMarkets && (apiMarkets as any[]).length > 0 ? apiMarkets : []) as any[]).map(normalise),
+    [apiMarkets],
+  );
   const {
     results: serverSearchResults,
     loading: serverSearchLoading,
@@ -802,6 +806,8 @@ export function Markets() {
             </div>
           )}
       </div>
+
+      <TopMovers markets={raw} loading={marketsLoading} limit={3} />
 
       {/* Table */}
       <div className="flex-1 overflow-auto">
