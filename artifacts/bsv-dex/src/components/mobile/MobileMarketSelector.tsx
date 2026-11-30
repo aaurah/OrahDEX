@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueries, useQueryClient } from "@tanstack/react-query";
 import { X, Search, Star, ChevronUp, ChevronDown, ArrowLeftRight, Info, RefreshCw } from "lucide-react";
 import { CoinInfoSheet } from "@/components/mobile/CoinInfoSheet";
 import { useLocation } from "wouter";
@@ -49,8 +49,14 @@ function normalise(m: any) {
   return { symbol, base, quote, price, chg, type, network, swapOnly, reownOrderbook };
 }
 
-type NormRow = ReturnType<typeof normalise>;
+type NormRow = ReturnType<typeof normalise> & {
+  changeStatus?: "live" | "loading" | "unavailable" | "not_requested";
+};
 type UsdSub  = "USDT" | "USDC" | "TUSD" | "USDD";
+
+function tickerEndpointSymbol(symbol: string): string {
+  return symbol.includes("/") ? symbol : symbol.replace(/^([^-]+)-/, "$1/");
+}
 
 const USD_SUBS: UsdSub[] = ["USDT", "USDC", "TUSD", "USDD"];
 const STABLE_MOCK: Record<UsdSub, any[]> = {
@@ -510,7 +516,7 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
     refetchInterval: 30_000,
   });
 
-  const tickerSymbol = currentSymbol?.replace(/^([^-]+)-/, "$1/") ?? "";
+  const tickerSymbol = currentSymbol ? tickerEndpointSymbol(currentSymbol) : "";
   const { data: selectedTicker } = useQuery({
     queryKey: ["ticker", tickerSymbol],
     queryFn: async () => {
@@ -675,6 +681,62 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
   // Pair charts require a real current price. Unpriced conversion-only assets
   // remain discoverable in the dedicated Swap currency picker instead.
   rows = rows.filter((market) => market.price > 0);
+
+  // Market-list rows can carry a stale 0% even while the market ticker has a
+  // current 24-hour candle change. Refresh a bounded batch of zero-change rows
+  // when the picker opens, then expand the batch as the user scrolls.
+  const liveChangeBatchSize = Math.min(20 * Math.max(1, Math.ceil(renderCount / PAGE)), 100);
+  const tickerCandidates = [...rows].sort((a, b) => {
+    let value = 0;
+    if (sortKey === "base") value = a.base.localeCompare(b.base);
+    if (sortKey === "price") value = a.price - b.price;
+    if (sortKey === "chg") value = a.chg - b.chg;
+    return sortDir === "asc" ? value : -value;
+  }).filter((row) => row.price > 0 && row.chg === 0 && !row.swapOnly)
+    .slice(0, liveChangeBatchSize);
+  const tickerQueries = useQueries({
+    queries: tickerCandidates.map((row) => {
+      const symbol = tickerEndpointSymbol(row.symbol);
+      return {
+        queryKey: ["ticker", symbol],
+        queryFn: async () => {
+          const response = await fetch(`${BASE}/api/markets/${encodeURIComponent(symbol)}/ticker`);
+          if (!response.ok) throw new Error(`Ticker request failed: ${response.status}`);
+          return response.json();
+        },
+        enabled: open,
+        staleTime: 60_000,
+        gcTime: 5 * 60_000,
+        retry: false,
+      };
+    }),
+  });
+  const liveTickerBySymbol = new Map<string, { price: number; change: number }>();
+  const tickerStatusBySymbol = new Map<string, "loading" | "unavailable">();
+  tickerCandidates.forEach((row, index) => {
+    const query = tickerQueries[index];
+    const livePrice = Number(query?.data?.lastPrice);
+    const liveChange = Number(query?.data?.priceChangePercent ?? query?.data?.priceChangePercent24h);
+    if (Number.isFinite(liveChange)) {
+      liveTickerBySymbol.set(row.symbol, {
+        price: Number.isFinite(livePrice) && livePrice > 0 ? livePrice : row.price,
+        change: liveChange,
+      });
+    } else if (query?.isPending || query?.isFetching) {
+      tickerStatusBySymbol.set(row.symbol, "loading");
+    } else if (query?.isError) {
+      tickerStatusBySymbol.set(row.symbol, "unavailable");
+    }
+  });
+  rows = rows.map((row) => {
+    const live = liveTickerBySymbol.get(row.symbol);
+    if (live) return { ...row, price: live.price, chg: live.change, changeStatus: "live" };
+    if (row.chg === 0) {
+      const status = tickerStatusBySymbol.get(row.symbol);
+      return { ...row, changeStatus: status ?? "not_requested" };
+    }
+    return row;
+  });
 
   rows = [...rows].sort((a, b) => {
     let v = 0;
@@ -1025,9 +1087,15 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
                       {m.price > 0 ? (
                         <span className={cn(
                           "text-[11px] font-semibold tabular-nums px-1.5 py-0.5 rounded",
-                          isUp ? "text-green-400 bg-green-500/10" : "text-red-400 bg-red-500/10"
+                          m.changeStatus && m.changeStatus !== "live"
+                            ? "text-muted-foreground"
+                            : isUp ? "text-green-400 bg-green-500/10" : "text-red-400 bg-red-500/10"
                         )}>
-                          {isUp ? "+" : ""}{m.chg.toFixed(2)}%
+                          {m.changeStatus === "loading"
+                            ? "…"
+                            : m.changeStatus && m.changeStatus !== "live"
+                              ? "—"
+                              : `${isUp ? "+" : ""}${m.chg.toFixed(2)}%`}
                         </span>
                       ) : (
                         <span
