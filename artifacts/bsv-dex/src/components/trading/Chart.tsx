@@ -432,7 +432,13 @@ function OrahChart({
     toggleDrawingMode,
     undoLastDrawing,
     clearDrawings,
-  } = useChartDrawings({ symbol, chartRef, priceSeriesRef, chartReady });
+  } = useChartDrawings({
+    symbol,
+    chartRef,
+    priceSeriesRef,
+    chartReady,
+    enabled: chartType === 'candle',
+  });
   const [hoverInfo, setHoverInfo] = useState<{ o:number;h:number;l:number;c:number;v:number;t:number } | null>(null);
   const [candleStepPulse, setCandleStepPulse] = useState(false);
   const [ticker, setTicker]       = useState<{ last: number; change: number; high: number; low: number; vol: number } | null>(null);
@@ -1323,6 +1329,7 @@ function OrahChart({
   const decimals = lastP < 0.000001 ? 12 : lastP < 0.0001 ? 10 : lastP < 0.01 ? 8 : lastP < 1 ? 6 : lastP < 100 ? 4 : 2;
   const col      = getChartColors(theme);
   const isLight  = col.bg === '#ffffff';
+  const isCandleChart = chartType === 'candle';
   const borderC  = `1px solid ${col.grid}`;
 
   const subLabel: Record<SubIndicator, string> = {
@@ -1462,9 +1469,9 @@ function OrahChart({
         <div className="w-px h-5 mx-1 shrink-0" style={{ background: col.grid }} />
         <button
           onClick={toggleDrawingMode}
-          disabled={!chartReady || !drawingsReady || !candles.length}
-          title={drawingMode ? "Stop drawing lines" : "Draw trend lines"}
-          aria-label={drawingMode ? "Stop drawing trend lines" : "Draw trend lines"}
+          disabled={!isCandleChart || !chartReady || !drawingsReady || !candles.length}
+          title={!isCandleChart ? "Switch to Candlesticks to draw lines" : drawingMode ? "Stop drawing lines" : "Draw trend lines"}
+          aria-label={!isCandleChart ? "Switch to Candlesticks to draw lines" : drawingMode ? "Stop drawing trend lines" : "Draw trend lines"}
           aria-pressed={drawingMode}
           data-testid="button-chart-draw-line"
           className={`shrink-0 flex items-center gap-1 p-1 rounded transition-all disabled:opacity-40 ${
