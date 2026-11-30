@@ -598,4 +598,132 @@ router.get("/explorer/activity", async (req, res) => {
   }
 });
 
+/** GET /api/explorer/settlements — pair/chain summaries backed by completed trade tx evidence. */
+router.get("/explorer/settlements", async (req, res) => {
+  const limit = Math.min(100, Math.max(1, boundedInt(req.query.limit, 25, 100)));
+  const offset = Math.min(100_000, boundedInt(req.query.offset, 0, 100_000));
+
+  try {
+    res.setHeader("Cache-Control", "public, max-age=15, stale-while-revalidate=30");
+    const cacheKey = `settlements:${limit}:${offset}`;
+    const cached = getCached(cacheKey);
+    if (cached) { res.json(cached); return; }
+
+    const allCacheKey = "settlements:all-pairs";
+    let summaries = getCached<Array<{
+      pair: string;
+      settlementCount: string;
+      latestAt: Date;
+      network: string;
+      chainId: number | null;
+      txid: string | null;
+      transactionUrl: string | null;
+      onChain: boolean;
+    }>>(allCacheKey);
+
+    if (!summaries) {
+      summaries = await activityReads.run(allCacheKey, async () => {
+        const existing = getCached<typeof summaries>(allCacheKey);
+        if (existing) return existing;
+        const result = await pool.query<{
+        pair: string;
+        settlement_chain: string;
+        settlement_count: string;
+        latest_at: Date;
+        latest_txid: string;
+      }>(
+        `WITH order_chain_evidence AS (
+           SELECT lower(o.txid) AS txid,
+                  MIN(e.chain_id::bigint) AS chain_min,
+                  MAX(e.chain_id::bigint) AS chain_max
+             FROM orders o
+             CROSS JOIN LATERAL (VALUES
+               (CASE WHEN o.chain_id > 0 THEN o.chain_id::text END),
+               (CASE WHEN o.funding_ref ~ '^evm-order:[1-9][0-9]{0,15}:'
+                     THEN split_part(o.funding_ref, ':', 2) END)
+             ) AS e(chain_id)
+            WHERE lower(o.txid) ~ '^0x[a-f0-9]{64}$'
+              AND o.wallet_address IS DISTINCT FROM $1
+              AND NOT o.is_bot AND NOT o.is_synthetic
+              AND e.chain_id ~ '^[1-9][0-9]{0,15}$'
+            GROUP BY lower(o.txid)
+         ),
+         eligible_trades AS (
+           SELECT t.symbol AS pair,
+                  lower(t.txid) AS txid,
+                  t.timestamp,
+                  CASE
+                    WHEN lower(t.txid) ~ '^0x[a-f0-9]{64}$'
+                         AND e.chain_min = e.chain_max
+                      THEN e.chain_min::text
+                    WHEN lower(t.txid) ~ '^[a-f0-9]{64}$'
+                         AND overlay.txid IS NOT NULL
+                      THEN 'BSV'
+                    ELSE NULL
+                  END AS settlement_chain
+             FROM trades t
+             LEFT JOIN order_chain_evidence e ON e.txid = lower(t.txid)
+             LEFT JOIN overlay_records overlay ON overlay.txid = lower(t.txid)
+            WHERE t.wallet_address IS DISTINCT FROM $1
+              AND t.txid IS NOT NULL
+              AND lower(t.txid) ~ '^(0x)?[a-f0-9]{64}$'
+         ),
+         pair_settlements AS (
+           SELECT pair, settlement_chain,
+                  COUNT(*)::text AS settlement_count,
+                  MAX(timestamp) AS latest_at,
+                  (ARRAY_AGG(txid ORDER BY timestamp DESC, txid DESC))[1] AS latest_txid
+             FROM eligible_trades
+            WHERE settlement_chain IS NOT NULL
+            GROUP BY pair, settlement_chain
+         )
+         SELECT pair, settlement_chain, settlement_count, latest_at, latest_txid
+           FROM pair_settlements
+          ORDER BY CASE WHEN settlement_chain = 'BSV' THEN 0 ELSE 1 END,
+                   CASE WHEN settlement_chain = 'BSV' THEN 0 ELSE settlement_chain::bigint END,
+                   latest_at DESC, pair ASC`,
+        [BOT_ADDRESS],
+      );
+
+        const items = result.rows.map(row => {
+          const hash = row.latest_txid.toLowerCase();
+          const isBsv = row.settlement_chain === "BSV";
+          const chainId = isBsv ? null : Number(row.settlement_chain);
+          const safeChainId = chainId !== null && Number.isSafeInteger(chainId) && chainId > 0
+            ? chainId
+            : null;
+          const transaction = isBsv
+            ? activityTransaction({ txid: hash, network: "BSV" }, new Map())
+            : safeChainId !== null
+              ? activityTransaction({ txid: hash, network: "EVM" }, new Map([[hash, safeChainId]]))
+              : { network: `EVM chain ${row.settlement_chain}`, txid: hash, chainId: null, transactionUrl: null, onChain: false };
+
+          return {
+            pair: row.pair,
+            settlementCount: row.settlement_count,
+            latestAt: row.latest_at,
+            ...transaction,
+          };
+        });
+        setCached(allCacheKey, items, 60_000);
+        return items;
+      }) as NonNullable<typeof summaries>;
+    }
+
+    const page = {
+      items: summaries.slice(offset, offset + limit),
+      limit,
+      offset,
+      hasMore: offset + limit < summaries.length,
+      total: summaries.length,
+      scope: "completed trades with recorded chain evidence",
+    };
+    setCached(cacheKey, page, 15_000);
+
+    res.json(page);
+  } catch {
+    res.status(500).json({ error: "Pair settlement history is temporarily unavailable." });
+  }
+});
+
 export default router;

@@ -116,6 +116,19 @@ test("EVM links open a separate explorer and the trade badge makes no universal 
   const page = await readFile(new URL("../../bsv-dex/src/pages/Explorer.tsx", import.meta.url), "utf8");
   assert.match(page, /href=\{item.transactionUrl\} target="_blank" rel="noopener noreferrer"/);
   assert.match(page, /item.network\?\.toLowerCase\(\) === "bsv" && <button/);
+  assert.match(page, /Completed pair settlements/);
+  assert.match(page, /Only unambiguous EVM chain evidence or indexed BSV transactions are included/);
   const spot = await readFile(new URL("../../bsv-dex/src/pages/Spot.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(spot, /all trades settle on BSV|>BSV Settlement</);
+});
+
+test("settlement summaries require completed trade hashes and explicit chain evidence", async () => {
+  const routes = await readFile(new URL("../src/routes/explorer.ts", import.meta.url), "utf8");
+  const settlement = routes.slice(routes.indexOf('router.get("/explorer/settlements"'));
+  assert.match(settlement, /FROM trades t/);
+  assert.match(settlement, /o\.chain_id/);
+  assert.match(settlement, /overlay_records overlay/);
+  assert.match(settlement, /settlement_chain IS NOT NULL/);
+  assert.match(settlement, /NOT o\.is_bot AND NOT o\.is_synthetic/);
+  assert.doesNotMatch(settlement, /walletAddress:|wallet_address:/);
 });

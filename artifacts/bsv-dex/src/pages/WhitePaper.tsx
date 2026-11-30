@@ -6,7 +6,7 @@ import { OrahInline, BrandLogo } from "@/components/BrandLogo";
 import { cn } from "@/lib/utils";
 import { CAPABILITY_STATUS, CAPABILITY_STATUS_AS_OF } from "@/lib/capabilityStatus";
 
-const VERSION = "5.0.0";
+const VERSION = "5.1.0";
 const FOUNDER = "Parminder Singh";
 const FOUNDER_ALIASES = "Aura · Orah · Aaurah";
 
@@ -15,6 +15,7 @@ const SECTIONS = [
   { id: "status", label: "Current implementation status" },
   { id: "architecture", label: "1. Architecture and custody" },
   { id: "orderbook", label: "2. Ethereum orderbook" },
+  { id: "settlement", label: "Settlement by chain" },
   { id: "markets", label: "3. Markets and liquidity" },
   { id: "swaps", label: "4. Swaps and bridges" },
   { id: "features", label: "5. Other product areas" },
@@ -233,7 +234,7 @@ export function WhitePaper() {
 
             <Section id="orderbook" title="2. Ethereum wallet-funded orderbook">
               <p>
-                The verified wallet-funded orderbook path is Ethereum mainnet (chain ID 1) and supports registered assets with 18 decimals. The deployed escrow is <code className="text-primary break-all">0x50ca6cEBAD36bdDC73752AD4F0Ab6401a1625eD9</code>.
+                The wallet-funded orderbook implementation is restricted to Ethereum mainnet (chain ID 1) and registered assets with 18 decimals. It is available only when the escrow address is configured and its deployment is verified. Confirm the network and contract address in the wallet prompt before signing.
               </p>
               <ol className="list-decimal pl-5 space-y-2">
                 <li>A wallet signs and submits an order to the escrow contract; the contract locks the required sell asset or buy quote asset.</li>
@@ -247,6 +248,58 @@ export function WhitePaper() {
               <p>
                 Order matching depends on compatible live orders, price, remaining amount, expiry, and network availability. No fill or execution price is guaranteed.
               </p>
+            </Section>
+
+            <Section id="settlement" title="Settlement by chain and route" accent>
+              <p>
+                A trading pair does not identify its settlement chain. OrahDEX determines the network from the selected execution path and recorded transaction evidence; it does not infer settlement from a token symbol, connected wallet, quote, or market listing.
+              </p>
+              <div className="overflow-x-auto rounded-xl border border-border">
+                <table className="w-full min-w-[720px] text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-secondary/40 border-b border-border">
+                      <th className="text-left p-3 font-semibold text-foreground">Network</th>
+                      <th className="text-left p-3 font-semibold text-foreground">Settlement path</th>
+                      <th className="text-left p-3 font-semibold text-foreground">Limit</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr className="border-b border-border/60 align-top">
+                      <td className="p-3 font-semibold text-foreground">Ethereum mainnet · chain 1</td>
+                      <td className="p-3">Wallet-funded orderbook fills use the Ethereum escrow path for registered 18-decimal assets.</td>
+                      <td className="p-3">The implementation is limited to chain 1 and requires a configured, verified escrow deployment. It does not make every listed pair executable.</td>
+                    </tr>
+                    <tr className="border-b border-border/60 align-top">
+                      <td className="p-3 font-semibold text-foreground">Ethereum · Polygon · BNB Smart Chain</td>
+                      <td className="p-3">EVM-to-EVM wallet HTLC code supports chain-specific routes on Ethereum (1), Polygon (137), and BNB Smart Chain (56).</td>
+                      <td className="p-3">A route is available only when its chain-specific contract is configured and deployed. HTLC is separate from the wallet-funded orderbook.</td>
+                    </tr>
+                    <tr className="border-b border-border/60 align-top">
+                      <td className="p-3 font-semibold text-foreground">Sepolia · chain 11155111</td>
+                      <td className="p-3">Test-network contract support is for testing and verification.</td>
+                      <td className="p-3">Sepolia is not a production-market settlement network.</td>
+                    </tr>
+                    <tr className="border-b border-border/60 align-top">
+                      <td className="p-3 font-semibold text-foreground">BSV mainnet</td>
+                      <td className="p-3">BSV-specific deposit, withdrawal, and bridge legs can use BSV transactions.</td>
+                      <td className="p-3">Only routes that explicitly use BSV settle there; a BSV feature or pair does not guarantee an OP_RETURN record or BSV settlement for every trade.</td>
+                    </tr>
+                    <tr className="border-b border-border/60 align-top">
+                      <td className="p-3 font-semibold text-foreground">Other EVM networks</td>
+                      <td className="p-3">Use only a route that explicitly identifies the network and records chain-specific transaction evidence.</td>
+                      <td className="p-3">A connected wallet or configured RPC alone is not proof that a settlement contract is deployed or enabled.</td>
+                    </tr>
+                    <tr className="align-top">
+                      <td className="p-3 font-semibold text-foreground">External swap and bridge providers</td>
+                      <td className="p-3">The provider's selected source and destination networks determine the route's transactions.</td>
+                      <td className="p-3">A quote is not an execution or a completed destination-chain settlement; verify provider status and destination transaction.</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <Notice title="Explorer labels use evidence" tone="blue">
+                Pair settlement history is grouped only when a completed trade record has an unambiguous EVM chain reference or an indexed BSV transaction. A transaction link is not proof of confirmation; verify the receipt on the named network.
+              </Notice>
             </Section>
 
             <Section id="markets" title="3. Markets, charts, and liquidity">
