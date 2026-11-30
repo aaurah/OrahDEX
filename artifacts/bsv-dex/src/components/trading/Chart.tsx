@@ -9,7 +9,7 @@ import {
 import type { Candle } from '@workspace/api-client-react';
 import { useThemeStore } from '@/store/useThemeStore';
 import { useSettingsStore } from '@/store/useSettingsStore';
-import { CANDLE_INTERVALS, chartFetchPlan, chartHistoryNotice, chartRangeBounds, mergeLivePriceCandle, visibleChartRange, type ChartRange } from "@/lib/chartTimeframes";
+import { CANDLE_INTERVALS, chartFetchPlan, mergeLivePriceCandle, visibleChartRange, type ChartRange } from "@/lib/chartTimeframes";
 import { ChartTimeControls } from "./ChartTimeControls";
 import {
   Maximize2, ZoomIn, ZoomOut, AlignCenter,
@@ -1387,15 +1387,6 @@ function OrahChart({
               requestAnimationFrame(applyPendingChartFit);
             } else onRangeChange(value as ChartRange);
           }} />
-          {(() => {
-            const notice = chartHistoryNotice(
-              interval,
-              range,
-              candles.length,
-              candles.length ? Number(candles[0].time) : null,
-            );
-            return notice ? <p role="status" className="px-3 pb-1 text-[10px] text-muted-foreground">{notice}</p> : null;
-          })()}
         </div>
       )}
       {/* ── TOOLBAR ── */}
