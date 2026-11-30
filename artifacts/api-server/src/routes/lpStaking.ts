@@ -21,7 +21,7 @@ import crypto from "node:crypto";
 const router: IRouter = Router();
 
 // ── Pool catalogue ────────────────────────────────────────────────────────────
-// baseApy: trading-fee share APY (% of 0.25% fee pool)
+// baseApy is an off-chain estimate only; no trading-fee or reward payout is made here.
 // Pools are single-sided — user deposits ONE side (coinA or coinB)
 
 export const LP_POOLS = [
@@ -32,7 +32,7 @@ export const LP_POOLS = [
     baseApy:  12.0,
     label:    "BSV / USDT",
     featured: true,
-    description: "The core BSV settlement pool. Powers all BSV↔USDT spot trades on OrahDEX.",
+    description: "Off-chain BSV/USDT position example; it does not provide live liquidity.",
   },
   {
     id:       "BTC/USDT",
@@ -41,7 +41,7 @@ export const LP_POOLS = [
     baseApy:  8.5,
     label:    "BTC / USDT",
     featured: true,
-    description: "High-volume Bitcoin pool. Earns a share of all BTC↔USDT trading fees.",
+    description: "Off-chain BTC/USDT position example; it does not earn trading fees.",
   },
   {
     id:       "ETH/USDT",
@@ -50,7 +50,7 @@ export const LP_POOLS = [
     baseApy:  9.0,
     label:    "ETH / USDT",
     featured: true,
-    description: "Ethereum liquidity pool. Backs ETH↔USDT spot and bridge settlement.",
+    description: "Off-chain ETH/USDT position example; it does not back live trades.",
   },
   {
     id:       "SOL/USDT",
@@ -59,7 +59,7 @@ export const LP_POOLS = [
     baseApy:  10.5,
     label:    "SOL / USDT",
     featured: false,
-    description: "Solana pool with elevated APY due to higher price volatility.",
+    description: "Off-chain SOL/USDT position example; the displayed rate is not paid on-chain.",
   },
   {
     id:       "BNB/USDT",
@@ -68,7 +68,7 @@ export const LP_POOLS = [
     baseApy:  8.0,
     label:    "BNB / USDT",
     featured: false,
-    description: "BNB Chain pool backing BNB↔USDT trades and BEP-20 bridge flows.",
+    description: "Off-chain BNB/USDT position example; it does not provide live liquidity.",
   },
 ];
 
@@ -229,7 +229,9 @@ router.post("/lp/deposit", async (req, res) => {
 
     res.json({
       ...inserted,
-      message: `Deposited ${amt} ${coin} into ${pool} pool at ${apy}% APY`,
+      message:
+        `Off-chain position record created for ${amt} ${coin} in ${pool}. ` +
+        "No tokens were transferred or added to a live pool.",
     });
   } catch (err: any) {
     logger.error({ err }, "lp /deposit failed");
@@ -287,7 +289,8 @@ router.post("/lp/withdraw/:id", async (req, res) => {
     res.json({
       ...updated,
       rewardAccrued: reward.toFixed(8),
-      message: `Withdrawn ${existing.amount} ${existing.coin} + ${reward.toFixed(8)} ${existing.coin} rewards`,
+      message:
+        "Off-chain position record closed. No tokens were transferred and no rewards were paid.",
     });
   } catch (err: any) {
     logger.error({ err }, "lp /withdraw failed");

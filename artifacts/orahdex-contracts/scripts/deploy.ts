@@ -17,6 +17,8 @@ const WETH_ADDRESSES: Record<number, string> = {
   84532:    "0x4200000000000000000000000000000000000006", // Base Sepolia
 };
 
+const FEE_RECIPIENT = "0x67C7f23eE49B6417661748F23F743C0B274039e2";
+
 async function main() {
   const [deployer] = await ethers.getSigners();
   const chainId    = (await ethers.provider.getNetwork()).chainId;
@@ -36,10 +38,11 @@ async function main() {
   // 1. Deploy OrahFactory
   console.log("\n[1/2] Deploying OrahFactory...");
   const Factory    = await ethers.getContractFactory("OrahFactory");
-  const factory    = await Factory.deploy(deployer.address);
+  const factory    = await Factory.deploy(deployer.address, FEE_RECIPIENT);
   await factory.waitForDeployment();
   const factoryAddr = await factory.getAddress();
   console.log(`      OrahFactory deployed at: ${factoryAddr}`);
+  console.log(`      AMM fee recipient: ${FEE_RECIPIENT}`);
 
   // 2. Deploy OrahRouter02
   console.log("[2/2] Deploying OrahRouter02...");
@@ -56,6 +59,7 @@ async function main() {
     factory:   factoryAddr,
     router:    routerAddr,
     weth,
+    feeRecipient: FEE_RECIPIENT,
     deployedAt: new Date().toISOString(),
   };
 

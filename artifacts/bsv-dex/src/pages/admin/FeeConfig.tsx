@@ -56,7 +56,6 @@ const DEFAULT_FEES = {
   feeTokenEnabled: true,
   feeTokenSymbol: "ORAH",
   feeTokenDiscount: "50",
-  platformFeeWallet: "1AwPYErieoPjPekmcFkGuTpx3VfyS5oAg6",
   distributionTeam: "40",
   distributionBurn: "20",
   distributionLiquidity: "30",
@@ -107,7 +106,7 @@ export function AdminFeeConfig() {
     await new Promise(r => setTimeout(r, 400));
     localStorage.setItem("orahdex_fees", JSON.stringify(fees));
     setSaving(false);
-    toast({ title: "Fee config saved", description: "All fee settings have been updated." });
+    toast({ title: "Local fee draft saved", description: "This does not change live trading fees or deployed contracts." });
   };
 
   const distTotal = Number(fees.distributionTeam) + Number(fees.distributionBurn) + Number(fees.distributionLiquidity) + Number(fees.distributionBuyback);
@@ -117,11 +116,11 @@ export function AdminFeeConfig() {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2"><DollarSign className="w-6 h-6 text-primary" /> Fee Configuration</h1>
-          <p className="text-muted-foreground text-sm mt-1">Configure maker/taker fees, withdrawal fees, VIP tiers, and fee distribution</p>
+          <p className="text-muted-foreground text-sm mt-1">These settings save a browser-only draft and do not change live trading fees or contracts.</p>
         </div>
-        <button onClick={save} disabled={saving} className="flex items-center gap-2 px-5 py-2 rounded-xl bg-primary text-primary-foreground font-semibold text-sm hover:opacity-90 transition-all disabled:opacity-50">
+        <button data-testid="button-save-fee-draft" onClick={save} disabled={saving} className="flex items-center gap-2 px-5 py-2 rounded-xl bg-primary text-primary-foreground font-semibold text-sm hover:opacity-90 transition-all disabled:opacity-50">
           {saving ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-          {saving ? "Saving…" : "Save Fees"}
+          {saving ? "Saving…" : "Save Draft"}
         </button>
       </div>
 
@@ -269,7 +268,7 @@ export function AdminFeeConfig() {
 
         {tab === "distribution" && (
           <>
-            <p className="text-sm text-muted-foreground mb-6">How collected trading fees are distributed across the platform ecosystem.</p>
+            <p className="text-sm text-muted-foreground mb-6">These allocation percentages are local planning values only; this screen does not distribute on-chain fees.</p>
             <div className="space-y-1 mb-6">
               {[
                 { key: "distributionTeam",      label: "Team & Operations",    color: "#8b5cf6", desc: "Platform operating costs and team salaries" },
@@ -303,15 +302,11 @@ export function AdminFeeConfig() {
               Distribution Total: {distTotal}% {distTotal === 100 ? "✓ Valid" : `(must equal 100% — off by ${Math.abs(100 - distTotal)}%)`}
             </div>
             <div className="mt-6 pt-4 border-t border-border">
-              <p className="text-sm font-semibold text-foreground mb-3">Platform Fee Wallet</p>
-              <p className="text-xs text-muted-foreground mb-2">All collected fees are first sent to this wallet before distribution</p>
-              <input
-                type="text"
-                value={fees.platformFeeWallet}
-                onChange={e => set("platformFeeWallet")(e.target.value)}
-                placeholder="BSV/EVM wallet address"
-                className="w-full bg-background border border-border rounded-xl px-4 py-2.5 text-sm text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-primary"
-              />
+              <p className="text-sm font-semibold text-foreground mb-2">Verified EVM Fee Recipient</p>
+              <p className="text-sm font-mono text-primary break-all" data-testid="text-evm-fee-recipient">0x67C7f23eE49B6417661748F23F743C0B274039e2</p>
+              <p className="text-xs text-muted-foreground mt-2">
+                Ethereum mainnet orderbook settlements send 0.10% directly here. New AMM deployments are configured to send the existing 0.30% pool fee here; the current Sepolia contracts are unchanged until replaced.
+              </p>
             </div>
           </>
         )}

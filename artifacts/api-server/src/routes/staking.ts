@@ -199,11 +199,12 @@ router.get("/staking/coins", (_req, res) => {
       nativeStaking: {
         type: "off-chain-custodial",
         description:
-          "OrahDEX Native Staking records positions in an internal ledger. " +
-          "Your staked assets remain under OrahDEX custody and are NOT locked " +
-          "in any on-chain smart contract. Rewards are credited by OrahDEX off-chain. " +
-          "This is a custodial product — not permissionless on-chain DeFi staking.",
-        riskWarning: "Custodial staking carries platform risk. Consider using the listed third-party providers for non-custodial staking.",
+          "The current native staking endpoint records positions and calculates rewards off-chain. " +
+          "It does not transfer or lock EVM tokens in a staking contract, and it does not collect " +
+          "an on-chain staking fee. This is not permissionless on-chain DeFi staking.",
+        riskWarning:
+          "Do not treat an off-chain position record as an on-chain deposit. Consider the listed " +
+          "third-party providers for non-custodial staking.",
       },
     },
   });

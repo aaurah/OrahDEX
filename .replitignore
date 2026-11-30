@@ -6,3 +6,6 @@
 
 # Ollama weights are downloaded by the runtime, not bundled with the app.
 .ollama-models/
+
+# Public database backup; retain only as an ignored local recovery copy.
+backups/orahdex_full_backup_20260701.sql.gz

@@ -196,7 +196,7 @@ function LiquidityTab() {
       });
       const d = await r.json();
       if (!r.ok) throw new Error(d.error ?? "Deposit failed");
-      toast({ title: "Liquidity deposited!", description: d.message });
+      toast({ title: "Off-chain position recorded", description: d.message });
       setAmount(""); setShowForm(false);
       await fetchAll();
     } catch (e: any) {
@@ -216,7 +216,7 @@ function LiquidityTab() {
       });
       const d = await r.json();
       if (!r.ok) throw new Error(d.error ?? "Withdraw failed");
-      toast({ title: "Withdrawn!", description: d.message });
+      toast({ title: "Off-chain position closed", description: d.message });
       await fetchAll();
     } catch (e: any) {
       toast({ title: "Withdraw failed", description: e.message, variant: "destructive" });
@@ -246,7 +246,7 @@ function LiquidityTab() {
       <div className="flex items-start gap-2.5 p-3 bg-blue-500/8 border border-blue-500/20 rounded-xl">
         <Droplets size={16} className="text-blue-400 shrink-0 mt-0.5" />
         <p className="text-xs text-[var(--color-text-secondary)] leading-relaxed">
-          Deposit coins into OrahDEX liquidity pools. Your funds power live trades and earn a share of all trading fees plus an APY bonus.
+          This tab only records off-chain positions. It does not move tokens, add live liquidity, or pay trading-fee rewards.
         </p>
       </div>
 
@@ -280,7 +280,7 @@ function LiquidityTab() {
                 </div>
                 <div className="text-right shrink-0">
                   <div className="text-sm font-bold text-green-400">{pool.baseApy}%+</div>
-                  <div className="text-[10px] text-[var(--color-text-secondary)]">base APY</div>
+                    <div className="text-[10px] text-[var(--color-text-secondary)]">off-chain estimate</div>
                 </div>
                 <ChevronDown size={14} className={cn("text-[var(--color-text-secondary)] shrink-0 transition-transform", isSelected && showForm && "rotate-180")} />
               </div>
@@ -357,7 +357,7 @@ function LiquidityTab() {
                   {/* APY preview */}
                   <div className="grid grid-cols-3 gap-2 p-3 bg-green-500/8 border border-green-500/20 rounded-xl text-center">
                     <div>
-                      <div className="text-[10px] text-[var(--color-text-secondary)]">Total APY</div>
+                    <div className="text-[10px] text-[var(--color-text-secondary)]">Estimated off-chain rate</div>
                       <div className="text-sm font-bold text-green-400">{totalApy.toFixed(1)}%</div>
                     </div>
                     <div>
@@ -384,8 +384,8 @@ function LiquidityTab() {
                     {depositing
                       ? <><Loader2 size={15} className="animate-spin" />Depositing…</>
                       : address
-                        ? <><ArrowDownToLine size={15} />Deposit Liquidity</>
-                        : "Connect Wallet to Deposit"
+                        ? <><ArrowDownToLine size={15} />Record Position</>
+                        : "Connect Wallet to Record"
                     }
                   </button>
                 </div>
@@ -446,7 +446,7 @@ function LiquidityTab() {
                     ? <><Loader2 size={11} className="animate-spin" />Withdrawing…</>
                     : locked
                       ? <><Lock size={11} />Locked</>
-                      : <><ArrowUpFromLine size={11} />Withdraw + Rewards</>
+                      : <><ArrowUpFromLine size={11} />Close Position</>
                   }
                 </button>
               </div>
@@ -810,7 +810,7 @@ function EarnTab() {
         // ── Step 2: Sign the challenge message with the connected wallet ──────
         toast({
           title:       "Sign to confirm",
-          description: "Your wallet will ask you to sign a message to authorise the stake.",
+          description: "Sign a wallet-ownership message only; this does not send a transaction or transfer tokens.",
         });
         try {
           const { signMessage } = await import("@wagmi/core");
@@ -845,8 +845,8 @@ function EarnTab() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "Stake failed");
       toast({
-        title:       `Staked ${amount} ${selectedCoin.symbol}`,
-        description: `Earning ${effectiveApy.toFixed(2)}% APY for ${lockDays} days`,
+        title:       "Off-chain stake record created",
+        description: `No tokens were transferred or locked. Estimated rate: ${effectiveApy.toFixed(2)}% for ${lockDays} days.`,
       });
       setAmount("");
       await fetchPositions();
@@ -868,7 +868,10 @@ function EarnTab() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "Unstake failed");
-      toast({ title: `Unstaked ${fmtAmount(pos.amount)} ${pos.coin}`, description: `Reward accrued: ${fmtAmount(pos.rewardAccrued, 8)} ${pos.coin}` });
+      toast({
+        title: "Off-chain stake record closed",
+        description: `Estimated reward: ${fmtAmount(pos.rewardAccrued, 8)} ${pos.coin}. No tokens or rewards were transferred.`,
+      });
       await fetchPositions();
     } catch (err: any) {
       toast({ title: err.message ?? "Failed to unstake", variant: "destructive" });
@@ -899,7 +902,7 @@ function EarnTab() {
       <div className="p-3 rounded-xl bg-orange-500/10 border border-orange-500/20 text-xs text-orange-200 flex items-start gap-2">
         <Zap size={14} className="mt-0.5 flex-shrink-0 text-orange-400" />
         <span>
-          OrahDEX Native Staking locks your exchange balance and pays a fixed APY. Longer lock periods earn a bonus rate.
+          Current native staking records positions and calculates rewards off-chain. It does not move or lock EVM tokens in a staking contract, and no EVM staking fee is collected yet.
         </span>
       </div>
 
