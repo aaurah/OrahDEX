@@ -1239,24 +1239,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   // Bridge pairs cannot synthesize fillable depth, but confirmed wallet-escrow
   // orders returned by the API are real and must remain visible.
   const hasRealOB = rawOB?.bids?.length > 0 || rawOB?.asks?.length > 0;
-  // The API preserves completed fills in their timestamped candle ranges.
-  // Keep following the live rate rather than pinning to an old last fill.
   const chartPrice = fallbackPrice;
-  const chartCandles = useMemo(() => {
-    if (!candleRows.length || !Number.isFinite(chartPrice) || chartPrice <= 0) return candleRows;
-    const last = candleRows[candleRows.length - 1];
-    const high = Number(last.high);
-    const low = Number(last.low);
-    return [
-      ...candleRows.slice(0, -1),
-      {
-        ...last,
-        close: chartPrice,
-        high: Math.max(Number.isFinite(high) && high > 0 ? high : chartPrice, chartPrice),
-        low: Math.min(Number.isFinite(low) && low > 0 ? low : chartPrice, chartPrice),
-      },
-    ];
-  }, [candleRows, chartPrice]);
   // Memoized so the mock order book (which uses Math.random) doesn't regenerate on every render
   const effectiveOrderBook = useMemo(
     () => hasRealOB ? orderBook : { bids: [], asks: [] },
@@ -1882,7 +1865,8 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
               </div>
             }
             subIndicator={activeIndicator ? (INDICATOR_TO_SUB[activeIndicator] ?? undefined) : undefined}
-            data={chartCandles}
+            data={candleRows}
+            livePrice={chartPrice}
             externalDataOnly={true}
             externalDataLoading={candlesLoading}
             dataSourceLabel={isFutures ? "SPOT REFERENCE" : undefined}

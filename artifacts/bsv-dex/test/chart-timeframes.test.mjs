@@ -68,6 +68,34 @@ test("visible graph range changes without modifying candle timestamps or interva
   assert.equal(api.visibleChartRange([now], "1D", now), null);
   assert.equal(api.visibleChartRange(times, "All", now), null);
 });
+test("live price updates the active candle instead of pinning it to stale history", () => {
+  const now = Date.parse("2026-12-01T04:00:00Z") / 1000;
+  const stale = [
+    { time: now - 86400 * 30, open: 0.39, high: 0.42, low: 0.37, close: 0.4, volume: 12 },
+  ];
+  const withLive = api.mergeLivePriceCandle(stale, 0.1797, "1d", now);
+  assert.equal(withLive.length, 2);
+  assert.equal(withLive[0].close, 0.4);
+  assert.deepEqual(plain(withLive[1]), {
+    ...stale[0],
+    time: Math.floor(now / 86400) * 86400,
+    open: 0.1797,
+    high: 0.1797,
+    low: 0.1797,
+    close: 0.1797,
+    volume: 0,
+  });
+});
+test("live price adjusts the current candle while preserving its execution range and volume", () => {
+  const now = Date.parse("2026-12-01T04:00:00Z") / 1000;
+  const current = [{ time: Math.floor(now / 3600) * 3600, open: 0.2, high: 0.22, low: 0.18, close: 0.21, volume: 8 }];
+  const withLive = api.mergeLivePriceCandle(current, 0.1797, "1h", now);
+  assert.equal(withLive.length, 1);
+  assert.equal(withLive[0].close, 0.1797);
+  assert.equal(withLive[0].high, 0.22);
+  assert.equal(withLive[0].low, 0.1797);
+  assert.equal(withLive[0].volume, 8);
+});
 test("the shared buttons dispatch candle and graph-range choices independently", async () => {
   const controls = {};
   const component = await readFile(new URL("../src/components/trading/ChartTimeControls.tsx", import.meta.url), "utf8");

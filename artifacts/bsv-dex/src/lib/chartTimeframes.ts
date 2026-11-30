@@ -47,6 +47,77 @@ export function chartFetchPlan(interval: string, range: ChartRange, now = Date.n
   };
 }
 
+export interface LivePriceCandle {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume?: number;
+}
+
+function candleBucket(time: number, interval: string): { start: number; end: number } {
+  if (interval === "1M") {
+    const date = new Date(time * 1000);
+    const start = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1) / 1000;
+    const end = Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1) / 1000;
+    return { start, end };
+  }
+
+  const candle = CANDLE_INTERVALS.find(item => item.id === interval)
+    ?? CANDLE_INTERVALS.find(item => item.id === "1h")!;
+  const anchor = interval === "1w" ? 4 * 86400 : 0; // Monday 00:00 UTC
+  const start = Math.floor((time - anchor) / candle.seconds) * candle.seconds + anchor;
+  return { start, end: start + candle.seconds };
+}
+
+/**
+ * Keep the live quote on the current candle timestamp. If stored history is
+ * stale, append a zero-volume live candle instead of rewriting an old candle.
+ */
+export function mergeLivePriceCandle<T extends LivePriceCandle>(
+  candles: T[],
+  livePrice: number,
+  interval: string,
+  now = Date.now() / 1000,
+): T[] {
+  if (!candles.length || !Number.isFinite(livePrice) || livePrice <= 0 || !Number.isFinite(now)) {
+    return candles;
+  }
+
+  const { start, end } = candleBucket(now, interval);
+  const last = candles[candles.length - 1];
+  const lastTime = Number(last.time);
+
+  if (lastTime >= start && lastTime < end) {
+    return [
+      ...candles.slice(0, -1),
+      {
+        ...last,
+        close: livePrice,
+        high: Math.max(last.high, livePrice),
+        low: Math.min(last.low, livePrice),
+      },
+    ];
+  }
+
+  // Avoid inserting a current point before an invalid future-dated candle.
+  if (lastTime >= end) return candles;
+
+  return [
+    ...candles,
+    {
+      ...last,
+      time: start,
+      open: livePrice,
+      high: livePrice,
+      low: livePrice,
+      close: livePrice,
+      volume: 0,
+    },
+  ];
+}
+
 export function visibleChartRange(times: number[], range: ChartRange, now = Date.now() / 1000) {
   const bounds = chartRangeBounds(range, now);
   if (!bounds || times.length < 2) return null;
