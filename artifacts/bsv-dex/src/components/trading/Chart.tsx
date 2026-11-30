@@ -9,7 +9,7 @@ import {
 import type { Candle } from '@workspace/api-client-react';
 import { useThemeStore } from '@/store/useThemeStore';
 import { useSettingsStore } from '@/store/useSettingsStore';
-import { CANDLE_INTERVALS, chartFetchPlan, chartRangeBounds, visibleChartRange, type ChartRange } from "@/lib/chartTimeframes";
+import { CANDLE_INTERVALS, chartFetchPlan, chartRangeBounds, mergeLivePriceCandle, visibleChartRange, type ChartRange } from "@/lib/chartTimeframes";
 import { ChartTimeControls } from "./ChartTimeControls";
 import {
   Maximize2, ZoomIn, ZoomOut, AlignCenter,
@@ -38,6 +38,7 @@ interface ChartProps {
   externalDataLoading?: boolean;
   dataSourceLabel?: string;
   disableAutoInterval?: boolean;
+  livePrice?: number;
 }
 
 function normalizeCandleRows(input: unknown): Candle[] {
@@ -346,6 +347,7 @@ function OrahChart({
   dataSourceLabel,
   disableAutoInterval = true,
   tradeRevision,
+  livePrice: livePriceProp,
 }: ChartProps) {
   const mainRef   = useRef<HTMLDivElement>(null);
   const subRef    = useRef<HTMLDivElement>(null);
@@ -695,7 +697,16 @@ function OrahChart({
   useEffect(() => { candlesRef.current = candles; }, [candles]);
 
   /* ── Computed indicator data ────────────────────────────────────────── */
-  const closes  = useMemo(() => candles.map(c => c.close), [candles]);
+  const livePrice = Number.isFinite(livePriceProp) && Number(livePriceProp) > 0
+    ? Number(livePriceProp)
+    : ticker?.last ?? 0;
+  const chartCandles = useMemo(
+    () => livePrice > 0
+      ? mergeLivePriceCandle(candles, livePrice, effectiveInterval)
+      : candles,
+    [candles, livePrice, effectiveInterval],
+  );
+  const closes  = useMemo(() => chartCandles.map(c => c.close), [chartCandles]);
   const indicatorData = useMemo(() => {
     if (!closes.length) return {};
     return {
@@ -706,22 +717,22 @@ function OrahChart({
       ema26:  ema(closes, 26),
       ema50:  ema(closes, 50),
       ema200: ema(closes, 200),
-      vwap:   calcVwap(candles),
+      vwap:   calcVwap(chartCandles),
       bb:     calcBB(closes, 20, 2),
       rsi:    calcRsi(closes, 14),
       macd:   calcMacd(closes, 12, 26, 9),
-      stoch:  calcStoch(candles, 14, 3, 3),
-      cci:    calcCci(candles, 20),
-      williams: calcWilliams(candles, 14),
+      stoch:  calcStoch(chartCandles, 14, 3, 3),
+      cci:    calcCci(chartCandles, 20),
+      williams: calcWilliams(chartCandles, 14),
     };
-  }, [closes, candles]);
+  }, [closes, chartCandles]);
 
   /* Reject malformed OHLC, but never hide a valid execution because its
      price is far from the reference history's median. */
   const sanitizedCandles = useMemo(() => {
-    if (!candles.length) return candles;
+    if (!chartCandles.length) return chartCandles;
     // Step 1: basic validity
-    const valid = candles.filter(c =>
+    const valid = chartCandles.filter(c =>
       c.open > 0 && c.close > 0 && c.high > 0 && c.low > 0 &&
       isFinite(c.open) && isFinite(c.close) && isFinite(c.high) && isFinite(c.low) &&
       c.high >= Math.max(c.open, c.close) &&
@@ -730,7 +741,7 @@ function OrahChart({
       Number((c as any).volume ?? 0) >= 0
     );
     return valid;
-  }, [candles]);
+  }, [chartCandles]);
 
   const displayCandles = useMemo(() =>
     chartType === 'heikinashi' ? computeHeikinAshi(sanitizedCandles) : sanitizedCandles,
@@ -846,27 +857,6 @@ function OrahChart({
       if (secondFrame) cancelAnimationFrame(secondFrame);
     };
   }, [fullscreen, chartReady, applyPendingChartFit]);
-
-  /* ── Live last-bar update — fires on every ticker tick ───────────────────
-     Calls series.update() instead of setData() so only the last bar redraws */
-  useEffect(() => {
-    if (externalDataOnly) return;
-    const series = priceSeriesRef.current;
-    const livePrice = Number(ticker?.last);
-    if (!series || !Number.isFinite(livePrice) || livePrice <= 0) return;
-    const dc = displayCandlesRef.current;
-    if (!dc.length) return;
-    const last = dc[dc.length - 1];
-    const t = Number(last.time);
-    if (!Number.isSafeInteger(t) || t <= 1_000_000_000) return;
-    try {
-      if (chartType === 'candle' || chartType === 'heikinashi' || chartType === 'bar') {
-        series.update({ time: t, open: last.open, high: Math.max(last.high, livePrice), low: Math.min(last.low, livePrice), close: livePrice });
-      } else {
-        series.update({ time: t, value: livePrice });
-      }
-    } catch (_) {}
-  }, [ticker, chartType, externalDataOnly]);
 
   /* ── Create main chart ──────────────────────────────────────────────── */
   useEffect(() => {
@@ -1313,7 +1303,7 @@ function OrahChart({
   };
 
   /* ── Derived display values ─────────────────────────────────────────── */
-  const lastP    = ticker?.last ?? candles[candles.length - 1]?.close ?? 0;
+  const lastP    = livePrice || candles[candles.length - 1]?.close || 0;
   const isUp     = (ticker?.change ?? 0) >= 0;
   const decimals = lastP < 0.000001 ? 12 : lastP < 0.0001 ? 10 : lastP < 0.01 ? 8 : lastP < 1 ? 6 : lastP < 100 ? 4 : 2;
   const col      = getChartColors(theme);
