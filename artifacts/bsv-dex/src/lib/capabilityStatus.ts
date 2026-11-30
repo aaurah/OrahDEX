@@ -1,12 +1,12 @@
-export const CAPABILITY_STATUS_AS_OF = "25 November 2026";
+export const CAPABILITY_STATUS_AS_OF = "1 December 2026";
 
 export const CAPABILITY_STATUS = [
   {
     id: "ethereum-orderbook",
     area: "Wallet-funded orderbook",
-    status: "Ethereum mainnet only",
+    status: "Ethereum mainnet only, deployment-dependent",
     summary:
-      "The deployed escrow orderbook supports registered 18-decimal assets on Ethereum. Other chains are not covered by this orderbook path.",
+      "The wallet-funded orderbook path is restricted to Ethereum and registered 18-decimal assets. It is available only when the escrow address is configured and its deployment is verified; other chains are not covered by this path.",
   },
   {
     id: "orderbook-liquidity",

@@ -1,4 +1,5 @@
 import { useMemo, useState, type FormEvent } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   ArrowDownLeft, ArrowUpRight, Blocks, Check, ChevronDown, ChevronLeft, ChevronRight,
   CircleAlert, Clock3, Copy, ExternalLink, Fingerprint, Hash, Layers3,
@@ -33,6 +34,32 @@ const formatAmount = (value: string) => {
   const fraction = match[3]?.replace(/0+$/, "");
   return `${match[1]}${whole}${fraction ? `.${fraction}` : ""}`;
 };
+const SETTLEMENT_PAGE_SIZE = 25;
+type PairSettlement = {
+  pair: string;
+  network: string;
+  chainId: number | null;
+  txid: string | null;
+  transactionUrl: string | null;
+  onChain: boolean;
+  settlementCount: string;
+  latestAt: string;
+};
+type PairSettlementPage = {
+  items: PairSettlement[];
+  limit: number;
+  offset: number;
+  hasMore: boolean;
+  total: number;
+};
+async function fetchPairSettlements(offset: number): Promise<PairSettlementPage> {
+  const params = new URLSearchParams({ limit: String(SETTLEMENT_PAGE_SIZE), offset: String(offset) });
+  const response = await fetch(`/api/explorer/settlements?${params}`, {
+    headers: { Accept: "application/json" },
+  });
+  if (!response.ok) throw new Error("Pair settlement history is temporarily unavailable.");
+  return response.json() as Promise<PairSettlementPage>;
+}
 const privacySafe = (value: string) => value.replace(/[1-9A-HJ-NP-Za-km-z]{26,50}/g, "[address hidden]");
 const formatTime = (value?: number | string | null) => {
   if (value === null || value === undefined || value === "") return "Awaiting timestamp";
@@ -122,6 +149,7 @@ export function ExplorerPage() {
   const [selectedBlock, setSelectedBlock] = useState<number | null>(null);
   const [blockOffset, setBlockOffset] = useState(0);
   const [activityOffset, setActivityOffset] = useState(0);
+  const [settlementOffset, setSettlementOffset] = useState(0);
   const [addressToken, setAddressToken] = useState<string | undefined>(undefined);
 
   const blockParams = useMemo(() => ({ limit: 6 }), []);
@@ -134,6 +162,11 @@ export function ExplorerPage() {
   });
   const activityQuery = useGetExplorerActivity(activityParams, {
     query: { refetchInterval: 30_000, queryKey: getGetExplorerActivityQueryKey(activityParams) },
+  });
+  const settlementsQuery = useQuery({
+    queryKey: ["explorer-pair-settlements", settlementOffset],
+    queryFn: () => fetchPairSettlements(settlementOffset),
+    refetchInterval: 60_000,
   });
   const blockQuery = useGetExplorerBlock(selectedBlock ?? 0, selectedBlockParams, {
     query: { enabled: selectedBlock !== null, queryKey: getGetExplorerBlockQueryKey(selectedBlock ?? 0, selectedBlockParams) },
@@ -311,6 +344,47 @@ export function ExplorerPage() {
               </div>
             </>
           ) : <EmptyState title="No public activity yet" detail="Public-safe exchange records will appear here when available." />}
+        </section>
+
+        <section className="panel settlement-panel" aria-labelledby="settlements-heading">
+          <div className="section-heading activity-section-heading">
+            <div>
+              <div className="section-label"><Layers3 size={14} /> SETTLEMENTS / PAIR HISTORY</div>
+              <h2 id="settlements-heading">Completed pair settlements <span className="record-count">{settlementsQuery.data?.total ?? 0} pairs</span></h2>
+            </div>
+            <div className="activity-caption"><ShieldCheck size={15} /><span>Grouped by recorded chain</span></div>
+          </div>
+          <div className="activity-disclosure" data-testid="text-settlement-disclosure">
+            <CircleAlert size={14} />
+            <p>Each row groups completed trade records by pair and the chain proven by its transaction reference. Only unambiguous EVM chain evidence or indexed BSV transactions are included. A transaction reference is not proof of confirmation; internal-ledger trades, pending HTLCs, and provider quotes are not counted as chain settlements.</p>
+          </div>
+          {settlementsQuery.isLoading ? <LoadingRows count={5} /> : settlementsQuery.isError ? (
+            <ErrorState testId="button-retry-settlements" message="Pair settlement history could not be loaded." onRetry={() => void settlementsQuery.refetch()} />
+          ) : settlementsQuery.data?.items.length ? (
+            <>
+              <div className="settlement-list">
+                {settlementsQuery.data.items.map((item) => (
+                  <article className="settlement-row" key={`${item.pair}:${item.network}`} data-testid={`row-settlement-${item.pair}-${item.network}`}>
+                    <div className="settlement-chain"><strong>{privacySafe(item.network)}</strong>{item.chainId !== null && <span>CHAIN {item.chainId}</span>}</div>
+                    <div className="settlement-pair"><strong>{privacySafe(item.pair)}</strong><span>{formatNumber(Number(item.settlementCount))} recorded fills</span></div>
+                    <div className="settlement-time"><small>LATEST RECORDED</small><span>{relativeTime(item.latestAt)}</span></div>
+                    {item.txid && item.transactionUrl ? (
+                      <a className="activity-link" href={item.transactionUrl} target="_blank" rel="noopener noreferrer" aria-label={`Inspect ${item.network} settlement transaction`} data-testid={`button-settlement-tx-${item.pair}-${item.network}`}><ExternalLink size={14} /></a>
+                    ) : item.txid && item.network === "BSV" ? (
+                      <button type="button" className="activity-link" onClick={() => { setSubmittedValue(item.txid!); setSearchInput(item.txid!); setLookupKind("tx"); setSelectedBlock(null); }} aria-label="Inspect public BSV settlement transaction" data-testid={`button-settlement-tx-${item.pair}-${item.network}`}><ExternalLink size={14} /></button>
+                    ) : <span className="settlement-no-link">No explorer link</span>}
+                  </article>
+                ))}
+              </div>
+              <div className="activity-pagination">
+                <span>Showing pair/chain groups {settlementOffset + 1}–{settlementOffset + settlementsQuery.data.items.length}</span>
+                <div>
+                  <button type="button" aria-label="Previous settlement page" disabled={settlementOffset === 0} onClick={() => setSettlementOffset(Math.max(0, settlementOffset - SETTLEMENT_PAGE_SIZE))} data-testid="button-settlement-previous"><ChevronLeft size={16} /></button>
+                  <button type="button" aria-label="Next settlement page" disabled={!settlementsQuery.data.hasMore} onClick={() => setSettlementOffset(settlementOffset + SETTLEMENT_PAGE_SIZE)} data-testid="button-settlement-next"><ChevronRight size={16} /></button>
+                </div>
+              </div>
+            </>
+          ) : <EmptyState title="No chain-verified pair settlements yet" detail="Pairs appear here after a completed trade has a recorded, unambiguous EVM chain or indexed BSV transaction." />}
         </section>
 
         <footer className="explorer-footer"><span><span className="footer-mark">O</span> ORAHDEX EXPLORER</span><span><Clock3 size={13} /> Public chain data · Read-only</span><span>BSV / {networkName}</span></footer>

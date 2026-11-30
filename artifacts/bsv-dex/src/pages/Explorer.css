@@ -106,6 +106,16 @@
 .load-more-button { display: flex; align-items: center; justify-content: center; gap: 7px; width: 100%; min-height: 35px; margin-top: 8px; border: 1px solid var(--ex-line); border-radius: 5px; color: var(--ex-accent); background: var(--ex-panel-raised); font-size: 10px; cursor: pointer; }
 .load-more-button:hover { background: color-mix(in srgb, var(--ex-panel-raised) 92%, var(--ex-accent)); }
 .exchange-panel { margin-top: 16px; padding: 19px 20px 0; }
+.settlement-panel { margin-top: 16px; padding: 19px 20px 0; }
+.settlement-list { margin-top: 6px; }
+.settlement-row { display: grid; grid-template-columns: minmax(150px, .8fr) minmax(130px, 1fr) minmax(110px, .7fr) 32px; align-items: center; gap: 12px; min-height: 59px; border-top: 1px solid var(--ex-divider); }
+.settlement-chain, .settlement-pair { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.settlement-chain strong, .settlement-pair strong { overflow: hidden; color: var(--ex-text); font-size: 10px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.settlement-chain span { color: var(--ex-faint); font: 8px "Space Mono", monospace; }
+.settlement-pair span, .settlement-time span { color: var(--ex-muted); font-size: 9px; }
+.settlement-time { display: flex; flex-direction: column; gap: 5px; }
+.settlement-time small { color: var(--ex-faint); font: 8px "Space Mono", monospace; letter-spacing: .06em; }
+.settlement-no-link { color: var(--ex-faint); font-size: 8px; text-align: right; }
 .record-count { padding: 4px 7px; border: 1px solid var(--ex-line); border-radius: 4px; color: var(--ex-muted); font: 8px "Space Mono", monospace; letter-spacing: 0; }
 .activity-caption { display: flex; align-items: center; gap: 7px; color: var(--ex-accent); font-size: 10px; }
 .activity-disclosure { display: flex; align-items: flex-start; gap: 8px; margin: 15px 0 4px; padding: 9px 11px; border-left: 2px solid var(--ex-accent); background: var(--ex-accent-soft); color: var(--ex-muted); }
@@ -187,6 +197,9 @@
 }
 @media (max-width: 600px) {
   .explorer-page { padding: 14px 12px 24px; }
+  .settlement-row { grid-template-columns: minmax(95px, .8fr) minmax(90px, 1fr) 28px; gap: 7px; }
+  .settlement-time { display: none; }
+  .settlement-chain strong, .settlement-pair strong { font-size: 9px; }
   .explorer-header { align-items: flex-start; padding-bottom: 15px; }
   .explorer-brand-mark { width: 34px; height: 34px; }
   .explorer-brand-lockup { gap: 8px; }
