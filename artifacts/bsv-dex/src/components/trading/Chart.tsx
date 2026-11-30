@@ -9,7 +9,7 @@ import {
 import type { Candle } from '@workspace/api-client-react';
 import { useThemeStore } from '@/store/useThemeStore';
 import { useSettingsStore } from '@/store/useSettingsStore';
-import { CANDLE_INTERVALS, chartFetchPlan, chartRangeBounds, mergeLivePriceCandle, visibleChartRange, type ChartRange } from "@/lib/chartTimeframes";
+import { CANDLE_INTERVALS, chartFetchPlan, chartHistoryNotice, chartRangeBounds, mergeLivePriceCandle, visibleChartRange, type ChartRange } from "@/lib/chartTimeframes";
 import { ChartTimeControls } from "./ChartTimeControls";
 import {
   Maximize2, ZoomIn, ZoomOut, AlignCenter,
@@ -1383,14 +1383,12 @@ function OrahChart({
             } else onRangeChange(value as ChartRange);
           }} />
           {(() => {
-            const plan = chartFetchPlan(interval, range);
-            const bounds = chartRangeBounds(range);
-            const partial = bounds && displayCandles.length > 0 &&
-              Number(displayCandles[0].time) > bounds.from + plan.candleSeconds;
-            const notice = plan.shorterThanCandle
-              ? "This view is shorter than one candle. Choose a wider view or smaller candles."
-              : plan.limited ? `History limit: 1,500 recent ${interval} candles. The selected view may not be fully covered; candle size stays unchanged.`
-              : partial ? "Available history is shorter than this view; showing the available candles." : "";
+            const notice = chartHistoryNotice(
+              interval,
+              range,
+              candles.length,
+              candles.length ? Number(candles[0].time) : null,
+            );
             return notice ? <p role="status" className="px-3 pb-1 text-[10px] text-amber-400">{notice}</p> : null;
           })()}
         </div>

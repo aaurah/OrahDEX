@@ -118,6 +118,32 @@ export function mergeLivePriceCandle<T extends LivePriceCandle>(
   ];
 }
 
+export function chartHistoryNotice(
+  interval: string,
+  range: ChartRange,
+  candleCount: number,
+  firstCandleTime: number | null,
+  now = Date.now() / 1000,
+): string | null {
+  const plan = chartFetchPlan(interval, range, now);
+  if (plan.shorterThanCandle) {
+    return "This view is shorter than one candle. Choose a wider view or smaller candles.";
+  }
+
+  // A long-range preset is only limited when the API actually fills the
+  // request. Sparse history below the cap should not look like an error.
+  if (plan.limited && candleCount >= plan.limit) {
+    return `History limit: ${plan.limit.toLocaleString()} recent ${interval} candles. The selected view may not be fully covered; candle size stays unchanged.`;
+  }
+
+  const bounds = chartRangeBounds(range, now);
+  const partial = bounds &&
+    candleCount > 0 &&
+    firstCandleTime !== null &&
+    firstCandleTime > bounds.from + plan.candleSeconds;
+  return partial ? "Available history is shorter than this view; showing the available candles." : null;
+}
+
 export function visibleChartRange(times: number[], range: ChartRange, now = Date.now() / 1000) {
   const bounds = chartRangeBounds(range, now);
   if (!bounds || times.length < 2) return null;

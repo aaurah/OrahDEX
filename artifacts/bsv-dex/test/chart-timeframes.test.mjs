@@ -96,6 +96,18 @@ test("live price adjusts the current candle while preserving its execution range
   assert.equal(withLive[0].low, 0.1797);
   assert.equal(withLive[0].volume, 8);
 });
+test("the history-cap warning appears only after the response fills the cap", () => {
+  const now = Date.parse("2026-12-01T04:00:00Z") / 1000;
+  assert.equal(api.chartHistoryNotice("3m", "All", 333, now - 16 * 3600, now), null);
+  assert.match(api.chartHistoryNotice("3m", "All", 1500, now - 16 * 3600, now), /History limit: 1,500 recent 3m candles/);
+});
+test("a genuinely incomplete selected date range keeps a short-history notice", () => {
+  const now = Date.parse("2026-12-01T04:00:00Z") / 1000;
+  assert.match(
+    api.chartHistoryNotice("3m", "1D", 333, now - 16 * 3600, now),
+    /Available history is shorter than this view/,
+  );
+});
 test("the shared buttons dispatch candle and graph-range choices independently", async () => {
   const controls = {};
   const component = await readFile(new URL("../src/components/trading/ChartTimeControls.tsx", import.meta.url), "utf8");
