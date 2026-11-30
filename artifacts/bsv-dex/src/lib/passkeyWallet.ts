@@ -20,7 +20,7 @@
  * wallet recovery phrase to be imported into a new passkey.
  */
 
-import { generateMnemonic, deriveAllAddresses } from "./seedPhrase";
+import { generateMnemonic, deriveAllAddresses, validateMnemonic, type HdWalletAddresses } from "./seedPhrase";
 import { saveDerivedAddresses } from "./walletPin";
 import { getPasskeyRpId, getPasskeyRpIdCandidates } from "./passkeyRpId";
 import {
@@ -65,6 +65,17 @@ function saveWallet(wallet: PasskeyWallet): void {
 export function deletePasskeyWallet(credentialId: string): void {
   const wallets = listPasskeyWallets().filter(w => w.credentialId !== credentialId);
   localStorage.setItem(STORAGE_KEY, JSON.stringify(wallets));
+}
+
+/** Retry uploading the existing encrypted backup without replacing server data. */
+export async function retryPasskeyBackup(address: string): Promise<boolean> {
+  const wallet = listPasskeyWallets().find(
+    candidate =>
+      candidate.address.toLowerCase() === address.toLowerCase() &&
+      isPrfProtectedPasskeyBackup(candidate.encryptedKey),
+  );
+  if (!wallet) return false;
+  return pushBackupToServer(wallet);
 }
 
 // ─── Support detection ────────────────────────────────────────────────────────
@@ -253,6 +264,10 @@ export interface RegisterResult {
   chains?:      PasskeyChainAddresses;
 }
 
+export interface ImportedPasskeyResult extends RegisterResult {
+  addrs?: HdWalletAddresses;
+}
+
 /**
  * Shared passkey credential creation — used by both register (fresh mnemonic)
  * and import (user-supplied mnemonic) flows.
@@ -360,30 +375,75 @@ export async function registerPasskeyWallet(
 export async function importPasskeyWallet(
   mnemonic: string,
   label    = "OrahDEX Wallet"
-): Promise<RegisterResult & { addrs: Awaited<ReturnType<typeof deriveAllAddresses>> }> {
+): Promise<RegisterResult & { addrs: HdWalletAddresses }> {
+  const result = await importPasskeyWalletSecret(mnemonic, "mnemonic", label);
+  if (!result.addrs) throw new Error("Could not derive the imported seed phrase addresses.");
+  return { ...result, addrs: result.addrs };
+}
+
+/**
+ * Secure an already-imported wallet with a new synced passkey.
+ *
+ * The secret is only handled in memory, encrypted locally with WebAuthn PRF,
+ * then the encrypted blob is uploaded for cross-device recovery. No plaintext
+ * secret is sent to the API. `expectedAddress` prevents creating a passkey
+ * backup for a different account than the one the user unlocked.
+ */
+export async function importPasskeyWalletSecret(
+  secret: string,
+  keyKind: "mnemonic" | "privatekey",
+  label = "OrahDEX Wallet",
+  expectedAddress?: string,
+): Promise<ImportedPasskeyResult> {
+  const normalizedSecret = secret.trim();
+  if (!normalizedSecret) throw new Error("The unlocked wallet secret is empty.");
+
+  let address: string;
+  let addrs: HdWalletAddresses | undefined;
+  let secretToEncrypt = normalizedSecret;
+  if (keyKind === "mnemonic") {
+    const validation = validateMnemonic(normalizedSecret);
+    if (!validation.valid) throw new Error(validation.error ?? "Invalid recovery phrase.");
+    addrs = await deriveAllAddresses(validation.words);
+    address = addrs.evm;
+    secretToEncrypt = validation.words.join(" ");
+  } else {
+    const privateKey = normalizedSecret.startsWith("0x") ? normalizedSecret : `0x${normalizedSecret}`;
+    if (!/^0x[0-9a-fA-F]{64}$/.test(privateKey)) {
+      throw new Error("This private key is not a valid 32-byte EVM key.");
+    }
+    const { privateKeyToAccount } = await import("viem/accounts");
+    address = privateKeyToAccount(privateKey as `0x${string}`).address;
+    secretToEncrypt = privateKey;
+  }
+
+  if (expectedAddress && address.toLowerCase() !== expectedAddress.toLowerCase()) {
+    throw new Error("The recovery secret does not match the currently selected wallet. No backup was created.");
+  }
+
   const { credentialId, prfSecret } = await createPasskeyCredential(label);
-
-  const words = mnemonic.trim().split(/\s+/);
-  const addrs = await deriveAllAddresses(words);
-
-  const { encryptedKey, iv } = await encryptPrivateKey(mnemonic.trim(), prfSecret);
+  const { encryptedKey, iv } = await encryptPrivateKey(secretToEncrypt, prfSecret);
   const wallet: PasskeyWallet = {
-    credentialId, address: addrs.evm, encryptedKey, iv, label, createdAt: Date.now(),
+    credentialId, address, encryptedKey, iv, label, createdAt: Date.now(),
   };
   saveWallet(wallet);
-  saveDerivedAddresses(addrs.evm, {
-    evm: addrs.evm, btc: addrs.btc, bch: addrs.bch, bsv: addrs.bsv, bsvTest: addrs.bsvTest, sol: addrs.sol,
-    tron: addrs.tron, xrp: addrs.xrp, ltc: addrs.ltc, doge: addrs.doge,
-  });
+  if (addrs) {
+    saveDerivedAddresses(address, {
+      evm: addrs.evm, btc: addrs.btc, bch: addrs.bch, bsv: addrs.bsv, bsvTest: addrs.bsvTest, sol: addrs.sol,
+      tron: addrs.tron, xrp: addrs.xrp, ltc: addrs.ltc, doge: addrs.doge,
+    });
+  }
   const cloudBackupSaved = await pushBackupToServer(wallet);
   return {
-    address: addrs.evm, credentialId, label,
+    address, credentialId, label,
     cloudBackupSaved,
-    chains: {
-      evm: addrs.evm, sol: addrs.sol, btc: addrs.btc, bch: addrs.bch, bsv: addrs.bsv, bsvTest: addrs.bsvTest,
-      tron: addrs.tron, xrp: addrs.xrp, ltc: addrs.ltc, doge: addrs.doge,
-    },
-    addrs,
+    ...(addrs ? {
+      chains: {
+        evm: addrs.evm, sol: addrs.sol, btc: addrs.btc, bch: addrs.bch, bsv: addrs.bsv, bsvTest: addrs.bsvTest,
+        tron: addrs.tron, xrp: addrs.xrp, ltc: addrs.ltc, doge: addrs.doge,
+      },
+      addrs,
+    } : {}),
   };
 }
 
