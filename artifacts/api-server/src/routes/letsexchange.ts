@@ -36,6 +36,7 @@ import { createSXExchange, getSXExchange } from "../lib/stealthex.js";
 import { createSsExchangePair, getSsExchange, fetchSSCurrencies, quoteFromSSPair } from "../lib/simpleswap.js";
 import { createChangellyExchange, getChangellyExchange, isChangellyConfigured } from "../lib/changelly.js";
 import { recordPlatformFee } from "../lib/feeCollector.js";
+import { getExchangePairCounts } from "../lib/marketPairCounts.js";
 
 const router: IRouter = Router();
 
@@ -304,7 +305,7 @@ const LE_PAIR_QUOTES = [
 ];
 const PAIRS_CACHE_TTL = 10 * 60 * 1000; // 10 min
 const MIN_DB_SEEDED_PAIR_COUNT = 100;
-const COUNT_CACHE_MAX_AGE_SECONDS = 60;
+const COUNT_CACHE_MAX_AGE_SECONDS = 30;
 
 function buildPairs(coins: NormalisedCoin[]) {
   const changeMap = getCoinChangeMap();
@@ -826,33 +827,23 @@ router.get("/letsexchange/pairs/count", async (req, res) => {
   const filterQuote = typeof req.query.quote === "string" ? req.query.quote.toUpperCase() : null;
   const returnAll   = req.query.all === "true" || req.query.all === "1";
 
-  // Fast path: when ?all=true, return native market count + LE API pair estimate.
-  // We deliberately exclude type='letsexchange' rows from the DB count — those are
-  // synthetic rows seeded only in dev, so counting them would produce wildly different
-  // totals between dev (1.17 M rows) and production (0 rows).  Instead we derive the
-  // LE pair count from the live LE API coin list (same in every environment).
+  // `all=true` returns native exchange-market counts shared with the admin
+  // dashboard. External converter combinations are not exchange markets.
   if (returnAll && !filterQuote) {
     try {
-      const [nativeRows] = await db
-        .select({ count: sql<number>`count(*)` })
-        .from(marketsTable)
-        .where(and(eq(marketsTable.enabled, true), ne(marketsTable.type, "letsexchange")));
-      const nativeCount = Number(nativeRows?.count ?? 0);
-
-      // Use cached LE coin list if available, otherwise fall back to built-in catalog.
-      let leCoins: NormalisedCoin[] | null = cached("currencies") as NormalisedCoin[] | null;
-      if (!leCoins || leCoins.length < 10) {
-        try { leCoins = await fetchAndCacheCurrencies(); } catch { /* non-fatal */ }
-      }
-      const leCoinCount = (leCoins && leCoins.length > 0) ? leCoins.length : builtInCoinsAsFallback().length;
-      // All-to-all LE pairs (directional: A→B and B→A are both valid swaps)
-      const leEstimate = leCoinCount * leCoinCount;
-
-      const total = nativeCount + leEstimate;
+      const counts = await getExchangePairCounts();
       res.set("Cache-Control", `public, max-age=${COUNT_CACHE_MAX_AGE_SECONDS}`);
-      res.json({ count: total });
+      res.json({
+        count: counts.active,
+        activeExchangePairs: counts.active,
+        totalExchangePairs: counts.total,
+      });
       return;
-    } catch { /* fall through to original logic */ }
+    } catch (err) {
+      logger.warn({ err }, "letsexchange pair count unavailable");
+      res.status(503).json({ error: "Exchange market counts are temporarily unavailable" });
+      return;
+    }
   }
 
   // Guard: fast-path above may have partially committed headers (e.g. res.set()

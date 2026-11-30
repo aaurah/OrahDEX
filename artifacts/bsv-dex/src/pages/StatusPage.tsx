@@ -345,7 +345,8 @@ export function StatusPage() {
   const [loading, setLoading]   = useState(true);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [refreshing, setRefreshing]   = useState(false);
-  const [pairsCount, setPairsCount]   = useState<number | null>(null);
+  const [pairCounts, setPairCounts] = useState<{ active: number; total: number } | null>(null);
+  const [pairCountsLoading, setPairCountsLoading] = useState(true);
 
   const fetchHealth = useCallback(async (showRefresh = false) => {
     if (showRefresh) setRefreshing(true);
@@ -395,10 +396,35 @@ export function StatusPage() {
   }, []);
 
   useEffect(() => {
-    fetch(`${API_BASE}/letsexchange/pairs/count?all=true`, { cache: "no-store" })
-      .then(r => r.ok ? r.json() : null)
-      .then(d => { if (d?.count) setPairsCount(d.count); })
-      .catch(() => {});
+    let cancelled = false;
+    const fetchPairCounts = async () => {
+      try {
+        const response = await fetch(`${API_BASE}/letsexchange/pairs/count?all=true`, { cache: "no-store" });
+        if (!response.ok) throw new Error("Exchange pair counts unavailable");
+        const data = await response.json();
+        const active = Number(data?.activeExchangePairs);
+        const total = Number(data?.totalExchangePairs);
+        if (
+          !cancelled &&
+          Number.isSafeInteger(active) &&
+          Number.isSafeInteger(total) &&
+          active >= 0 &&
+          total >= active
+        ) {
+          setPairCounts({ active, total });
+        }
+      } catch {
+        if (!cancelled) setPairCounts(null);
+      } finally {
+        if (!cancelled) setPairCountsLoading(false);
+      }
+    };
+    fetchPairCounts();
+    const timer = setInterval(fetchPairCounts, 30_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
   }, []);
 
   const services = buildServices(health, bsvChain);
@@ -446,9 +472,19 @@ export function StatusPage() {
               <BrandLogo textSize="text-base" tooltip={false} />
               <span className="text-xs text-muted-foreground font-medium border-l border-border pl-3">Status</span>
             </div>
-            {pairsCount !== null && (
-              <span className="text-[10px] text-muted-foreground/70 pl-0.5">
-                {pairsCount.toLocaleString()}+ trading pairs available
+            {pairCounts !== null && (
+              <div className="pl-0.5" data-testid="status-exchange-pair-counts">
+                <div className="text-[10px] text-muted-foreground/80">
+                  {pairCounts.active.toLocaleString()} active / {pairCounts.total.toLocaleString()} configured exchange pairs
+                </div>
+                <div className="text-[9px] text-muted-foreground/60">
+                  Spot, futures and perpetuals; external swap routes excluded
+                </div>
+              </div>
+            )}
+            {!pairCountsLoading && pairCounts === null && (
+              <span className="pl-0.5 text-[10px] text-amber-400" data-testid="status-exchange-pair-count-unavailable">
+                Exchange pair count unavailable
               </span>
             )}
           </div>

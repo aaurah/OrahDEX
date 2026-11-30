@@ -80,9 +80,9 @@ function DarkTooltip({ active, payload, label, prefix = "", suffix = "" }: any) 
 }
 
 /* ── KPI card ─────────────────────────────────────────────────────────── */
-function KpiCard({ icon: Icon, label, value, sub, color, trend, href }: {
+function KpiCard({ icon: Icon, label, value, sub, color, trend, href, testId }: {
   icon: any; label: string; value: string; sub?: string;
-  color: string; trend?: "up" | "down" | "flat"; href?: string;
+  color: string; trend?: "up" | "down" | "flat"; href?: string; testId?: string;
 }) {
   const clrs: Record<string, string> = {
     primary: "text-primary bg-primary/10 border-primary/20",
@@ -98,7 +98,7 @@ function KpiCard({ icon: Icon, label, value, sub, color, trend, href }: {
   const trendCls  = trend === "up" ? "text-green-400" : trend === "down" ? "text-red-400" : "text-muted-foreground";
 
   const inner = (
-    <div className="bg-card border border-border rounded-2xl p-4 flex items-start gap-3 group hover:border-primary/20 transition-all duration-200 hover:shadow-lg hover:shadow-primary/5 h-full">
+    <div data-testid={testId} className="bg-card border border-border rounded-2xl p-4 flex items-start gap-3 group hover:border-primary/20 transition-all duration-200 hover:shadow-lg hover:shadow-primary/5 h-full">
       <div className={cn("w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border", clrs[color])}>
         <Icon className="w-4 h-4" />
       </div>
@@ -454,10 +454,10 @@ export function AdminDashboard() {
           value={isLoading ? "…" : fmt(stats?.revenue24h)}
           sub={`${stats?.feeRate ?? "—"}% fee rate`}
           color="orange" trend="up" />
-        <KpiCard href="/admin/pairs" icon={ArrowRightLeft} label="Active Pairs"
+        <KpiCard href="/admin/pairs" icon={ArrowRightLeft} label="Exchange Pairs"
           value={isLoading ? "…" : `${stats?.activePairs ?? "—"}/${stats?.totalPairs ?? "—"}`}
-          sub="spot + futures"
-          color="primary" />
+          sub="active / configured · spot + futures + perp"
+          color="primary" testId="card-admin-exchange-pair-counts" />
         <KpiCard href="/admin/treasury" icon={Landmark} label="TVL"
           value={isLoading ? "…" : fmt(stats?.tvl)}
           sub="total value locked"
