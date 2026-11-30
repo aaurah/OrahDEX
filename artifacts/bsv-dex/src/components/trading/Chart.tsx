@@ -14,9 +14,16 @@ import { ChartTimeControls } from "./ChartTimeControls";
 import {
   Maximize2, ZoomIn, ZoomOut, AlignCenter,
   Camera, ChevronDown, ChevronUp,
-  TrendingUp, BarChart2, Pencil, Undo2, Trash2, X,
+  TrendingUp, BarChart2, Pencil, Undo2, Redo2, Trash2, X,
 } from 'lucide-react';
 import { useChartDrawings } from "./useChartDrawings";
+import { ChartDrawingSurface } from "./ChartDrawingSurface";
+import {
+  CHART_DRAWING_COLORS,
+  CHART_DRAWING_TOOLS,
+  type ChartDrawing,
+  type ChartDrawingTool,
+} from "./chartDrawingTypes";
 
 const BASE_URL = import.meta.env.BASE_URL?.replace(/\/$/, '') ?? '';
 
@@ -411,6 +418,14 @@ function OrahChart({
   const [subInd, setSubInd]       = useState<SubIndicator>(subIndicatorProp ?? 'none');
   const [activeOverlays, setActiveOverlays] = useState<Set<string>>(new Set());
   const [showIndicatorPanel, setShowIndicatorPanel] = useState(false);
+  const [showDrawingTools, setShowDrawingTools] = useState(false);
+  const [activeDrawingTool, setActiveDrawingTool] = useState<ChartDrawingTool>("select");
+  const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null);
+  const [drawingStyle, setDrawingStyle] = useState<Pick<ChartDrawing, "color" | "width" | "dashed">>({
+    color: "#f59e0b",
+    width: 2,
+    dashed: false,
+  });
 
   /* Persist chart type across refreshes */
   useEffect(() => { localStorage.setItem('orahdex-chart-type', chartType); }, [chartType]);
@@ -427,18 +442,15 @@ function OrahChart({
   const {
     drawings,
     drawingsReady,
-    drawingMode,
-    awaitingEndPoint,
-    toggleDrawingMode,
-    undoLastDrawing,
+    canUndo,
+    canRedo,
+    commitDrawings,
+    updateDrawing,
+    deleteDrawing,
+    undo: undoDrawing,
+    redo: redoDrawing,
     clearDrawings,
-  } = useChartDrawings({
-    symbol,
-    chartRef,
-    priceSeriesRef,
-    chartReady,
-    enabled: chartType === 'candle',
-  });
+  } = useChartDrawings(symbol);
   const [hoverInfo, setHoverInfo] = useState<{ o:number;h:number;l:number;c:number;v:number;t:number } | null>(null);
   const [candleStepPulse, setCandleStepPulse] = useState(false);
   const [ticker, setTicker]       = useState<{ last: number; change: number; high: number; low: number; vol: number } | null>(null);
@@ -1331,6 +1343,37 @@ function OrahChart({
   const isLight  = col.bg === '#ffffff';
   const isCandleChart = chartType === 'candle';
   const borderC  = `1px solid ${col.grid}`;
+  const selectedDrawing = drawings.find(drawing => drawing.id === selectedDrawingId) ?? null;
+
+  useEffect(() => {
+    if (isCandleChart) return;
+    setActiveDrawingTool("select");
+    setSelectedDrawingId(null);
+    setShowDrawingTools(false);
+  }, [isCandleChart]);
+
+  const selectDrawing = useCallback((id: string | null) => {
+    setSelectedDrawingId(id);
+  }, []);
+
+  const createDrawing = useCallback((drawing: ChartDrawing) => {
+    if (!drawingsReady) return;
+    commitDrawings([...drawings, drawing]);
+    setSelectedDrawingId(drawing.id);
+  }, [commitDrawings, drawings, drawingsReady]);
+
+  const editDrawing = useCallback((id: string, drawing: ChartDrawing) => {
+    updateDrawing(id, drawing);
+  }, [updateDrawing]);
+
+  const updateSelectedDrawing = useCallback((patch: Partial<ChartDrawing>) => {
+    if (selectedDrawing) updateDrawing(selectedDrawing.id, patch);
+  }, [selectedDrawing, updateDrawing]);
+
+  const changeDrawingStyle = useCallback((patch: Partial<Pick<ChartDrawing, "color" | "width" | "dashed">>) => {
+    if (selectedDrawing) updateDrawing(selectedDrawing.id, patch);
+    else setDrawingStyle(previous => ({ ...previous, ...patch }));
+  }, [selectedDrawing, updateDrawing]);
 
   const subLabel: Record<SubIndicator, string> = {
     none: '', rsi: 'RSI (14)', macd: 'MACD (12, 26, 9)', stoch: 'Stochastic (14, 3, 3)', cci: 'CCI (20)', williams: 'Williams %R (14)',
@@ -1465,17 +1508,17 @@ function OrahChart({
           </button>
         ))}
 
-        {/* User-drawn trend lines */}
+        {/* Drawing suite entry point and history */}
         <div className="w-px h-5 mx-1 shrink-0" style={{ background: col.grid }} />
         <button
-          onClick={toggleDrawingMode}
+          onClick={() => setShowDrawingTools(value => !value)}
           disabled={!isCandleChart || !chartReady || !drawingsReady || !candles.length}
-          title={!isCandleChart ? "Switch to Candlesticks to draw lines" : drawingMode ? "Stop drawing lines" : "Draw trend lines"}
-          aria-label={!isCandleChart ? "Switch to Candlesticks to draw lines" : drawingMode ? "Stop drawing trend lines" : "Draw trend lines"}
-          aria-pressed={drawingMode}
-          data-testid="button-chart-draw-line"
+          title={!isCandleChart ? "Switch to Candlesticks to draw" : showDrawingTools ? "Hide drawing tools" : "Show drawing tools"}
+          aria-label={!isCandleChart ? "Switch to Candlesticks to draw" : showDrawingTools ? "Hide drawing tools" : "Show drawing tools"}
+          aria-pressed={showDrawingTools}
+          data-testid="button-chart-drawing-tools"
           className={`shrink-0 flex items-center gap-1 p-1 rounded transition-all disabled:opacity-40 ${
-            drawingMode
+            showDrawingTools
               ? "text-amber-400 bg-amber-500/15"
               : isLight ? "text-gray-400 hover:bg-gray-100 hover:text-gray-700" : "text-muted-foreground hover:bg-white/5 hover:text-foreground"
           }`}
@@ -1483,26 +1526,39 @@ function OrahChart({
           <Pencil className="w-3.5 h-3.5" />
           {drawings.length > 0 && <span className="text-[9px] font-bold">{drawings.length}</span>}
         </button>
-        {drawings.length > 0 && (
+        {(canUndo || canRedo || drawings.length > 0) && (
           <>
             <button
-              onClick={undoLastDrawing}
-              title="Undo last line"
-              aria-label="Undo last drawn line"
-              data-testid="button-chart-undo-line"
-              className={`shrink-0 p-1 rounded ${isLight ? 'text-gray-400 hover:bg-gray-100 hover:text-gray-700' : 'text-muted-foreground hover:bg-white/5 hover:text-foreground'}`}
+              onClick={undoDrawing}
+              disabled={!canUndo}
+              title="Undo drawing change"
+              aria-label="Undo drawing change"
+              data-testid="button-chart-undo-drawing"
+              className={`shrink-0 p-1 rounded disabled:opacity-35 ${isLight ? 'text-gray-400 hover:bg-gray-100 hover:text-gray-700' : 'text-muted-foreground hover:bg-white/5 hover:text-foreground'}`}
             >
               <Undo2 className="w-3.5 h-3.5" />
             </button>
             <button
-              onClick={clearDrawings}
-              title="Clear all lines"
-              aria-label="Clear all drawn lines"
-              data-testid="button-chart-clear-lines"
-              className={`shrink-0 p-1 rounded ${isLight ? 'text-gray-400 hover:bg-gray-100 hover:text-gray-700' : 'text-muted-foreground hover:bg-white/5 hover:text-foreground'}`}
+              onClick={redoDrawing}
+              disabled={!canRedo}
+              title="Redo drawing change"
+              aria-label="Redo drawing change"
+              data-testid="button-chart-redo-drawing"
+              className={`shrink-0 p-1 rounded disabled:opacity-35 ${isLight ? 'text-gray-400 hover:bg-gray-100 hover:text-gray-700' : 'text-muted-foreground hover:bg-white/5 hover:text-foreground'}`}
             >
-              <Trash2 className="w-3.5 h-3.5" />
+              <Redo2 className="w-3.5 h-3.5" />
             </button>
+            {drawings.length > 0 && (
+              <button
+                onClick={clearDrawings}
+                title="Clear all drawings"
+                aria-label="Clear all chart drawings"
+                data-testid="button-chart-clear-drawings"
+                className={`shrink-0 p-1 rounded ${isLight ? 'text-gray-400 hover:bg-gray-100 hover:text-gray-700' : 'text-muted-foreground hover:bg-white/5 hover:text-foreground'}`}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
           </>
         )}
 
@@ -1599,6 +1655,125 @@ function OrahChart({
         </div>
       )}
 
+      {showDrawingTools && isCandleChart && (
+        <div className="shrink-0 border-b" style={{ borderColor: col.grid, background: `${col.grid}30` }}>
+          <div className="flex items-center gap-1 px-2 py-1.5 overflow-x-auto scrollbar-hide" role="toolbar" aria-label="Candlestick drawing tools">
+            {CHART_DRAWING_TOOLS.map(tool => (
+              <button
+                key={tool.id}
+                onClick={() => setActiveDrawingTool(tool.id)}
+                title={tool.title}
+                aria-label={tool.title}
+                aria-pressed={activeDrawingTool === tool.id}
+                data-testid={`button-chart-drawing-tool-${tool.id}`}
+                className={`shrink-0 rounded px-2 py-1 text-[10px] font-semibold transition-colors ${
+                  activeDrawingTool === tool.id
+                    ? "border border-amber-400/40 bg-amber-400/15 text-amber-300"
+                    : isLight ? "text-gray-500 hover:bg-gray-100 hover:text-gray-800" : "text-muted-foreground hover:bg-white/5 hover:text-foreground"
+                }`}
+              >
+                {tool.label}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center gap-1.5 px-2 pb-1.5 overflow-x-auto scrollbar-hide" role="group" aria-label="Selected drawing style">
+            <span className="shrink-0 text-[9px] opacity-60">{selectedDrawing ? "Style" : "Default"}</span>
+            {CHART_DRAWING_COLORS.map(color => (
+              <button
+                key={color}
+                onClick={() => changeDrawingStyle({ color })}
+                title={`Set drawing color ${color}`}
+                aria-label={`Set drawing color ${color}`}
+                aria-pressed={(selectedDrawing?.color ?? drawingStyle.color) === color}
+                data-testid={`button-chart-drawing-color-${color.slice(1)}`}
+                className={`h-4 w-4 shrink-0 rounded-full border ${(selectedDrawing?.color ?? drawingStyle.color) === color ? "ring-2 ring-white/80" : ""}`}
+                style={{ backgroundColor: color, borderColor: `${color}90` }}
+              />
+            ))}
+            <span className="ml-1 shrink-0 text-[9px] opacity-60">Width</span>
+            {([1, 2, 3] as const).map(width => (
+              <button
+                key={width}
+                onClick={() => changeDrawingStyle({ width })}
+                title={`Set line width ${width}`}
+                aria-label={`Set drawing width ${width}`}
+                aria-pressed={(selectedDrawing?.width ?? drawingStyle.width) === width}
+                data-testid={`button-chart-drawing-width-${width}`}
+                className={`flex h-5 w-6 shrink-0 items-center justify-center rounded text-[9px] ${
+                  (selectedDrawing?.width ?? drawingStyle.width) === width ? "bg-amber-400/15 text-amber-300" : isLight ? "text-gray-500" : "text-muted-foreground"
+                }`}
+              >
+                <span className="rounded-full bg-current" style={{ width: 8 + width * 2, height: width }} />
+              </button>
+            ))}
+            <button
+              onClick={() => changeDrawingStyle({ dashed: !(selectedDrawing?.dashed ?? drawingStyle.dashed) })}
+              title="Toggle dashed line"
+              aria-label="Toggle dashed drawing style"
+              aria-pressed={selectedDrawing?.dashed ?? drawingStyle.dashed}
+              data-testid="button-chart-drawing-dashed"
+              className={`shrink-0 rounded px-2 py-1 text-[9px] ${
+                (selectedDrawing?.dashed ?? drawingStyle.dashed) ? "bg-amber-400/15 text-amber-300" : isLight ? "text-gray-500" : "text-muted-foreground"
+              }`}
+            >
+              Dashed
+            </button>
+            {selectedDrawing && ["trendline", "ray", "channel", "fib-retracement", "fib-extension"].includes(selectedDrawing.type) && (
+              <>
+                <button
+                  onClick={() => updateSelectedDrawing({ extendLeft: !selectedDrawing.extendLeft })}
+                  title="Toggle left extension"
+                  aria-label="Toggle drawing extension to the left"
+                  aria-pressed={selectedDrawing.extendLeft}
+                  data-testid="button-chart-drawing-extend-left"
+                  className={`shrink-0 rounded px-2 py-1 text-[9px] ${selectedDrawing.extendLeft ? "bg-amber-400/15 text-amber-300" : isLight ? "text-gray-500" : "text-muted-foreground"}`}
+                >
+                  Extend left
+                </button>
+                <button
+                  onClick={() => updateSelectedDrawing({ extendRight: !selectedDrawing.extendRight })}
+                  title="Toggle right extension"
+                  aria-label="Toggle drawing extension to the right"
+                  aria-pressed={selectedDrawing.extendRight}
+                  data-testid="button-chart-drawing-extend-right"
+                  className={`shrink-0 rounded px-2 py-1 text-[9px] ${selectedDrawing.extendRight ? "bg-amber-400/15 text-amber-300" : isLight ? "text-gray-500" : "text-muted-foreground"}`}
+                >
+                  Extend right
+                </button>
+              </>
+            )}
+            {selectedDrawing?.type === "text" && (
+              <button
+                onClick={() => {
+                  const text = window.prompt("Edit chart label", selectedDrawing.text ?? "");
+                  if (text?.trim()) updateSelectedDrawing({ text: text.trim().slice(0, 120) });
+                }}
+                title="Edit selected label"
+                aria-label="Edit selected chart label"
+                data-testid="button-chart-drawing-edit-text"
+                className={`shrink-0 rounded px-2 py-1 text-[9px] ${isLight ? "text-gray-500" : "text-muted-foreground"}`}
+              >
+                Edit text
+              </button>
+            )}
+            {selectedDrawing && (
+              <button
+                onClick={() => {
+                  deleteDrawing(selectedDrawing.id);
+                  setSelectedDrawingId(null);
+                }}
+                title="Delete selected drawing"
+                aria-label="Delete selected drawing"
+                data-testid="button-chart-drawing-delete-selected"
+                className="shrink-0 rounded px-2 py-1 text-[9px] text-red-400"
+              >
+                Delete
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* ── MAIN CHART ── */}
       <div className="flex-1 min-h-0 relative" style={{ minHeight: subInd !== 'none' ? 0 : undefined }}>
         {loading && (
@@ -1617,7 +1792,29 @@ function OrahChart({
         <div
           ref={mainRef}
           className="w-full h-full"
-            style={{ cursor: drawingMode ? 'crosshair' : undefined }}
+          tabIndex={0}
+          style={{ cursor: activeDrawingTool === "select" ? undefined : "crosshair", outline: "none" }}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              setActiveDrawingTool("select");
+              setSelectedDrawingId(null);
+              return;
+            }
+            if ((event.key === "Delete" || event.key === "Backspace") && selectedDrawingId) {
+              event.preventDefault();
+              deleteDrawing(selectedDrawingId);
+              setSelectedDrawingId(null);
+              return;
+            }
+            if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") {
+              event.preventDefault();
+              if (event.shiftKey) redoDrawing();
+              else undoDrawing();
+            } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "y") {
+              event.preventDefault();
+              redoDrawing();
+            }
+          }}
           onPointerDown={(event) => {
             if (event.pointerType === 'touch') {
               touchScrubbingRef.current = true;
@@ -1638,16 +1835,35 @@ function OrahChart({
             lastTouchCandleRef.current = null;
           }}
         />
-        {drawingMode && (
+        <ChartDrawingSurface
+          chartRef={chartRef}
+          priceSeriesRef={priceSeriesRef}
+          containerRef={mainRef}
+          enabled={isCandleChart}
+          ready={chartReady && drawingsReady}
+          symbol={symbol}
+          tool={activeDrawingTool}
+          drawings={drawings}
+          selectedId={selectedDrawingId}
+          style={drawingStyle}
+          onSelect={selectDrawing}
+          onCreate={createDrawing}
+          onEdit={editDrawing}
+        />
+        {activeDrawingTool !== "select" && (
           <div
             className="absolute top-2 right-2 z-10 max-w-[78%] rounded-md px-2 py-1 text-[10px] text-right pointer-events-none"
             style={{ color: col.text, background: `${col.bg}e8`, border: `1px solid ${col.grid}` }}
             data-testid="status-chart-drawing-mode"
             aria-live="polite"
           >
-            {awaitingEndPoint
-              ? "Tap the line end point. Tap the pencil to stop."
-              : "Tap two points on the chart to add a line. You can add more."}
+            {activeDrawingTool === "brush"
+              ? "Drag on the chart to draw. Choose Select to finish."
+              : activeDrawingTool === "text"
+                ? "Tap the chart to place a label."
+                : activeDrawingTool === "horizontal" || activeDrawingTool === "vertical"
+                  ? "Tap the chart to place a level."
+                  : `Tap the required points for ${CHART_DRAWING_TOOLS.find(item => item.id === activeDrawingTool)?.label ?? "drawing"}. Choose Select to finish.`}
           </div>
         )}
         {/* Watermark — top-left corner */}
