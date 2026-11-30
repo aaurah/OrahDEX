@@ -4392,6 +4392,305 @@ router.get("/profits", requireAdminToken, async (req, res) => {
   }
 });
 
+// ── GET /admin/finance-history ────────────────────────────────────────────
+// One paginated view over the financial records the app actually stores.
+// Stored references are not treated as independently confirmed chain receipts.
+router.get("/finance-history", requireAdminToken, async (req, res) => {
+  const category = typeof req.query.category === "string" ? req.query.category : "all";
+  const allowedCategories = new Set(["all", "fees", "funds"]);
+  if (!allowedCategories.has(category)) {
+    res.status(400).json({ error: "Invalid category" });
+    return;
+  }
+
+  const rawPage = Number.parseInt(String(req.query.page ?? "1"), 10);
+  const rawLimit = Number.parseInt(String(req.query.limit ?? "50"), 10);
+  const page = Number.isFinite(rawPage) ? Math.max(1, Math.min(rawPage, 100_000)) : 1;
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(rawLimit, 100)) : 50;
+  const search = typeof req.query.search === "string" ? req.query.search.trim().slice(0, 160) : "";
+  const asset = typeof req.query.asset === "string" ? req.query.asset.trim().slice(0, 40) : "";
+  const from = typeof req.query.from === "string" ? req.query.from : "";
+  const to = typeof req.query.to === "string" ? req.query.to : "";
+  const isDateOnly = (value: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const parsed = new Date(`${value}T00:00:00.000Z`);
+    return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+  };
+  if ((from && !isDateOnly(from)) || (to && !isDateOnly(to))) {
+    res.status(400).json({ error: "Dates must use YYYY-MM-DD format" });
+    return;
+  }
+
+  const eventsSql = `
+    WITH finance_events AS (
+      SELECT
+        ('fee:' || id::text) AS id,
+        'fee'::text AS category,
+        'platform_fee'::text AS type,
+        CASE
+          WHEN source IN ('bridge', 'bridge_pending') THEN 'estimate_or_pending'
+          WHEN swept_tx ~* '^(0x)?[0-9a-f]{64}$' THEN 'sweep_reference_recorded'
+          ELSE 'fee_recorded'
+        END AS status,
+        earned_at AS occurred_at,
+        source::text AS source,
+        asset::text AS asset,
+        amount::text AS amount,
+        wallet_address::text AS wallet_address,
+        NULLIF(tx_ref, '')::text AS reference,
+        CASE WHEN swept_tx ~* '^(0x)?[0-9a-f]{64}$' THEN swept_tx ELSE NULL END::text AS tx_hash,
+        NULL::text AS network,
+        CASE
+          WHEN source IN ('bridge', 'bridge_pending') THEN 'Commission is estimated or pending; not confirmed treasury income.'
+          WHEN NULLIF(swept_tx, '') IS NOT NULL THEN 'A sweep transaction reference is stored; chain confirmation is not independently checked here.'
+          ELSE 'Fee accrual record; this does not prove a wallet transfer.'
+        END::text AS note,
+        jsonb_build_object(
+          'venue', venue,
+          'feeReference', NULLIF(tx_ref, ''),
+          'sweepTransactionReference', NULLIF(swept_tx, ''),
+          'onChainVerified', false
+        ) AS details
+      FROM keeper_earnings
+      WHERE wallet_address = 'EXCHANGE_TREASURY'
+        AND amount::numeric > 0
+
+      UNION ALL
+
+      SELECT
+        ('trade-fee:' || id::text),
+        'fee'::text,
+        'historical_trade_fee'::text,
+        CASE WHEN txid ~* '^(0x)?[0-9a-f]{64}$' THEN 'transaction_reference_recorded' ELSE 'trade_recorded' END,
+        timestamp,
+        'historical_trade'::text,
+        fee_asset::text,
+        fee::text,
+        wallet_address::text,
+        id::text,
+        CASE WHEN txid ~* '^(0x)?[0-9a-f]{64}$' THEN txid ELSE NULL END::text,
+        NULL::text,
+        'Historical fee stored with the trade; a saved transaction reference is not independently confirmed here.'::text,
+        jsonb_build_object(
+          'tradeId', id,
+          'symbol', symbol,
+          'side', side,
+          'quantity', quantity::text,
+          'price', price::text,
+          'storedTransactionReference', NULLIF(txid, ''),
+          'onChainVerified', false
+        )
+      FROM trades
+      WHERE fee::numeric > 0
+
+      UNION ALL
+
+      SELECT
+        ('withdrawal:' || id::text),
+        'fund'::text,
+        'withdrawal'::text,
+        CASE
+          WHEN lower(status) = 'completed'
+            AND (txid ~* '^(0x)?[0-9a-f]{64}$' OR arc_txid ~* '^(0x)?[0-9a-f]{64}$')
+            THEN 'completed_reference_recorded'
+          WHEN lower(status) = 'completed' THEN 'completed_without_hash'
+          ELSE lower(status)
+        END,
+        created_at,
+        network::text,
+        asset::text,
+        amount::text,
+        wallet_address::text,
+        id::text,
+        CASE
+          WHEN txid ~* '^(0x)?[0-9a-f]{64}$' THEN txid
+          WHEN arc_txid ~* '^(0x)?[0-9a-f]{64}$' THEN arc_txid
+          ELSE NULL
+        END::text,
+        network::text,
+        COALESCE(note, 'Withdrawal request record; transaction status is the application status.'),
+        jsonb_build_object(
+          'recipient', recipient,
+          'fee', fee,
+          'applicationStatus', status,
+          'processedAt', processed_at,
+          'arcTransactionReference', NULLIF(arc_txid, ''),
+          'arcStatus', arc_status,
+          'onChainVerified', false
+        )
+      FROM withdrawal_requests
+
+      UNION ALL
+
+      SELECT
+        ('ledger-adjustment:' || id::text),
+        'fund'::text,
+        'internal_ledger_adjustment'::text,
+        lower(action)::text,
+        created_at,
+        'internal_ledger'::text,
+        asset::text,
+        amount::text,
+        wallet_address::text,
+        NULLIF(admin_ref, '')::text,
+        NULL::text,
+        'Internal ledger'::text,
+        COALESCE(note, 'Internal ledger adjustment; not an on-chain transfer.'),
+        jsonb_build_object(
+          'action', action,
+          'adminReference', NULLIF(admin_ref, ''),
+          'ledgerOnly', true
+        )
+      FROM mint_burn_log
+
+      UNION ALL
+
+      SELECT
+        ('bsv-htlc-event:' || id::text),
+        'fund'::text,
+        'bsv_htlc_event'::text,
+        lower(to_status)::text,
+        created_at,
+        'bsv_htlc'::text,
+        pair::text,
+        NULL::text,
+        htlc_address::text,
+        trade_id::text,
+        CASE
+          WHEN spend_txid ~* '^(0x)?[0-9a-f]{64}$' THEN spend_txid
+          WHEN settlement_txid ~* '^(0x)?[0-9a-f]{64}$' THEN settlement_txid
+          ELSE NULL
+        END::text,
+        'BSV'::text,
+        'HTLC lifecycle event; this event row does not store the transferred amount.'::text,
+        jsonb_build_object(
+          'tradeId', trade_id,
+          'fromStatus', from_status,
+          'toStatus', to_status,
+          'blockHeight', block_height,
+          'htlcAddress', htlc_address,
+          'settlementTransactionReference', settlement_txid,
+          'spendTransactionReference', spend_txid
+        )
+      FROM htlc_events
+
+      UNION ALL
+
+      SELECT
+        ('evm-htlc-session:' || id::text),
+        'fund'::text,
+        'evm_htlc_session'::text,
+        lower(status)::text,
+        updated_at,
+        'evm_htlc'::text,
+        (seller_asset || ' / ' || buyer_asset)::text,
+        NULL::text,
+        seller_address::text,
+        trade_id::text,
+        CASE
+          WHEN reveal_buyer_txid ~* '^(0x)?[0-9a-f]{64}$' THEN reveal_buyer_txid
+          WHEN reveal_seller_txid ~* '^(0x)?[0-9a-f]{64}$' THEN reveal_seller_txid
+          WHEN buyer_lock_txid ~* '^(0x)?[0-9a-f]{64}$' THEN buyer_lock_txid
+          WHEN seller_lock_txid ~* '^(0x)?[0-9a-f]{64}$' THEN seller_lock_txid
+          ELSE NULL
+        END::text,
+        CASE chain_id
+          WHEN 1 THEN 'Ethereum'
+          WHEN 56 THEN 'BNB Chain'
+          WHEN 137 THEN 'Polygon'
+          WHEN 42161 THEN 'Arbitrum'
+          WHEN 10 THEN 'Optimism'
+          WHEN 8453 THEN 'Base'
+          WHEN 43114 THEN 'Avalanche'
+          WHEN 11155111 THEN 'Sepolia'
+          ELSE 'EVM chain ' || chain_id::text
+        END::text,
+        'User-wallet contract settlement session; OrahDEX does not hold these locked assets.'::text,
+        jsonb_build_object(
+          'tradeId', trade_id,
+          'chainId', chain_id,
+          'contractAddress', contract_address,
+          'sellerAddress', seller_address,
+          'sellerAsset', seller_asset,
+          'sellerAmount', seller_amount,
+          'sellerToken', seller_token,
+          'sellerLockTransactionReference', seller_lock_txid,
+          'sellerRevealTransactionReference', reveal_seller_txid,
+          'buyerAddress', buyer_address,
+          'buyerAsset', buyer_asset,
+          'buyerAmount', buyer_amount,
+          'buyerToken', buyer_token,
+          'buyerLockTransactionReference', buyer_lock_txid,
+          'buyerRevealTransactionReference', reveal_buyer_txid,
+          'expiresAt', expires_at,
+          'custodiedByOrahDEX', false
+        )
+      FROM evm_htlc_sessions
+    )
+  `;
+
+  try {
+    // Keep the historical admin audit table available even on older installs.
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS mint_burn_log (
+        id SERIAL PRIMARY KEY,
+        action VARCHAR(4) NOT NULL CHECK (action IN ('mint','burn')),
+        asset VARCHAR(20) NOT NULL,
+        amount NUMERIC(36,18) NOT NULL,
+        wallet_address TEXT NOT NULL,
+        note TEXT,
+        admin_ref TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      )
+    `);
+
+    const conditions: string[] = [];
+    const values: unknown[] = [];
+    const bind = (value: unknown) => {
+      values.push(value);
+      return `$${values.length}`;
+    };
+    if (category !== "all") conditions.push(`category = ${bind(category === "fees" ? "fee" : "fund")}`);
+    if (asset) conditions.push(`upper(asset) = upper(${bind(asset)})`);
+    if (from) conditions.push(`occurred_at >= ${bind(`${from}T00:00:00.000Z`)}`);
+    if (to) {
+      const dayAfter = new Date(`${to}T00:00:00.000Z`);
+      dayAfter.setUTCDate(dayAfter.getUTCDate() + 1);
+      conditions.push(`occurred_at < ${bind(dayAfter.toISOString())}`);
+    }
+    if (search) conditions.push(`concat_ws(' ', id, category, type, status, source, asset, wallet_address, reference, tx_hash, network, note, details::text) ILIKE ${bind(`%${search}%`)}`);
+    const whereSql = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+    const offset = (page - 1) * limit;
+    const rowValues = [...values, limit, offset];
+
+    const [countResult, rowResult] = await Promise.all([
+      pool.query<{ total: string }>(`${eventsSql} SELECT COUNT(*)::text AS total FROM finance_events ${whereSql}`, values),
+      pool.query(
+        `${eventsSql}
+         SELECT id, category, type, status, occurred_at AS "occurredAt",
+                source, asset, amount, wallet_address AS "walletAddress",
+                reference, tx_hash AS "txHash", network, note, details
+         FROM finance_events ${whereSql}
+         ORDER BY occurred_at DESC, id DESC
+         LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
+        rowValues,
+      ),
+    ]);
+    const total = Number(countResult.rows[0]?.total ?? 0);
+    res.json({
+      rows: rowResult.rows,
+      total,
+      page,
+      limit,
+      pages: Math.max(1, Math.ceil(total / limit)),
+      note: "This view combines stored fee and fund records. Fee accruals, application statuses, and saved transaction hashes are not independently verified chain receipts. The app does not index every fee-recipient wallet or AMM contract transfer.",
+    });
+  } catch (err) {
+    req.log.error({ err }, "admin: finance history query failed");
+    res.status(500).json({ error: "Failed to load finance history" });
+  }
+});
+
 // ── GET /admin/error-watcher ──────────────────────────────────────────────
 // Returns the live state of every error-pattern the error watcher tracks:
 // hit counts, remediation counts, circuit-breaker status, last outcome.

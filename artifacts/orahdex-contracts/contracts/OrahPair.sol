@@ -6,11 +6,16 @@ import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
+interface IOrahFeeFactory {
+    function feeTo() external view returns (address);
+}
+
 /**
  * @title OrahPair
  * @notice AMM liquidity pool (x·y = k) with ERC-20 LP tokens.
  *         Based on Uniswap V2 Core — LP tokens are real ERC-20s visible in
- *         MetaMask, Rabby, and any wallet that reads balanceOf.
+ *         MetaMask, Rabby, and any wallet that reads balanceOf. The 0.30%
+ *         swap fee is transferred to the factory's configured fee recipient.
  *
  * Deployed by OrahFactory. Never deploy directly.
  */
@@ -40,6 +45,7 @@ contract OrahPair is ERC20, ReentrancyGuard {
         uint256 amount1Out,
         address indexed to
     );
+    event ProtocolFeePaid(address indexed token, address indexed recipient, uint256 amount);
     event Sync(uint112 reserve0, uint112 reserve1);
 
     // ─── Constructor ──────────────────────────────────────────────────────────
@@ -177,9 +183,25 @@ contract OrahPair is ERC20, ReentrancyGuard {
             ? balance1 - (_reserve1 - amount1Out) : 0;
         require(amount0In > 0 || amount1In > 0, "OrahPair: INSUFFICIENT_INPUT_AMOUNT");
 
-        // k invariant check with 0.3% fee (997/1000)
-        uint256 balance0Adjusted = balance0 * 1000 - amount0In * 3;
-        uint256 balance1Adjusted = balance1 * 1000 - amount1In * 3;
+        address feeRecipient = IOrahFeeFactory(factory).feeTo();
+        require(feeRecipient != address(0), "OrahPair: FEE_RECIPIENT_NOT_SET");
+        uint256 fee0 = (amount0In * 3) / 1000;
+        uint256 fee1 = (amount1In * 3) / 1000;
+        if (fee0 > 0) {
+            IERC20(token0).safeTransfer(feeRecipient, fee0);
+            emit ProtocolFeePaid(token0, feeRecipient, fee0);
+        }
+        if (fee1 > 0) {
+            IERC20(token1).safeTransfer(feeRecipient, fee1);
+            emit ProtocolFeePaid(token1, feeRecipient, fee1);
+        }
+
+        // The 0.30% has already left the pool, so verify the invariant against
+        // post-fee balances without subtracting the fee a second time.
+        balance0 = IERC20(token0).balanceOf(address(this));
+        balance1 = IERC20(token1).balanceOf(address(this));
+        uint256 balance0Adjusted = balance0 * 1000;
+        uint256 balance1Adjusted = balance1 * 1000;
         require(
             balance0Adjusted * balance1Adjusted >= uint256(_reserve0) * uint256(_reserve1) * 1000 * 1000,
             "OrahPair: K"

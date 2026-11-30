@@ -121,6 +121,7 @@ const AdminTradingView    = lazy(() => import("@/pages/admin/TradingViewAdmin").
 const AdminLogsPage          = lazy(() => import("@/pages/admin/AdminLogs").then(m => ({ default: m.AdminLogsPage })));
 const AdminLEIncome          = lazy(() => import("@/pages/admin/LEIncome").then(m => ({ default: m.AdminLEIncome })));
 const AdminProfits           = lazy(() => import("@/pages/admin/Profits").then(m => ({ default: m.AdminProfits })));
+const AdminFinanceHistory    = lazy(() => import("@/pages/admin/FinanceHistory").then(m => ({ default: m.AdminFinanceHistory })));
 const AdminSupportSettings   = lazy(() => import("@/pages/admin/SupportSettings").then(m => ({ default: m.AdminSupportSettings })));
 const AdminSupportInbox      = lazy(() => import("@/pages/admin/SupportInbox").then(m => ({ default: m.AdminSupportInbox })));
 const AdminSupportChats      = lazy(() => import("@/pages/admin/SupportChats").then(m => ({ default: m.AdminSupportChats })));
@@ -542,6 +543,7 @@ function Router() {
       <Route path="/admin/trade-analytics"><AdminRoute><AdminTradeAnalytics /></AdminRoute></Route>
       <Route path="/admin/le-income">     <AdminRoute><AdminLEIncome /></AdminRoute></Route>
       <Route path="/admin/profits">      <AdminRoute><AdminProfits /></AdminRoute></Route>
+      <Route path="/admin/finance-history"><AdminRoute><AdminFinanceHistory /></AdminRoute></Route>
       <Route path="/admin/cex-connections"><AdminRoute><AdminCexConnections /></AdminRoute></Route>
       <Route path="/admin/diagnostics">   <AdminRoute><AdminDiagnostics /></AdminRoute></Route>
       <Route path="/admin/bsv-intents">  <AdminRoute><AdminBsvIntents /></AdminRoute></Route>

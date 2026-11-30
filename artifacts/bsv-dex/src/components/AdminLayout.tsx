@@ -8,7 +8,7 @@ import {
   HeartPulse, TrendingUp, Terminal, Headphones, Inbox, Search, ArrowDownToLine,
   Landmark, Plug2, Printer, Database, Link2, Shuffle,
   PanelLeftClose, PanelLeftOpen, Bell, Zap, Settings,
-  Stethoscope, Signal, BarChart3, BookOpen, Server, MessageCircle,
+  Stethoscope, Signal, BarChart3, BookOpen, Server, MessageCircle, Receipt,
 } from "lucide-react";
 import { useAdminAuthStore } from "@/store/useAdminAuthStore";
 import { useTicketReadStore } from "@/store/useTicketReadStore";
@@ -50,6 +50,7 @@ const NAV_GROUPS: NavGroup[] = [
   {
     title: "Finance", icon: Landmark, color: "text-orange-400",
     items: [
+      { href: "/admin/finance-history", label: "Fees & Funds History", icon: Receipt },
       { href: "/admin/profits",      label: "Profit Details", icon: TrendingUp },
       { href: "/admin/withdrawals",  label: "Withdrawals",    icon: ArrowDownToLine },
       { href: "/admin/stripe-orders", label: "Payment Orders", icon: DollarSign },
@@ -353,7 +354,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
                   <div className="px-3 py-3 text-xs text-muted-foreground text-center">No results for "{searchQuery}"</div>
                 ) : (
                   searchResults.map(item => (
-                    <Link key={item.href} href={item.href} onClick={() => { setSearchQuery(""); setSearchOpen(false); setMobileSidebarOpen(false); }}
+                    <Link key={item.href} href={item.href} data-testid={item.href === "/admin/finance-history" ? "nav-fees-funds-history-search" : undefined} onClick={() => { setSearchQuery(""); setSearchOpen(false); setMobileSidebarOpen(false); }}
                       className="flex items-center gap-2.5 px-3 py-2.5 hover:bg-white/5 transition-colors group">
                       <item.icon className="w-3.5 h-3.5 text-muted-foreground group-hover:text-primary shrink-0" />
                       <div className="flex-1 min-w-0">
@@ -379,7 +380,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
                   : item.href === "/admin/support/chats" ? supportChatUnreadCount : 0;
                 const showUnread = unreadCount > 0;
                 return (
-                  <Link key={item.href} href={item.href} onClick={() => setMobileSidebarOpen(false)}
+                  <Link key={item.href} href={item.href} data-testid={item.href === "/admin/finance-history" ? "nav-fees-funds-history-collapsed" : undefined} onClick={() => setMobileSidebarOpen(false)}
                     title={item.label}
                     className={cn(
                       "relative flex items-center justify-center w-full py-2.5 rounded-lg transition-all duration-150",
@@ -437,7 +438,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
                           : item.href === "/admin/support/chats" ? supportChatUnreadCount : 0;
                         const showUnread = unreadCount > 0;
                         return (
-                          <Link key={item.href} href={item.href} onClick={() => setMobileSidebarOpen(false)}
+                          <Link key={item.href} href={item.href} data-testid={item.href === "/admin/finance-history" ? "nav-fees-funds-history" : undefined} onClick={() => setMobileSidebarOpen(false)}
                             className={cn(
                               "relative flex items-center justify-between pl-3 pr-2 py-2 rounded-lg text-[13px] font-medium transition-all duration-150 group",
                               active

@@ -16,9 +16,13 @@ contract OrahFactory {
     address[] public allPairs;
 
     event PairCreated(address indexed token0, address indexed token1, address pair, uint256 pairIndex);
+    event FeeToUpdated(address indexed previousFeeTo, address indexed newFeeTo);
 
-    constructor(address _feeToSetter) {
+    constructor(address _feeToSetter, address _feeTo) {
+        require(_feeToSetter != address(0), "OrahFactory: ZERO_FEE_SETTER");
+        require(_feeTo != address(0), "OrahFactory: ZERO_FEE_TO");
         feeToSetter = _feeToSetter;
+        feeTo = _feeTo;
     }
 
     function allPairsLength() external view returns (uint256) {
@@ -53,6 +57,8 @@ contract OrahFactory {
 
     function setFeeTo(address _feeTo) external {
         require(msg.sender == feeToSetter, "OrahFactory: FORBIDDEN");
+        require(_feeTo != address(0), "OrahFactory: ZERO_FEE_TO");
+        emit FeeToUpdated(feeTo, _feeTo);
         feeTo = _feeTo;
     }
 
