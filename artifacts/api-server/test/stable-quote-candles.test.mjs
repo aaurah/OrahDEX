@@ -27,7 +27,7 @@ function load(gate = pair => {
   if (pair === "BSV_USDT") return gateRows(10);
   if (pair === "BTC_USDT") return gateRows(100);
   return [];
-}, okxRows = () => []) {
+}, okxRows = () => [], alternative = {}) {
   const calls = [];
   const exports = {};
   const logger = { debug() {}, warn() {}, info() {}, error() {} };
@@ -55,6 +55,12 @@ function load(gate = pair => {
       if (parsed.hostname === "api.gateio.ws") {
         return { ok: true, status: 200, json: async () => gate(parsed.searchParams.get("currency_pair"), parsed) };
       }
+      if (parsed.hostname === "api.kraken.com" && alternative.kraken) {
+        return alternative.kraken(parsed);
+      }
+      if (parsed.hostname === "api.exchange.coinbase.com" && alternative.coinbase) {
+        return alternative.coinbase(parsed);
+      }
       if (parsed.hostname.includes("coingecko")) throw new Error("A stablecoin quote must not be silently replaced with USD");
       return { ok: false, status: 404, json: async () => ({ code: "51001", data: [] }) };
     },
@@ -66,6 +72,68 @@ async function read(api, symbol) {
   const candles = await api.fetchRealCandles(symbol, 0, "1h", 6, value => { source = value; }, []);
   return { candles, source };
 }
+
+test("Kraken USD legs derive USDT candles without assuming a one-dollar peg", async () => {
+  const api = load(undefined, undefined, {
+    kraken: parsed => {
+      if (parsed.pathname.endsWith("/AssetPairs")) {
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            error: [],
+            result: {
+              TOKUSD: { altname: "TOKUSD", wsname: "TOK/USD", status: "online" },
+              USDTZUSD: { altname: "USDTUSD", wsname: "USDT/USD", status: "online" },
+            },
+          }),
+        };
+      }
+      const pair = parsed.searchParams.get("pair");
+      const rows = Array.from({ length: 3 }, (_, index) => {
+        const time = start + index * 3600;
+        if (pair === "TOKUSD") return [time, 10 + index, 12 + index, 9 + index, 11 + index, 10, 5, 1];
+        return [time, 0.9, 1.1, 0.8, 0.95 + index * 0.01, 0.9, 100, 1];
+      });
+      return { ok: true, status: 200, json: async () => ({ error: [], result: { [pair]: rows, last: String(start + 2 * 3600) } }) };
+    },
+  });
+  const { candles, source } = await read(api, "TOK/USDT");
+  assert.equal(source, "kraken-cross-reference");
+  assert.equal(candles.length, 3);
+  assert.equal(candles[0].close, 11 / 0.95);
+  assert.ok(candles.every(candle => candle.volume === 0));
+});
+
+test("Coinbase minute candles resample to the selected three-minute cross", async () => {
+  const api = load(undefined, undefined, {
+    kraken: parsed => parsed.pathname.endsWith("/AssetPairs")
+      ? { ok: true, status: 200, json: async () => ({ error: [], result: {} }) }
+      : { ok: true, status: 200, json: async () => ({ error: [], result: {} }) },
+    coinbase: parsed => {
+      if (parsed.pathname === "/products") {
+        return {
+          ok: true, status: 200,
+          json: async () => [
+            { base_currency: "GODS", quote_currency: "USD", status: "online" },
+            { base_currency: "USDT", quote_currency: "USD", status: "online" },
+          ],
+        };
+      }
+      const product = decodeURIComponent(parsed.pathname.split("/").at(-2) ?? "");
+      const rows = Array.from({ length: 18 }, (_, index) => {
+        const time = start - (start % 180) + index * 60;
+        const value = product === "GODS-USD" ? 0.02 + index * 0.001 : 0.99 + index * 0.0001;
+        return [time, value * 0.99, value * 1.01, value, value, 100];
+      }).reverse();
+      return { ok: true, status: 200, json: async () => rows };
+    },
+  });
+  const result = await api.fetchRealCandles("GODS/USDT", 0, "3m", 6);
+  assert.equal(result.length, 6);
+  assert.ok(result.every(candle => candle.close > 0));
+  assert.equal(result[1].time - result[0].time, 180);
+  assert.ok(api.calls.some(url => url.hostname === "api.exchange.coinbase.com" && url.searchParams.get("granularity") === "60"));
+});
 
 test("TUSD pairs use two real USDT legs rather than treating TUSD as one dollar", async () => {
   const api = load();

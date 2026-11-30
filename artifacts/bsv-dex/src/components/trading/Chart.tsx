@@ -14,8 +14,9 @@ import { ChartTimeControls } from "./ChartTimeControls";
 import {
   Maximize2, ZoomIn, ZoomOut, AlignCenter,
   Camera, ChevronDown, ChevronUp,
-  TrendingUp, BarChart2, X,
+  TrendingUp, BarChart2, Pencil, Undo2, Trash2, X,
 } from 'lucide-react';
+import { useChartDrawings } from "./useChartDrawings";
 
 const BASE_URL = import.meta.env.BASE_URL?.replace(/\/$/, '') ?? '';
 
@@ -423,6 +424,15 @@ function OrahChart({
   const [fullscreen, setFullscreen] = useState(false);
   const [chartReady, setChartReady] = useState(false);
   const [subReady, setSubReady]   = useState(false);
+  const {
+    drawings,
+    drawingsReady,
+    drawingMode,
+    awaitingEndPoint,
+    toggleDrawingMode,
+    undoLastDrawing,
+    clearDrawings,
+  } = useChartDrawings({ symbol, chartRef, priceSeriesRef, chartReady });
   const [hoverInfo, setHoverInfo] = useState<{ o:number;h:number;l:number;c:number;v:number;t:number } | null>(null);
   const [candleStepPulse, setCandleStepPulse] = useState(false);
   const [ticker, setTicker]       = useState<{ last: number; change: number; high: number; low: number; vol: number } | null>(null);
@@ -1448,6 +1458,47 @@ function OrahChart({
           </button>
         ))}
 
+        {/* User-drawn trend lines */}
+        <div className="w-px h-5 mx-1 shrink-0" style={{ background: col.grid }} />
+        <button
+          onClick={toggleDrawingMode}
+          disabled={!chartReady || !drawingsReady || !candles.length}
+          title={drawingMode ? "Stop drawing lines" : "Draw trend lines"}
+          aria-label={drawingMode ? "Stop drawing trend lines" : "Draw trend lines"}
+          aria-pressed={drawingMode}
+          data-testid="button-chart-draw-line"
+          className={`shrink-0 flex items-center gap-1 p-1 rounded transition-all disabled:opacity-40 ${
+            drawingMode
+              ? "text-amber-400 bg-amber-500/15"
+              : isLight ? "text-gray-400 hover:bg-gray-100 hover:text-gray-700" : "text-muted-foreground hover:bg-white/5 hover:text-foreground"
+          }`}
+        >
+          <Pencil className="w-3.5 h-3.5" />
+          {drawings.length > 0 && <span className="text-[9px] font-bold">{drawings.length}</span>}
+        </button>
+        {drawings.length > 0 && (
+          <>
+            <button
+              onClick={undoLastDrawing}
+              title="Undo last line"
+              aria-label="Undo last drawn line"
+              data-testid="button-chart-undo-line"
+              className={`shrink-0 p-1 rounded ${isLight ? 'text-gray-400 hover:bg-gray-100 hover:text-gray-700' : 'text-muted-foreground hover:bg-white/5 hover:text-foreground'}`}
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={clearDrawings}
+              title="Clear all lines"
+              aria-label="Clear all drawn lines"
+              data-testid="button-chart-clear-lines"
+              className={`shrink-0 p-1 rounded ${isLight ? 'text-gray-400 hover:bg-gray-100 hover:text-gray-700' : 'text-muted-foreground hover:bg-white/5 hover:text-foreground'}`}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </>
+        )}
+
         <div className="w-px h-5 mx-1 shrink-0" style={{ background: col.grid }} />
 
         {/* Sub indicator selector */}
@@ -1559,6 +1610,7 @@ function OrahChart({
         <div
           ref={mainRef}
           className="w-full h-full"
+            style={{ cursor: drawingMode ? 'crosshair' : undefined }}
           onPointerDown={(event) => {
             if (event.pointerType === 'touch') {
               touchScrubbingRef.current = true;
@@ -1579,6 +1631,18 @@ function OrahChart({
             lastTouchCandleRef.current = null;
           }}
         />
+        {drawingMode && (
+          <div
+            className="absolute top-2 right-2 z-10 max-w-[78%] rounded-md px-2 py-1 text-[10px] text-right pointer-events-none"
+            style={{ color: col.text, background: `${col.bg}e8`, border: `1px solid ${col.grid}` }}
+            data-testid="status-chart-drawing-mode"
+            aria-live="polite"
+          >
+            {awaitingEndPoint
+              ? "Tap the line end point. Tap the pencil to stop."
+              : "Tap two points on the chart to add a line. You can add more."}
+          </div>
+        )}
         {/* Watermark — top-left corner */}
         {!loading && (
           <div className="absolute top-3 left-3 pointer-events-none z-[5]">
