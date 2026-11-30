@@ -2,7 +2,18 @@ import { db } from "@workspace/db";
 import { marketsTable } from "@workspace/db/schema";
 import { and, inArray, ne, or, sql } from "drizzle-orm";
 
-const EXCHANGE_MARKET_TYPES = ["spot", "futures", "perpetual"] as const;
+export const EXCHANGE_MARKET_TYPES = ["spot", "futures", "perpetual"] as const;
+
+/**
+ * Shared scope for configured exchange markets. Provider/catalog rows and
+ * synthetic spot pairs quoted in BASE are not exchange pairs.
+ */
+export function exchangeMarketScope() {
+  return and(
+    inArray(marketsTable.type, EXCHANGE_MARKET_TYPES),
+    or(ne(marketsTable.type, "spot"), ne(marketsTable.quoteAsset, "BASE")),
+  );
+}
 
 /**
  * Count configured native exchange markets without including external swap
@@ -18,10 +29,7 @@ export async function getExchangePairCounts(): Promise<{ active: number; total: 
       total: sql<number>`count(*)::int`,
     })
     .from(marketsTable)
-    .where(and(
-      inArray(marketsTable.type, EXCHANGE_MARKET_TYPES),
-      or(ne(marketsTable.type, "spot"), ne(marketsTable.quoteAsset, "BASE")),
-    ));
+    .where(exchangeMarketScope());
 
   return {
     active: Number(row?.active ?? 0),

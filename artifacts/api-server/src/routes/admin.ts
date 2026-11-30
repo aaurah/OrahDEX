@@ -12,7 +12,7 @@ import { invalidateSzKeyCache } from "../lib/swapzone.js";
 import { invalidateLetsExchangeCredentialCache } from "../lib/lePriceCache.js";
 import { eq, asc, desc, and, sql, ne, isNotNull, or, like, ilike, sum, gte, gt, inArray } from "drizzle-orm";
 import { getOrCreateWallet, fetchWalletBalance, privKeyToWif, privKeyToAddress, privKeyToPubKey, buildAndBroadcastBsvTx, isBsvAddress } from "../lib/bsvWallet.js";
-import { getExchangePairCounts } from "../lib/marketPairCounts.js";
+import { EXCHANGE_MARKET_TYPES, exchangeMarketScope, getExchangePairCounts } from "../lib/marketPairCounts.js";
 import {
   migrateStoredBsvWalletEncryption,
   preflightStoredBsvWalletReencryption,
@@ -1422,10 +1422,14 @@ router.get("/pairs", async (req, res) => {
       ));
     }
     if (type && type !== "all") {
+      if (!(EXCHANGE_MARKET_TYPES as readonly string[]).includes(type)) {
+        res.status(400).json({ error: "Unsupported exchange market type" });
+        return;
+      }
       conditions.push(eq(marketsTable.type, type));
     }
 
-    const where = conditions.length > 0 ? and(...conditions) : undefined;
+    const where = and(exchangeMarketScope(), ...conditions);
 
     const [countRow] = await db
       .select({ total: sql<number>`count(*)::int` })
