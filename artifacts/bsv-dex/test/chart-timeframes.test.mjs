@@ -107,7 +107,8 @@ test("every mobile trade pair passes its live ticker percentage to the chart and
   assert.match(mobileTrade, /ticker\?\.priceChangePercent \?\? ticker\?\.priceChangePercent24h/);
   assert.match(marketPicker, /queryKey: \["ticker", tickerSymbol\]/);
   assert.match(marketPicker, /Number\(selectedTicker\.priceChangePercent \?\? selectedTicker\.priceChangePercent24h\)/);
-  assert.match(marketPicker, /tickerCandidates = \[\.\.\.rows\]\.sort[\s\S]*?\.filter\(\(row\) => row\.price > 0 && row\.chg === 0/);
+  assert.match(marketPicker, /visibleTickerSymbols[\s\S]*?tickerCandidates = visibleTickerSymbols/);
+  assert.match(marketPicker, /data-market-symbol=\{m\.symbol\}/);
   assert.match(marketPicker, /changeStatus === "loading"/);
   assert.match(marketPicker, /changeStatus !== "live"[\s\S]*?"—"/);
 });
