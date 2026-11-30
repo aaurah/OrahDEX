@@ -416,6 +416,7 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
   const [sortDir, setSortDir] = useState<"asc"|"desc">("asc");
   const [infoCoin, setInfoCoin] = useState<string | null>(null);
   const [renderCount, setRenderCount] = useState(PAGE);
+  const [visibleTickerSymbols, setVisibleTickerSymbols] = useState<string[]>([]);
   const [pulling, setPulling]   = useState(false);
   const [pullDist, setPullDist] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
@@ -682,18 +683,34 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
   // remain discoverable in the dedicated Swap currency picker instead.
   rows = rows.filter((market) => market.price > 0);
 
-  // Market-list rows can carry a stale 0% even while the market ticker has a
-  // current 24-hour candle change. Refresh a bounded batch of zero-change rows
-  // when the picker opens, then expand the batch as the user scrolls.
-  const liveChangeBatchSize = Math.min(20 * Math.max(1, Math.ceil(renderCount / PAGE)), 100);
-  const tickerCandidates = [...rows].sort((a, b) => {
-    let value = 0;
-    if (sortKey === "base") value = a.base.localeCompare(b.base);
-    if (sortKey === "price") value = a.price - b.price;
-    if (sortKey === "chg") value = a.chg - b.chg;
-    return sortDir === "asc" ? value : -value;
-  }).filter((row) => row.price > 0 && row.chg === 0 && !row.swapOnly)
-    .slice(0, liveChangeBatchSize);
+  // Track the actual visible rows, not just the first N rows in the list. This
+  // keeps ticker lookups bounded while covering any part of a long market list.
+  useEffect(() => {
+    if (!open) {
+      setVisibleTickerSymbols([]);
+      return;
+    }
+    const root = scrollRef.current;
+    if (!root) return;
+    const visible = new Set<string>();
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        const symbol = (entry.target as HTMLElement).dataset.marketSymbol;
+        if (!symbol) continue;
+        if (entry.isIntersecting) visible.add(symbol);
+        else visible.delete(symbol);
+      }
+      setVisibleTickerSymbols(Array.from(visible));
+    }, { root, rootMargin: "180px 0px" });
+
+    root.querySelectorAll<HTMLElement>("[data-market-symbol]").forEach((row) => observer.observe(row));
+    return () => observer.disconnect();
+  }, [open, rows.length, renderCount, cat, usdSub, search, sortKey, sortDir]);
+
+  const rowsBySymbol = new Map(rows.map((row) => [row.symbol, row]));
+  const tickerCandidates = visibleTickerSymbols
+    .map((symbol) => rowsBySymbol.get(symbol))
+    .filter((row): row is NormRow => !!row && row.price > 0 && !row.swapOnly);
   const tickerQueries = useQueries({
     queries: tickerCandidates.map((row) => {
       const symbol = tickerEndpointSymbol(row.symbol);
@@ -724,16 +741,17 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
       });
     } else if (query?.isPending || query?.isFetching) {
       tickerStatusBySymbol.set(row.symbol, "loading");
-    } else if (query?.isError) {
+    } else {
       tickerStatusBySymbol.set(row.symbol, "unavailable");
     }
   });
   rows = rows.map((row) => {
     const live = liveTickerBySymbol.get(row.symbol);
     if (live) return { ...row, price: live.price, chg: live.change, changeStatus: "live" };
+    const tickerStatus = tickerStatusBySymbol.get(row.symbol);
+    if (tickerStatus) return { ...row, changeStatus: tickerStatus };
     if (row.chg === 0) {
-      const status = tickerStatusBySymbol.get(row.symbol);
-      return { ...row, changeStatus: status ?? "not_requested" };
+      return { ...row, changeStatus: "not_requested" };
     }
     return row;
   });
@@ -1009,6 +1027,7 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
                   )}
 
                   <div
+                    data-market-symbol={m.symbol}
                     className={cn(
                       "flex items-center px-4 py-[10px] border-b border-border/20",
                       isActive ? "bg-primary/8" : "active:bg-secondary/40"
