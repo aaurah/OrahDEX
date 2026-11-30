@@ -201,7 +201,9 @@ export function AdminTradePairs() {
           <h2 className="text-2xl font-bold">Trade Pairs</h2>
           <p className="text-sm text-muted-foreground mt-0.5">
             Enable, disable, configure fees, and manage contract addresses
-            {total > 0 && <span className="ml-1 text-primary font-medium">· {total.toLocaleString()} total pairs</span>}
+            {data && Number.isSafeInteger(data.total) && (
+              <span className="ml-1 text-primary font-medium">· {total.toLocaleString()} configured exchange pairs</span>
+            )}
           </p>
         </div>
         <div className="flex gap-2 bg-card border border-border rounded-xl p-1 text-xs font-medium">
@@ -346,7 +348,7 @@ export function AdminTradePairs() {
         {totalPages > 1 && (
           <div className="flex items-center justify-between px-4 py-3 border-t border-border bg-secondary/10">
             <p className="text-xs text-muted-foreground">
-              Showing {page * PAGE_SIZE + 1}–{Math.min((page + 1) * PAGE_SIZE, total)} of {total.toLocaleString()} pairs
+              Showing {page * PAGE_SIZE + 1}–{Math.min((page + 1) * PAGE_SIZE, total)} of {total.toLocaleString()} configured exchange pairs
             </p>
             <div className="flex items-center gap-2">
               <button
