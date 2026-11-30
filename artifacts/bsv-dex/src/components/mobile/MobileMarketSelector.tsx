@@ -599,9 +599,12 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
 
   const reownRows = useMemo<NormRow[]>(
     () => orderbookSettlement.available
-      ? buildReownOrderbookMarkets(reownCoins, rawApiRows).map(normalise)
+      ? buildReownOrderbookMarkets(
+          reownCoins,
+          (Array.isArray(apiData) ? apiData : []) as any[],
+        ).map(normalise)
       : [],
-    [orderbookSettlement.available, reownCoins, rawApiRows]
+    [orderbookSettlement.available, reownCoins, apiData]
   );
 
   // Keep bridge swaps in Swap, but expose the matching allowlisted Ethereum
@@ -965,7 +968,7 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
           </div>
           {cat === "reown" && !search && (
             <div className="mx-3 my-2 rounded-md border border-emerald-500/20 bg-emerald-500/5 px-3 py-2 text-[10px] leading-relaxed text-muted-foreground">
-              Ethereum mainnet only · 18-decimal allowlisted tokens. Books show verified escrow orders only, so some may be empty.
+              Ethereum mainnet only · active native ETH pairs for approved 18-decimal tokens. Reown token availability alone does not create a tradable pair.
             </div>
           )}
           {rows.length === 0 ? (
@@ -983,7 +986,7 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
                         : cat === "reown" && reownCatalogError
                           ? "Reown token list is unavailable"
                           : cat === "reown"
-                            ? "No allowlisted Ethereum tokens have a live price"
+                            ? "No approved Reown token has an active ETH exchange pair"
                   : cat === "favorites" ? "No favorites yet" : search ? "No results" : "Loading…"}
             </div>
           ) : (() => {

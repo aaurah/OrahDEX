@@ -1,6 +1,6 @@
 import { db } from "@workspace/db";
 import { marketsTable } from "@workspace/db/schema";
-import { inArray, sql } from "drizzle-orm";
+import { and, inArray, ne, or, sql } from "drizzle-orm";
 
 const EXCHANGE_MARKET_TYPES = ["spot", "futures", "perpetual"] as const;
 
@@ -18,7 +18,10 @@ export async function getExchangePairCounts(): Promise<{ active: number; total: 
       total: sql<number>`count(*)::int`,
     })
     .from(marketsTable)
-    .where(inArray(marketsTable.type, EXCHANGE_MARKET_TYPES));
+    .where(and(
+      inArray(marketsTable.type, EXCHANGE_MARKET_TYPES),
+      or(ne(marketsTable.type, "spot"), ne(marketsTable.quoteAsset, "BASE")),
+    ));
 
   return {
     active: Number(row?.active ?? 0),

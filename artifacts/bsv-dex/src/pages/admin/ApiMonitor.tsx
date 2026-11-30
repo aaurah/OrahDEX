@@ -361,7 +361,7 @@ export function ApiMonitor() {
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
           {[
             { label: "Open Orders",     value: data.openOrders.toLocaleString(),  icon: Activity },
-            { label: "Active Markets",  value: `${data.activeMarkets} / ${data.totalMarkets}`, icon: TrendingUp },
+            { label: "Active Exchange Pairs",  value: `${data.activeMarkets} / ${data.totalMarkets}`, icon: TrendingUp },
             { label: "DB Latency",      value: `${data.dbLatencyMs}ms`,           icon: Database },
             { label: "Last Poll",       value: new Date(data.timestamp).toLocaleTimeString(), icon: Clock },
           ].map(({ label, value, icon: Icon }) => (

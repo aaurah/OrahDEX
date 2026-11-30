@@ -741,7 +741,7 @@ export function Markets() {
           <div className="flex items-center gap-2 mt-2 flex-wrap">
             {catalogScope === "all" && (
               <span className="text-xs text-green-400 font-semibold">
-                Page {Math.floor(catalogOffset / 100) + 1} · live routing checked after selection
+                Searchable combinations · swap support checked after selection · page {Math.floor(catalogOffset / 100) + 1}
               </span>
             )}
             {catalogScope === "default" && tab === "usd" && (
@@ -998,8 +998,8 @@ export function Markets() {
             <div className="mt-3 flex items-center justify-between gap-3">
               <span className="text-xs text-muted-foreground">
                 {allVenueCatalog.total === 0
-                  ? "No catalog pairs"
-                  : `${catalogOffset + 1}–${Math.min(catalogOffset + filtered.length, allVenueCatalog.total)} of ${allVenueCatalog.total.toLocaleString()}`}
+                  ? "No searchable combinations"
+                  : `${catalogOffset + 1}–${Math.min(catalogOffset + filtered.length, allVenueCatalog.total)} of ${allVenueCatalog.total.toLocaleString()} searchable combinations`}
               </span>
               <div className="flex items-center gap-2">
                 <button

@@ -13,6 +13,7 @@ import {
 import { midpointFromOrderbook, recordOrderbookQuoteCandle } from "../lib/orderbookCandleRecorder.js";
 import { logger } from "../lib/logger.js";
 import { getVirtualCatalogPage } from "../lib/universalMarkets.js";
+import { getExchangePairCounts } from "../lib/marketPairCounts.js";
 import { BOT_ADDRESS } from "../lib/liquidityBot.js";
 import { BoundedMap } from "../lib/boundedMap.js";
 import { SingleFlight } from "../lib/singleFlight.js";
@@ -326,24 +327,19 @@ router.get("/markets", async (req, res) => {
   }
 });
 
-/** GET /markets/count — returns { count: N } quickly from the cache or DB */
+/** GET /markets/count — canonical native exchange-pair count shared with admin and status. */
 router.get("/markets/count", async (_req, res) => {
-  const cached = marketsCache.get("all");
-  if (cached) {
-    res.json({ count: cached.filter(m => !(m.type === "spot" && m.quoteAsset === "BASE")).length });
-    return;
-  }
   try {
-    const rows = await db
-      .select({ count: sql<number>`count(*)` })
-      .from(marketsTable)
-      .where(and(
-        eq(marketsTable.enabled, true),
-        or(ne(marketsTable.type, "spot"), ne(marketsTable.quoteAsset, "BASE")),
-      ));
-    res.json({ count: Number(rows[0]?.count ?? 0) });
-  } catch {
-    res.json({ count: 0 });
+    const counts = await getExchangePairCounts();
+    res.set("Cache-Control", "public, max-age=30");
+    res.json({
+      count: counts.active,
+      activeExchangePairs: counts.active,
+      totalExchangePairs: counts.total,
+    });
+  } catch (err) {
+    logger.warn({ err }, "market pair count unavailable");
+    res.status(503).json({ error: "Exchange market counts are temporarily unavailable" });
   }
 });
 

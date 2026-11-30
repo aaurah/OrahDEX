@@ -2396,13 +2396,11 @@ router.get("/health", async (_req, res) => {
 
     const [openCount] = await db.select({ cnt: sql<number>`count(*)::int` })
       .from(ordersTable).where(and(eq(ordersTable.status, "open"), ne(ordersTable.walletAddress, "BOT_LIQUIDITY_ENGINE")));
-    // Use aggregate COUNT queries — never load all market rows into memory (1M+ rows = OOM on 5s poll)
-    const [marketCounts] = await db.select({
-      active: sql<number>`count(*) filter (where status = 'active')::int`,
-      total:  sql<number>`count(*)::int`,
-    }).from(marketsTable);
-    const activeMarkets = marketCounts?.active ?? 0;
-    const totalMarkets  = marketCounts?.total  ?? 0;
+    // Match the dashboard and public status page: only native spot/futures/perp
+    // exchange pairs count here, not provider catalogs or generated combinations.
+    const marketCounts = await getExchangePairCounts();
+    const activeMarkets = marketCounts.active;
+    const totalMarkets  = marketCounts.total;
 
     // Determine degraded vs operational
     const priceEngineStaleSec = (now - serviceState.priceEngineLastRunAt) / 1000;
