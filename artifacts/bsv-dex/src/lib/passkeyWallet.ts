@@ -5,35 +5,40 @@
  * Windows Hello, Android biometric, hardware security key, etc.).
  *
  * Security model:
- * - A cryptographically random EVM private key is generated locally.
- * - It is encrypted with AES-GCM using a key derived (via PBKDF2) from the
- *   passkey credential's rawId bytes.
- * - The encrypted blob is stored in localStorage AND backed up to the server
- *   (still encrypted — the server cannot decrypt it without the passkey rawId).
- * - On a new device: the user authenticates with their passkey (synced via
- *   iCloud/Google Password Manager), the server restores the encrypted blob,
- *   and it is decrypted locally with the rawId from the assertion.
- * - The passkey itself never leaves the device (WebAuthn guarantee).
+ * - A BIP39 wallet is generated locally.
+ * - New secrets are encrypted with a key derived from the WebAuthn PRF output;
+ *   the public credential ID is never used as an encryption key.
+ * - The encrypted blob is stored locally and in cloud backup, which remains
+ *   unreadable without the synced passkey's PRF output.
+ * - Existing v1 wallets remain decryptable with their legacy format so users
+ *   can still access them; new backups are never written in that format.
+ * - The site never receives the authenticator's private key; a password
+ *   manager may sync passkey copies between a user's devices.
  *
- * Cross-device recovery options:
- * 1. Automatic: Server cloud backup (same OS ecosystem — iCloud ↔ iCloud, etc.)
- * 2. Transfer Code: 12-char one-time code valid for 2 min — works across OS ecosystems
+ * Automatic cross-device restore works only when the passkey manager provides
+ * the same synced credential and PRF output. Other providers require the
+ * wallet recovery phrase to be imported into a new passkey.
  */
 
 import { generateMnemonic, deriveAllAddresses } from "./seedPhrase";
 import { saveDerivedAddresses } from "./walletPin";
+import { getPasskeyRpId, getPasskeyRpIdCandidates } from "./passkeyRpId";
+import {
+  decryptPasskeySecret,
+  encryptPasskeySecret,
+  isPrfProtectedPasskeyBackup,
+  PASSKEY_PRF_EVAL_SALT,
+} from "./passkeyCrypto";
 
 const STORAGE_KEY  = "orahdex_passkey_wallets_v1";
 const RP_NAME      = "OrahDEX";
-const PBKDF2_SALT  = new TextEncoder().encode("OrahDEX-passkey-wallet-v1");
-const PBKDF2_ITER  = 100_000;
 
 const API_BASE = (import.meta.env.BASE_URL?.replace(/\/$/, "") ?? "") + "/api";
 
 export interface PasskeyWallet {
   credentialId: string;  // base64url
   address:      string;  // EIP-55 checksummed EVM address
-  encryptedKey: string;  // base64  — AES-GCM ciphertext of private key
+  encryptedKey: string;  // v2 PRF-encrypted ciphertext or legacy v1 ciphertext
   iv:           string;  // base64  — 12-byte GCM nonce
   label?:       string;  // optional display name
   createdAt:    number;  // unix ms
@@ -112,58 +117,74 @@ function url2b64(url: string): string {
   return pad === 0 ? s : s + "=".repeat(4 - pad);
 }
 
-async function deriveAesKey(
-  rawId: ArrayBuffer,
-  usage: "encrypt" | "decrypt"
-): Promise<CryptoKey> {
-  const km = await crypto.subtle.importKey(
-    "raw", rawId, { name: "PBKDF2" }, false, ["deriveKey"]
-  );
-  return crypto.subtle.deriveKey(
-    { name: "PBKDF2", salt: PBKDF2_SALT, iterations: PBKDF2_ITER, hash: "SHA-256" },
-    km,
-    { name: "AES-GCM", length: 256 },
-    false,
-    [usage]
-  );
-}
-
 async function encryptPrivateKey(
   privateKey: string,
-  rawId: ArrayBuffer
+  prfSecret: ArrayBuffer,
 ): Promise<{ encryptedKey: string; iv: string }> {
-  const aesKey = await deriveAesKey(rawId, "encrypt");
-  const iv     = crypto.getRandomValues(new Uint8Array(12));
-  const cipher = await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv },
-    aesKey,
-    new TextEncoder().encode(privateKey)
-  );
-  return { encryptedKey: buf2b64(cipher), iv: buf2b64(iv) };
+  return encryptPasskeySecret(privateKey, prfSecret);
 }
 
 async function decryptPrivateKey(
   encryptedKey: string,
   iv: string,
-  rawId: ArrayBuffer
+  rawId: ArrayBuffer,
+  prfSecret?: ArrayBuffer | null,
 ): Promise<string> {
-  const aesKey  = await deriveAesKey(rawId, "decrypt");
-  const plain   = await crypto.subtle.decrypt(
-    { name: "AES-GCM", iv: b642buf(iv) },
-    aesKey,
-    b642buf(encryptedKey)
-  );
-  return new TextDecoder().decode(plain);
+  return decryptPasskeySecret(encryptedKey, iv, rawId, prfSecret);
+}
+
+interface PasskeyPrfExtensionResult {
+  prf?: { enabled?: boolean; results?: { first?: ArrayBuffer } };
+}
+
+function getPrfSecretFromAssertion(assertion: PublicKeyCredential): ArrayBuffer | null {
+  const result = assertion.getClientExtensionResults() as PasskeyPrfExtensionResult;
+  return result.prf?.results?.first ?? null;
+}
+
+async function requestPasskeyAssertion(
+  options: PublicKeyCredentialRequestOptions,
+): Promise<PublicKeyCredential | null> {
+  const relyingPartyIds = options.rpId
+    ? [options.rpId]
+    : getPasskeyRpIdCandidates(window.location.hostname);
+  let lastError: unknown;
+  for (const rpId of relyingPartyIds) {
+    try {
+      const assertion = await navigator.credentials.get({
+        publicKey: {
+          ...options,
+          rpId,
+          extensions: {
+            ...(options.extensions ?? {}),
+            prf: { eval: { first: PASSKEY_PRF_EVAL_SALT } },
+          } as AuthenticationExtensionsClientInputs,
+        },
+      });
+      return assertion as PublicKeyCredential | null;
+    } catch (error) {
+      lastError = error;
+      const message = error instanceof Error ? error.message.toLowerCase() : "";
+      if (rpId === relyingPartyIds.at(-1) || message.includes("cancel") || message.includes("abort")) {
+        throw error;
+      }
+    }
+  }
+  throw lastError ?? new Error("Passkey authentication failed.");
 }
 
 // ─── Server backup helpers ────────────────────────────────────────────────────
 
-/** Push encrypted wallet blob to the server (fire-and-forget, silent on error). */
-async function pushBackupToServer(wallet: PasskeyWallet): Promise<void> {
+/** Persist only PRF-encrypted wallet backups; never upload legacy v1 ciphertext. */
+async function pushBackupToServer(wallet: PasskeyWallet): Promise<boolean> {
+  if (!isPrfProtectedPasskeyBackup(wallet.encryptedKey)) return false;
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 10_000);
   try {
-    await fetch(`${API_BASE}/passkey/backup`, {
+    const res = await fetch(`${API_BASE}/passkey/backup`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
       body: JSON.stringify({
         credentialId: wallet.credentialId,
         encryptedKey: wallet.encryptedKey,
@@ -172,36 +193,41 @@ async function pushBackupToServer(wallet: PasskeyWallet): Promise<void> {
         label:        wallet.label ?? "Passkey Wallet",
       }),
     });
+    return res.ok;
   } catch {
-    // Network error — silently ignore, user still has local copy
+    return false;
+  } finally {
+    window.clearTimeout(timeout);
   }
 }
 
 /** Try to fetch encrypted wallet blob from the server, decrypt, and save locally. */
 async function tryRestoreFromServer(
   credentialId: string,
-  rawId: ArrayBuffer
+  rawId: ArrayBuffer,
+  prfSecret?: ArrayBuffer | null,
 ): Promise<PasskeyWallet | null> {
+  let res: Response;
   try {
-    const res = await fetch(`${API_BASE}/passkey/backup/${encodeURIComponent(credentialId)}`);
-    if (!res.ok) return null;
-    const data = await res.json() as { encryptedKey: string; iv: string; address: string; label?: string };
-    if (!data.encryptedKey || !data.iv || !data.address) return null;
-    // Verify decryption works before saving
-    await decryptPrivateKey(data.encryptedKey, data.iv, rawId);
-    const wallet: PasskeyWallet = {
-      credentialId,
-      address:      data.address,
-      encryptedKey: data.encryptedKey,
-      iv:           data.iv,
-      label:        data.label ?? "Passkey Wallet",
-      createdAt:    Date.now(),
-    };
-    saveWallet(wallet);
-    return wallet;
+    res = await fetch(`${API_BASE}/passkey/backup/${encodeURIComponent(credentialId)}`, { cache: "no-store" });
   } catch {
     return null;
   }
+  if (!res.ok) return null;
+  const data = await res.json() as { encryptedKey: string; iv: string; address: string; label?: string };
+  if (!data.encryptedKey || !data.iv || !data.address) return null;
+  // Do not mask a missing PRF secret or corrupt ciphertext as "no backup".
+  await decryptPrivateKey(data.encryptedKey, data.iv, rawId, prfSecret);
+  const wallet: PasskeyWallet = {
+    credentialId,
+    address:      data.address,
+    encryptedKey: data.encryptedKey,
+    iv:           data.iv,
+    label:        data.label ?? "Passkey Wallet",
+    createdAt:    Date.now(),
+  };
+  saveWallet(wallet);
+  return wallet;
 }
 
 // ─── Registration ─────────────────────────────────────────────────────────────
@@ -223,6 +249,7 @@ export interface RegisterResult {
   address:      string;
   credentialId: string;
   label:        string;
+  cloudBackupSaved: boolean;
   chains?:      PasskeyChainAddresses;
 }
 
@@ -230,14 +257,17 @@ export interface RegisterResult {
  * Shared passkey credential creation — used by both register (fresh mnemonic)
  * and import (user-supplied mnemonic) flows.
  */
-async function createPasskeyCredential(label: string): Promise<{ rawId: ArrayBuffer; credentialId: string }> {
+async function createPasskeyCredential(label: string): Promise<{
+  credentialId: string;
+  prfSecret: ArrayBuffer;
+}> {
   if (!isPasskeySupported()) throw new Error("Passkeys not supported in this browser");
   const challenge = crypto.getRandomValues(new Uint8Array(32));
   const userId    = crypto.getRandomValues(new Uint8Array(16));
   const credential = await navigator.credentials.create({
     publicKey: {
       challenge,
-      rp:   { name: RP_NAME, id: window.location.hostname },
+      rp:   { name: RP_NAME, id: getPasskeyRpId(window.location.hostname) },
       user: { id: userId, name: label, displayName: label },
       pubKeyCredParams: [
         { alg: -7,   type: "public-key" },
@@ -245,37 +275,61 @@ async function createPasskeyCredential(label: string): Promise<{ rawId: ArrayBuf
       ],
       authenticatorSelection: {
         authenticatorAttachment: "platform",
-        residentKey:             "preferred",
-        requireResidentKey:      false,
+        residentKey:             "required",
+        requireResidentKey:      true,
         userVerification:        "required",
       },
       timeout: 60_000,
       attestation: "none",
+      extensions: {
+        prf: { eval: { first: PASSKEY_PRF_EVAL_SALT } },
+      } as AuthenticationExtensionsClientInputs,
     },
   }) as PublicKeyCredential | null;
   if (!credential) throw new Error("Passkey creation cancelled");
+  const prfResult = credential.getClientExtensionResults() as PasskeyPrfExtensionResult;
+  if (!prfResult.prf?.enabled) {
+    throw new Error("This passkey provider does not support secure cross-device wallet recovery. Use a synced passkey provider that supports PRF.");
+  }
   const rawId        = credential.rawId;
   const credentialId = b642url(buf2b64(rawId));
-  return { rawId, credentialId };
+  if (listPasskeyWallets().some(wallet => wallet.credentialId === credentialId)) {
+    throw new Error("This passkey already has a wallet on this browser. Sign in to restore it instead of creating another.");
+  }
+  const prfSecret = prfResult.prf.results?.first ?? await getPasskeyPrfSecret(credentialId);
+  return { credentialId, prfSecret };
+}
+
+async function getPasskeyPrfSecret(credentialId: string): Promise<ArrayBuffer> {
+  const assertion = await requestPasskeyAssertion({
+    challenge: crypto.getRandomValues(new Uint8Array(32)),
+    allowCredentials: [{ id: b642buf(url2b64(credentialId)), type: "public-key" }],
+    userVerification: "required",
+    timeout: 60_000,
+  });
+  if (!assertion) throw new Error("Passkey authentication was cancelled.");
+  const secret = getPrfSecretFromAssertion(assertion);
+  if (!secret) throw new Error("Your passkey provider did not return the wallet encryption secret.");
+  return secret;
 }
 
 /**
- * Create a new passkey and generate a BIP39 HD wallet (all 5 chains).
- * The 12-word mnemonic is encrypted with the passkey rawId — never stored in plain text.
+ * Create a discoverable passkey and generate a BIP39 HD wallet.
+ * The mnemonic is encrypted with WebAuthn PRF output, never the public credential ID.
  *
  * @param label  Optional display name for the wallet (default: "Passkey Wallet").
  */
 export async function registerPasskeyWallet(
   label = "Passkey Wallet"
 ): Promise<RegisterResult> {
-  const { rawId, credentialId } = await createPasskeyCredential(label);
+  const { credentialId, prfSecret } = await createPasskeyCredential(label);
 
   // Generate a fresh BIP39 mnemonic
   const words    = generateMnemonic(12);
   const addrs    = await deriveAllAddresses(words);
   const mnemonic = words.join(" ");
 
-  const { encryptedKey, iv } = await encryptPrivateKey(mnemonic, rawId);
+  const { encryptedKey, iv } = await encryptPrivateKey(mnemonic, prfSecret);
   const wallet: PasskeyWallet = {
     credentialId, address: addrs.evm, encryptedKey, iv, label, createdAt: Date.now(),
   };
@@ -284,9 +338,10 @@ export async function registerPasskeyWallet(
     evm: addrs.evm, btc: addrs.btc, bch: addrs.bch, bsv: addrs.bsv, bsvTest: addrs.bsvTest, sol: addrs.sol,
     tron: addrs.tron, xrp: addrs.xrp, ltc: addrs.ltc, doge: addrs.doge,
   });
-  pushBackupToServer(wallet);
+  const cloudBackupSaved = await pushBackupToServer(wallet);
   return {
     address: addrs.evm, credentialId, label,
+    cloudBackupSaved,
     chains: {
       evm: addrs.evm, sol: addrs.sol, btc: addrs.btc, bch: addrs.bch, bsv: addrs.bsv, bsvTest: addrs.bsvTest,
       tron: addrs.tron, xrp: addrs.xrp, ltc: addrs.ltc, doge: addrs.doge,
@@ -299,19 +354,19 @@ export async function registerPasskeyWallet(
  *
  * Unlike registerPasskeyWallet (which generates a fresh mnemonic), this
  * function stores the USER-SUPPLIED mnemonic encrypted under the new passkey's
- * rawId — using the same AES-GCM/PBKDF2 scheme — so that BSV signing and all
+ * PRF-derived key — so that BSV signing and all
  * other passkey flows can find and decrypt it via listPasskeyWallets().
  */
 export async function importPasskeyWallet(
   mnemonic: string,
   label    = "OrahDEX Wallet"
 ): Promise<RegisterResult & { addrs: Awaited<ReturnType<typeof deriveAllAddresses>> }> {
-  const { rawId, credentialId } = await createPasskeyCredential(label);
+  const { credentialId, prfSecret } = await createPasskeyCredential(label);
 
   const words = mnemonic.trim().split(/\s+/);
   const addrs = await deriveAllAddresses(words);
 
-  const { encryptedKey, iv } = await encryptPrivateKey(mnemonic.trim(), rawId);
+  const { encryptedKey, iv } = await encryptPrivateKey(mnemonic.trim(), prfSecret);
   const wallet: PasskeyWallet = {
     credentialId, address: addrs.evm, encryptedKey, iv, label, createdAt: Date.now(),
   };
@@ -320,9 +375,10 @@ export async function importPasskeyWallet(
     evm: addrs.evm, btc: addrs.btc, bch: addrs.bch, bsv: addrs.bsv, bsvTest: addrs.bsvTest, sol: addrs.sol,
     tron: addrs.tron, xrp: addrs.xrp, ltc: addrs.ltc, doge: addrs.doge,
   });
-  pushBackupToServer(wallet);
+  const cloudBackupSaved = await pushBackupToServer(wallet);
   return {
     address: addrs.evm, credentialId, label,
+    cloudBackupSaved,
     chains: {
       evm: addrs.evm, sol: addrs.sol, btc: addrs.btc, bch: addrs.bch, bsv: addrs.bsv, bsvTest: addrs.bsvTest,
       tron: addrs.tron, xrp: addrs.xrp, ltc: addrs.ltc, doge: addrs.doge,
@@ -338,6 +394,7 @@ export interface LoginResult {
   credentialId:        string;
   label:               string;
   restoredFromBackup?: boolean;
+  securityUpgradeRequired?: boolean;
   chains?:             PasskeyChainAddresses;
 }
 
@@ -345,9 +402,8 @@ export interface LoginResult {
  * Authenticate with an existing passkey wallet.
  * Returns the EVM address; the private key is decrypted in-memory only.
  *
- * Cross-device recovery: if no wallet is found in localStorage (new device),
- * the function automatically attempts to restore the encrypted blob from the
- * server backup, decrypts it with the passkey rawId, and saves it locally.
+ * Cross-device recovery: if no wallet is found in localStorage, restore the
+ * PRF-encrypted backup using the passkey manager's synced PRF output.
  */
 export async function loginWithPasskey(opts?: { hybrid?: boolean }): Promise<LoginResult> {
   if (!isPasskeySupported()) throw new Error("Passkeys not supported in this browser");
@@ -362,18 +418,17 @@ export async function loginWithPasskey(opts?: { hybrid?: boolean }): Promise<Log
     ? []
     : wallets.map(w => ({ id: b642buf(url2b64(w.credentialId)), type: "public-key" as const }));
 
-  const assertion = await navigator.credentials.get({
-    publicKey: {
-      challenge,
-      allowCredentials,
-      userVerification: "required",
-      timeout:          opts?.hybrid ? 120_000 : 60_000,
-    },
-  }) as PublicKeyCredential | null;
+  const assertion = await requestPasskeyAssertion({
+    challenge,
+    allowCredentials,
+    userVerification: "required",
+    timeout:          opts?.hybrid ? 120_000 : 60_000,
+  });
 
   if (!assertion) throw new Error('Authentication cancelled — tap the button again to retry.');
 
   const rawId        = assertion.rawId;
+  const prfSecret    = getPrfSecretFromAssertion(assertion);
   const credentialId = b642url(buf2b64(rawId));
 
   let wallet = wallets.find(w => w.credentialId === credentialId);
@@ -381,7 +436,7 @@ export async function loginWithPasskey(opts?: { hybrid?: boolean }): Promise<Log
 
   if (!wallet) {
     // Passkey succeeded but no local wallet blob — try server cloud backup
-    const restored = await tryRestoreFromServer(credentialId, rawId);
+    const restored = await tryRestoreFromServer(credentialId, rawId, prfSecret);
     if (restored) {
       wallet = restored;
       restoredFromBackup = true;
@@ -391,13 +446,12 @@ export async function loginWithPasskey(opts?: { hybrid?: boolean }): Promise<Log
       );
     }
   } else {
-    // Wallet found locally — silently push a backup so cross-device login works
-    // in the future. This upgrades wallets created before backup was deployed.
-    pushBackupToServer(wallet);
+    // Keep the server copy current only for wallets encrypted with PRF.
+    if (isPrfProtectedPasskeyBackup(wallet.encryptedKey)) void pushBackupToServer(wallet);
   }
 
   // Decrypt the secret — may be a BIP39 mnemonic (new) or raw EVM private key (legacy)
-  const secret = await decryptPrivateKey(wallet.encryptedKey, wallet.iv, rawId);
+  const secret = await decryptPrivateKey(wallet.encryptedKey, wallet.iv, rawId, prfSecret);
 
   const isMnemonic = secret.trim().split(/\s+/).length >= 12 && !secret.startsWith("0x");
 
@@ -427,16 +481,17 @@ export async function loginWithPasskey(opts?: { hybrid?: boolean }): Promise<Log
     credentialId,
     label:               wallet.label ?? "Passkey Wallet",
     restoredFromBackup,
+    securityUpgradeRequired: !isPrfProtectedPasskeyBackup(wallet.encryptedKey),
     chains,
   };
 }
 
-// ─── Transfer Code (cross-OS-ecosystem recovery) ─────────────────────────────
+// ─── Legacy transfer-code endpoints ─────────────────────────────────────────
 
 /**
- * Generate a 12-char transfer code for the given wallet.
- * The code is valid for 2 minutes and can be used ONCE on the new device.
- * Use this when automatic cloud backup doesn't apply (e.g. iPhone → Android).
+ * Generate a 12-char one-time code valid for 2 min for the given wallet.
+ * The code is valid for 2 minutes and can be used ONCE. The encrypted payload
+ * still requires the originating passkey's encryption secret to decrypt.
  */
 /**
  * Reveal the underlying secret (BIP39 mnemonic or 0x private key) of a
@@ -451,17 +506,15 @@ export async function revealPasskeyWalletSecret(address: string): Promise<string
   if (!wallet) throw new Error("Passkey wallet not found on this device");
 
   const challenge = crypto.getRandomValues(new Uint8Array(32));
-  const assertion = await navigator.credentials.get({
-    publicKey: {
-      challenge,
-      allowCredentials: [{ id: b642buf(url2b64(wallet.credentialId)), type: "public-key" }],
-      userVerification: "required",
-      timeout:          60_000,
-    },
-  }) as PublicKeyCredential | null;
+  const assertion = await requestPasskeyAssertion({
+    challenge,
+    allowCredentials: [{ id: b642buf(url2b64(wallet.credentialId)), type: "public-key" }],
+    userVerification: "required",
+    timeout:          60_000,
+  });
   if (!assertion) throw new Error('Authentication cancelled — tap the button again to retry.');
 
-  return decryptPrivateKey(wallet.encryptedKey, wallet.iv, assertion.rawId);
+  return decryptPrivateKey(wallet.encryptedKey, wallet.iv, assertion.rawId, getPrfSecretFromAssertion(assertion));
 }
 
 export async function generateTransferCode(credentialId: string): Promise<string> {
@@ -487,13 +540,13 @@ export async function generateTransferCode(credentialId: string): Promise<string
 }
 
 /**
- * Restore a wallet using a transfer code on the new device.
- * The user still authenticates with their passkey BEFORE calling this —
- * the rawId from the assertion is required to decrypt the wallet data.
+ * Restore a wallet using a transfer code. This still requires the originating
+ * passkey secret; a transfer code alone cannot decrypt wallet data.
  */
 export async function restoreFromTransferCode(
   code: string,
-  rawId: ArrayBuffer
+  rawId: ArrayBuffer,
+  prfSecret?: ArrayBuffer | null,
 ): Promise<PasskeyWallet> {
   const res = await fetch(`${API_BASE}/passkey/transfer/redeem`, {
     method: "POST",
@@ -508,7 +561,7 @@ export async function restoreFromTransferCode(
 
   // Verify the rawId can actually decrypt this wallet (must match the original credential)
   try {
-    await decryptPrivateKey(data.encryptedKey, data.iv, rawId);
+    await decryptPrivateKey(data.encryptedKey, data.iv, rawId, prfSecret);
   } catch {
     throw new Error("This transfer code belongs to a different passkey. Please authenticate with the correct passkey.");
   }
@@ -560,28 +613,27 @@ export async function getViemAccountForOrahWallet(address: string): Promise<impo
     : wallets.map(w => ({ id: b642buf(url2b64(w.credentialId)), type: "public-key" as const }));
 
   const challenge = crypto.getRandomValues(new Uint8Array(32));
-  const assertion = await navigator.credentials.get({
-    publicKey: {
-      challenge,
-      allowCredentials,
-      userVerification: "required",
-      timeout: 60_000,
-    },
-  }) as PublicKeyCredential | null;
+  const assertion = await requestPasskeyAssertion({
+    challenge,
+    allowCredentials,
+    userVerification: "required",
+    timeout: 60_000,
+  });
 
   if (!assertion) throw new Error('Authentication cancelled — tap the button again to retry.');
 
   const rawId        = assertion.rawId;
+  const prfSecret    = getPrfSecretFromAssertion(assertion);
   const credentialId = b642url(buf2b64(rawId));
 
   let wallet = wallets.find(w => w.credentialId === credentialId);
   if (!wallet) {
-    const restored = await tryRestoreFromServer(credentialId, rawId);
+    const restored = await tryRestoreFromServer(credentialId, rawId, prfSecret);
     if (!restored) throw new Error("Passkey wallet data not found. Please restore your wallet first.");
     wallet = restored;
   }
 
-  const secret = await decryptPrivateKey(wallet.encryptedKey, wallet.iv, rawId);
+  const secret = await decryptPrivateKey(wallet.encryptedKey, wallet.iv, rawId, prfSecret);
 
   const { privateKeyToAccount } = await import("viem/accounts");
 
@@ -645,9 +697,9 @@ export async function sendBsvWithPasskey(
 
   let assertion: PublicKeyCredential | null;
   try {
-    assertion = await navigator.credentials.get({
-      publicKey: { challenge, allowCredentials, userVerification: "required", timeout: 60_000 },
-    }) as PublicKeyCredential | null;
+    assertion = await requestPasskeyAssertion({
+      challenge, allowCredentials, userVerification: "required", timeout: 60_000,
+    });
   } catch (err: any) {
     const msg: string = (err?.message ?? "").toLowerCase();
     if (msg.includes("cancel") || msg.includes("abort") || msg.includes("dismiss"))
@@ -659,15 +711,16 @@ export async function sendBsvWithPasskey(
   if (!assertion) throw new Error('Authentication cancelled — tap "Send BSV" again to retry.');
 
   const rawId        = assertion.rawId;
+  const prfSecret    = getPrfSecretFromAssertion(assertion);
   const credentialId = b642url(buf2b64(rawId));
   let wallet = wallets.find(w => w.credentialId === credentialId);
   if (!wallet) {
-    const restored = await tryRestoreFromServer(credentialId, rawId);
+    const restored = await tryRestoreFromServer(credentialId, rawId, prfSecret);
     if (!restored) throw new Error('Passkey not recognised — please choose "OrahDEX Wallet" when prompted.');
     wallet = restored;
   }
 
-  const secret = await decryptPrivateKey(wallet.encryptedKey, wallet.iv, rawId);
+  const secret = await decryptPrivateKey(wallet.encryptedKey, wallet.iv, rawId, prfSecret);
 
   const { HDKey }          = await import("@scure/bip32");
   const { mnemonicToSeed } = await import("@scure/bip39");
@@ -717,14 +770,12 @@ export async function signBsvChallengeWithPasskey(
 
   let assertion: PublicKeyCredential | null;
   try {
-    assertion = await navigator.credentials.get({
-      publicKey: {
-        challenge,
-        allowCredentials,
-        userVerification: "required",
-        timeout:          60_000,
-      },
-    }) as PublicKeyCredential | null;
+    assertion = await requestPasskeyAssertion({
+      challenge,
+      allowCredentials,
+      userVerification: "required",
+      timeout:          60_000,
+    });
   } catch (err: any) {
     // iOS/Safari throws NotAllowedError for both user cancellation and wrong passkey.
     // Distinguish so the user gets actionable feedback.
@@ -738,19 +789,20 @@ export async function signBsvChallengeWithPasskey(
   if (!assertion) throw new Error('Authentication cancelled — tap the button again to retry.');
 
   const rawId        = assertion.rawId;
+  const prfSecret    = getPrfSecretFromAssertion(assertion);
   const credentialId = b642url(buf2b64(rawId));
 
   // Resolve the wallet by the credential that was actually used
   let wallet = wallets.find(w => w.credentialId === credentialId);
   if (!wallet) {
-    const restored = await tryRestoreFromServer(credentialId, rawId);
+    const restored = await tryRestoreFromServer(credentialId, rawId, prfSecret);
     if (!restored) {
       throw new Error('Passkey not recognised — please choose "OrahDEX Wallet" when prompted.');
     }
     wallet = restored;
   }
 
-  const secret = await decryptPrivateKey(wallet.encryptedKey, wallet.iv, rawId);
+  const secret = await decryptPrivateKey(wallet.encryptedKey, wallet.iv, rawId, prfSecret);
 
   // Derive BSV private key at BIP44 path m/44'/236'/0'/0/0
   const { HDKey } = await import("@scure/bip32");
@@ -833,14 +885,12 @@ async function deriveChainPrivKey(
 
   let assertion: PublicKeyCredential | null;
   try {
-    assertion = await navigator.credentials.get({
-      publicKey: {
-        challenge:        new TextEncoder().encode("send-" + derivePath),
-        allowCredentials,
-        userVerification: "required",
-        timeout:          60_000,
-      },
-    }) as PublicKeyCredential | null;
+    assertion = await requestPasskeyAssertion({
+      challenge:        new TextEncoder().encode("send-" + derivePath),
+      allowCredentials,
+      userVerification: "required",
+      timeout:          60_000,
+    });
   } catch (err: any) {
     const msg: string = (err?.message ?? "").toLowerCase();
     if (msg.includes("cancel") || msg.includes("abort") || msg.includes("dismiss"))
@@ -852,15 +902,16 @@ async function deriveChainPrivKey(
   if (!assertion) throw new Error('Authentication cancelled — tap the button again to retry.');
 
   const rawId        = assertion.rawId;
+  const prfSecret    = getPrfSecretFromAssertion(assertion);
   const credentialId = b642url(buf2b64(rawId));
   let wallet = wallets.find(w => w.credentialId === credentialId);
   if (!wallet) {
-    const restored = await tryRestoreFromServer(credentialId, rawId);
+    const restored = await tryRestoreFromServer(credentialId, rawId, prfSecret);
     if (!restored) throw new Error('Passkey not recognised — please choose "OrahDEX Wallet" when prompted.');
     wallet = restored;
   }
 
-  const secret = await decryptPrivateKey(wallet.encryptedKey, wallet.iv, rawId);
+  const secret = await decryptPrivateKey(wallet.encryptedKey, wallet.iv, rawId, prfSecret);
   const { HDKey }          = await import("@scure/bip32");
   const { mnemonicToSeed } = await import("@scure/bip39");
   const isMnemonic = secret.trim().split(/\s+/).length >= 12 && !secret.startsWith("0x");
@@ -982,14 +1033,12 @@ async function getMnemonicFromPasskey(evmAddress: string): Promise<string> {
 
   let assertion: PublicKeyCredential | null;
   try {
-    assertion = await navigator.credentials.get({
-      publicKey: {
-        challenge:        new TextEncoder().encode("send-sol"),
-        allowCredentials,
-        userVerification: "required",
-        timeout:          60_000,
-      },
-    }) as PublicKeyCredential | null;
+    assertion = await requestPasskeyAssertion({
+      challenge:        new TextEncoder().encode("send-sol"),
+      allowCredentials,
+      userVerification: "required",
+      timeout:          60_000,
+    });
   } catch (err: any) {
     const msg: string = (err?.message ?? "").toLowerCase();
     if (msg.includes("cancel") || msg.includes("abort") || msg.includes("dismiss"))
@@ -1001,15 +1050,16 @@ async function getMnemonicFromPasskey(evmAddress: string): Promise<string> {
   if (!assertion) throw new Error('Authentication cancelled — tap the button again to retry.');
 
   const rawId        = assertion.rawId;
+  const prfSecret    = getPrfSecretFromAssertion(assertion);
   const credentialId = b642url(buf2b64(rawId));
   let wallet = wallets.find(w => w.credentialId === credentialId);
   if (!wallet) {
-    const restored = await tryRestoreFromServer(credentialId, rawId);
+    const restored = await tryRestoreFromServer(credentialId, rawId, prfSecret);
     if (!restored) throw new Error('Passkey not recognised — please choose "OrahDEX Wallet" when prompted.');
     wallet = restored;
   }
 
-  const secret = await decryptPrivateKey(wallet.encryptedKey, wallet.iv, rawId);
+  const secret = await decryptPrivateKey(wallet.encryptedKey, wallet.iv, rawId, prfSecret);
   const isMnemonic = secret.trim().split(/\s+/).length >= 12 && !secret.startsWith("0x");
   if (!isMnemonic)
     throw new Error("Legacy wallet format does not support Solana signing. Please re-import your seed phrase.");
@@ -1047,18 +1097,21 @@ export async function signWithPasskey(
   if (!wallet) throw new Error("Wallet not found. Please create or import a passkey wallet first.");
 
   const challenge = new TextEncoder().encode(message.slice(0, 32));
-  const assertion = await navigator.credentials.get({
-    publicKey: {
-      challenge,
-      allowCredentials: [{ id: b642buf(url2b64(credentialId)), type: "public-key" }],
-      userVerification: "required",
-      timeout:          60_000,
-    },
-  }) as PublicKeyCredential | null;
+  const assertion = await requestPasskeyAssertion({
+    challenge,
+    allowCredentials: [{ id: b642buf(url2b64(credentialId)), type: "public-key" }],
+    userVerification: "required",
+    timeout:          60_000,
+  });
 
   if (!assertion) throw new Error('Authentication cancelled — tap the button again to retry.');
 
-  const secret = await decryptPrivateKey(wallet.encryptedKey, wallet.iv, assertion.rawId);
+  const secret = await decryptPrivateKey(
+    wallet.encryptedKey,
+    wallet.iv,
+    assertion.rawId,
+    getPrfSecretFromAssertion(assertion),
+  );
 
   const { privateKeyToAccount } = await import("viem/accounts");
   const isMnemonic = secret.trim().split(/\s+/).length >= 12 && !secret.startsWith("0x");
@@ -1107,14 +1160,12 @@ export async function getNativePasskeySecret(evmAddress: string): Promise<string
 
   let assertion: PublicKeyCredential | null;
   try {
-    assertion = await navigator.credentials.get({
-      publicKey: {
-        challenge:        crypto.getRandomValues(new Uint8Array(32)),
-        allowCredentials,
-        userVerification: "required",
-        timeout:          60_000,
-      },
-    }) as PublicKeyCredential | null;
+    assertion = await requestPasskeyAssertion({
+      challenge:        crypto.getRandomValues(new Uint8Array(32)),
+      allowCredentials,
+      userVerification: "required",
+      timeout:          60_000,
+    });
   } catch (err: any) {
     const msg: string = (err?.message ?? "").toLowerCase();
     if (msg.includes("cancel") || msg.includes("abort") || msg.includes("dismiss"))
@@ -1126,14 +1177,15 @@ export async function getNativePasskeySecret(evmAddress: string): Promise<string
   if (!assertion) throw new Error('Authentication cancelled — tap the button again to retry.');
 
   const rawId        = assertion.rawId;
+  const prfSecret    = getPrfSecretFromAssertion(assertion);
   const credentialId = b642url(buf2b64(rawId));
   let wallet = wallets.find(w => w.credentialId === credentialId);
   if (!wallet) {
-    const restored = await tryRestoreFromServer(credentialId, rawId);
+    const restored = await tryRestoreFromServer(credentialId, rawId, prfSecret);
     if (!restored) throw new Error('Passkey not recognised — please choose "OrahDEX Wallet" when prompted.');
     wallet = restored;
   }
-  return decryptPrivateKey(wallet.encryptedKey, wallet.iv, rawId);
+  return decryptPrivateKey(wallet.encryptedKey, wallet.iv, rawId, prfSecret);
 }
 
 /**

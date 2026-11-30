@@ -21,6 +21,8 @@
  * pay the full PBKDF2 cost per guess against each blob separately.
  */
 
+import { getPasskeyRpId, getPasskeyRpIdCandidates } from "@/lib/passkeyRpId";
+
 const VERIFIER_KEY  = "orahdex_pin_verifier_v1";
 const WALLETS_KEY   = "orahdex_imported_wallets_v1";
 const DERIVED_KEY   = "orahdex_derived_addresses_v1";
@@ -434,7 +436,7 @@ export async function createImportPasskey(label: string): Promise<{
   const cred = await navigator.credentials.create({
     publicKey: {
       challenge: regChallenge,
-      rp:        { name: RP_NAME, id: window.location.hostname },
+      rp:        { name: RP_NAME, id: getPasskeyRpId(window.location.hostname) },
       user:      { id: userId, name: label, displayName: label },
       pubKeyCredParams: [
         { alg: -7,   type: "public-key" },
@@ -442,8 +444,8 @@ export async function createImportPasskey(label: string): Promise<{
       ],
       authenticatorSelection: {
         authenticatorAttachment: "platform",
-        residentKey:             "preferred",
-        requireResidentKey:      false,
+        residentKey:             "required",
+        requireResidentKey:      true,
         userVerification:        "required",
       },
       timeout:     60_000,
@@ -475,15 +477,29 @@ export async function createImportPasskey(label: string): Promise<{
 async function getPasskeyPrfSecret(credentialId: string): Promise<ArrayBuffer> {
   if (!window.PublicKeyCredential) throw new Error("Passkeys not supported on this device");
   const challenge = randomBytes(32);
-  const assertion = await navigator.credentials.get({
-    publicKey: {
-      challenge,
-      allowCredentials: [{ id: b642buf(url2b64(credentialId)), type: "public-key" }],
-      userVerification: "required",
-      timeout:          60_000,
-      extensions:       { prf: { eval: { first: PRF_SALT } } } as AuthenticationExtensionsClientInputs,
-    },
-  }) as PublicKeyCredential | null;
+  const relyingPartyIds = getPasskeyRpIdCandidates(window.location.hostname);
+  let assertion: PublicKeyCredential | null = null;
+  let lastError: unknown;
+  for (const rpId of relyingPartyIds) {
+    try {
+      assertion = await navigator.credentials.get({
+        publicKey: {
+          challenge,
+          rpId,
+          allowCredentials: [{ id: b642buf(url2b64(credentialId)), type: "public-key" }],
+          userVerification: "required",
+          timeout:          60_000,
+          extensions:       { prf: { eval: { first: PRF_SALT } } } as AuthenticationExtensionsClientInputs,
+        },
+      }) as PublicKeyCredential | null;
+      break;
+    } catch (error) {
+      lastError = error;
+      const message = error instanceof Error ? error.message.toLowerCase() : "";
+      if (rpId === relyingPartyIds.at(-1) || message.includes("cancel") || message.includes("abort")) throw error;
+    }
+  }
+  if (!assertion && lastError) throw lastError;
   if (!assertion) throw new Error("Passkey authentication cancelled");
 
   const ext = assertion.getClientExtensionResults() as PrfExtensionResults;

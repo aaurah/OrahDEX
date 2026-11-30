@@ -490,10 +490,9 @@ router.post("/bsv/broadcast", (_req, res) => {
 });
 
 /* ── Passkey Wallet — Cloud Backup & Restore ────────────────────────────────
- * Stores the encrypted wallet blob on the server, keyed by credential ID.
- * The blob is AES-GCM encrypted with the passkey rawId — completely
- * safe to store server-side because it cannot be decrypted without
- * biometric authentication on the original device/OS ecosystem.
+ * Stores PRF-encrypted wallet blobs keyed by credential ID. New backups must
+ * use the WebAuthn PRF envelope; credential IDs are public and are never valid
+ * encryption keys. Existing v1 rows remain readable for legacy wallet recovery.
  *
  * POST /api/passkey/backup   — save encrypted wallet
  * GET  /api/passkey/backup/:credentialId — retrieve backup
@@ -510,11 +509,39 @@ router.post("/passkey/backup", async (req, res) => {
       res.status(400).json({ error: "credentialId, encryptedKey, iv and address are required" });
       return;
     }
+    if (typeof encryptedKey !== "string" || !encryptedKey.startsWith("prf2:")) {
+      res.status(400).json({ error: "Passkey backups must use PRF-based encryption." });
+      return;
+    }
     const key = `pk_bk:${credentialId}`;
     const value = JSON.stringify({ credentialId, encryptedKey, iv, address, label: label ?? "Passkey Wallet", savedAt: Date.now() });
+    const [existing] = await db.select().from(platformSettingsTable).where(
+      drizzleSql`${platformSettingsTable.key} = ${key}`
+    );
+    if (existing) {
+      const saved = JSON.parse(existing.value) as { encryptedKey?: string; iv?: string; address?: string };
+      if (saved.encryptedKey === encryptedKey && saved.iv === iv && saved.address === address) {
+        res.json({ success: true, alreadySaved: true });
+        return;
+      }
+      res.status(409).json({ error: "A passkey backup already exists and cannot be overwritten." });
+      return;
+    }
     await db.insert(platformSettingsTable)
       .values({ key, value })
-      .onConflictDoUpdate({ target: platformSettingsTable.key, set: { value, updatedAt: new Date() } });
+      .onConflictDoNothing({ target: platformSettingsTable.key });
+    const [savedRow] = await db.select().from(platformSettingsTable).where(
+      drizzleSql`${platformSettingsTable.key} = ${key}`
+    );
+    if (!savedRow) {
+      res.status(500).json({ error: "Backup could not be verified." });
+      return;
+    }
+    const saved = JSON.parse(savedRow.value) as { encryptedKey?: string; iv?: string; address?: string };
+    if (saved.encryptedKey !== encryptedKey || saved.iv !== iv || saved.address !== address) {
+      res.status(409).json({ error: "A passkey backup already exists and cannot be overwritten." });
+      return;
+    }
     res.json({ success: true });
   } catch (err: any) {
     res.status(500).json({ error: "Backup failed" });
@@ -523,6 +550,7 @@ router.post("/passkey/backup", async (req, res) => {
 
 router.get("/passkey/backup/:credentialId", async (req, res) => {
   try {
+    res.setHeader("Cache-Control", "no-store");
     const key = `pk_bk:${req.params.credentialId}`;
     const [row] = await db.select().from(platformSettingsTable).where(
       drizzleSql`${platformSettingsTable.key} = ${key}`
