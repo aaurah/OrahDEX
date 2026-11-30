@@ -1040,9 +1040,21 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     setTrailingRate("");
   }, [rawSymbol]);
   const [showOrderForm, setShowOrderForm] = useState(false);
+  const [orderFormRevealRequest, setOrderFormRevealRequest] = useState(0);
   const [atomicSwapOpen, setAtomicSwapOpen] = useState(false);
   const scrollBodyRef  = useRef<HTMLDivElement>(null);
   const orderFormRef   = useRef<HTMLDivElement>(null);
+  const revealOrderForm = useCallback(() => {
+    setShowOrderForm(true);
+    setOrderFormRevealRequest(request => request + 1);
+  }, []);
+  useEffect(() => {
+    if (!showOrderForm || orderFormRevealRequest === 0) return;
+    const frame = requestAnimationFrame(() => {
+      orderFormRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [showOrderForm, orderFormRevealRequest]);
   const [receiveAddress, setReceiveAddress] = useState("");
   const baseChain = getAssetNativeChain(base);
   const canReceiveBase = walletCanReceive(network, baseChain);
@@ -1995,7 +2007,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                         if (bQ != null) setAmount(bQ.toFixed(3));
                         setSide("buy");
                         setOrderError(null);
-                        setShowOrderForm(true);
+                        revealOrderForm();
                       }}
                     >
                       <div
@@ -2026,7 +2038,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                         if (aQ != null) setAmount(aQ.toFixed(3));
                         setSide("sell");
                         setOrderError(null);
-                        setShowOrderForm(true);
+                        revealOrderForm();
                       }}
                     >
                       <div
@@ -3151,13 +3163,14 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
           <>
             {/* Buy button */}
             <button
+              data-testid="action-buy"
               onClick={() => {
                 if (side === "buy" && showOrderForm && amtNum > 0) {
                   handlePlaceOrder();
                 } else {
                   setSide("buy");
                   setOrderError(null);
-                  setShowOrderForm(true);
+                  revealOrderForm();
                 }
               }}
               disabled={isSubmitting}
@@ -3179,13 +3192,14 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
 
             {/* Sell button */}
             <button
+              data-testid="action-sell"
               onClick={() => {
                 if (side === "sell" && showOrderForm && amtNum > 0) {
                   handlePlaceOrder();
                 } else {
                   setSide("sell");
                   setOrderError(null);
-                  setShowOrderForm(true);
+                  revealOrderForm();
                 }
               }}
               disabled={isSubmitting}
