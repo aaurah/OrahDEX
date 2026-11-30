@@ -1,0 +1,27 @@
+import { db } from "@workspace/db";
+import { marketsTable } from "@workspace/db/schema";
+import { inArray, sql } from "drizzle-orm";
+
+const EXCHANGE_MARKET_TYPES = ["spot", "futures", "perpetual"] as const;
+
+/**
+ * Count configured native exchange markets without including external swap
+ * provider listings. Active means both enabled and marked active.
+ */
+export async function getExchangePairCounts(): Promise<{ active: number; total: number }> {
+  const [row] = await db
+    .select({
+      active: sql<number>`count(*) filter (
+        where ${marketsTable.enabled} = true
+          and ${marketsTable.status} = 'active'
+      )::int`,
+      total: sql<number>`count(*)::int`,
+    })
+    .from(marketsTable)
+    .where(inArray(marketsTable.type, EXCHANGE_MARKET_TYPES));
+
+  return {
+    active: Number(row?.active ?? 0),
+    total: Number(row?.total ?? 0),
+  };
+}

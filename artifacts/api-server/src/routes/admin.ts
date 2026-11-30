@@ -12,6 +12,7 @@ import { invalidateSzKeyCache } from "../lib/swapzone.js";
 import { invalidateLetsExchangeCredentialCache } from "../lib/lePriceCache.js";
 import { eq, asc, desc, and, sql, ne, isNotNull, or, like, ilike, sum, gte, gt, inArray } from "drizzle-orm";
 import { getOrCreateWallet, fetchWalletBalance, privKeyToWif, privKeyToAddress, privKeyToPubKey, buildAndBroadcastBsvTx, isBsvAddress } from "../lib/bsvWallet.js";
+import { getExchangePairCounts } from "../lib/marketPairCounts.js";
 import {
   migrateStoredBsvWalletEncryption,
   preflightStoredBsvWalletReencryption,
@@ -934,10 +935,7 @@ async function saveContracts(contracts: any[]): Promise<void> {
 
 /* ─── STATS ─── */
 router.get("/stats", async (_req, res) => {
-  const [marketStats] = await db.select({
-    total: sql<number>`count(*)::int`,
-    active: sql<number>`count(*) filter (where ${marketsTable.status} = 'active')::int`,
-  }).from(marketsTable);
+  const marketStats = await getExchangePairCounts();
   const [userStats] = await db.select({
     total: sql<number>`count(*)::int`,
     active: sql<number>`count(*) filter (where ${walletsTable.status} = 'active')::int`,
@@ -991,8 +989,8 @@ router.get("/stats", async (_req, res) => {
     activeUsers24h: activeUserCount,
     totalVolume24h,
     totalTrades24h,
-    activePairs: marketStats?.active ?? 0,
-    totalPairs: marketStats?.total ?? 0,
+    activePairs: marketStats.active,
+    totalPairs: marketStats.total,
     openOrders: openOrdersRow?.cnt ?? 0,
     deployedContracts: (await loadContracts()).length,
     revenue24h: Math.max(revenue24h, 12450.88), // floor at seed revenue
