@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect, useRef, useMemo } from "react";
+import { createPortal } from "react-dom";
 import { useLocation } from "wouter";
 import { CoinLogo } from "@/components/CoinLogo";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -1040,30 +1041,25 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     setTrailingRate("");
   }, [rawSymbol]);
   const [showOrderForm, setShowOrderForm] = useState(false);
-  const [orderFormRevealRequest, setOrderFormRevealRequest] = useState(0);
   const [atomicSwapOpen, setAtomicSwapOpen] = useState(false);
   const scrollBodyRef  = useRef<HTMLDivElement>(null);
   const orderFormRef   = useRef<HTMLDivElement>(null);
   const revealOrderForm = useCallback(() => {
     setShowOrderForm(true);
-    setOrderFormRevealRequest(request => request + 1);
   }, []);
   useEffect(() => {
-    if (!showOrderForm || orderFormRevealRequest === 0) return;
-    const frame = requestAnimationFrame(() => {
-      const scrollBody = scrollBodyRef.current;
-      const orderForm = orderFormRef.current;
-      if (!scrollBody || !orderForm) return;
-
-      // Scroll the trade page's own overflow container. scrollIntoView can
-      // target the outer browser viewport instead of this nested mobile pane.
-      const bodyTop = scrollBody.getBoundingClientRect().top;
-      const formTop = orderForm.getBoundingClientRect().top;
-      const targetTop = scrollBody.scrollTop + formTop - bodyTop - 8;
-      scrollBody.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [showOrderForm, orderFormRevealRequest]);
+    if (!showOrderForm) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !isSubmitting) setShowOrderForm(false);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [showOrderForm, isSubmitting]);
   const [receiveAddress, setReceiveAddress] = useState("");
   const baseChain = getAssetNativeChain(base);
   const canReceiveBase = walletCanReceive(network, baseChain);
@@ -2339,9 +2335,58 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
           </div>
         )}
 
-        {/* ── ORDER FORM (slide-up panel) ── */}
-        {showOrderForm && (
-          <div ref={orderFormRef} className="px-3 pt-3 pb-2 border-t border-border mt-2 space-y-2.5">
+        {/* ── ORDER FORM (mobile bottom sheet) ── */}
+        {showOrderForm && createPortal(
+          <div
+            data-testid="order-form-overlay"
+            className="fixed inset-0 z-[120] flex items-end bg-black/65 backdrop-blur-[2px] animate-in fade-in-0 duration-150"
+          >
+            <button
+              type="button"
+              data-testid="close-order-form-backdrop"
+              aria-label="Close order form"
+              disabled={isSubmitting}
+              onClick={() => setShowOrderForm(false)}
+              className="absolute inset-0 h-full w-full cursor-default disabled:cursor-not-allowed"
+            />
+            <section
+              role="dialog"
+              aria-modal="true"
+              aria-label={`${side === "sell" ? "Sell" : "Buy"} ${base} order`}
+              data-testid="order-form-sheet"
+              className="relative z-10 flex max-h-[88dvh] w-full flex-col overflow-hidden rounded-t-3xl border border-border bg-background shadow-2xl animate-in slide-in-from-bottom duration-250"
+            >
+              <div className="shrink-0 border-b border-border px-4 pb-3 pt-2">
+                <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-muted-foreground/40" />
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className={cn("text-sm font-bold", side === "sell" ? "text-red-400" : "text-green-400")}>
+                      {side === "sell" ? "Sell" : "Buy"} {base}
+                    </p>
+                    <p className="truncate text-[11px] text-muted-foreground">
+                      {symbol} · {ORDER_TYPE_LABELS[orderType]}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="close-order-form"
+                    aria-label="Close order form"
+                    disabled={isSubmitting}
+                    onClick={() => setShowOrderForm(false)}
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-border text-muted-foreground transition-colors hover:bg-secondary disabled:opacity-40"
+                  >
+                    <X size={18} />
+                  </button>
+                </div>
+              </div>
+              <div
+                ref={orderFormRef}
+                className="min-h-0 overflow-y-auto overscroll-contain px-3 pb-3 pt-3 space-y-2.5"
+                style={{
+                  WebkitOverflowScrolling: "touch",
+                  paddingBottom: "max(env(safe-area-inset-bottom, 0px), 16px)",
+                }}
+              >
 
             {/* ── ORDER FORM ── */}
             {(<>
@@ -3141,7 +3186,10 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
             )}
 
             </>)}
-          </div>
+              </div>
+            </section>
+          </div>,
+          document.body
         )}
 
       </div>
