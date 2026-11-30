@@ -1225,7 +1225,8 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       return sum + qty * px;
     }, 0);
 
-  const change = parseFloat(ticker?.priceChangePercent) || lePairChange || 0;
+  const tickerChange = Number(ticker?.priceChangePercent);
+  const change = Number.isFinite(tickerChange) ? tickerChange : lePairChange;
   const high24 = parseFloat(ticker?.highPrice) || 0;
   const low24  = parseFloat(ticker?.lowPrice)  || 0;
   const vol24  = parseFloat(ticker?.volume)    || 0;
@@ -1867,6 +1868,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
             subIndicator={activeIndicator ? (INDICATOR_TO_SUB[activeIndicator] ?? undefined) : undefined}
             data={candleRows}
             livePrice={chartPrice}
+            liveChangePercent={change}
             externalDataOnly={true}
             externalDataLoading={candlesLoading}
             dataSourceLabel={isFutures ? "SPOT REFERENCE" : undefined}
