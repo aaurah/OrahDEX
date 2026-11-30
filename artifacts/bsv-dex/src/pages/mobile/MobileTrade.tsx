@@ -1225,7 +1225,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       return sum + qty * px;
     }, 0);
 
-  const tickerChange = Number(ticker?.priceChangePercent);
+  const tickerChange = Number(ticker?.priceChangePercent ?? ticker?.priceChangePercent24h);
   const change = Number.isFinite(tickerChange) ? tickerChange : lePairChange;
   const high24 = parseFloat(ticker?.highPrice) || 0;
   const low24  = parseFloat(ticker?.lowPrice)  || 0;

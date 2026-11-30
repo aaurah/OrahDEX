@@ -96,17 +96,17 @@ test("live price adjusts the current candle while preserving its execution range
   assert.equal(withLive[0].low, 0.1797);
   assert.equal(withLive[0].volume, 8);
 });
-test("the history-cap warning appears only after the response fills the cap", () => {
-  const now = Date.parse("2026-12-01T04:00:00Z") / 1000;
-  assert.equal(api.chartHistoryNotice("3m", "All", 333, now - 16 * 3600, now), null);
-  assert.match(api.chartHistoryNotice("3m", "All", 1500, now - 16 * 3600, now), /Showing the latest 1,500 3m candles/);
+test("charts no longer render history notices as warnings", async () => {
+  const chart = await readFile(new URL("../src/components/trading/Chart.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(chart, /Only available candles are shown|History limit:|chartHistoryNotice/);
 });
-test("a genuinely incomplete selected date range keeps a short-history notice", () => {
-  const now = Date.parse("2026-12-01T04:00:00Z") / 1000;
-  assert.match(
-    api.chartHistoryNotice("3m", "1D", 333, now - 16 * 3600, now),
-    /Only available candles are shown/,
-  );
+test("every mobile trade pair passes its live ticker percentage to the chart and picker", async () => {
+  const mobileTrade = await readFile(new URL("../src/pages/mobile/MobileTrade.tsx", import.meta.url), "utf8");
+  const marketPicker = await readFile(new URL("../src/components/mobile/MobileMarketSelector.tsx", import.meta.url), "utf8");
+  assert.match(mobileTrade, /liveChangePercent=\{change\}/);
+  assert.match(mobileTrade, /ticker\?\.priceChangePercent \?\? ticker\?\.priceChangePercent24h/);
+  assert.match(marketPicker, /queryKey: \["ticker", tickerSymbol\]/);
+  assert.match(marketPicker, /Number\(selectedTicker\.priceChangePercent \?\? selectedTicker\.priceChangePercent24h\)/);
 });
 test("the shared buttons dispatch candle and graph-range choices independently", async () => {
   const controls = {};
