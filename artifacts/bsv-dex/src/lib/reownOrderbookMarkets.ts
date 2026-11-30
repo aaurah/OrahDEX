@@ -24,15 +24,14 @@ interface PriceMarket {
   priceChangePercent24h?: number | string;
   chg?: number | string;
   type?: string;
+  enabled?: boolean;
+  status?: string;
 }
 
 interface PricePoint {
   price: number;
   change: number;
-  rank: number;
 }
-
-const REFERENCE_QUOTES = ["USDT", "USDC", "DAI"] as const;
 
 function finitePositive(value: unknown): number {
   const parsed = Number(value);
@@ -52,12 +51,6 @@ function marketParts(market: PriceMarket): { base: string; quote: string } {
   };
 }
 
-function rankMarketType(type: string | undefined): number {
-  if (type === "spot") return 0;
-  if (type === "simpleswap") return 1;
-  return 2;
-}
-
 function approvedEthereumToken(coin: ReownSwapCoin): boolean {
   const symbol = coin.symbol.trim().toUpperCase();
   const address = coin.address.split(":").pop()?.toLowerCase();
@@ -71,9 +64,9 @@ function approvedEthereumToken(coin: ReownSwapCoin): boolean {
 }
 
 /**
- * Build real Ethereum order-book market options only from Reown's Ethereum
- * token list when the token's contract and decimals exactly match OrahDEX's
- * existing escrow allowlist. Prices are references, not book depth or volume.
+ * Build Ethereum order-book options only when Reown's token metadata matches
+ * OrahDEX's escrow allowlist and an active, enabled native TOKEN/ETH spot pair
+ * already exists. Token-list membership or a cross-price is not a market.
  */
 export function buildReownOrderbookMarkets(
   coins: ReownSwapCoin[],
@@ -82,8 +75,9 @@ export function buildReownOrderbookMarkets(
   const prices = new Map<string, PricePoint>();
 
   for (const market of markets) {
+    if (market.type !== "spot" || market.enabled !== true || market.status !== "active") continue;
     const { base, quote } = marketParts(market);
-    if (!base || !quote || market.type === "futures") continue;
+    if (!base || !quote) continue;
     const price = finitePositive(market.lastPrice ?? market.price);
     if (!price) continue;
 
@@ -91,10 +85,8 @@ export function buildReownOrderbookMarkets(
     const candidate = {
       price,
       change: finiteNumber(market.priceChangePercent24h ?? market.chg),
-      rank: rankMarketType(market.type),
     };
-    const previous = prices.get(key);
-    if (!previous || candidate.rank < previous.rank) prices.set(key, candidate);
+    if (!prices.has(key)) prices.set(key, candidate);
   }
 
   const result = new Map<string, ReownOrderbookMarket>();
@@ -103,22 +95,7 @@ export function buildReownOrderbookMarkets(
     const base = coin.symbol.trim().toUpperCase();
     const symbol = `${base}/ETH`;
 
-    let pricePoint = prices.get(symbol);
-    if (!pricePoint) {
-      for (const quote of REFERENCE_QUOTES) {
-        const baseReference = prices.get(`${base}/${quote}`);
-        const ethReference = prices.get(`ETH/${quote}`);
-        if (!baseReference || !ethReference || ethReference.price <= 0) continue;
-        const derivedPrice = baseReference.price / ethReference.price;
-        if (!Number.isFinite(derivedPrice) || derivedPrice <= 0) continue;
-        pricePoint = {
-          price: derivedPrice,
-          change: baseReference.change - ethReference.change,
-          rank: 0,
-        };
-        break;
-      }
-    }
+    const pricePoint = prices.get(symbol);
     if (!pricePoint || pricePoint.price <= 0) continue;
 
     result.set(symbol, {

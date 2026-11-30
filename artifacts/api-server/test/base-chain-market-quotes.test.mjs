@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
 const routes = await readFile(new URL("../src/routes/markets.ts", import.meta.url), "utf8");
+const pairCounts = await readFile(new URL("../src/lib/marketPairCounts.ts", import.meta.url), "utf8");
 const priceUpdater = await readFile(new URL("../src/lib/priceUpdater.ts", import.meta.url), "utf8");
 
 test("public market lists, counts, and search exclude synthetic spot pairs quoted in BASE", () => {
@@ -20,10 +21,13 @@ test("public market lists, counts, and search exclude synthetic spot pairs quote
   );
   const catalog = routes.slice(routes.indexOf('router.get("/markets/catalog",'));
 
-  for (const route of [marketList, marketCount, marketSearch]) {
+  for (const route of [marketList, marketSearch]) {
     assert.match(route, /ne\(marketsTable\.type,\s*"spot"\)/);
     assert.match(route, /ne\(marketsTable\.quoteAsset,\s*"BASE"\)/);
   }
+  assert.match(marketCount, /getExchangePairCounts/);
+  assert.match(pairCounts, /ne\(marketsTable\.type,\s*"spot"\)/);
+  assert.match(pairCounts, /ne\(marketsTable\.quoteAsset,\s*"BASE"\)/);
   assert.match(catalog, /NOT \(type = 'spot' AND quote_asset = 'BASE'\)/);
 });
 

@@ -170,9 +170,9 @@ export function AdminSystemHealth() {
                 sub="Pool size"
               />
               <MetricCard
-                icon={Activity} label="Active Markets" color="violet"
+                icon={Activity} label="Active Exchange Pairs" color="violet"
                 value={String(data.activeMarkets ?? "—")}
-                sub={`of ${data.totalMarkets ?? "—"} total`}
+                sub={`of ${data.totalMarkets ?? "—"} configured spot + futures`}
                 gauge={{ value: data.activeMarkets, max: data.totalMarkets }}
               />
               <MetricCard

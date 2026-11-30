@@ -436,7 +436,7 @@ export function AdminStatusPage() {
           color={admHealth && admHealth.dbLatencyMs > 100 ? "amber" : "green"}
         />
         <StatChip
-          label="Active Markets"
+          label="Active Exchange Pairs"
           value={admHealth ? admHealth.activeMarkets.toLocaleString() : "—"}
           sub={admHealth ? `of ${admHealth.totalMarkets.toLocaleString()} total` : undefined}
           color="blue"
