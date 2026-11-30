@@ -1051,7 +1051,16 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   useEffect(() => {
     if (!showOrderForm || orderFormRevealRequest === 0) return;
     const frame = requestAnimationFrame(() => {
-      orderFormRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      const scrollBody = scrollBodyRef.current;
+      const orderForm = orderFormRef.current;
+      if (!scrollBody || !orderForm) return;
+
+      // Scroll the trade page's own overflow container. scrollIntoView can
+      // target the outer browser viewport instead of this nested mobile pane.
+      const bodyTop = scrollBody.getBoundingClientRect().top;
+      const formTop = orderForm.getBoundingClientRect().top;
+      const targetTop = scrollBody.scrollTop + formTop - bodyTop - 8;
+      scrollBody.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
     });
     return () => cancelAnimationFrame(frame);
   }, [showOrderForm, orderFormRevealRequest]);
