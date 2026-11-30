@@ -1341,7 +1341,7 @@ export function OrderForm({
         {walletOrderbookAvailable && (
           <div className="flex items-start gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/5 px-3 py-2 text-[11px] leading-relaxed text-emerald-300">
             <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <span>Ethereum wallet-funded limit trading is enabled for this pair. Review the order, sign it, then confirm the separate escrow transaction.</span>
+            <span>Ethereum wallet-funded limit trading is enabled for this pair. Your order may wait for a matching customer order; escrow locks funds until it fills or you cancel it.</span>
           </div>
         )}
         {walletOrderbookNetworkPending && (
