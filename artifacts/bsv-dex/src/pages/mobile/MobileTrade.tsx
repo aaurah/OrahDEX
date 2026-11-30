@@ -2383,7 +2383,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                 <ShieldCheck size={12} className="text-primary shrink-0" />
                 <span className="text-primary/80 font-medium">
                   {walletOrderbookAvailable
-                    ? "Ethereum limit orders lock the required wallet funds until the order fills or you cancel it."
+                    ? "Ethereum limit orders lock wallet funds until filled or canceled. Without a matching customer order, yours may remain open."
                     : "Wallet-funded order-book trading is unavailable on this network. Use an enabled wallet-escrow market or a wallet-to-wallet swap."}
                 </span>
               </div>

@@ -36,6 +36,10 @@ import {
   verifyEvmOrderbookCancelTx,
 } from "../lib/evmOrderbookEscrow.js";
 import {
+  getActiveEthereumOrderbookPairs,
+  isActiveEthereumOrderbookPair,
+} from "../lib/ethereumOrderbookMarkets.js";
+import {
   buildOrderAuthMessage, verifyEvmSignature, isOrderNonceConsumed, recordConsumedOrderNonce,
   buildOrderActionAuthMessage, verifyWalletMessageSignature,
   verifyBsvWithdrawSignature, verifySolWithdrawSignature,
@@ -240,10 +244,17 @@ function serializeOrder(o: typeof ordersTable.$inferSelect) {
 router.get("/orders/evm-settlement/config", async (req, res) => {
   try {
     res.setHeader("Cache-Control", "no-store");
-    res.json(await getEvmOrderbookEscrowConfig());
+    const [config, supportedPairs] = await Promise.all([
+      getEvmOrderbookEscrowConfig(),
+      getActiveEthereumOrderbookPairs(),
+    ]);
+    res.json({
+      ...config,
+      supportedPairs: config.available ? supportedPairs : [],
+    });
   } catch (err: any) {
     req.log.warn({ err: err?.message }, "EVM orderbook settlement config check failed");
-    res.json({ chainId: 1, available: false });
+    res.json({ chainId: 1, available: false, supportedPairs: [] });
   }
 });
 
@@ -729,11 +740,20 @@ router.post("/orders", async (req, res) => {
     let fundingRef = "";
     if (parseFloat(lockAmount) > 0 && lockAsset) {
       const requestedOrderbookLock = body.orderbookLockTxHash;
-      const isEthereumSpotPair =
+      const ethereumTokenPair =
         isEvmAddress &&
         chainId === 1 &&
         type === "limit" &&
         supportsEthereumOrderbookPair(baseAsset!, quoteAsset);
+      const isEthereumSpotPair = ethereumTokenPair &&
+        await isActiveEthereumOrderbookPair(symbol);
+      if (ethereumTokenPair && !isEthereumSpotPair) {
+        res.status(400).json({
+          error: "This Ethereum pair is not currently enabled for escrow-backed limit orders.",
+          code: "ORDERBOOK_PAIR_NOT_ENABLED",
+        });
+        return;
+      }
 
       if (requestedOrderbookLock != null) {
         const expiresAt = Number(body.orderbookExpiresAt);
