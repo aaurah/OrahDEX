@@ -510,6 +510,20 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
     refetchInterval: 30_000,
   });
 
+  const tickerSymbol = currentSymbol?.replace(/^([^-]+)-/, "$1/") ?? "";
+  const { data: selectedTicker } = useQuery({
+    queryKey: ["ticker", tickerSymbol],
+    queryFn: async () => {
+      const response = await fetch(`${BASE}/api/markets/${encodeURIComponent(tickerSymbol)}/ticker`);
+      if (!response.ok) throw new Error("Selected market ticker unavailable");
+      return response.json();
+    },
+    enabled: open && mode !== "futures" && !!tickerSymbol,
+    staleTime: 3_000,
+    refetchInterval: 5_000,
+    retry: false,
+  });
+
   const {
     data: reownCoins = [],
     isError: reownCatalogError,
@@ -640,6 +654,22 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
       .filter(g => !existingBases.has(g.base) && g.price > 0)
       .map(g => ({ symbol: g.symbol, base: g.base, quote: g.quote, price: g.price, chg: g.chg, type: "spot" as const, network: g.network, swapOnly: true, reownOrderbook: false }));
     rows = [...rows, ...newRows];
+  }
+
+  if (mode !== "futures" && currentSymbol && selectedTicker) {
+    const pair = currentSymbol.replace(/^([^-]+)-/, "$1/").replace(/-PERP$/i, "").split(/[/-]/);
+    const selectedBase = pair[0]?.toUpperCase();
+    const selectedQuote = pair[1]?.toUpperCase();
+    const livePrice = Number(selectedTicker.lastPrice);
+    const liveChange = Number(selectedTicker.priceChangePercent ?? selectedTicker.priceChangePercent24h);
+    rows = rows.map((row) => {
+      if (row.base.toUpperCase() !== selectedBase || row.quote.toUpperCase() !== selectedQuote) return row;
+      return {
+        ...row,
+        ...(Number.isFinite(livePrice) && livePrice > 0 ? { price: livePrice } : {}),
+        ...(Number.isFinite(liveChange) ? { chg: liveChange } : {}),
+      };
+    });
   }
 
   // Pair charts require a real current price. Unpriced conversion-only assets

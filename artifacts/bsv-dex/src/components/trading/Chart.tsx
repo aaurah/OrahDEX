@@ -39,6 +39,7 @@ interface ChartProps {
   dataSourceLabel?: string;
   disableAutoInterval?: boolean;
   livePrice?: number;
+  liveChangePercent?: number;
 }
 
 function normalizeCandleRows(input: unknown): Candle[] {
@@ -348,6 +349,7 @@ function OrahChart({
   disableAutoInterval = true,
   tradeRevision,
   livePrice: livePriceProp,
+  liveChangePercent: liveChangePercentProp,
 }: ChartProps) {
   const mainRef   = useRef<HTMLDivElement>(null);
   const subRef    = useRef<HTMLDivElement>(null);
@@ -1304,7 +1306,10 @@ function OrahChart({
 
   /* ── Derived display values ─────────────────────────────────────────── */
   const lastP    = livePrice || candles[candles.length - 1]?.close || 0;
-  const isUp     = (ticker?.change ?? 0) >= 0;
+  const changePercent = Number.isFinite(liveChangePercentProp)
+    ? Number(liveChangePercentProp)
+    : ticker?.change ?? 0;
+  const isUp     = changePercent >= 0;
   const decimals = lastP < 0.000001 ? 12 : lastP < 0.0001 ? 10 : lastP < 0.01 ? 8 : lastP < 1 ? 6 : lastP < 100 ? 4 : 2;
   const col      = getChartColors(theme);
   const isLight  = col.bg === '#ffffff';
@@ -1340,7 +1345,7 @@ function OrahChart({
               {pPrefix}{lastP.toLocaleString(undefined, { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}{pSuffix}
             </span>
             <span className={`text-xs font-bold px-1.5 py-0.5 rounded shrink-0 ${isUp ? 'text-green-400 bg-green-400/10' : 'text-red-400 bg-red-400/10'}`}>
-              {isUp ? '+' : ''}{(ticker?.change ?? 0).toFixed(2)}%
+              {isUp ? '+' : ''}{changePercent.toFixed(2)}%
             </span>
             {ticker && (
               <>
@@ -1389,7 +1394,7 @@ function OrahChart({
               candles.length,
               candles.length ? Number(candles[0].time) : null,
             );
-            return notice ? <p role="status" className="px-3 pb-1 text-[10px] text-amber-400">{notice}</p> : null;
+            return notice ? <p role="status" className="px-3 pb-1 text-[10px] text-muted-foreground">{notice}</p> : null;
           })()}
         </div>
       )}

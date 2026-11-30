@@ -133,7 +133,7 @@ export function chartHistoryNotice(
   // A long-range preset is only limited when the API actually fills the
   // request. Sparse history below the cap should not look like an error.
   if (plan.limited && candleCount >= plan.limit) {
-    return `History limit: ${plan.limit.toLocaleString()} recent ${interval} candles. The selected view may not be fully covered; candle size stays unchanged.`;
+    return `Showing the latest ${plan.limit.toLocaleString()} ${interval} candles; older candles are not loaded.`;
   }
 
   const bounds = chartRangeBounds(range, now);
@@ -141,7 +141,7 @@ export function chartHistoryNotice(
     candleCount > 0 &&
     firstCandleTime !== null &&
     firstCandleTime > bounds.from + plan.candleSeconds;
-  return partial ? "Available history is shorter than this view; showing the available candles." : null;
+  return partial ? "Only available candles are shown for this view." : null;
 }
 
 export function visibleChartRange(times: number[], range: ChartRange, now = Date.now() / 1000) {
