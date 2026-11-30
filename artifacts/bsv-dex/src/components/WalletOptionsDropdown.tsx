@@ -1,9 +1,12 @@
 import { useRef, useState, useEffect } from 'react';
-import { LogOut, Wallet, Copy, Check, ChevronDown, ArrowLeftRight } from 'lucide-react';
+import { LogOut, Wallet, Copy, Check, ChevronDown, ArrowLeftRight, Link2 } from 'lucide-react';
 import { useWalletStore, type WalletNetwork } from '@/store/useWalletStore';
 import { useWalletModalStore } from '@/store/useWalletModalStore';
 import { ChainSwitcherDropdown } from './ChainSwitcherDropdown';
 import { cn, getProviderLabel } from '@/lib/utils';
+import { getWalletNetworkOptions } from '@/lib/walletNetworkOptions';
+import { getDerivedAddresses } from '@/lib/walletPin';
+import { useLocation } from 'wouter';
 
 function shortenAddress(addr: string) {
   if (!addr) return '';
@@ -32,6 +35,7 @@ export function WalletOptionsDropdown({ compact = false }: Props) {
     internalXrpAddress, internalLtcAddress, internalDogeAddress, internalTronAddress,
   } = useWalletStore();
   const { open: openWalletModal } = useWalletModalStore();
+  const [, setLocation] = useLocation();
   const [open, setOpen]           = useState(false);
   const [copied, setCopied]       = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -82,6 +86,20 @@ export function WalletOptionsDropdown({ compact = false }: Props) {
     openWalletModal();
   };
 
+  const persistedAddresses = getDerivedAddresses(internalEvmAddress ?? address);
+  const networkOptions = getWalletNetworkOptions(network, address, {
+    evm: internalEvmAddress,
+    bsv: internalBsvAddress ?? persistedAddresses?.bsv ?? null,
+    btc: internalBtcAddress ?? persistedAddresses?.btc ?? null,
+    sol: internalSolAddress ?? persistedAddresses?.sol ?? null,
+    bch: internalBchAddress ?? persistedAddresses?.bch ?? null,
+    xrp: internalXrpAddress ?? persistedAddresses?.xrp ?? null,
+    ltc: internalLtcAddress ?? persistedAddresses?.ltc ?? null,
+    doge: internalDogeAddress ?? persistedAddresses?.doge ?? null,
+    tron: internalTronAddress ?? persistedAddresses?.tron ?? null,
+  });
+  const linkedNetworkCount = networkOptions.filter(option => !!option.address).length;
+
   return (
     <div ref={ref} className="relative">
       {/* Trigger button */}
@@ -129,7 +147,7 @@ export function WalletOptionsDropdown({ compact = false }: Props) {
       {/* Dropdown panel */}
       {open && (
         <div className={cn(
-          'absolute z-50 mt-2 bg-card border border-border rounded-2xl shadow-2xl shadow-black/20 overflow-hidden',
+          'absolute z-50 mt-2 max-h-[min(80dvh,720px)] overflow-y-auto overscroll-contain bg-card border border-border rounded-2xl shadow-2xl shadow-black/20',
           compact ? 'right-0 w-64' : 'right-0 w-72'
         )}>
           {/* Header */}
@@ -155,55 +173,57 @@ export function WalletOptionsDropdown({ compact = false }: Props) {
             )}
           </div>
 
-          {/* Network type switcher */}
-          {(() => {
-            const evmAddr  = internalEvmAddress  ?? (network === 'evm' ? address : null);
-            const bsvAddr  = internalBsvAddress  ?? (network === 'bsv' || network === 'bsv-test' ? address : null);
-            const solAddr  = internalSolAddress  ?? (network === 'sol' ? address : null);
-            const btcAddr  = internalBtcAddress  ?? (network === 'btc' ? address : null);
-            const bchAddr  = internalBchAddress  ?? (network === 'bch' ? address : null);
-            const xrpAddr  = internalXrpAddress  ?? (network === 'xrp'  ? address : null);
-            const ltcAddr  = internalLtcAddress  ?? (network === 'ltc'  ? address : null);
-            const dogeAddr = internalDogeAddress ?? (network === 'doge' ? address : null);
-            const tronAddr = internalTronAddress  ?? (network === 'tron' ? address : null);
-            const available: WalletNetwork[] = [];
-            if (evmAddr)  available.push('evm');
-            if (bsvAddr)  available.push('bsv');
-            if (btcAddr)  available.push('btc');
-            if (solAddr)  available.push('sol');
-            if (bchAddr)  available.push('bch');
-            if (xrpAddr)  available.push('xrp');
-            if (ltcAddr)  available.push('ltc');
-            if (dogeAddr) available.push('doge');
-            if (tronAddr) available.push('tron');
-            if (available.length < 2)  return null;
-            return (
-              <div className="px-3 py-2.5 border-b border-border">
-                <p className="text-[9px] text-muted-foreground uppercase tracking-wider font-semibold mb-2">Network</p>
-                <div className="flex gap-1 overflow-x-auto pb-0.5 scrollbar-none" style={{ scrollbarWidth: 'none' }}>
-                  {available.map((net) => {
-                    const isActive = network === net || (net === 'bsv' && network === 'bsv-test');
-                    return (
-                      <button
-                        key={net}
-                        onClick={() => { if (!isActive) { switchNetworkType(net); setOpen(false); } }}
-                        disabled={isActive}
-                        className={cn(
-                          "flex-none flex flex-col items-center gap-0.5 py-2 rounded-lg text-[10px] font-bold transition-all border w-12 shrink-0",
-                          isActive
-                            ? "bg-primary/15 text-primary border-primary/40"
-                            : "bg-muted/40 text-muted-foreground border-border/40 hover:bg-muted hover:text-foreground"
-                        )}
-                      >
-                        <span className="text-base leading-none">{NETWORK_ICONS[net]}</span>
-                        <span>{NETWORK_LABELS[net]}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            );
-          })()}
+          {/* Show every supported account slot; missing chain addresses stay explicit. */}
+          <div className="px-3 py-2.5 border-b border-border">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <p className="text-[9px] text-muted-foreground uppercase tracking-wider font-semibold">Networks</p>
+              <p className="text-[9px] text-muted-foreground">
+                {linkedNetworkCount} of {networkOptions.length} linked
+              </p>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {networkOptions.map(({ network: net, address: networkAddress, active }) => {
+                const status = active ? "Active" : networkAddress ? "Linked" : "Connect";
+                const label = net === "bsv" && network === "bsv-test" ? NETWORK_LABELS["bsv-test"] : NETWORK_LABELS[net];
+                return (
+                  <button
+                    key={net}
+                    type="button"
+                    data-testid={`wallet-network-${net}`}
+                    aria-label={`${label}: ${status}`}
+                    title={networkAddress ? `${label} address available` : `Connect or link a ${label} address`}
+                    onClick={() => {
+                      if (active) return;
+                      setOpen(false);
+                      if (networkAddress) switchNetworkType(net);
+                      else setLocation("/wallet?tab=addresses");
+                    }}
+                    disabled={active}
+                    className={cn(
+                      "flex min-h-14 min-w-0 flex-col items-center justify-center gap-0.5 rounded-lg border px-1 py-1.5 transition-colors",
+                      active
+                        ? "border-primary/40 bg-primary/15 text-primary"
+                        : networkAddress
+                          ? "border-border/50 bg-muted/30 text-foreground hover:bg-muted"
+                          : "border-border/40 bg-card text-muted-foreground hover:border-primary/35 hover:bg-primary/5",
+                    )}
+                  >
+                    <span className="flex items-center gap-1 text-[10px] font-bold leading-none">
+                      <span className="text-sm">{NETWORK_ICONS[net]}</span>
+                      {label}
+                    </span>
+                    <span className={cn(
+                      "inline-flex items-center gap-0.5 text-[8px] leading-none",
+                      active ? "text-primary" : networkAddress ? "text-green-500" : "text-muted-foreground",
+                    )}>
+                      {!networkAddress && <Link2 className="h-2.5 w-2.5" />}
+                      {status}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           {/* Change EVM chain */}
           {network === 'evm' && (
