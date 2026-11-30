@@ -52,6 +52,12 @@ const BINANCE_USDT_PAIRS = new Set([
   "STRK","IMX","METIS","AERO","BEAM","PRIME","PIXEL",
 ]);
 
+// FTM moved to Sonic's S ticker. Public OHLC providers have retired the old
+// FTM markets, while OrahDEX symbols and local execution history remain FTM.
+const CANDLE_PROVIDER_ASSET_ALIASES: Record<string, string> = {
+  FTM: "S",
+};
+
 /* ── Tokens not listed on OKX — skip straight to Binance/Gate.io ───────────
    OKX returns "Instrument ID doesn't exist" for these, generating noisy warn
    logs and an unnecessary extra RTT on every candle request.               ── */
@@ -441,7 +447,11 @@ async function fetchGateCrossReference(
     // Live MATIC pricing already follows polygon-ecosystem-token (POL) in
     // priceUpdater. Use the same migrated reference, not a delisted ticker.
     // This changes reference history only, never order assets or contracts.
-    const referenceAsset = asset === "MATIC" ? "POL" : asset === "1000SATS" ? "SATS" : asset;
+    const referenceAsset = asset === "MATIC"
+      ? "POL"
+      : asset === "1000SATS"
+        ? "SATS"
+        : CANDLE_PROVIDER_ASSET_ALIASES[asset] ?? asset;
     const priceScale = asset === "1000SATS" ? 1000 : 1;
     // Unit-qualified keys keep a 1000SATS price from contaminating SATS.
     // Numeric prefixes are not stripped generally: 0G is a distinct ticker.
@@ -778,6 +788,7 @@ export async function fetchRealCandles(
   const parts     = symbol.split("/");
   const base      = parts[0]?.toUpperCase() ?? "";
   const quote     = parts[1]?.toUpperCase() ?? "";
+  const providerBase = CANDLE_PROVIDER_ASSET_ALIASES[base] ?? base;
   const isUsdtPair = quote === "USDT" && base.length > 0;
   const minRequired = Math.min(3, limit);
 
@@ -814,9 +825,9 @@ export async function fetchRealCandles(
   }
 
   // ── 3. OKX (primary external history source — global, not geo-blocked) ─────
-  if (isUsdtPair && !OKX_SKIP_PAIRS.has(base)) {
+  if (isUsdtPair && !OKX_SKIP_PAIRS.has(providerBase)) {
     try {
-      const candles = await fetchOkxCandles(base, interval, limit);
+      const candles = await fetchOkxCandles(providerBase, interval, limit);
       if (isValidCandleSet(candles, minRequired)) {
         setCached(cacheKey, candles, "okx");
         onSource?.("okx");
@@ -831,7 +842,7 @@ export async function fetchRealCandles(
   // ── 3. Binance (works from some regions; try as secondary) ─────────────────
   if (isUsdtPair && BINANCE_USDT_PAIRS.has(base)) {
     try {
-      const candles = await fetchBinanceCandles(`${base}USDT`, interval, limit);
+      const candles = await fetchBinanceCandles(`${providerBase}USDT`, interval, limit);
       if (isValidCandleSet(candles, minRequired)) {
         setCached(cacheKey, candles, "binance");
         onSource?.("binance");
@@ -846,7 +857,7 @@ export async function fetchRealCandles(
   // ── 4. Gate.io (broad coverage, USDT pairs, not geo-blocked) ───────────────
   if (isUsdtPair) {
     try {
-      const candles = await fetchGateCandles(`${base}_USDT`, interval, limit);
+      const candles = await fetchGateCandles(`${providerBase}_USDT`, interval, limit);
       if (isValidCandleSet(candles, minRequired)) {
         setCached(cacheKey, candles, "gateio");
         onSource?.("gateio");

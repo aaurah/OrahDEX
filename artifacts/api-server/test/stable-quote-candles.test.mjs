@@ -27,7 +27,7 @@ function load(gate = pair => {
   if (pair === "BSV_USDT") return gateRows(10);
   if (pair === "BTC_USDT") return gateRows(100);
   return [];
-}) {
+}, okxRows = () => []) {
   const calls = [];
   const exports = {};
   const logger = { debug() {}, warn() {}, info() {}, error() {} };
@@ -46,6 +46,12 @@ function load(gate = pair => {
     fetch: async url => {
       const parsed = new URL(url);
       calls.push(parsed);
+      if (parsed.hostname === "www.okx.com") {
+        return {
+          ok: true, status: 200,
+          json: async () => ({ code: "0", msg: "", data: okxRows(parsed) }),
+        };
+      }
       if (parsed.hostname === "api.gateio.ws") {
         return { ok: true, status: 200, json: async () => gate(parsed.searchParams.get("currency_pair"), parsed) };
       }
@@ -106,6 +112,37 @@ test("legacy MATIC charts follow the existing POL live-price reference rather th
   assert.equal(candles[0].close, 5);
   assert.ok(api.calls.some(url => url.searchParams.get("currency_pair") === "POL_USDT"));
   assert.ok(!api.calls.some(url => url.searchParams.get("currency_pair") === "MATIC_USDT"));
+});
+test("FTM/USDT candles use Sonic's active S provider ticker while preserving the FTM market symbol", async () => {
+  const api = load(undefined, url => {
+    if (url.searchParams.get("instId") !== "S-USDT") return [];
+    const end = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+    return [0, 1, 2].map(offset => {
+      const price = 0.03 + offset * 0.001;
+      return [String(end - offset * 3_600_000), String(price), String(price + 0.001),
+        String(price - 0.001), String(price), "100"];
+    });
+  });
+  const { candles, source } = await read(api, "FTM/USDT");
+  assert.equal(source, "okx");
+  assert.equal(candles.length, 3);
+  assert.ok(api.calls.some(url => url.searchParams.get("instId") === "S-USDT"));
+  assert.ok(!api.calls.some(url => url.searchParams.get("instId") === "FTM-USDT"));
+});
+test("FTM-quoted markets derive aligned candles from the S successor reference", async () => {
+  const api = load(pair => {
+    if (pair === "BTC_USDT") return gateRows(100);
+    if (pair === "S_USDT") return gateRows(0.5, { increment: 0.05, spread: 0.005 });
+    return [];
+  });
+  const { candles, source } = await read(api, "BTC/FTM");
+  assert.equal(source, "cross-reference");
+  assert.equal(candles.length, 6);
+  assert.equal(candles[0].close, 200);
+  assert.equal(candles[5].close, 140);
+  assert.ok(api.calls.some(url => url.searchParams.get("currency_pair") === "S_USDT"));
+  assert.ok(!api.calls.some(url => url.searchParams.get("currency_pair") === "FTM_USDT"));
+  assert.ok(candles.every(candle => candle.volume === 0));
 });
 test("absent or timestamp-misaligned quote history stays unavailable instead of falling back to USD", async () => {
   for (const offset of [null, 1800]) {
