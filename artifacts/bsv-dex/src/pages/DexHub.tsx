@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { useLocation } from "wouter";
 import { cn } from "@/lib/utils";
+import { buildCoinChangeMap, getCoinPercentChange } from "@/lib/marketChange";
 import { BrandLogo, OrahInline, OrahO } from "@/components/BrandLogo";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { useBsvChain, fmtHashrate, fmtDifficulty, fmtMempoolMb, fmtBlockAge } from "@/hooks/useBsvChain";
@@ -599,6 +600,7 @@ export function DexHub() {
   });
 
   const allCoins: any[] = Array.isArray(coinsRaw) ? coinsRaw : [];
+  const coinChanges = useMemo(() => buildCoinChangeMap(allCoins), [allCoins]);
 
   /* ── Contract address debounce + live lookup ── */
   const IS_CONTRACT_RE = /^0x[0-9a-fA-F]{38,42}$/;
@@ -662,11 +664,18 @@ export function DexHub() {
       }
     }
     return [...rows].sort((a, b) => {
+      if (coinSort === "chg") {
+        const aChange = getCoinPercentChange(a, coinChanges);
+        const bChange = getCoinPercentChange(b, coinChanges);
+        if (aChange === null && bChange !== null) return 1;
+        if (bChange === null && aChange !== null) return -1;
+        const changeDelta = (aChange ?? 0) - (bChange ?? 0);
+        return coinSortDir === "asc" ? changeDelta : -changeDelta;
+      }
       let v = 0;
       if (coinSort === "rank")  v = (a.rank ?? a.market_cap_rank ?? 9999) - (b.rank ?? b.market_cap_rank ?? 9999);
       if (coinSort === "base")  v = a.name.localeCompare(b.name);
       if (coinSort === "price") v = a.price - b.price;
-      if (coinSort === "chg")   v = a.change24h - b.change24h;
       if (coinSort === "vol")   v = a.volume24h - b.volume24h;
       return coinSortDir === "asc" ? v : -v;
     });
@@ -990,16 +999,16 @@ export function DexHub() {
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2 mb-1 flex-wrap">
               <span className="font-bold text-base leading-tight">Liquidity Pools</span>
-              <span className="whitespace-nowrap text-[10px] px-2 py-0.5 bg-green-500/20 text-green-400 rounded-full font-bold">UP TO 78% APR</span>
+              <span className="whitespace-nowrap text-[10px] px-2 py-0.5 bg-yellow-500/15 text-yellow-300 rounded-full font-bold">REWARDS NOT ACTIVE</span>
             </div>
-            <p className="text-sm text-muted-foreground leading-snug">Provide liquidity to earn trading fees + yield farming rewards. Both AMM pools and market-maker rebates available.</p>
+            <p className="text-sm text-muted-foreground leading-snug">Liquidity routes are separate from order-book trading. OrahDEX AMM is configured on Sepolia testnet; LP farming and fee-rebate programs are not active.</p>
           </div>
         </div>
 
         {/* Bottom / right: stats + button */}
         <div className="flex items-center gap-4 sm:gap-5 sm:shrink-0">
           <div className="hidden lg:flex gap-6">
-            {[["$879M", "Total TVL"], ["12 Pools", "Active"], ["78% APR", "Best Rate"]].map(([v, l]) => (
+            {[["Sepolia", "OrahDEX AMM"], ["Not active", "LP rewards"], ["Not linked", "Order book"]].map(([v, l]) => (
               <div key={l} className="text-center">
                 <div className="font-bold text-base">{v}</div>
                 <div className="text-xs text-muted-foreground">{l}</div>
@@ -1246,7 +1255,8 @@ export function DexHub() {
                   ))}
 
                   {!coinsLoading && pagedCoins.map((coin, idx) => {
-                    const isUp = coin.change24h >= 0;
+                    const change = getCoinPercentChange(coin, coinChanges);
+                    const isUp = change !== null && change >= 0;
                     return (
                       <tr
                         key={coin.id}
@@ -1282,9 +1292,9 @@ export function DexHub() {
                         <td className="px-3 py-2.5 text-right">
                           <span className={cn(
                             "inline-flex items-center justify-center px-2 py-0.5 rounded text-xs font-bold min-w-[60px]",
-                            isUp ? "bg-green-500/15 text-green-400" : "bg-red-500/15 text-red-400"
+                            change === null ? "bg-muted/20 text-muted-foreground" : isUp ? "bg-green-500/15 text-green-400" : "bg-red-500/15 text-red-400"
                           )}>
-                            {isUp ? "+" : ""}{coin.change24h.toFixed(2)}%
+                            {change === null ? "—" : `${isUp ? "+" : ""}${change.toFixed(2)}%`}
                           </span>
                         </td>
 
@@ -1373,8 +1383,10 @@ export function DexHub() {
                     </div>
                     <div className="flex items-baseline gap-2 mt-0.5">
                       <span className="text-base font-bold font-mono tabular-nums">{qSym}{fmtPrice(selectedCoin.price)}</span>
-                      <span className={cn("text-xs font-semibold", selectedCoin.change24h >= 0 ? "text-green-400" : "text-red-400")}>
-                        {selectedCoin.change24h >= 0 ? "▲" : "▼"} {Math.abs(selectedCoin.change24h).toFixed(2)}%
+                      <span className={cn("text-xs font-semibold", getCoinPercentChange(selectedCoin, coinChanges) === null ? "text-muted-foreground" : getCoinPercentChange(selectedCoin, coinChanges)! >= 0 ? "text-green-400" : "text-red-400")}>
+                        {getCoinPercentChange(selectedCoin, coinChanges) === null
+                          ? "24h change unavailable"
+                          : `${getCoinPercentChange(selectedCoin, coinChanges)! >= 0 ? "▲ +" : "▼ "}${Math.abs(getCoinPercentChange(selectedCoin, coinChanges)!).toFixed(2)}%`}
                       </span>
                     </div>
                   </div>
@@ -1742,8 +1754,10 @@ export function DexHub() {
                         </div>
                         <div>
                           <p className="text-[11px] text-muted-foreground uppercase tracking-wider mb-1">24h Change</p>
-                          <p className={cn("text-lg font-bold", selectedCoin.change24h >= 0 ? "text-green-400" : "text-red-400")}>
-                            {selectedCoin.change24h >= 0 ? "+" : ""}{selectedCoin.change24h.toFixed(2)}%
+                          <p className={cn("text-lg font-bold", getCoinPercentChange(selectedCoin, coinChanges) === null ? "text-muted-foreground" : getCoinPercentChange(selectedCoin, coinChanges)! >= 0 ? "text-green-400" : "text-red-400")}>
+                            {getCoinPercentChange(selectedCoin, coinChanges) === null
+                              ? "—"
+                              : `${getCoinPercentChange(selectedCoin, coinChanges)! >= 0 ? "+" : ""}${getCoinPercentChange(selectedCoin, coinChanges)!.toFixed(2)}%`}
                           </p>
                         </div>
                         {enrichedVol24h > 0 && (

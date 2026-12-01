@@ -246,7 +246,7 @@ function LiquidityTab() {
       <div className="flex items-start gap-2.5 p-3 bg-blue-500/8 border border-blue-500/20 rounded-xl">
         <Droplets size={16} className="text-blue-400 shrink-0 mt-0.5" />
         <p className="text-xs text-[var(--color-text-secondary)] leading-relaxed">
-          This tab only records off-chain positions. It does not move tokens, add live liquidity, or pay trading-fee rewards.
+          This tab records off-chain staking positions only. It is not connected to liquidity pools or order-book trading; displayed reward estimates are not funded or payable.
         </p>
       </div>
 

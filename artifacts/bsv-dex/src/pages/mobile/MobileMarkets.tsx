@@ -8,6 +8,8 @@ import { useWalletStore } from "@/store/useWalletStore";
 import { getWalletMarketTab } from "@/lib/walletMarket";
 import { useSettingsStore, convertFromUsd, getCurrencySymbol, FIAT_CURRENCIES } from "@/store/useSettingsStore";
 import { useWalletPrices } from "@/hooks/useWalletPrices";
+import { useCoinChangeMap } from "@/hooks/useCoinChangeMap";
+import { parsePercentChange, resolvePairPercentChange } from "@/lib/marketChange";
 
 import { MobileWalletSheet } from "@/components/mobile/MobileWalletSheet";
 import { ContractAddressBadge } from "@/components/ContractAddressBadge";
@@ -61,14 +63,20 @@ function normalise(m: any): MktRow {
   const base  = m.baseAsset  ?? m.base  ?? m.symbol?.split(/[-/]/)[0] ?? "";
   const quote = m.quoteAsset ?? m.quote ?? "USDT";
   const price = parseFloat(m.lastPrice ?? m.price) || 0;
-  const chg   = parseFloat(m.priceChangePercent24h ?? m.priceChangePercent ?? m.change) || 0;
+  const chg   = parsePercentChange(
+    m.priceChangePercent24h,
+    m.priceChangePercent,
+    m.change24hPercent,
+    m.change24h,
+    m.change,
+  );
   const vol   = parseFloat(m.volume24h ?? m.volume) || 0;
   const cap   = parseFloat(m.marketCap ?? m.market_cap) || 0;
   const type  = m.type ?? (m.symbol?.includes("PERP") ? "futures" : "spot");
   return { symbol: m.symbol ?? `${base}-${quote}`, base, quote, price, chg, vol, cap, type };
 }
 
-interface MktRow { symbol: string; base: string; quote: string; price: number; chg: number; vol: number; cap: number; type: string; }
+interface MktRow { symbol: string; base: string; quote: string; price: number; chg: number | null; vol: number; cap: number; type: string; }
 
 type SortKey = "base" | "price" | "chg";
 type SortDir = "asc" | "desc";
@@ -154,7 +162,7 @@ function getCatRows(
       const n = normalise(m);
       const live = livePrice.get(n.symbol);
       if (!live) return n;
-      const chg = live.chg !== 0 ? live.chg : n.chg;
+      const chg = live.chg !== null && live.chg !== 0 ? live.chg : n.chg;
       return { ...n, price: live.price, chg, vol: live.vol };
     });
 
@@ -288,6 +296,7 @@ export function MobileMarkets({ active = true }: { active?: boolean }) {
   const { address, network, chainId } = useWalletStore();
   const { quoteCurrency } = useSettingsStore();
   const { prices: crossPrices } = useWalletPrices();
+  const coinChanges = useCoinChangeMap(active);
   const BTC_USD = crossPrices.BTC.usd || 83000;
   const BSV_USD = crossPrices.BSV.usd || 14;
   const ETH_USD = crossPrices.ETH.usd || 2400;
@@ -373,8 +382,14 @@ export function MobileMarkets({ active = true }: { active?: boolean }) {
   [rawLeBtcPairs]);
 
   const apiRows = useMemo<MktRow[]>(
-    () => (Array.isArray(apiData) ? apiData : []).map(normalise).filter((market) => market.price > 0),
-    [apiData]
+    () => (Array.isArray(apiData) ? apiData : []).map((market) => {
+      const row = normalise(market);
+      return {
+        ...row,
+        chg: resolvePairPercentChange(row.base, row.quote, row.chg, coinChanges),
+      };
+    }).filter((market) => market.price > 0),
+    [apiData, coinChanges]
   );
   const topMoverMarkets = useMemo(
     () => apiRows.map((market) => ({
@@ -461,12 +476,21 @@ export function MobileMarkets({ active = true }: { active?: boolean }) {
   // Keep the market/chart list limited to pairs with a verified current price.
   // Unpriced conversion routes are still available in the dedicated Swap flow.
   rows = rows.filter((market) => market.price > 0);
+  rows = rows.map((market) => ({
+    ...market,
+    chg: resolvePairPercentChange(market.base, market.quote, market.chg, coinChanges),
+  }));
 
   rows = [...rows].sort((a, b) => {
+    if (sortKey === "chg") {
+      if (a.chg === null && b.chg !== null) return 1;
+      if (b.chg === null && a.chg !== null) return -1;
+      const changeDelta = (a.chg ?? 0) - (b.chg ?? 0);
+      return sortDir === "asc" ? changeDelta : -changeDelta;
+    }
     let v = 0;
     if (sortKey === "base")  v = a.base.localeCompare(b.base);
     if (sortKey === "price") v = a.price - b.price;
-    if (sortKey === "chg")   v = a.chg - b.chg;
     return sortDir === "asc" ? v : -v;
   });
 
@@ -707,7 +731,7 @@ function MexcRow({
   btcUSD: number; bsvUSD: number; quoteUSD: number;
   isFav: boolean; onFav: () => void; onTrade: () => void; onBuy: () => void;
 }) {
-  const isUp = m.chg >= 0;
+  const isUp = m.chg !== null && m.chg >= 0;
 
   // Apply currency conversion only when the pair's quote is a stablecoin (price is in USD)
   const isStableQuote = STABLE_QUOTE_SET.has(m.quote);
@@ -774,13 +798,15 @@ function MexcRow({
         onClick={onBuy}
         className={cn(
           "px-2 py-[3px] rounded-md flex items-center justify-center shrink-0 tabular-nums",
-          isUp
+          m.chg === null
+            ? "bg-muted/20 text-muted-foreground border border-border/40"
+            : isUp
             ? "bg-green-500/15 text-green-400 border border-green-500/30"
             : "bg-red-500/15 text-red-400 border border-red-500/30"
         )}
       >
         <span className="text-[11px] font-bold leading-none">
-          {isUp ? "+" : ""}{m.chg.toFixed(2)}%
+          {m.chg === null ? "—" : `${isUp ? "+" : ""}${m.chg.toFixed(2)}%`}
         </span>
       </button>
     </div>

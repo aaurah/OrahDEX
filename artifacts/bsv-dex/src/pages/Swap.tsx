@@ -2876,7 +2876,7 @@ export function Swap() {
 
         {/* Liquidity CTA */}
         <div className="flex items-center justify-between px-3 py-2.5 rounded-xl border border-border/30 bg-muted/10 text-xs">
-          <span className="text-muted-foreground">Want to earn fees? Provide liquidity to pools.</span>
+          <span className="text-muted-foreground">Review network-specific liquidity routes. OrahDEX LP rewards are not active.</span>
           <a href="/liquidity" className="text-primary font-semibold hover:underline flex items-center gap-1">
             Pools <ArrowRight className="w-3 h-3" />
           </a>

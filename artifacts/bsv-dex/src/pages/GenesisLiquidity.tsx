@@ -199,8 +199,8 @@ function MarketCard({ m, selected, onClick }: { m:GenesisMarket; selected:boolea
 export default function GenesisLiquidity() {
   useSEO({
     title: "Genesis Liquidity Engine — OrahDEX",
-    description: "Provide genesis liquidity on OrahDEX and earn trading fees. The Genesis Liquidity Engine bootstraps deep order books across 900+ markets with BSV settlement.",
-    keywords: "genesis liquidity, AMM liquidity, liquidity provider, earn trading fees, OrahDEX liquidity, BSV AMM, yield farming DEX",
+    description: "Preview simulated market routes. This page does not move real tokens, add AMM liquidity, or create executable order-book depth.",
+    keywords: "simulated liquidity preview, OrahDEX market routes",
   });
   const qc = useQueryClient();
   const [symbol, setSymbol] = useState("BTC");

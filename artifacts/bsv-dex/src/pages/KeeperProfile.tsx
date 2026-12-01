@@ -26,7 +26,7 @@ const ROLE_META: Record<string, { icon: React.ElementType; label: string; color:
     icon: Layers,
     label: "Liquidity Keeper",
     color: "text-green-400 bg-green-500/10 border-green-500/30",
-    desc: "Provides liquidity to AMM pools and earns fee revenue",
+    desc: "Manages liquidity positions; OrahDEX fee rewards are not currently active",
   },
   Relayer: {
     icon: Globe,
