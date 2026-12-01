@@ -2,6 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { API_BASE } from "@/lib/api";
 
+export type CoinMarketData = {
+  priceUsd: number | null;
+  change24h: number | null;
+};
+
 type PriceListener = (visible: boolean) => void;
 const priceListeners = new Map<Element, PriceListener>();
 let priceObserver: IntersectionObserver | null = null;
@@ -33,15 +38,17 @@ function observePriceCell(element: Element, listener: PriceListener) {
 export function CoinPriceValue({
   symbol,
   price,
+  changeMissing,
   currencySymbol,
   formatPrice,
   onResolved,
 }: {
   symbol: string;
   price: number;
+  changeMissing: boolean;
   currencySymbol: string;
   formatPrice: (priceUsd: number) => string;
-  onResolved: (symbol: string, priceUsd: number) => void;
+  onResolved: (symbol: string, data: CoinMarketData) => void;
 }) {
   const ref = useRef<HTMLTableCellElement | null>(null);
   const [visible, setVisible] = useState(false);
@@ -53,7 +60,7 @@ export function CoinPriceValue({
     return observePriceCell(element, setVisible);
   }, [normalizedSymbol, price]);
 
-  const { data: livePriceUsd, isFetching } = useQuery<number | null>({
+  const { data: liveData, isFetching } = useQuery<CoinMarketData | null>({
     queryKey: ["coin-market-price", normalizedSymbol],
     queryFn: async () => {
       const response = await fetch(`${API_BASE}/coins/${encodeURIComponent(normalizedSymbol)}/detail`);
@@ -63,21 +70,40 @@ export function CoinPriceValue({
         detail?._source !== "coingecko" ||
         String(detail.symbol ?? "").toUpperCase() !== normalizedSymbol
       ) return null;
-      const value = Number(detail.priceUsd);
-      return Number.isFinite(value) && value > 0 ? value : null;
+      const rawPrice = detail.priceUsd;
+      const priceUsd = rawPrice !== null && rawPrice !== undefined && rawPrice !== ""
+        ? Number(rawPrice)
+        : null;
+      const rawChange = detail.priceChange24h;
+      const change24h = rawChange !== null && rawChange !== undefined && rawChange !== ""
+        ? Number(rawChange)
+        : null;
+      const normalizedPrice = priceUsd !== null && Number.isFinite(priceUsd) && priceUsd > 0
+        ? priceUsd
+        : null;
+      const normalizedChange = change24h !== null && Number.isFinite(change24h)
+        ? change24h
+        : null;
+      return normalizedPrice === null && normalizedChange === null
+        ? null
+        : { priceUsd: normalizedPrice, change24h: normalizedChange };
     },
-    enabled: visible && price <= 0 && Boolean(normalizedSymbol),
+    enabled: visible && (price <= 0 || changeMissing) && Boolean(normalizedSymbol),
     staleTime: 5 * 60 * 1000,
     retry: false,
   });
 
   useEffect(() => {
-    if (price <= 0 && livePriceUsd && livePriceUsd > 0) {
-      onResolved(normalizedSymbol, livePriceUsd);
+    if (
+      liveData &&
+      ((price <= 0 && liveData.priceUsd !== null) ||
+        (changeMissing && liveData.change24h !== null))
+    ) {
+      onResolved(normalizedSymbol, liveData);
     }
-  }, [livePriceUsd, normalizedSymbol, onResolved, price]);
+  }, [liveData, normalizedSymbol, onResolved, price, changeMissing]);
 
-  const resolvedPrice = price > 0 ? price : livePriceUsd ?? 0;
+  const resolvedPrice = price > 0 ? price : liveData?.priceUsd ?? 0;
 
   return (
     <td

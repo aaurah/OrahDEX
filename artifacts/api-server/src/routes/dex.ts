@@ -513,6 +513,11 @@ router.get("/coins/all-sources", async (req, res) => {
     // ── 2. LE currencies + cached prices ─────────────────────────────────────
     const leCurrencies = getCachedLECurrencies();
     const lePrices     = getCachedLEPrices();
+    // Use the shared CoinGecko batch feed for catalog-only rows when it has an
+    // exact symbol mapping. Unlike the internal fallback table, this includes
+    // a live USD price and 24h change from the same provider.
+    let cgMarketPrices: Awaited<ReturnType<typeof fetchCoinGeckoPrices>> = {};
+    try { cgMarketPrices = await fetchCoinGeckoPrices(); } catch { /* provider-only rows remain unavailable */ }
 
     // ── 3. SS ticker set — from DB (all enabled simpleswap markets) ──────────
     // SS_COIN_TICKER is only ~14 hardcoded coins; query DB for the full live set.
@@ -564,7 +569,8 @@ router.get("/coins/all-sources", async (req, res) => {
     const leOnlyCoins: any[] = [];
     for (const [sym, c] of leBySym) {
       if (cgSymbols.has(sym)) continue;
-      const price = lePrices[sym] ?? 0;
+      const cgPrice = cgMarketPrices[sym];
+      const price = cgPrice?.usd ?? lePrices[sym] ?? 0;
       const availableOn: string[] = ["le"];
       if (ssSymbols.has(sym)) availableOn.push("ss");
       const meta = coinMetaMap.get(sym);
@@ -577,7 +583,8 @@ router.get("/coins/all-sources", async (req, res) => {
         price,
         marketCap:        0,
         volume24h:        0,
-        change24h:        0,
+        change24h:        cgPrice?.usd_24h_change ?? 0,
+        changeSource:     cgPrice ? "cg" : null,
         high24h:          0,
         low24h:           0,
         circulatingSupply:0,
@@ -593,7 +600,8 @@ router.get("/coins/all-sources", async (req, res) => {
     const ssOnlyCoins: any[] = [];
     for (const sym of ssSymbols) {
       if (cgSymbols.has(sym) || leSymbols.has(sym)) continue;
-      const price = lePrices[sym] ?? 0;
+      const cgPrice = cgMarketPrices[sym];
+      const price = cgPrice?.usd ?? lePrices[sym] ?? 0;
       const meta  = coinMetaMap.get(sym);
       ssOnlyCoins.push({
         id:               `ss-${sym.toLowerCase()}`,
@@ -604,7 +612,8 @@ router.get("/coins/all-sources", async (req, res) => {
         price,
         marketCap:        0,
         volume24h:        0,
-        change24h:        0,
+        change24h:        cgPrice?.usd_24h_change ?? 0,
+        changeSource:     cgPrice ? "cg" : null,
         high24h:          0,
         low24h:           0,
         circulatingSupply:0,
