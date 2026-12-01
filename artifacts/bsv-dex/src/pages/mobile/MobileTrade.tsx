@@ -1126,7 +1126,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   const mobileApiInterval = mobilePlan.interval;
   const mobileCandleLimit = mobilePlan.limit;
 
-  const { data: candles = [], isLoading: candlesLoading } = useQuery({
+  const { data: candleResponse = { candles: [] as any[], source: null as string | null }, isLoading: candlesLoading } = useQuery({
     queryKey: ["candles", chartSymbol, mobileApiInterval, mobileCandleLimit],
     queryFn: async () => {
       const response = await fetch(
@@ -1136,7 +1136,10 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       if (!response.ok) throw new Error(`Candle request failed: ${response.status}`);
       const payload = await response.json();
       if (!Array.isArray(payload)) throw new Error("Invalid candle response");
-      return payload;
+      return {
+        candles: payload,
+        source: response.headers.get("X-Candle-Source"),
+      };
     },
     refetchInterval: 30000,
     staleTime: 20000,
@@ -1234,7 +1237,18 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
 
   // Fallback price for candles/orderbook when ticker hasn't loaded yet
   const fallbackPrice = lastPrice > 0 ? lastPrice : 0;
-  const candleRows = Array.isArray(candles) ? candles : [];
+  const candleRows = Array.isArray(candleResponse.candles) ? candleResponse.candles : [];
+  const candleSource = candleResponse.source?.toLowerCase() ?? "";
+  const hasQuoteSnapshots = candleSource.includes("orderbook-snapshots");
+  const hasExecutedCandleTrades = candleSource.includes("orahdex-trades");
+  const chartDataSourceLabel = hasQuoteSnapshots
+    ? hasExecutedCandleTrades ? "Trades + quotes" : "Quote snapshots · 0 trades"
+    : isFutures ? "SPOT REFERENCE" : undefined;
+  const chartDataSourceTitle = hasQuoteSnapshots
+    ? hasExecutedCandleTrades
+      ? "Contains completed OrahDEX fills plus zero-volume order-book quote observations; quotes are not trades."
+      : "Sparse best-bid/ask observations from verified open orders. These are not executed trades; candle volume is zero."
+    : undefined;
   // Ensure order book always shows data
   const rawOB = orderBook as any;
   // Bridge pairs cannot synthesize fillable depth, but confirmed wallet-escrow
@@ -1871,7 +1885,8 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
             liveChangePercent={change}
             externalDataOnly={true}
             externalDataLoading={candlesLoading}
-            dataSourceLabel={isFutures ? "SPOT REFERENCE" : undefined}
+            dataSourceLabel={chartDataSourceLabel}
+            dataSourceTitle={chartDataSourceTitle}
           />
         </div>
 

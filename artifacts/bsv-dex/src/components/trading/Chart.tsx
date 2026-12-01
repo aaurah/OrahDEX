@@ -45,6 +45,7 @@ interface ChartProps {
   externalDataOnly?: boolean;
   externalDataLoading?: boolean;
   dataSourceLabel?: string;
+  dataSourceTitle?: string;
   disableAutoInterval?: boolean;
   livePrice?: number;
   liveChangePercent?: number;
@@ -354,6 +355,7 @@ function OrahChart({
   externalDataOnly = false,
   externalDataLoading = false,
   dataSourceLabel,
+  dataSourceTitle,
   disableAutoInterval = true,
   tradeRevision,
   livePrice: livePriceProp,
@@ -1419,7 +1421,7 @@ function OrahChart({
         <div className="ml-auto flex items-center gap-1 shrink-0">
           <span
             className={`text-[10px] font-mono ${dataSourceLabel ? 'text-amber-300/80' : 'text-green-400/70'}`}
-            title={dataSourceLabel ? "External reference history; these are not OrahDEX trade fills." : "Live OrahDEX market data"}
+            title={dataSourceTitle ?? (dataSourceLabel ? "External reference history; these are not OrahDEX trade fills." : "Live OrahDEX market data")}
             data-testid="text-chart-data-source"
           >
             {dataSourceLabel ?? "OrahDEX Live"}
