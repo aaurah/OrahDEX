@@ -7,9 +7,14 @@ type MarketLike = {
   symbol?: string;
   baseAsset?: string;
   quoteAsset?: string;
+  base?: string;
+  quote?: string;
   lastPrice?: number | string;
+  price?: number | string;
   priceChangePercent24h?: number | string | null;
+  chg?: number | string | null;
   volume24h?: number | string;
+  vol?: number | string;
   status?: string;
   type?: string;
 };
@@ -121,15 +126,16 @@ export function TopMovers({ markets, loading = false, limit = 5, compact = false
       if (!["spot", "futures"].includes(type) || status !== "active") continue;
       const symbol = String(market.symbol ?? "").replace(/-/g, "/");
       const [symbolBase, symbolQuote] = symbol.split("/");
-      const base = String(market.baseAsset ?? symbolBase ?? "").toUpperCase();
-      const quote = String(market.quoteAsset ?? symbolQuote ?? "").toUpperCase();
-      const price = Number(market.lastPrice);
-      const change = Number(market.priceChangePercent24h);
-      const volume = Number(market.volume24h) || 0;
+      const base = String(market.baseAsset ?? market.base ?? symbolBase ?? "").toUpperCase();
+      const quote = String(market.quoteAsset ?? market.quote ?? symbolQuote ?? "").toUpperCase();
+      const price = Number(market.lastPrice ?? market.price);
+      const rawChange = market.chg !== undefined ? market.chg : market.priceChangePercent24h;
+      const change = rawChange === null || rawChange === undefined || rawChange === "" ? Number.NaN : Number(rawChange);
+      const volume = Number(market.volume24h ?? market.vol) || 0;
       if (!symbol || !base || !quote || !(price > 0) || !Number.isFinite(change) || change === 0) continue;
-      const existing = unique.get(base);
+      const existing = unique.get(symbol);
       if (!existing || volume > existing.volume) {
-        unique.set(base, { symbol, base, quote, price, change, volume, type });
+        unique.set(symbol, { symbol, base, quote, price, change, volume, type });
       }
     }
     const rows = [...unique.values()];

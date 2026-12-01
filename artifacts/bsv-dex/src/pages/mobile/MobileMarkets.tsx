@@ -392,20 +392,6 @@ export function MobileMarkets({ active = true }: { active?: boolean }) {
     }).filter((market) => market.price > 0),
     [apiData, coinChanges]
   );
-  const topMoverMarkets = useMemo(
-    () => apiRows.map((market) => ({
-      symbol: market.symbol,
-      baseAsset: market.base,
-      quoteAsset: market.quote,
-      lastPrice: market.price,
-      priceChangePercent24h: market.chg,
-      volume24h: market.vol,
-      status: "active",
-      type: market.type,
-    })),
-    [apiRows],
-  );
-
   const livePrice = useMemo(() => new Map<string, MktRow>(
     apiRows.map((m: MktRow) => [m.symbol, m])
   ), [apiRows]);
@@ -632,7 +618,7 @@ export function MobileMarkets({ active = true }: { active?: boolean }) {
       ) : (
         <>
           {!search && (
-            <TopMovers markets={topMoverMarkets} loading={marketsLoading} limit={3} compact />
+            <TopMovers markets={rows} loading={marketsLoading} limit={3} compact />
           )}
 
           {/* ── Column headers ── */}
