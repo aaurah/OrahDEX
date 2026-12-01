@@ -23,12 +23,14 @@ import { useWalletStore } from "@/store/useWalletStore";
 import { getWalletMarketTab } from "@/lib/walletMarket";
 import { useSettingsStore, convertFromUsd, getCurrencySymbol, FIAT_CURRENCIES } from "@/store/useSettingsStore";
 import { useWalletPrices } from "@/hooks/useWalletPrices";
+import { useCoinChangeMap } from "@/hooks/useCoinChangeMap";
 import { useLetsExchangePairs } from "@/hooks/useLetsExchangePairs";
 import { getCoinInfo, getTagColor } from "@/lib/coinInfo";
 import { useGeckoTerminalPools } from "@/hooks/useGeckoTerminalPools";
 import { useBaseTokenList } from "@/hooks/useBaseTokenList";
 import { useBaseTokenPrices } from "@/hooks/useBaseTokenPrices";
 import { TopMovers } from "@/components/markets/TopMovers";
+import { parsePercentChange, resolvePairPercentChange } from "@/lib/marketChange";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -38,7 +40,7 @@ interface MarketRow {
   baseAsset: string;
   quoteAsset: string;
   lastPrice: string | number;
-  priceChangePercent24h: string | number;
+  priceChangePercent24h: string | number | null;
   high24h?: string | number;
   low24h?: string | number;
   volume24h?: string | number;
@@ -100,7 +102,13 @@ function normalise(m: any): any {
   const base  = m.baseAsset  ?? m.base  ?? m.symbol?.split(/[-/]/)[0] ?? "";
   const quote = m.quoteAsset ?? m.quote ?? "USDT";
   const price = parseFloat(m.lastPrice ?? m.price) || 0;
-  const chg   = parseFloat(m.priceChangePercent24h ?? m.priceChangePercent ?? m.change) || 0;
+  const chg   = parsePercentChange(
+    m.priceChangePercent24h,
+    m.priceChangePercent,
+    m.change24hPercent,
+    m.change24h,
+    m.change,
+  );
   const vol   = parseFloat(m.volume24h ?? m.volume) || 0;
   const type  = m.type ?? (m.symbol?.includes("PERP") ? "futures" : "spot");
   return { ...m, symbol: m.symbol ?? `${base}-${quote}`, baseAsset: base, quoteAsset: quote,
@@ -189,9 +197,18 @@ export function Markets() {
   };
 
   const { data: apiMarkets, isLoading: marketsLoading } = useGetMarkets({ query: { refetchInterval: 30_000, staleTime: 25_000 } as any });
+  const coinChanges = useCoinChangeMap();
   const raw = useMemo(
-    () => ((apiMarkets && (apiMarkets as any[]).length > 0 ? apiMarkets : []) as any[]).map(normalise),
-    [apiMarkets],
+    () => ((apiMarkets && (apiMarkets as any[]).length > 0 ? apiMarkets : []) as any[]).map((market) => {
+      const row = normalise(market);
+      return {
+        ...row,
+        priceChangePercent24h: resolvePairPercentChange(
+          row.baseAsset, row.quoteAsset, row.priceChangePercent24h, coinChanges,
+        ),
+      };
+    }),
+    [apiMarkets, coinChanges],
   );
   const {
     results: serverSearchResults,
@@ -533,9 +550,18 @@ export function Markets() {
           .map((m: any) => normalise(m)),
       ].slice(0, 100)
     : _localFiltered;
-  const filtered = catalogScope === "all"
+  const filteredRows = catalogScope === "all"
     ? search && !searchReady ? [] : allVenueCatalog.items.map((m: any) => normalise(m))
     : defaultFiltered;
+  const filtered = filteredRows.map((market: any) => {
+    const row = normalise(market);
+    return {
+      ...row,
+      priceChangePercent24h: resolvePairPercentChange(
+        row.baseAsset, row.quoteAsset, row.priceChangePercent24h, coinChanges,
+      ),
+    };
+  });
   const toggleStar = (symbol: string) =>
     setStars(prev => {
       const n = new Set(prev);
@@ -845,8 +871,8 @@ export function Markets() {
                   const base  = m.baseAsset ?? m.symbol.split(/[-/]/)[0];
                   const quote = m.quoteAsset ?? m.symbol.split(/[-/]/)[1];
                   const price = parseFloat(m.lastPrice) || 0;
-                  const chg   = parseFloat(m.priceChangePercent24h) || 0;
-                  const isUp  = chg >= 0;
+                  const chg   = parsePercentChange(m.priceChangePercent24h);
+                  const isUp  = chg !== null && chg >= 0;
                   const isExternalOnly = !["spot", "futures"].includes(String((m as any).type ?? "spot"));
                   const tradeHref = (m as any).type === "futures"
                     ? `/futures/${m.symbol.replace(/\//g, "-")}`
@@ -923,8 +949,8 @@ export function Markets() {
                           <span className="text-[10px] text-muted-foreground ml-1">{quote}</span>
                         )}
                       </td>
-                      <td className={cn("px-3 py-2.5 text-right font-mono text-sm font-semibold", isUp ? "text-green-400" : "text-red-400")}>
-                        {isUp ? "+" : ""}{chg.toFixed(2)}%
+                      <td className={cn("px-3 py-2.5 text-right font-mono text-sm font-semibold", chg === null ? "text-muted-foreground" : isUp ? "text-green-400" : "text-red-400")}>
+                        {chg === null ? "—" : `${isUp ? "+" : ""}${chg.toFixed(2)}%`}
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono text-xs hidden lg:table-cell">
                         <div className="flex flex-col items-end gap-0.5">
@@ -1070,8 +1096,8 @@ function CoinDetailPanel({
   const base  = coin.baseAsset ?? coin.symbol.split(/[-/]/)[0];
   const quote = coin.quoteAsset ?? coin.symbol.split(/[-/]/)[1];
   const price = parseFloat(String(coin.lastPrice)) || 0;
-  const chg   = parseFloat(String(coin.priceChangePercent24h)) || 0;
-  const isUp  = chg >= 0;
+  const chg   = parsePercentChange(coin.priceChangePercent24h);
+  const isUp  = chg !== null && chg >= 0;
   const priceUSD = toUSD(price, quote);
   const isFutures = tab === "futures";
   const tradeHref = isFutures
@@ -1122,7 +1148,7 @@ function CoinDetailPanel({
             <div>
               <div className="flex items-baseline gap-1.5">
                 {applyQConversion && <span className="text-muted-foreground/60 text-xs">{qSym}</span>}
-                <span className={cn("text-2xl font-bold font-mono", isUp ? "text-green-400" : "text-red-400")}>
+                <span className={cn("text-2xl font-bold font-mono", chg === null ? "text-muted-foreground" : isUp ? "text-green-400" : "text-red-400")}>
                   {qPrice(price)}
                 </span>
                 {isCrossQuote && !applyQConversion && (
@@ -1136,9 +1162,9 @@ function CoinDetailPanel({
             </div>
             <div className={cn(
               "flex items-center gap-1 px-2.5 py-1 rounded-lg font-bold text-sm",
-              isUp ? "bg-green-500/15 text-green-400" : "bg-red-500/15 text-red-400"
+              chg === null ? "bg-muted/20 text-muted-foreground" : isUp ? "bg-green-500/15 text-green-400" : "bg-red-500/15 text-red-400"
             )}>
-              {isUp ? "▲" : "▼"} {isUp ? "+" : ""}{chg.toFixed(2)}%
+              {chg === null ? "24h change unavailable" : `${isUp ? "▲ " : "▼ "}${isUp ? "+" : ""}${chg.toFixed(2)}%`}
             </div>
           </div>
         </div>

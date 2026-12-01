@@ -373,6 +373,14 @@ export function hasExternalConnector(provider: string | null): boolean {
   return !INTERNAL_PROVIDERS.has(provider);
 }
 
+function configuredTokenAddress(chainId: number, symbol: string): string | null {
+  const normalized = symbol.toUpperCase();
+  const amm = getOrahAmm(chainId);
+  if (normalized === "ETH" && amm) return amm.weth;
+  const tokenKey = normalized === "BTC" ? "WBTC" : normalized;
+  return CHAIN_TOKEN_ADDRESSES[chainId]?.[tokenKey] ?? null;
+}
+
 export function getLiquidityMode(
   chainId: number | null,
   base: string,
@@ -381,8 +389,14 @@ export function getLiquidityMode(
 ): LiquidityMode {
   if (!chainId || !EVM_CHAIN_IDS.has(chainId)) return "simulated";
   if (provider !== undefined && !hasExternalConnector(provider)) return "simulated";
-  // OrahDEX-native AMM chains get real on-chain add/remove via OrahRouter02
-  if (hasOrahAmm(chainId)) return "orah_amm";
+  // Only show the native AMM as on-chain when both exact assets are configured.
+  if (hasOrahAmm(chainId)) {
+    const tokenA = configuredTokenAddress(chainId, base);
+    const tokenB = configuredTokenAddress(chainId, quote);
+    return tokenA && tokenB && tokenA.toLowerCase() !== tokenB.toLowerCase()
+      ? "orah_amm"
+      : "simulated";
+  }
   const pairKey = `${base.toUpperCase()}/${quote.toUpperCase()}`;
   const supported = SUPPORTED_V3_PAIRS[chainId];
   if (supported?.has(pairKey)) return "on_chain";
@@ -775,6 +789,44 @@ export async function addLiquidityLive(params: AddLiquidityLiveParams): Promise<
   onStatus({ step: "success", lpTokens, valueUsd, txHash: sig.slice(0, 20) + "…" });
 }
 
+export async function removeLiquidityLedgerPosition(params: {
+  apiBase: string;
+  walletAddress: string;
+  poolId: string;
+  positionId: number;
+}): Promise<void> {
+  const { apiBase, walletAddress, poolId, positionId } = params;
+  let nonce = "";
+  let signature = "";
+
+  if (/^0x[0-9a-fA-F]{40}$/.test(walletAddress)) {
+    const challengeResponse = await fetch(`${apiBase}/api/liquidity/challenge`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ walletAddress, action: "remove", poolId, positionId }),
+    });
+    const challenge = await challengeResponse.json().catch(() => ({}));
+    if (!challengeResponse.ok || typeof challenge.nonce !== "string" || typeof challenge.message !== "string") {
+      throw new Error(challenge.error ?? "Could not authorize the ledger withdrawal.");
+    }
+    nonce = challenge.nonce;
+    signature = await coreSignMessage(requireConfig(), {
+      account: walletAddress as `0x${string}`,
+      message: challenge.message,
+    });
+  }
+
+  const response = await fetch(`${apiBase}/api/liquidity/${positionId}`, {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ walletAddress, nonce, signature }),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(result.error ?? "Could not return the off-chain ledger balance.");
+  }
+}
+
 // ─── OrahDEX AMM helpers (raw JSON-RPC, no wagmi chain config required) ───────
 
 /**
@@ -923,8 +975,13 @@ export async function addLiquidityOrahAmm(
   const deadline      = BigInt(Math.floor(Date.now() / 1000) + 1800);
   const router        = amm.router;
 
-  const resolvedTokenA = tokens[baseKey]  ?? amm.weth;
-  const resolvedTokenB = tokens[quoteKey] ?? amm.weth;
+  const resolvedTokenA = isETHBase ? amm.weth : tokens[baseKey];
+  const resolvedTokenB = isETHQuote ? amm.weth : tokens[quoteKey];
+
+  if (!resolvedTokenA || !resolvedTokenB || resolvedTokenA.toLowerCase() === resolvedTokenB.toLowerCase()) {
+    update({ step: "error", error: `This ${base}/${quote} pair is not configured for OrahDEX AMM on this network.` });
+    return;
+  }
 
   update({ step: "checking" });
 
@@ -1152,8 +1209,12 @@ export async function removeLiquidityOrahAmm(
   const isETHQuote = quote.toUpperCase() === "ETH";
   const baseKey    = isETHBase  ? "WETH" : base.toUpperCase()  === "BTC" ? "WBTC" : base.toUpperCase();
   const quoteKey   = isETHQuote ? "WETH" : quote.toUpperCase() === "BTC" ? "WBTC" : quote.toUpperCase();
-  const tokenAAddr = (tokens[baseKey]  ?? amm.weth) as string;
-  const tokenBAddr = (tokens[quoteKey] ?? amm.weth) as string;
+  const tokenAAddr = isETHBase ? amm.weth : tokens[baseKey];
+  const tokenBAddr = isETHQuote ? amm.weth : tokens[quoteKey];
+  if (!tokenAAddr || !tokenBAddr || tokenAAddr.toLowerCase() === tokenBAddr.toLowerCase()) {
+    update({ step: "error", error: `This ${base}/${quote} pair is not configured for OrahDEX AMM on this network.` });
+    return;
+  }
   const router     = amm.router;
   const deadline   = BigInt(Math.floor(Date.now() / 1000) + 1800);
 

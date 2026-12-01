@@ -8,7 +8,7 @@ type MarketLike = {
   baseAsset?: string;
   quoteAsset?: string;
   lastPrice?: number | string;
-  priceChangePercent24h?: number | string;
+  priceChangePercent24h?: number | string | null;
   volume24h?: number | string;
   status?: string;
   type?: string;

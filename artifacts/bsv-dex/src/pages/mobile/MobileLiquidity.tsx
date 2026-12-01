@@ -5,12 +5,12 @@ import { useLocation } from "wouter";
 import { useNotificationStore } from "@/store/useNotificationStore";
 import {
   Droplets, Plus, Minus, TrendingUp, ArrowLeft, Info,
-  ChevronDown, ChevronUp, Zap, Award, BarChart3, AlertTriangle,
+  ChevronDown, ChevronUp, Zap, AlertTriangle,
   Calculator, ArrowRight, Code2, ChevronRight, Wallet,
   ExternalLink, CheckCircle2, Loader2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useSettingsStore, formatQuoteAmount } from "@/store/useSettingsStore";
+import { useSettingsStore } from "@/store/useSettingsStore";
 import { useWalletStore } from "@/store/useWalletStore";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { useLiquidityStore } from "@/store/useLiquidityStore";
@@ -76,35 +76,9 @@ const SPOT: Record<string, number> = {
   TRX: 0.24, BTT: 0.0000009, WIN: 0.00006, JST: 0.025,
 };
 
-// ─── Pool-fee distribution ───────────────────────────────────────────────────
-// OrahPair currently routes the entire 0.30% swap fee to liquidity providers
-// (no _mintFee path is enabled). 100% LP / 0% protocol until a fee-on-mint is
-// enabled in a future contract upgrade.
-const LP_FEE_RATIO       = 1;
-const PROTOCOL_FEE_RATIO = 0;
-function lpFee(poolFee: number)       { return poolFee * LP_FEE_RATIO; }
-function protocolFee(poolFee: number) { return poolFee * PROTOCOL_FEE_RATIO; }
-
-// Pool APR = fee revenue / TVL × 365  (x·y=k constant-product formula)
-function poolApr(p: typeof POOLS[0]) {
-  return (p.vol24 * (p.fee / 100) / p.tvl) * 365 * 100;
-}
-
 // FARM_POOLS is now computed inside the main component from the real LP store
 
 // Pool share with enough precision to show the first significant digit.
-// toFixed(4) hides any share < 0.00005%, which is common for small positions
-// in large simulated pools.  We auto-scale decimal places instead.
-function fmtPoolShare(userLp: number, tvl: number): string {
-  const LP_PRICE = 12.5;
-  if (userLp <= 0 || tvl <= 0) return "0.0000%";
-  const share = (userLp * LP_PRICE / tvl) * 100;
-  if (share <= 0) return "0.0000%";
-  if (share >= 0.00005)  return share.toFixed(4) + "%";    // e.g. 0.0001%
-  if (share >= 0.0000005) return share.toFixed(7) + "%";   // e.g. 0.0000112%
-  return "< 0.0000005%";
-}
-
 function fmtTvl(n: number) {
   if (n >= 1e9) return "$" + (n / 1e9).toFixed(2) + "B";
   if (n >= 1e6) return "$" + (n / 1e6).toFixed(1) + "M";
@@ -144,8 +118,6 @@ function MobileAmmSimulator() {
   const effectiveRate= valid ? amtOut / n : spotRate;
   const priceImpact  = valid ? (n / (resIn + n)) * 100 : 0;
   const feeAmt       = valid ? n * (pool.fee / 100) : 0;
-  const feeLp        = feeAmt * LP_FEE_RATIO;
-  const feeProto     = feeAmt * PROTOCOL_FEE_RATIO;
 
   const colorA = COIN_COLORS[pool.base]  ?? "#EAB308";
   const colorB = COIN_COLORS[pool.quote] ?? "#16a34a";
@@ -156,18 +128,21 @@ function MobileAmmSimulator() {
       <button onClick={() => setOpen(o => !o)}
         className="w-full flex items-center gap-2 px-4 py-3">
         <Calculator size={14} className="text-primary shrink-0" />
-        <span className="text-sm font-semibold">AMM Swap Simulator</span>
-        <span className="text-[10px] px-1.5 py-0.5 bg-primary/15 text-primary rounded font-bold ml-1">x·y=k</span>
+        <span className="text-sm font-semibold">Sample AMM Preview</span>
+        <span className="text-[10px] px-1.5 py-0.5 bg-yellow-500/15 text-yellow-300 rounded font-bold ml-1">NO TRADE</span>
         <ChevronRight size={13} className={cn("ml-auto text-muted-foreground transition-transform", open && "rotate-90")} />
       </button>
 
       {open && (
         <div className="px-4 pb-4 space-y-3 border-t border-border/50 pt-3">
+          <p className="rounded-lg border border-yellow-500/20 bg-yellow-500/5 p-2 text-[10px] leading-relaxed text-yellow-100/80">
+            Sample reserves and fee only. This preview is not a live quote and cannot submit a swap.
+          </p>
           {/* Pool + direction */}
           <select value={poolId} onChange={e => { setPoolId(e.target.value); setAmtIn(""); }}
             className="w-full bg-secondary border border-border rounded-xl px-3 py-2 text-sm font-semibold outline-none">
             {POOLS.map(p => (
-              <option key={p.id} value={p.id}>{p.base}/{p.quote} — {p.fee}% fee</option>
+              <option key={p.id} value={p.id}>{p.base}/{p.quote} — sample fee</option>
             ))}
           </select>
 
@@ -186,7 +161,7 @@ function MobileAmmSimulator() {
 
           {/* Input */}
           <div className="bg-secondary/50 border border-border rounded-xl px-3 py-2.5">
-            <div className="text-[10px] text-muted-foreground mb-1">You send ({tokenIn})</div>
+            <div className="text-[10px] text-muted-foreground mb-1">Sample input ({tokenIn})</div>
             <div className="flex items-center gap-2">
               <input className="flex-1 bg-transparent text-xl font-bold outline-none"
                 placeholder="0.00" type="number" min="0" step="any"
@@ -218,7 +193,7 @@ function MobileAmmSimulator() {
           {/* Output */}
           <div className={cn("bg-secondary/50 border rounded-xl px-3 py-2.5 transition-colors",
             valid ? "border-primary/40" : "border-border")}>
-            <div className="text-[10px] text-muted-foreground mb-1">You receive ({tokenOut})</div>
+            <div className="text-[10px] text-muted-foreground mb-1">Illustrative output ({tokenOut})</div>
             <div className="flex items-center gap-2">
               <span className={cn("text-xl font-bold", valid ? "text-foreground" : "text-muted-foreground/40")}>
                 {valid ? amtOut.toLocaleString(undefined, { maximumFractionDigits: 8 }) : "0.00"}
@@ -238,9 +213,8 @@ function MobileAmmSimulator() {
                   {priceImpact.toFixed(3)}%
                 </span>
               ) : "—"],
-              ["Total fee",        valid ? `${feeAmt.toFixed(6)} ${tokenIn}` : "—"],
-              ["→ LP share (5/6)", valid ? `${feeLp.toFixed(6)} ${tokenIn}` : "—"],
-              ["→ Protocol (1/6)", valid ? `${feeProto.toFixed(6)} ${tokenIn}` : "—"],
+              ["Illustrative fee", valid ? `${feeAmt.toFixed(6)} ${tokenIn}` : "—"],
+              ["Fee destination", "Depends on the deployed contract"],
               ["k = x·y",         `${(resX*resY).toExponential(3)}`],
             ].map(([l, v]) => (
               <div key={String(l)} className="flex justify-between items-center">
@@ -253,8 +227,8 @@ function MobileAmmSimulator() {
           {/* Formula */}
           <div className="flex items-start gap-2">
             <Code2 size={11} className="text-muted-foreground shrink-0 mt-0.5" />
-            <p className="text-[10px] text-muted-foreground font-mono leading-relaxed">
-              Δy = (Δx × (1−fee) × y) / (x + Δx × (1−fee))
+            <p className="text-[10px] text-yellow-200/80 leading-relaxed">
+              Uses sample reserves only. It does not query a pool, submit a swap, or create trading volume.
             </p>
           </div>
         </div>
@@ -401,13 +375,13 @@ function LiquidityModal({
             refreshBackendBalances();
             useWalletStore.getState().triggerBalanceRefresh();
             toast({
-              title: "Position recorded!",
-              description: `${nA.toLocaleString(undefined, { maximumFractionDigits: 6 })} ${pool.base} + ${nB.toLocaleString(undefined, { maximumFractionDigits: 6 })} ${pool.quote}. ${lpTokens.toFixed(4)} LP tokens.`,
+              title: "Off-chain ledger record saved",
+              description: `No on-chain pool deposit occurred. ${nA.toLocaleString(undefined, { maximumFractionDigits: 6 })} ${pool.base} + ${nB.toLocaleString(undefined, { maximumFractionDigits: 6 })} ${pool.quote} may be reserved in your internal balance.`,
             });
             addNotification({
               type:  "liquidity",
-              title: "Liquidity Position Opened",
-              body:  `${nA.toFixed(4)} ${pool.base} + ${nB.toFixed(4)} ${pool.quote} · ${lpTokens.toFixed(4)} LP tokens.`,
+              title: "Off-chain Liquidity Record",
+              body:  `No on-chain deposit. ${nA.toFixed(4)} ${pool.base} + ${nB.toFixed(4)} ${pool.quote} recorded in the internal ledger.`,
             });
             onClose();
           }
@@ -424,13 +398,13 @@ function LiquidityModal({
     setTxStatus({ step: "success", lpTokens, valueUsd });
     setSubmitting(false);
     toast({
-      title: "Liquidity position added! (Simulated)",
-      description: `${nA.toLocaleString(undefined, { maximumFractionDigits: 6 })} ${pool.base} + ${nB.toLocaleString(undefined, { maximumFractionDigits: 6 })} ${pool.quote}. ${lpTokens.toFixed(4)} LP tokens.`,
+      title: "Simulation record saved",
+      description: "No transaction or balance reservation occurred; this is a local preview only.",
     });
     addNotification({
       type:  "liquidity",
-      title: "Liquidity Position Opened",
-      body:  `${nA.toFixed(4)} ${pool.base} + ${nB.toFixed(4)} ${pool.quote} · ${lpTokens.toFixed(4)} LP tokens.`,
+      title: "Simulation Record",
+      body:  "Local preview only; no transaction or balance reservation occurred.",
     });
     onClose();
   }, [pool, amtA, amtB, submitting, walletConnected, address, chainId, isEvm, balances, refreshBackendBalances, walletProvider, addPosition, toast, addNotification, onClose]);
@@ -441,6 +415,15 @@ function LiquidityModal({
 
     const removeMode = getLiquidityMode(chainId, pool.base, pool.quote, walletProvider);
     const slippageBps = useSettingsStore.getState().slippageBps;
+    if (removeMode === "on_chain") {
+      setSubmitting(false);
+      toast({
+        title: "Removal is not available here",
+        description: "Manage this Uniswap V3 position directly in the Uniswap interface. OrahDEX will not clear the saved record.",
+        variant: "destructive",
+      });
+      return;
+    }
 
     if (removeMode === "orah_amm") {
       const userPositions = useLiquidityStore.getState().getUserPositions(address);
@@ -498,8 +481,7 @@ function LiquidityModal({
 
   const colorA   = COIN_COLORS[pool.base]  ?? "#EAB308";
   const colorB   = COIN_COLORS[pool.quote] ?? "#16a34a";
-  const feeApr   = poolApr(pool);
-  const totalApr = feeApr + pool.farmApr;
+  const routeMode = getLiquidityMode(chainId, pool.base, pool.quote, walletProvider);
   const priceA   = SPOT[pool.base]  ?? 1;
   const priceB   = SPOT[pool.quote] ?? 1;
 
@@ -541,9 +523,10 @@ function LiquidityModal({
             <span className="font-bold text-base">{pool.base}/{pool.quote}</span>
             {(() => {
               const m = pool ? getLiquidityMode(chainId, pool.base, pool.quote, walletProvider) : "simulated";
-              if (m === "on_chain") return <span className="text-[9px] px-1.5 py-0.5 bg-green-500/15 text-green-400 border border-green-500/30 rounded font-bold">ON-CHAIN</span>;
-              if (m === "live")     return <span className="text-[9px] px-1.5 py-0.5 bg-primary/15 text-primary border border-primary/30 rounded font-bold">LIVE</span>;
-              return <span className="text-[9px] px-1.5 py-0.5 bg-secondary text-muted-foreground border border-border rounded font-bold">BSV-SETTLED</span>;
+              if (m === "orah_amm") return <span className="text-[9px] px-1.5 py-0.5 bg-violet-500/15 text-violet-300 border border-violet-500/30 rounded font-bold">SEPOLIA TESTNET</span>;
+              if (m === "on_chain") return <span className="text-[9px] px-1.5 py-0.5 bg-green-500/15 text-green-400 border border-green-500/30 rounded font-bold">THIRD-PARTY ON-CHAIN</span>;
+              if (m === "live")     return <span className="text-[9px] px-1.5 py-0.5 bg-primary/15 text-primary border border-primary/30 rounded font-bold">RECORD ONLY</span>;
+              return <span className="text-[9px] px-1.5 py-0.5 bg-secondary text-muted-foreground border border-border rounded font-bold">SIMULATED</span>;
             })()}
           </div>
           <button onClick={onClose} className="text-muted-foreground text-sm">✕</button>
@@ -552,11 +535,11 @@ function LiquidityModal({
         {/* Chain mode notice */}
         {(() => {
           const mode = pool ? getLiquidityMode(chainId, pool.base, pool.quote, walletProvider) : "simulated";
-          if (mode === "on_chain") return (
+          if (mode === "orah_amm" || mode === "on_chain") return (
             <div className="flex items-start gap-2 bg-green-500/8 border border-green-500/20 rounded-xl px-3 py-2 mb-4">
               <CheckCircle2 size={12} className="text-green-400 shrink-0 mt-0.5" />
               <p className="text-[11px] text-green-300/90 leading-relaxed">
-                <strong>Real on-chain transaction.</strong> Tokens will be deducted from your wallet.
+                <strong>{mode === "orah_amm" ? "OrahDEX AMM on Sepolia testnet." : "Third-party on-chain pool."}</strong> This route is separate from regular OrahDEX order-book trading and does not include OrahDEX farming rewards.
               </p>
             </div>
           );
@@ -564,7 +547,7 @@ function LiquidityModal({
             <div className="flex items-start gap-2 bg-primary/8 border border-primary/20 rounded-xl px-3 py-2 mb-4">
               <Zap size={12} className="text-primary shrink-0 mt-0.5" />
               <p className="text-[11px] text-primary/90 leading-relaxed">
-                <strong>Live wallet connected.</strong> Position recorded to your wallet. On-chain settlement for this pair coming soon.
+                <strong>Off-chain ledger record only.</strong> No blockchain transaction or pool deposit occurs; the entered amounts may be reserved in your internal OrahDEX balance. This does not connect to trading or rewards.
               </p>
             </div>
           );
@@ -572,7 +555,7 @@ function LiquidityModal({
             <div className="flex items-start gap-2 bg-secondary/40 border border-border rounded-xl px-3 py-2 mb-4">
               <Info size={12} className="text-muted-foreground shrink-0 mt-0.5" />
               <p className="text-[11px] text-muted-foreground leading-relaxed">
-                <strong>BSV-settled position.</strong> Connect an EVM wallet for live tracking.
+                <strong>Simulation only.</strong> No blockchain transaction, internal-ledger reservation, or live pool deposit occurs.
               </p>
             </div>
           );
@@ -698,21 +681,15 @@ function LiquidityModal({
             {/* Info rows */}
             <div className="space-y-2 mb-5">
               {[
-                ["Pool fee (total)", `${pool.fee}%`],
-                ["  → LP share (5/6)", `${lpFee(pool.fee).toFixed(4)}% (you earn)`],
-                ["  → Protocol (1/6)", `${protocolFee(pool.fee).toFixed(4)}% (treasury)`],
-                ["Fee APR (from vol)", `${feeApr.toFixed(1)}%`],
-                ["Farm APR", `+${pool.farmApr.toFixed(1)}%`],
-                ["Total APR", totalApr.toFixed(1) + "%"],
-                ["You receive", "LP tokens"],
+                ["Live pool fee", "Not verified"],
+                ["Trading-fee earnings", "Not tracked"],
+                ["OrahDEX LP rewards", "Not active"],
+                ["Order-book connection", "Not connected"],
+                ["Route", routeMode === "orah_amm" ? "OrahDEX AMM · Sepolia testnet" : routeMode === "on_chain" ? "Third-party on-chain pool" : "Off-chain record or simulation"],
               ].map(([l, v], i) => (
                 <div key={i} className="flex justify-between text-xs">
                   <span className={cn("text-muted-foreground", l.startsWith("  →") ? "pl-3 text-[10px]" : "")}>{l}</span>
-                  <span className={cn("font-medium text-right",
-                    l === "Total APR" ? "text-green-500 font-bold" :
-                    l.startsWith("  → LP") ? "text-green-400 text-[10px]" :
-                    l.startsWith("  → Protocol") ? "text-blue-400 text-[10px]" : ""
-                  )}>{v}</span>
+                  <span className="font-medium text-right">{v}</span>
                 </div>
               ))}
             </div>
@@ -846,9 +823,6 @@ function PoolCard({ pool, onAdd, onRemove }: {
   onRemove: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const colorA   = COIN_COLORS[pool.base]  ?? "#EAB308";
-  const colorB   = COIN_COLORS[pool.quote] ?? "#16a34a";
-  const totalApr = poolApr(pool) + pool.farmApr;
   const hasPosition = pool.userLp > 0;
 
   return (
@@ -869,12 +843,11 @@ function PoolCard({ pool, onAdd, onRemove }: {
               <span className="text-[9px] px-1.5 py-0.5 bg-primary/20 text-primary rounded font-bold">MY POS</span>
             )}
           </div>
-          <span className="text-[10px] text-muted-foreground">{pool.fee}% fee · BSV Chain</span>
+          <span className="text-[10px] text-muted-foreground">Pool route · network-specific</span>
         </div>
-        {/* APR */}
         <div className="text-right shrink-0">
-          <div className="text-sm font-bold text-green-500">{totalApr.toFixed(1)}% APR</div>
-          <div className="text-[10px] text-muted-foreground">{fmtTvl(pool.tvl)} TVL</div>
+          <div className="text-xs font-semibold text-yellow-300">Metrics unavailable</div>
+          <div className="text-[10px] text-muted-foreground">not live-indexed</div>
         </div>
         {expanded ? <ChevronUp size={14} className="text-muted-foreground shrink-0" />
           : <ChevronDown size={14} className="text-muted-foreground shrink-0" />}
@@ -885,9 +858,9 @@ function PoolCard({ pool, onAdd, onRemove }: {
         <div className="px-4 pb-4 border-t border-border/50 pt-3">
           <div className="grid grid-cols-3 gap-3 mb-4">
             {[
-              ["Fee APR", `${poolApr(pool).toFixed(1)}%`, "text-green-500"],
-              ["Farm APR", `+${pool.farmApr.toFixed(1)}%`, "text-green-500"],
-              ["24h Vol", fmtTvl(pool.vol24), "text-foreground"],
+              ["Fee APR", "—", "text-muted-foreground"],
+              ["Farm APR", "Not active", "text-muted-foreground"],
+              ["24h volume", "—", "text-muted-foreground"],
             ].map(([label, val, cls]) => (
               <div key={label} className="bg-secondary/40 rounded-lg p-2 text-center">
                 <div className={cn("text-sm font-bold", cls)}>{val}</div>
@@ -898,9 +871,9 @@ function PoolCard({ pool, onAdd, onRemove }: {
 
           {hasPosition && (
             <div className="bg-primary/8 border border-primary/20 rounded-lg p-3 mb-3">
-              <div className="text-[10px] text-muted-foreground mb-1">Your LP tokens</div>
-              <div className="text-base font-bold">{pool.userLp.toFixed(4)} LP</div>
-              <div className="text-[11px] text-muted-foreground mt-0.5">≈ ${(pool.userLp * 12.5).toLocaleString()}</div>
+              <div className="text-[10px] text-muted-foreground mb-1">Saved LP record</div>
+              <div className="text-sm font-bold">Verify token balance on-chain</div>
+              <div className="text-[11px] text-muted-foreground mt-0.5">This saved record is not a wallet balance.</div>
             </div>
           )}
 
@@ -928,18 +901,15 @@ function MyPositions({ myPools, onAdd, onRemove }: {
   onAdd: (p: typeof POOLS[0]) => void;
   onRemove: (p: typeof POOLS[0]) => void;
 }) {
-  const { quoteCurrency } = useSettingsStore();
   if (!myPools.length) return (
     <div className="flex flex-col items-center justify-center h-48 text-center gap-3">
       <Droplets size={40} className="text-muted-foreground/40" />
-      <p className="text-sm text-muted-foreground">No liquidity positions yet.<br />Add liquidity to a pool to get started.</p>
+      <p className="text-sm text-muted-foreground">No saved position records yet.<br />On-chain balances must be verified in your wallet.</p>
     </div>
   );
   return (
     <div className="space-y-3">
       {myPools.map(pool => {
-        const colorA = COIN_COLORS[pool.base] ?? "#EAB308";
-        const colorB = COIN_COLORS[pool.quote] ?? "#16a34a";
         return (
           <div key={pool.id} className="bg-card border border-primary/25 rounded-xl p-4">
             <div className="flex items-center gap-2.5 mb-3">
@@ -948,16 +918,16 @@ function MyPositions({ myPools, onAdd, onRemove }: {
                 <CoinLogo symbol={pool.quote} size={28} ring />
               </div>
               <span className="font-bold text-sm">{pool.base}/{pool.quote}</span>
-              <span className="ml-auto text-[10px] px-2 py-0.5 bg-green-500/15 text-green-500 rounded-full font-bold">
-                {(poolApr(pool) + pool.farmApr).toFixed(1)}% APR
+              <span className="ml-auto text-[10px] px-2 py-0.5 bg-secondary text-muted-foreground rounded-full font-bold">
+                Local record
               </span>
             </div>
             <div className="grid grid-cols-2 gap-2 mb-3">
               {[
-                ["LP Tokens", `${pool.userLp.toFixed(4)}`],
-                ["Est. Value", formatQuoteAmount(pool.userDepositedUsd, quoteCurrency)],
-                ["Pool Share", fmtPoolShare(pool.userLp, pool.tvl)],
-                ["Fees Earned (24h)", formatQuoteAmount(pool.vol24 * (pool.fee / 100) * (pool.userDepositedUsd / Math.max(pool.tvl, 1)), quoteCurrency)],
+                ["Saved LP estimate", "Verify on-chain"],
+                ["Position value", "Not indexed"],
+                ["Pool share", "Not indexed"],
+                ["Fees earned", "Not tracked"],
               ].map(([l, v]) => (
                 <div key={l} className="bg-secondary/40 rounded-lg p-2">
                   <div className="text-[10px] text-muted-foreground">{l}</div>
@@ -977,91 +947,16 @@ function MyPositions({ myPools, onAdd, onRemove }: {
 }
 
 /* ── Farming tab ── */
-function Farming({ farmPools }: { farmPools: Array<typeof POOLS[0] & { userLp: number; staked: number; unstaked: number; earned: number }> }) {
-  const FARM_POOLS = farmPools;
+function Farming() {
   return (
-    <div className="space-y-3">
-      {/* Info banner */}
-      <div className="bg-green-500/10 border border-green-500/25 rounded-xl p-3 flex gap-3">
-        <Zap size={18} className="text-green-400 shrink-0 mt-0.5" />
-        <div>
-          <p className="text-xs font-semibold text-green-400">Yield Farming Active</p>
-          <p className="text-[11px] text-muted-foreground mt-0.5">Stake your LP tokens to earn additional OrahDEX rewards on top of pool fees.</p>
-        </div>
+    <div className="rounded-xl border border-yellow-500/25 bg-card p-4">
+      <div className="flex items-center gap-2">
+        <AlertTriangle size={18} className="text-yellow-400" />
+        <p className="text-sm font-semibold text-yellow-100">LP staking and farming are not active</p>
       </div>
-
-      {/* Market-maker rebate card */}
-      <div className="bg-card border border-border rounded-xl p-4">
-        <div className="flex items-center gap-2 mb-3">
-          <BarChart3 size={16} className="text-primary" />
-          <span className="font-bold text-sm">Market Maker Rebates</span>
-          <span className="ml-auto text-[10px] px-2 py-0.5 bg-primary/15 text-primary rounded font-bold">NEW</span>
-        </div>
-        <p className="text-[11px] text-muted-foreground mb-3">Place limit orders within 1% of mid-price and earn fee rebates. The tighter your spread, the higher your rebate.</p>
-        <div className="grid grid-cols-3 gap-2 mb-3">
-          {[
-            ["Rebate Tier 1", "0.01%", "Within 1%"],
-            ["Rebate Tier 2", "0.05%", "Within 0.5%"],
-            ["Rebate Tier 3", "0.10%", "Within 0.1%"],
-          ].map(([t, r, c]) => (
-            <div key={t} className="bg-secondary/40 rounded-lg p-2 text-center">
-              <div className="text-xs font-bold text-green-500">{r}</div>
-              <div className="text-[9px] text-muted-foreground mt-0.5">{c}</div>
-              <div className="text-[8px] text-muted-foreground">{t}</div>
-            </div>
-          ))}
-        </div>
-        <button className="w-full py-2.5 rounded-xl bg-primary/15 border border-primary/30 text-primary text-sm font-bold">
-          Go to Trade → Place Limit Orders
-        </button>
-      </div>
-
-      {/* Farm positions */}
-      {FARM_POOLS.length > 0 && (
-        <>
-          <p className="text-xs font-bold text-muted-foreground px-1">Your Farming Positions</p>
-          {FARM_POOLS.map(fp => {
-            const colorA = COIN_COLORS[fp.base] ?? "#EAB308";
-            const colorB = COIN_COLORS[fp.quote] ?? "#16a34a";
-            return (
-              <div key={fp.id} className="bg-card border border-border rounded-xl p-4">
-                <div className="flex items-center gap-2 mb-3">
-                  <div className="flex -space-x-2">
-                    <CoinLogo symbol={fp.base}  size={24} ring />
-                    <CoinLogo symbol={fp.quote} size={24} ring />
-                  </div>
-                  <span className="font-semibold text-sm">{fp.base}/{fp.quote}</span>
-                  <span className="ml-auto text-xs font-bold text-green-400">+{fp.farmApr}% farm APR</span>
-                </div>
-                <div className="grid grid-cols-3 gap-2 mb-3">
-                  {[
-                    ["Staked LP", fp.staked.toFixed(2)],
-                    ["Unstaked LP", fp.unstaked.toFixed(2)],
-                    ["Earned (BSV)", fp.earned.toFixed(4)],
-                  ].map(([l, v]) => (
-                    <div key={l} className="bg-secondary/40 rounded-lg p-2">
-                      <div className="text-[10px] text-muted-foreground">{l}</div>
-                      <div className="text-xs font-semibold mt-0.5">{v}</div>
-                    </div>
-                  ))}
-                </div>
-                <div className="flex gap-2">
-                  <button className="flex-1 py-2 rounded-xl bg-green-500 text-black text-xs font-bold">Stake More</button>
-                  <button className="flex-1 py-2 rounded-xl bg-green-600 text-white text-xs font-bold">Harvest</button>
-                  <button className="flex-1 py-2 rounded-xl bg-secondary border border-border text-xs font-medium">Unstake</button>
-                </div>
-              </div>
-            );
-          })}
-        </>
-      )}
-
-      {FARM_POOLS.length === 0 && (
-        <div className="flex flex-col items-center justify-center h-40 text-center gap-3">
-          <Award size={36} className="text-muted-foreground/40" />
-          <p className="text-sm text-muted-foreground">No farming positions yet.<br />Add liquidity first, then stake your LP tokens.</p>
-        </div>
-      )}
+      <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+        There is no active OrahDEX LP staking contract or funded rewards pool. LP tokens are not automatically staked, and deposits do not earn an OrahDEX farming APR or a share of order-book trading fees.
+      </p>
     </div>
   );
 }
@@ -1070,7 +965,6 @@ function Farming({ farmPools }: { farmPools: Array<typeof POOLS[0] & { userLp: n
 export function MobileLiquidity() {
   const [, navigate] = useLocation();
   const [tab, setTab] = useState<MainTab>("pools");
-  const [sortBy, setSortBy] = useState<"apr" | "tvl" | "vol">("tvl");
   const [modalPool, setModalPool] = useState<typeof POOLS[0] | null>(null);
   const [modalMode, setModalMode] = useState<"add" | "remove">("add");
 
@@ -1087,23 +981,12 @@ export function MobileLiquidity() {
   const openAdd    = (p: typeof POOLS[0]) => { setModalPool(enrichPool(p)); setModalMode("add"); };
   const openRemove = (p: typeof POOLS[0]) => { setModalPool(enrichPool(p)); setModalMode("remove"); };
 
-  const sorted = [...POOLS].map(enrichPool).sort((a, b) =>
-    sortBy === "apr" ? (poolApr(b) + b.farmApr) - (poolApr(a) + a.farmApr)
-    : sortBy === "tvl" ? b.tvl - a.tvl
-    : b.vol24 - a.vol24
-  );
+  const sorted = [...POOLS].map(enrichPool)
+    .sort((a, b) => a.base.localeCompare(b.base) || a.quote.localeCompare(b.quote));
 
-  const totalTvl = POOLS.reduce((s, p) => s + p.tvl, 0);
   const myPools  = POOLS
     .filter(p => (userPositions[p.id]?.lpTokens ?? 0) > 0)
     .map(enrichPool);
-
-  const FARM_POOLS = myPools.map(p => ({
-    ...p,
-    staked:   p.userLp * 0.6,
-    unstaked: p.userLp * 0.4,
-    earned:   parseFloat((p.userLp * 0.008).toFixed(4)),
-  }));
 
   return (
     <div className="flex flex-col h-full bg-background">
@@ -1115,27 +998,11 @@ export function MobileLiquidity() {
             <ArrowLeft size={18} />
           </button>
           <Droplets size={18} className="text-primary" />
-          <span className="text-base font-bold">Liquidity Pools</span>
+          <span className="text-base font-bold">Liquidity Routes</span>
         </div>
-        {/* Stats row */}
-        {(() => {
-          const protocolRev24 = POOLS.reduce((s, p) => s + p.vol24 * (protocolFee(p.fee) / 100), 0);
-          return (
-            <div className="grid grid-cols-2 gap-2">
-              {[
-                ["Total TVL",       fmtTvl(totalTvl),          ""],
-                ["Protocol Rev 24h",fmtTvl(protocolRev24),     "text-blue-400"],
-                ["Your Pools",      `${myPools.length}`,        "text-primary"],
-                ["Best APR",        `${Math.max(...POOLS.map(p => poolApr(p) + p.farmApr)).toFixed(1)}%`, "text-green-500"],
-              ].map(([l, v, cls]) => (
-                <div key={l} className="bg-secondary/40 rounded-xl p-2.5 text-center">
-                  <div className="text-[10px] text-muted-foreground">{l}</div>
-                  <div className={cn("text-sm font-bold mt-0.5", cls)}>{v}</div>
-                </div>
-              ))}
-            </div>
-          );
-        })()}
+        <div className="rounded-xl border border-yellow-500/30 bg-yellow-500/10 p-3 text-[11px] leading-relaxed text-yellow-100">
+          <strong>Not connected to regular OrahDEX trading.</strong> The OrahDEX AMM is configured on Sepolia testnet. TVL, volume, and APR are not verified live data; LP farming and staking rewards are not active. Off-chain ledger records may reserve internal balances; local simulations do not.
+        </div>
       </div>
 
       {/* Tabs */}
@@ -1160,24 +1027,13 @@ export function MobileLiquidity() {
             {/* AMM Swap Simulator (collapsible) */}
             <MobileAmmSimulator />
 
-            {/* Sort controls */}
-            <div className="flex items-center gap-2 mb-3">
-              <span className="text-xs text-muted-foreground">Sort:</span>
-              {(["tvl", "apr", "vol"] as const).map(s => (
-                <button key={s} onClick={() => setSortBy(s)}
-                  className={cn("px-3 py-1 rounded-full text-xs font-semibold border transition-colors",
-                    sortBy === s ? "bg-primary/15 border-primary/40 text-primary" : "border-border text-muted-foreground")}>
-                  {s === "vol" ? "Volume" : s.toUpperCase()}
-                </button>
-              ))}
-            </div>
             {sorted.map(pool => (
               <PoolCard key={pool.id} pool={pool} onAdd={() => openAdd(pool)} onRemove={() => openRemove(pool)} />
             ))}
           </>
         )}
         {tab === "positions" && <MyPositions myPools={myPools} onAdd={openAdd} onRemove={openRemove} />}
-        {tab === "farming" && <Farming farmPools={FARM_POOLS} />}
+        {tab === "farming" && <Farming />}
       </div>
 
       {/* Modal */}
