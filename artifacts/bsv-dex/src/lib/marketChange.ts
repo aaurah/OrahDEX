@@ -31,10 +31,10 @@ export function buildCoinChangeMap(coins: unknown): Map<string, number> {
     const symbol = String(coin.symbol ?? "").trim().toUpperCase();
     const change = finiteNumber(coin.change24h);
     const source = coin.changeSource ?? coin.source;
-    if (!symbol || (source !== "cg" && source !== "ticker") || change === null) continue;
+    if (!symbol || (source !== "cg" && source !== "ticker" && source !== "dexpaprika" && source !== "dexscreener") || change === null) continue;
     // Zero is often used by catalog-only providers to mean "not supplied".
-    // Accept it for stable assets only; non-stable zeros remain unknown.
-    if (change === 0 && !STABLE_ASSETS.has(symbol)) continue;
+    // Accept explicit zero from live exchange/DEX data as a real flat move.
+    if (change === 0 && !STABLE_ASSETS.has(symbol) && source !== "ticker" && source !== "dexpaprika" && source !== "dexscreener") continue;
     changes.set(symbol, change);
   }
   for (const [symbol, alias] of Object.entries(CHANGE_ALIASES)) {
@@ -71,8 +71,8 @@ export function getCoinPercentChange(coin: {
 }, coinChanges?: Map<string, number>): PercentChange {
   const symbol = String(coin.symbol ?? "").trim().toUpperCase();
   const source = coin.changeSource ?? coin.source;
-  if (source !== "cg" && source !== "ticker") return coinChanges?.get(symbol) ?? null;
+  if (source !== "cg" && source !== "ticker" && source !== "dexpaprika" && source !== "dexscreener") return coinChanges?.get(symbol) ?? null;
   const change = finiteNumber(coin.change24h);
-  if (change === null || (change === 0 && !STABLE_ASSETS.has(symbol))) return null;
+  if (change === null || (change === 0 && !STABLE_ASSETS.has(symbol) && source !== "ticker" && source !== "dexpaprika" && source !== "dexscreener")) return null;
   return change;
 }

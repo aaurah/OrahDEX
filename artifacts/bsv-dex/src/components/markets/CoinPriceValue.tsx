@@ -7,12 +7,13 @@ import { useVisibleMarketTicker } from "@/components/markets/MarketChangeValue";
 export type CoinMarketData = {
   priceUsd: number | null;
   change24h: number | null;
-  priceSource?: "ticker" | "cg";
-  changeSource?: "ticker" | "cg";
+  priceSource?: "ticker" | "cg" | "dexpaprika" | "dexscreener";
+  changeSource?: "ticker" | "cg" | "dexpaprika" | "dexscreener";
 };
 
 export function CoinPriceValue({
   symbol,
+  name,
   price,
   changeMissing,
   currencySymbol,
@@ -20,13 +21,15 @@ export function CoinPriceValue({
   onResolved,
 }: {
   symbol: string;
+  name: string;
   price: number;
   changeMissing: boolean;
   currencySymbol: string;
   formatPrice: (priceUsd: number) => string;
-  onResolved: (symbol: string, data: CoinMarketData) => void;
+  onResolved: (symbol: string, name: string, data: CoinMarketData) => void;
 }) {
   const normalizedSymbol = symbol.trim().toUpperCase();
+  const normalizedName = String(name ?? "").trim();
   const pairSymbol = `${normalizedSymbol}/USDT`;
   const { ref, data: ticker, visible, isFetching: tickerFetching } =
     useVisibleMarketTicker<HTMLTableCellElement>(pairSymbol);
@@ -42,7 +45,7 @@ export function CoinPriceValue({
     ? parsedTickerChange
     : null;
 
-  const { data: liveData, isFetching } = useQuery<CoinMarketData | null>({
+  const { data: liveData, isFetching, isFetched: liveDataFetched } = useQuery<CoinMarketData | null>({
     queryKey: ["coin-market-detail", normalizedSymbol],
     queryFn: async () => {
       const response = await fetch(`${API_BASE}/coins/${encodeURIComponent(normalizedSymbol)}/detail`);
@@ -81,18 +84,91 @@ export function CoinPriceValue({
     retry: false,
   });
 
-  useEffect(() => {
-    const data: CoinMarketData = {
-      priceUsd: tickerPrice ?? (price <= 0 ? liveData?.priceUsd ?? null : null),
-      change24h: tickerChange ?? (changeMissing ? liveData?.change24h ?? null : null),
-      priceSource: tickerPrice !== null ? "ticker" : liveData?.priceSource,
-      changeSource: tickerChange !== null ? "ticker" : liveData?.changeSource,
-    };
-    if (data.priceUsd !== null || data.change24h !== null) onResolved(normalizedSymbol, data);
-  }, [tickerPrice, tickerChange, liveData, normalizedSymbol, onResolved, price, changeMissing]);
+  const {
+    data: dexPaprikaData,
+    isFetching: dexPaprikaFetching,
+    isFetched: dexPaprikaFetched,
+  } = useQuery<CoinMarketData | null>({
+    queryKey: ["coin-market-dexpaprika", normalizedSymbol, normalizedName],
+    queryFn: async () => {
+      const response = await fetch(
+        `${API_BASE}/coins/${encodeURIComponent(normalizedSymbol)}/dexpaprika?name=${encodeURIComponent(normalizedName)}`,
+      );
+      if (!response.ok) return null;
+      const data = await response.json();
+      const priceUsd = Number(data?.priceUsd);
+      const rawChange = data?.change24h;
+      const change24h = rawChange === null || rawChange === undefined ? null : Number(rawChange);
+      return {
+        priceUsd: Number.isFinite(priceUsd) && priceUsd > 0 ? priceUsd : null,
+        change24h: change24h !== null && Number.isFinite(change24h) ? change24h : null,
+        priceSource: data?.priceSource === "dexpaprika" ? "dexpaprika" : undefined,
+        changeSource: data?.changeSource === "dexpaprika" ? "dexpaprika" : undefined,
+      };
+    },
+    enabled: visible && tickerPrice === null && liveDataFetched &&
+      ((price <= 0 && liveData?.priceUsd == null) || (changeMissing && liveData?.change24h == null)) &&
+      Boolean(normalizedName),
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  });
 
-  const resolvedPrice = tickerPrice ?? (price > 0 ? price : liveData?.priceUsd ?? 0);
-  const loading = tickerFetching || isFetching;
+  const { data: dexScreenerData, isFetching: dexScreenerFetching } = useQuery<CoinMarketData | null>({
+    queryKey: ["coin-market-dexscreener", normalizedSymbol, normalizedName],
+    queryFn: async () => {
+      const response = await fetch(
+        `${API_BASE}/coins/${encodeURIComponent(normalizedSymbol)}/dexscreener?name=${encodeURIComponent(normalizedName)}`,
+      );
+      if (!response.ok) return null;
+      const data = await response.json();
+      if (!data) return null;
+      const priceUsd = Number(data.priceUsd);
+      const rawChange = data.change24h;
+      const change24h = rawChange === null || rawChange === undefined ? null : Number(rawChange);
+      return {
+        priceUsd: Number.isFinite(priceUsd) && priceUsd > 0 ? priceUsd : null,
+        change24h: change24h !== null && Number.isFinite(change24h) ? change24h : null,
+        priceSource: data.priceSource === "dexscreener" ? "dexscreener" : undefined,
+        changeSource: data.changeSource === "dexscreener" ? "dexscreener" : undefined,
+      };
+    },
+    enabled: visible && tickerPrice === null && dexPaprikaFetched &&
+      ((price <= 0 && liveData?.priceUsd == null && dexPaprikaData?.priceUsd == null) ||
+        (changeMissing && liveData?.change24h == null && dexPaprikaData?.change24h == null)) &&
+      Boolean(normalizedName),
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  });
+
+  useEffect(() => {
+    const fallbackPrice = liveData?.priceUsd ??
+      (price <= 0 ? dexPaprikaData?.priceUsd ?? dexScreenerData?.priceUsd ?? null : null);
+    const fallbackChange = liveData?.change24h ??
+      (changeMissing ? dexPaprikaData?.change24h ?? dexScreenerData?.change24h ?? null : null);
+    const data: CoinMarketData = {
+      priceUsd: tickerPrice ?? fallbackPrice,
+      change24h: tickerChange ?? fallbackChange,
+      priceSource: tickerPrice !== null
+        ? "ticker"
+        : liveData?.priceUsd !== null && liveData?.priceUsd !== undefined
+          ? liveData.priceSource
+          : dexPaprikaData?.priceUsd !== null && dexPaprikaData?.priceUsd !== undefined
+            ? dexPaprikaData.priceSource
+            : dexScreenerData?.priceSource,
+      changeSource: tickerChange !== null
+        ? "ticker"
+        : liveData?.change24h !== null && liveData?.change24h !== undefined
+          ? liveData.changeSource
+          : dexPaprikaData?.change24h !== null && dexPaprikaData?.change24h !== undefined
+            ? dexPaprikaData.changeSource
+            : dexScreenerData?.changeSource,
+    };
+    if (data.priceUsd !== null || data.change24h !== null) onResolved(normalizedSymbol, normalizedName, data);
+  }, [tickerPrice, tickerChange, liveData, dexPaprikaData, dexScreenerData, normalizedSymbol, normalizedName, onResolved, price, changeMissing]);
+
+  const resolvedPrice = tickerPrice ??
+    (price > 0 ? price : liveData?.priceUsd ?? dexPaprikaData?.priceUsd ?? dexScreenerData?.priceUsd ?? 0);
+  const loading = tickerFetching || isFetching || dexPaprikaFetching || dexScreenerFetching;
 
   return (
     <td
