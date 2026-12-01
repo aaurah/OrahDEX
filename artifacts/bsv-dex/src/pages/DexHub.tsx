@@ -13,6 +13,7 @@ import { useLocation } from "wouter";
 import { cn } from "@/lib/utils";
 import { buildCoinChangeMap, getCoinPercentChange } from "@/lib/marketChange";
 import { MarketChangeValue } from "@/components/markets/MarketChangeValue";
+import { CoinPriceValue } from "@/components/markets/CoinPriceValue";
 import { BrandLogo, OrahInline, OrahO } from "@/components/BrandLogo";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { useBsvChain, fmtHashrate, fmtDifficulty, fmtMempoolMb, fmtBlockAge } from "@/hooks/useBsvChain";
@@ -559,6 +560,7 @@ export function DexHub() {
   const [coinSortDir, setCoinSortDir]     = useState<"asc"|"desc">("asc");
   const [coinPage, setCoinPage]           = useState(0);
   const [coinSource, setCoinSource]       = useState<CoinSource>("all");
+  const [coinPriceOverrides, setCoinPriceOverrides] = useState<Record<string, number>>({});
   /* Infinite scroll — callback ref so it works with conditional rendering */
   const scrollObserver = useRef<IntersectionObserver | null>(null);
   const setSentinelRef = useCallback((node: HTMLDivElement | null) => {
@@ -600,7 +602,15 @@ export function DexHub() {
     refetchInterval: 2 * 60 * 1000,
   });
 
-  const allCoins: any[] = Array.isArray(coinsRaw) ? coinsRaw : [];
+  const allCoins: any[] = useMemo(() => {
+    const rows: any[] = Array.isArray(coinsRaw) ? coinsRaw : [];
+    return rows.map((coin) => {
+      const override = coinPriceOverrides[String(coin.symbol ?? "").toUpperCase()];
+      return Number(coin.price) > 0 || !(override > 0)
+        ? coin
+        : { ...coin, price: override, priceUsd: override };
+    });
+  }, [coinsRaw, coinPriceOverrides]);
   const coinChanges = useMemo(() => buildCoinChangeMap(allCoins), [allCoins]);
 
   /* ── Contract address debounce + live lookup ── */
@@ -686,6 +696,17 @@ export function DexHub() {
 
   /* ── Selected coin detail ── */
   const [selectedCoin, setSelectedCoin] = useState<any | null>(null);
+  const rememberCoinPrice = useCallback((symbol: string, priceUsd: number) => {
+    const normalized = symbol.trim().toUpperCase();
+    setCoinPriceOverrides((current) => current[normalized] === priceUsd
+      ? current
+      : { ...current, [normalized]: priceUsd });
+    setSelectedCoin((current: any) => current &&
+      String(current.symbol ?? "").toUpperCase() === normalized &&
+      !(Number(current.price) > 0)
+        ? { ...current, price: priceUsd, priceUsd }
+        : current);
+  }, []);
   const [coinDetailTab, setCoinDetailTab] = useState<"overview"|"markets"|"trade">("overview");
   const [coinDetailInterval, setCoinDetailInterval] = useState("1d");
   useEffect(() => { if (selectedCoin) setCoinDetailTab("overview"); }, [selectedCoin?.id]);
@@ -1285,9 +1306,13 @@ export function DexHub() {
                           </div>
                         </td>
 
-                        <td className="px-3 py-2.5 text-right font-mono text-sm font-semibold tabular-nums">
-                          {qSym}{fmtPrice(coin.price)}
-                        </td>
+                        <CoinPriceValue
+                          symbol={coin.symbol}
+                          price={coin.price}
+                          currencySymbol={qSym}
+                          formatPrice={fmtPrice}
+                          onResolved={rememberCoinPrice}
+                        />
 
                         <td className="px-3 py-2.5 text-right">
                           <MarketChangeValue
