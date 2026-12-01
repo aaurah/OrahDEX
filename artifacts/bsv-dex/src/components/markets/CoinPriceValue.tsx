@@ -1,39 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { API_BASE } from "@/lib/api";
+import { parsePercentChange } from "@/lib/marketChange";
+import { useVisibleMarketTicker } from "@/components/markets/MarketChangeValue";
 
 export type CoinMarketData = {
   priceUsd: number | null;
   change24h: number | null;
+  priceSource?: "ticker" | "cg";
+  changeSource?: "ticker" | "cg";
 };
-
-type PriceListener = (visible: boolean) => void;
-const priceListeners = new Map<Element, PriceListener>();
-let priceObserver: IntersectionObserver | null = null;
-
-function observePriceCell(element: Element, listener: PriceListener) {
-  if (typeof IntersectionObserver === "undefined") {
-    listener(true);
-    return () => {};
-  }
-
-  priceObserver ??= new IntersectionObserver((entries) => {
-    for (const entry of entries) {
-      priceListeners.get(entry.target)?.(entry.isIntersecting);
-    }
-  }, { rootMargin: "240px" });
-  priceListeners.set(element, listener);
-  priceObserver.observe(element);
-
-  return () => {
-    priceListeners.delete(element);
-    priceObserver?.unobserve(element);
-    if (priceListeners.size === 0) {
-      priceObserver?.disconnect();
-      priceObserver = null;
-    }
-  };
-}
 
 export function CoinPriceValue({
   symbol,
@@ -50,18 +26,24 @@ export function CoinPriceValue({
   formatPrice: (priceUsd: number) => string;
   onResolved: (symbol: string, data: CoinMarketData) => void;
 }) {
-  const ref = useRef<HTMLTableCellElement | null>(null);
-  const [visible, setVisible] = useState(false);
   const normalizedSymbol = symbol.trim().toUpperCase();
+  const pairSymbol = `${normalizedSymbol}/USDT`;
+  const { ref, data: ticker, visible, isFetching: tickerFetching } =
+    useVisibleMarketTicker<HTMLTableCellElement>(pairSymbol);
 
-  useEffect(() => {
-    const element = ref.current;
-    if (!element || price > 0) return;
-    return observePriceCell(element, setVisible);
-  }, [normalizedSymbol, price]);
+  const tickerMatchesPair = String(ticker?.symbol ?? "").toUpperCase() === pairSymbol;
+  const rawTickerPrice = tickerMatchesPair ? Number(ticker?.lastPrice) : 0;
+  const tickerPrice = Number.isFinite(rawTickerPrice) && rawTickerPrice > 0 ? rawTickerPrice : null;
+  const parsedTickerChange = tickerMatchesPair
+    ? parsePercentChange(ticker?.priceChangePercent, ticker?.priceChangePercent24h)
+    : null;
+  const tickerChange = parsedTickerChange !== null &&
+    (parsedTickerChange !== 0 || typeof ticker?.priceChangeSource === "string")
+    ? parsedTickerChange
+    : null;
 
   const { data: liveData, isFetching } = useQuery<CoinMarketData | null>({
-    queryKey: ["coin-market-price", normalizedSymbol],
+    queryKey: ["coin-market-detail", normalizedSymbol],
     queryFn: async () => {
       const response = await fetch(`${API_BASE}/coins/${encodeURIComponent(normalizedSymbol)}/detail`);
       if (!response.ok) return null;
@@ -86,24 +68,31 @@ export function CoinPriceValue({
         : null;
       return normalizedPrice === null && normalizedChange === null
         ? null
-        : { priceUsd: normalizedPrice, change24h: normalizedChange };
+        : {
+            priceUsd: normalizedPrice,
+            change24h: normalizedChange,
+            priceSource: normalizedPrice === null ? undefined : "cg",
+            changeSource: normalizedChange === null ? undefined : "cg",
+          };
     },
-    enabled: visible && (price <= 0 || changeMissing) && Boolean(normalizedSymbol),
+    enabled: visible && !tickerFetching && tickerPrice === null &&
+      (price <= 0 || changeMissing) && Boolean(normalizedSymbol),
     staleTime: 5 * 60 * 1000,
     retry: false,
   });
 
   useEffect(() => {
-    if (
-      liveData &&
-      ((price <= 0 && liveData.priceUsd !== null) ||
-        (changeMissing && liveData.change24h !== null))
-    ) {
-      onResolved(normalizedSymbol, liveData);
-    }
-  }, [liveData, normalizedSymbol, onResolved, price, changeMissing]);
+    const data: CoinMarketData = {
+      priceUsd: tickerPrice ?? (price <= 0 ? liveData?.priceUsd ?? null : null),
+      change24h: tickerChange ?? (changeMissing ? liveData?.change24h ?? null : null),
+      priceSource: tickerPrice !== null ? "ticker" : liveData?.priceSource,
+      changeSource: tickerChange !== null ? "ticker" : liveData?.changeSource,
+    };
+    if (data.priceUsd !== null || data.change24h !== null) onResolved(normalizedSymbol, data);
+  }, [tickerPrice, tickerChange, liveData, normalizedSymbol, onResolved, price, changeMissing]);
 
-  const resolvedPrice = price > 0 ? price : liveData?.priceUsd ?? 0;
+  const resolvedPrice = tickerPrice ?? (price > 0 ? price : liveData?.priceUsd ?? 0);
+  const loading = tickerFetching || isFetching;
 
   return (
     <td
@@ -113,8 +102,8 @@ export function CoinPriceValue({
     >
       {resolvedPrice > 0
         ? `${currencySymbol}${formatPrice(resolvedPrice)}`
-        : <span className={isFetching ? "animate-pulse text-muted-foreground" : undefined}>
-            {currencySymbol}{isFetching ? "…" : "—"}
+        : <span className={loading ? "animate-pulse text-muted-foreground" : undefined}>
+            {currencySymbol}{loading ? "…" : "—"}
           </span>}
     </td>
   );

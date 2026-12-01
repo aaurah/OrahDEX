@@ -31,7 +31,7 @@ export function buildCoinChangeMap(coins: unknown): Map<string, number> {
     const symbol = String(coin.symbol ?? "").trim().toUpperCase();
     const change = finiteNumber(coin.change24h);
     const source = coin.changeSource ?? coin.source;
-    if (!symbol || source !== "cg" || change === null) continue;
+    if (!symbol || (source !== "cg" && source !== "ticker") || change === null) continue;
     // Zero is often used by catalog-only providers to mean "not supplied".
     // Accept it for stable assets only; non-stable zeros remain unknown.
     if (change === 0 && !STABLE_ASSETS.has(symbol)) continue;
@@ -70,7 +70,8 @@ export function getCoinPercentChange(coin: {
   change24h?: unknown;
 }, coinChanges?: Map<string, number>): PercentChange {
   const symbol = String(coin.symbol ?? "").trim().toUpperCase();
-  if ((coin.changeSource ?? coin.source) !== "cg") return coinChanges?.get(symbol) ?? null;
+  const source = coin.changeSource ?? coin.source;
+  if (source !== "cg" && source !== "ticker") return coinChanges?.get(symbol) ?? null;
   const change = finiteNumber(coin.change24h);
   if (change === null || (change === 0 && !STABLE_ASSETS.has(symbol))) return null;
   return change;
