@@ -7,6 +7,14 @@ const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 const visibilityCallbacks = new Map<Element, (visible: boolean) => void>();
 let sharedObserver: IntersectionObserver | null = null;
 
+export type VisibleMarketTicker = {
+  symbol?: string;
+  lastPrice?: number | string | null;
+  priceChangePercent?: number | string | null;
+  priceChangePercent24h?: number | string | null;
+  priceChangeSource?: string | null;
+};
+
 function observeMarketRow(element: Element, callback: (visible: boolean) => void) {
   if (typeof IntersectionObserver === "undefined") {
     callback(true);
@@ -30,10 +38,7 @@ function observeMarketRow(element: Element, callback: (visible: boolean) => void
   };
 }
 
-export function useVisibleMarketChange<T extends HTMLElement>(
-  symbol: string,
-  fallbackChange: number | null,
-) {
+export function useVisibleMarketTicker<T extends HTMLElement>(symbol: string) {
   const ref = useRef<T | null>(null);
   const [visible, setVisible] = useState(false);
 
@@ -43,7 +48,7 @@ export function useVisibleMarketChange<T extends HTMLElement>(
     return observeMarketRow(node, setVisible);
   }, [symbol]);
 
-  const { data } = useQuery<any>({
+  const { data, isFetching } = useQuery<VisibleMarketTicker | null>({
     queryKey: ["visible-market-change", symbol],
     queryFn: async () => {
       const response = await fetch(`${BASE}/api/markets/${encodeURIComponent(symbol)}/ticker`);
@@ -56,6 +61,14 @@ export function useVisibleMarketChange<T extends HTMLElement>(
     retry: false,
   });
 
+  return { ref, data, visible, isFetching };
+}
+
+export function useVisibleMarketChange<T extends HTMLElement>(
+  symbol: string,
+  fallbackChange: number | null,
+) {
+  const { ref, data } = useVisibleMarketTicker<T>(symbol);
   const tickerChange = parsePercentChange(data?.priceChangePercent, data?.priceChangePercent24h);
   const hasVerifiedTickerChange = tickerChange !== null &&
     (tickerChange !== 0 || typeof data?.priceChangeSource === "string");
