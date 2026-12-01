@@ -18,10 +18,16 @@ const mobileTrade = await readFile(
   new URL("../../bsv-dex/src/pages/mobile/MobileTrade.tsx", import.meta.url),
   "utf8",
 );
+const spotPage = await readFile(
+  new URL("../../bsv-dex/src/pages/Spot.tsx", import.meta.url),
+  "utf8",
+);
 
-test("Ethereum orderbook allowlist requires an active, enabled, priced spot market", () => {
+test("Ethereum orderbook allowlist requires an active, enabled, priced supported market", () => {
   assert.match(marketEligibility, /inArray\(marketsTable\.symbol, ethereumPairSymbols\)/);
-  assert.match(marketEligibility, /eq\(marketsTable\.type, "spot"\)/);
+  assert.match(marketEligibility, /ELIGIBLE_MARKET_TYPES = \["spot", "simpleswap", "letsexchange"\]/);
+  assert.match(marketEligibility, /WALLET_ESCROW_BRIDGE_PAIR_ALLOWLIST = new Set\(\["A8\/ETH"\]\)/);
+  assert.match(marketEligibility, /row\.type === "spot" \|\| WALLET_ESCROW_BRIDGE_PAIR_ALLOWLIST\.has/);
   assert.match(marketEligibility, /eq\(marketsTable\.status, "active"\)/);
   assert.match(marketEligibility, /eq\(marketsTable\.enabled, true\)/);
   assert.match(marketEligibility, /gt\(marketsTable\.lastPrice, "0"\)/);
@@ -40,4 +46,11 @@ test("desktop and mobile order forms respect the server's supported-pair list", 
   }
   assert.match(orderForm, /escrow locks funds until it fills or you cancel it/);
   assert.match(mobileTrade, /Without a matching customer order, yours may remain open/);
+});
+
+test("A8/ETH bridge market exposes escrow orderbook on desktop and mobile", () => {
+  assert.match(spotPage, /walletEscrowPairAvailable/);
+  assert.match(spotPage, /setTradeMode\(isBridgePair && !walletEscrowPairAvailable \? "swap" : "order"\)/);
+  assert.match(spotPage, /const bridgeRate\s+=\s+walletEscrowPairAvailable \? null/);
+  assert.match(mobileTrade, /supportedPairs\.includes\(`\$\{base\}\/\$\{quote\}`\.toUpperCase\(\)\)/);
 });
