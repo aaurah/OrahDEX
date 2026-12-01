@@ -605,7 +605,8 @@ export function DexHub() {
   const allCoins: any[] = useMemo(() => {
     const rows: any[] = Array.isArray(coinsRaw) ? coinsRaw : [];
     return rows.map((coin) => {
-      const override = coinMarketOverrides[String(coin.symbol ?? "").toUpperCase()];
+      const overrideKey = `${String(coin.symbol ?? "").trim().toUpperCase()}:${String(coin.name ?? "").trim().toLowerCase()}`;
+      const override = coinMarketOverrides[overrideKey];
       if (!override) return coin;
       const next = { ...coin };
       if (
@@ -708,10 +709,12 @@ export function DexHub() {
 
   /* ── Selected coin detail ── */
   const [selectedCoin, setSelectedCoin] = useState<any | null>(null);
-  const rememberCoinMarketData = useCallback((symbol: string, data: CoinMarketData) => {
+  const rememberCoinMarketData = useCallback((symbol: string, name: string, data: CoinMarketData) => {
     const normalized = symbol.trim().toUpperCase();
+    const normalizedName = name.trim().toLowerCase();
+    const overrideKey = `${normalized}:${normalizedName}`;
     setCoinMarketOverrides((current) => {
-      const previous = current[normalized] ?? { priceUsd: null, change24h: null };
+      const previous = current[overrideKey] ?? { priceUsd: null, change24h: null };
       const next = {
         priceUsd: data.priceUsd ?? previous.priceUsd,
         change24h: data.change24h ?? previous.change24h,
@@ -723,10 +726,11 @@ export function DexHub() {
         next.priceSource === previous.priceSource &&
         next.changeSource === previous.changeSource
         ? current
-        : { ...current, [normalized]: next };
+        : { ...current, [overrideKey]: next };
     });
     setSelectedCoin((current: any) => current &&
       String(current.symbol ?? "").toUpperCase() === normalized &&
+      String(current.name ?? "").trim().toLowerCase() === normalizedName &&
       (data.priceSource === "ticker" || !(Number(current.price) > 0) || data.change24h !== null)
         ? {
             ...current,
@@ -1341,6 +1345,7 @@ export function DexHub() {
 
                         <CoinPriceValue
                           symbol={coin.symbol}
+                          name={coin.name}
                           price={coin.price}
                           changeMissing={change === null}
                           currencySymbol={qSym}

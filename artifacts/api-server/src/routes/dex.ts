@@ -497,6 +497,62 @@ router.get("/coins/markets", async (req, res) => {
  * ──────────────────────────────────────────────────────────────────────────── */
 let allSourcesCache: Cache<any[]> | null = null;
 const ALL_SOURCES_CACHE_MS = 2 * 60 * 1000;
+type DexPaprikaMarketData = {
+  priceUsd: number | null;
+  change24h: number | null;
+  priceSource: "dexpaprika";
+  changeSource: "dexpaprika" | null;
+};
+const dexPaprikaMarketCache = new BoundedMap<string, Cache<DexPaprikaMarketData | null>>(600);
+const DEXPAPRIKA_MARKET_CACHE_MS = 5 * 60 * 1000;
+
+function normalizeMarketName(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/[^a-z0-9]/g, "");
+}
+
+function selectDexPaprikaToken(tokens: any[], symbol: string, name: string) {
+  const normalizedSymbol = symbol.trim().toUpperCase();
+  const normalizedName = normalizeMarketName(name);
+  const symbolMatches = tokens.filter((token) =>
+    String(token?.symbol ?? "").trim().toUpperCase() === normalizedSymbol
+  );
+  const exactNameMatches = symbolMatches.filter((token) =>
+    normalizeMarketName(String(token?.name ?? "")) === normalizedName
+  );
+  const pricedMatches = symbolMatches.filter((token) => {
+    const price = Number(token?.price_usd);
+    return Number.isFinite(price) && price > 0;
+  });
+
+  // A ticker by itself is not enough: it can identify unrelated assets on
+  // different chains. If an exact name exists more than once, only accept a
+  // single priced contract with both current liquidity and 24h volume.
+  let candidates: any[] = [];
+  if (exactNameMatches.length === 1) {
+    candidates = exactNameMatches.filter((token) => pricedMatches.includes(token));
+  } else if (exactNameMatches.length > 1) {
+    const activeMatches = exactNameMatches.filter((token) =>
+      pricedMatches.includes(token) &&
+      Number(token?.liquidity_usd) > 0 &&
+      Number(token?.volume_usd) > 0
+    );
+    candidates = activeMatches.length === 1 ? activeMatches : [];
+  } else if (exactNameMatches.length === 0 &&
+    normalizedName === normalizeMarketName(normalizedSymbol) &&
+    symbolMatches.length === 1 &&
+    pricedMatches.length === 1) {
+    candidates = pricedMatches;
+  }
+
+  return candidates
+    .sort((a, b) =>
+      (Number(b?.volume_usd) || 0) - (Number(a?.volume_usd) || 0) ||
+      (Number(b?.liquidity_usd) || 0) - (Number(a?.liquidity_usd) || 0)
+    )[0] ?? null;
+}
 
 router.get("/coins/all-sources", async (req, res) => {
   if (allSourcesCache && Date.now() - allSourcesCache.ts < ALL_SOURCES_CACHE_MS) {
@@ -632,6 +688,78 @@ router.get("/coins/all-sources", async (req, res) => {
     // DB or network failures rather than blowing up with an empty/error response.
     if (lastGoodAllSources) return res.json(lastGoodAllSources);
     return res.status(502).json({ error: "Failed to fetch coin data" });
+  }
+});
+
+/* ── GET /api/coins/:symbol/dexpaprika ────────────────────────────────────────
+ * Search DexPaprika for the matching asset and return its on-chain USD price
+ * and 24h percentage change. The API key stays server-side.
+ * ──────────────────────────────────────────────────────────────────────────── */
+router.get("/coins/:symbol/dexpaprika", async (req, res) => {
+  const symbol = String(req.params.symbol ?? "").trim().toUpperCase();
+  const name = typeof req.query.name === "string" ? req.query.name.trim() : "";
+  if (!/^[A-Z0-9][A-Z0-9._-]{0,31}$/.test(symbol) || !name || name.length > 100) {
+    return res.status(400).json({ error: "Invalid coin identity" });
+  }
+
+  const cacheKey = `${symbol}:${normalizeMarketName(name)}`;
+  const cached = dexPaprikaMarketCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < DEXPAPRIKA_MARKET_CACHE_MS) {
+    return res.json(cached.data);
+  }
+
+  try {
+    const apiKey = process.env.DEXPAPRIKA_API_KEY?.trim();
+    const firstNameTerm = name
+      .replace(/\([^)]*\)/g, " ")
+      .split(/\s+/)
+      .find((term) => term.length >= 3);
+    const searchTerms = [...new Set([firstNameTerm ?? symbol, symbol])]
+      .filter((term) => term.length >= 3)
+      .slice(0, 2);
+    let token: any = null;
+
+    for (const query of searchTerms) {
+      const url = new URL("https://api.dexpaprika.com/search");
+      url.searchParams.set("query", query);
+      const response = await fetch(url, {
+        headers: apiKey ? { Authorization: apiKey } : undefined,
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!response.ok) {
+        req.log.warn({ status: response.status }, "DexPaprika market lookup failed");
+        if (response.status === 400) continue;
+        return res.status(502).json({ error: "Market data provider unavailable" });
+      }
+
+      const payload = await response.json() as { tokens?: unknown };
+      const tokens = Array.isArray(payload.tokens) ? payload.tokens : [];
+      token = selectDexPaprikaToken(tokens, symbol, name);
+      if (token) break;
+    }
+
+    if (searchTerms.length === 0) {
+      dexPaprikaMarketCache.set(cacheKey, { data: null, ts: Date.now() });
+      return res.json(null);
+    }
+
+    const price = token ? Number(token.price_usd) : NaN;
+    const rawChange = token?.price_usd_change;
+    const change = rawChange === null || rawChange === undefined ? NaN : Number(rawChange);
+    const data: DexPaprikaMarketData | null = token && Number.isFinite(price) && price > 0
+      ? {
+          priceUsd: price,
+          change24h: Number.isFinite(change) ? change : null,
+          priceSource: "dexpaprika",
+          changeSource: Number.isFinite(change) ? "dexpaprika" : null,
+        }
+      : null;
+
+    dexPaprikaMarketCache.set(cacheKey, { data, ts: Date.now() });
+    return res.json(data);
+  } catch (err) {
+    req.log.warn({ err }, "DexPaprika market lookup failed");
+    return res.status(502).json({ error: "Market data provider unavailable" });
   }
 });
 
