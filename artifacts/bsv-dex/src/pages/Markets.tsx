@@ -834,7 +834,7 @@ export function Markets() {
           )}
       </div>
 
-      <TopMovers markets={raw} loading={marketsLoading} limit={3} />
+      {!search && <TopMovers markets={filtered} loading={marketsLoading} limit={3} />}
 
       {/* Table */}
       <div className="flex-1 overflow-auto">
