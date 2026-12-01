@@ -35,6 +35,7 @@ import { useBaseTokenPrices } from "@/hooks/useBaseTokenPrices";
 import { cn } from "@/lib/utils";
 import { hasCategory } from "@/lib/market-categories";
 import { TopMovers } from "@/components/markets/TopMovers";
+import { useVisibleMarketChange } from "@/components/markets/MarketChangeValue";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -731,7 +732,8 @@ function MexcRow({
   btcUSD: number; bsvUSD: number; quoteUSD: number;
   isFav: boolean; onFav: () => void; onTrade: () => void; onBuy: () => void;
 }) {
-  const isUp = m.chg !== null && m.chg >= 0;
+  const { ref: rowRef, change } = useVisibleMarketChange<HTMLDivElement>(m.symbol, m.chg);
+  const isUp = change !== null && change >= 0;
 
   // Apply currency conversion only when the pair's quote is a stablecoin (price is in USD)
   const isStableQuote = STABLE_QUOTE_SET.has(m.quote);
@@ -749,7 +751,7 @@ function MexcRow({
   const priceBSV  = isBSVBase ? 1 : (priceUSD > 0 ? priceUSD / bsvUSD : 0);
 
   return (
-    <div className="flex items-center px-4 py-[9px] active:bg-secondary/30 transition-colors">
+    <div ref={rowRef} className="flex items-center px-4 py-[9px] active:bg-secondary/30 transition-colors">
       <button onClick={onFav} className="mr-2.5 shrink-0 self-start mt-1">
         <Star size={13} className={isFav ? "fill-green-400 text-green-400" : "text-muted-foreground/30"} />
       </button>
@@ -798,7 +800,7 @@ function MexcRow({
         onClick={onBuy}
         className={cn(
           "px-2 py-[3px] rounded-md flex items-center justify-center shrink-0 tabular-nums",
-          m.chg === null
+          change === null
             ? "bg-muted/20 text-muted-foreground border border-border/40"
             : isUp
             ? "bg-green-500/15 text-green-400 border border-green-500/30"
@@ -806,7 +808,7 @@ function MexcRow({
         )}
       >
         <span className="text-[11px] font-bold leading-none">
-          {m.chg === null ? "—" : `${isUp ? "+" : ""}${m.chg.toFixed(2)}%`}
+          {change === null ? "—" : `${isUp ? "+" : ""}${change.toFixed(2)}%`}
         </span>
       </button>
     </div>

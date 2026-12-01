@@ -46,6 +46,7 @@ const tickerCache     = new TtlCache<any>(5_000, 20);      //  5 s
 const swapReferenceCache = new TtlCache<{
   lastPrice: number; high24h: number; low24h: number;
   priceChange24h: number; priceChangePercent24h: number;
+  source: string;
 }>(30_000, 100);
 
 /** Clear market views immediately after an order lifecycle change. */
@@ -723,7 +724,7 @@ async function resolveSimpleSwapReference(symbol: string) {
   const priceChangePercent24h = recent[0]?.open
     ? ((lastPrice - recent[0].open) / recent[0].open) * 100
     : 0;
-  const result = { lastPrice, high24h, low24h, priceChange24h, priceChangePercent24h };
+  const result = { lastPrice, high24h, low24h, priceChange24h, priceChangePercent24h, source: candleSource };
   swapReferenceCache.set(symbol, result);
   return result;
 }
@@ -813,6 +814,7 @@ router.get("/markets/:symbol/ticker", async (req, res) => {
     let priceChange24h: number;
     let pctChange: number;
     let sym: string;
+    let priceChangeSource: string | null = null;
 
     if (!market) {
       // Unknown pair — derive price from cross-rate fallback prices (same as candles)
@@ -829,15 +831,8 @@ router.get("/markets/:symbol/ticker", async (req, res) => {
       if (!(lastPrice > 0)) lastPrice = await resolveLiveCrossPrice(market.symbol, 0);
 
       pctChange = parseFloat(market.priceChangePercent24h);
-      // Cross-pairs often have 0 stored — compute from high/low if available
-      if (!pctChange) {
-        const hi = parseFloat(market.high24h);
-        const lo = parseFloat(market.low24h);
-        if (hi > 0 && lo > 0 && lastPrice > 0) {
-          const openEst = (hi + lo) / 2;
-          pctChange = openEst > 0 ? ((lastPrice - openEst) / openEst) * 100 : 0;
-        }
-      }
+      if (!Number.isFinite(pctChange)) pctChange = 0;
+      else if (pctChange !== 0) priceChangeSource = "market";
 
       high24h       = parseFloat(market.high24h) || lastPrice * 1.02;
       low24h        = parseFloat(market.low24h)  || lastPrice * 0.98;
@@ -846,21 +841,23 @@ router.get("/markets/:symbol/ticker", async (req, res) => {
       sym           = market.symbol;
     }
 
-    if (market?.type === "simpleswap" || market?.type === "letsexchange") {
-      // Use the same current reference series as the chart for conversion-only
-      // pairs; never pin historical candles to a separate swap quote.
+    const isBridgePair = market?.type === "simpleswap" || market?.type === "letsexchange";
+    if (isBridgePair) {
+      // Conversion-only pairs must use the same verified reference series as
+      // their charts. Never estimate the daily open from a high/low midpoint.
       try {
         const reference = await resolveSimpleSwapReference(sym);
         if (reference) {
+          priceChange24h = reference.priceChange24h;
+          pctChange = reference.priceChangePercent24h;
+          priceChangeSource = reference.source;
           lastPrice = reference.lastPrice;
           high24h = reference.high24h;
           low24h = reference.low24h;
           volume24h = 0;
-          priceChange24h = reference.priceChange24h;
-          pctChange = reference.priceChangePercent24h;
         }
       } catch (error) {
-        logger.debug({ err: error, symbol: sym }, "Reference candle price unavailable for swap-only pair");
+        logger.debug({ err: error, symbol: sym }, "Reference candle price unavailable for ticker");
       }
     }
     if (!(lastPrice > 0)) { res.status(404).json({ error: "Market not found" }); return; }
@@ -875,8 +872,9 @@ router.get("/markets/:symbol/ticker", async (req, res) => {
         priceChange24h,
         priceChangePercent24h: pctChange,
       }),
+      priceChangeSource,
       type:         market?.type ?? "spot",
-      isBridgePair: market?.type === "letsexchange" || market?.type === "simpleswap",
+      isBridgePair,
     };
     tickerCache.set(symbol, ticker);
     res.json(ticker);

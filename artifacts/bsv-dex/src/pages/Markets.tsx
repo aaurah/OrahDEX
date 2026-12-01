@@ -30,6 +30,7 @@ import { useGeckoTerminalPools } from "@/hooks/useGeckoTerminalPools";
 import { useBaseTokenList } from "@/hooks/useBaseTokenList";
 import { useBaseTokenPrices } from "@/hooks/useBaseTokenPrices";
 import { TopMovers } from "@/components/markets/TopMovers";
+import { MarketChangeValue } from "@/components/markets/MarketChangeValue";
 import { parsePercentChange, resolvePairPercentChange } from "@/lib/marketChange";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
@@ -872,7 +873,6 @@ export function Markets() {
                   const quote = m.quoteAsset ?? m.symbol.split(/[-/]/)[1];
                   const price = parseFloat(m.lastPrice) || 0;
                   const chg   = parsePercentChange(m.priceChangePercent24h);
-                  const isUp  = chg !== null && chg >= 0;
                   const isExternalOnly = !["spot", "futures"].includes(String((m as any).type ?? "spot"));
                   const tradeHref = (m as any).type === "futures"
                     ? `/futures/${m.symbol.replace(/\//g, "-")}`
@@ -949,8 +949,12 @@ export function Markets() {
                           <span className="text-[10px] text-muted-foreground ml-1">{quote}</span>
                         )}
                       </td>
-                      <td className={cn("px-3 py-2.5 text-right font-mono text-sm font-semibold", chg === null ? "text-muted-foreground" : isUp ? "text-green-400" : "text-red-400")}>
-                        {chg === null ? "—" : `${isUp ? "+" : ""}${chg.toFixed(2)}%`}
+                      <td className="px-3 py-2.5 text-right">
+                        <MarketChangeValue
+                          symbol={m.symbol}
+                          fallbackChange={chg}
+                          className="font-mono text-sm font-semibold"
+                        />
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono text-xs hidden lg:table-cell">
                         <div className="flex flex-col items-end gap-0.5">
