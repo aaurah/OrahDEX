@@ -12,6 +12,7 @@ import {
 import { useLocation } from "wouter";
 import { cn } from "@/lib/utils";
 import { buildCoinChangeMap, getCoinPercentChange } from "@/lib/marketChange";
+import { MarketChangeValue } from "@/components/markets/MarketChangeValue";
 import { BrandLogo, OrahInline, OrahO } from "@/components/BrandLogo";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { useBsvChain, fmtHashrate, fmtDifficulty, fmtMempoolMb, fmtBlockAge } from "@/hooks/useBsvChain";
@@ -1256,7 +1257,6 @@ export function DexHub() {
 
                   {!coinsLoading && pagedCoins.map((coin, idx) => {
                     const change = getCoinPercentChange(coin, coinChanges);
-                    const isUp = change !== null && change >= 0;
                     return (
                       <tr
                         key={coin.id}
@@ -1290,12 +1290,11 @@ export function DexHub() {
                         </td>
 
                         <td className="px-3 py-2.5 text-right">
-                          <span className={cn(
-                            "inline-flex items-center justify-center px-2 py-0.5 rounded text-xs font-bold min-w-[60px]",
-                            change === null ? "bg-muted/20 text-muted-foreground" : isUp ? "bg-green-500/15 text-green-400" : "bg-red-500/15 text-red-400"
-                          )}>
-                            {change === null ? "—" : `${isUp ? "+" : ""}${change.toFixed(2)}%`}
-                          </span>
+                          <MarketChangeValue
+                            symbol={`${coin.symbol}/USDT`}
+                            fallbackChange={change}
+                            variant="badge"
+                          />
                         </td>
 
                         <td className="px-3 py-2.5 text-right text-sm text-muted-foreground tabular-nums font-mono hidden md:table-cell">
