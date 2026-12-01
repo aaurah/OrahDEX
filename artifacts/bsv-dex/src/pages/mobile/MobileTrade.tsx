@@ -14,7 +14,7 @@ import { ContractAddressBadge } from "@/components/ContractAddressBadge";
 import { cn } from "@/lib/utils";
 import { useWalletStore } from "@/store/useWalletStore";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
-import { useEvmBalances } from "@/hooks/useEvmBalances";
+import { getEvmBalanceTokensForSymbols, useEvmBalances } from "@/hooks/useEvmBalances";
 import { useNotificationStore } from "@/store/useNotificationStore";
 import { useToast } from "@/hooks/use-toast";
 import { useWalletPrices } from "@/hooks/useWalletPrices";
@@ -341,7 +341,12 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   // Default to chainId 1 (Ethereum mainnet) when wallet hasn't reported a chain yet,
   // matching Portfolio behavior — otherwise the balance fetch never starts and Trade
   // shows 0 even though the wallet holds funds.
-  const { balances: evmTokenBalances, loading: evmBalancesLoading, refresh: refreshEvmBalances } = useEvmBalances(isEvm ? address : null, isEvm ? (walletChainId ?? 1) : null);
+  const requestedBalanceTokens = getEvmBalanceTokensForSymbols(walletChainId ?? 1, [base, quote]);
+  const { balances: evmTokenBalances, loading: evmBalancesLoading, refresh: refreshEvmBalances } = useEvmBalances(
+    isEvm ? address : null,
+    isEvm ? (walletChainId ?? 1) : null,
+    requestedBalanceTokens,
+  );
   const { data: evmOrderbookConfig } = useQuery({
     queryKey: ["evm-orderbook-settlement-config", walletChainId],
     queryFn: async () => {
@@ -2806,7 +2811,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                 <div className="text-[10px] leading-relaxed text-blue-300/90">
                   {walletOrderbookAvailable
                     ? <><span className="font-bold text-blue-300">Wallet-funded limit trading is enabled.</span> Required funds are locked in Ethereum escrow until filled or canceled.</>
-                    : <><span className="font-bold text-blue-300">Wallet funds stay yours.</span> On-chain wallet balances are shown separately below. Order-book trades require a funded trading balance; use Swap for wallet-held funds.</>}
+                    : <><span className="font-bold text-blue-300">Wallet funds stay yours.</span> This order-book route uses your trading balance; use Swap for wallet-held funds.</>}
                   {hasEscrow(walletChainId ?? 0) && <span className="text-emerald-400"> On-chain escrow available on this chain.</span>}
                 </div>
               </div>
@@ -2816,7 +2821,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
             <div className="space-y-1.5 px-1">
               <div className="flex items-center justify-between">
                 <span className="text-xs text-muted-foreground border-b border-dashed border-muted-foreground/40">
-                  {isEvm ? "Trading balance" : "Available"}
+                  {walletOrderbookAvailable ? "Wallet available" : isEvm ? "Trading balance" : "Available"}
                 </span>
                 <div className="flex items-center gap-2">
                   <button
@@ -2850,17 +2855,6 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   </button>
                 </div>
               </div>
-              {isEvm && (
-                <div className="flex items-center justify-between">
-                  <span className="text-xs text-muted-foreground">Wallet balance</span>
-                  <span className="text-xs font-semibold tabular-nums text-foreground flex items-center gap-1">
-                    {evmBalancesLoading ? "—" : formatBalance(walletAvailable)}&nbsp;{availableSym}
-                    <span className="text-[9px] font-bold px-1 py-0.5 rounded border border-primary/30 bg-primary/10 text-primary leading-none">
-                      On-chain
-                    </span>
-                  </span>
-                </div>
-              )}
               {/* Low balance hint — shown when no balance available on any source */}
               {address && available === 0 && !apiBalancesLoading && (!isEvm || !evmBalancesLoading) && walletAvailable <= 0 && (
                 <div className="flex items-center gap-1.5 text-[10px] text-amber-400/80 leading-tight px-0.5">
@@ -2880,7 +2874,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
               {address && isEvm && available === 0 && !apiBalancesLoading && !evmBalancesLoading && walletAvailable > 0 && (
                 <div className="flex items-center gap-1.5 text-[10px] text-amber-400/80 leading-tight px-0.5">
                   <span>
-                    {formatBalance(walletAvailable)} {availableSym} is in your wallet, not your trading balance. Use{" "}
+                    Your wallet holds {availableSym}, but this order-book route cannot use wallet funds directly. Use{" "}
                     <a href="/swap" className="text-cyan-400 underline underline-offset-2 font-semibold">Swap</a>
                     {" "}or use a wallet-funded P2P market where available.
                   </span>

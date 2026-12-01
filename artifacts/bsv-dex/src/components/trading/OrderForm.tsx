@@ -10,7 +10,7 @@ import { usePlaceOrder } from "@workspace/api-client-react";
 import { useToast } from "@/hooks/use-toast";
 import { useNotificationStore } from "@/store/useNotificationStore";
 import { cn, formatPrice } from "@/lib/utils";
-import { useEvmBalances } from "@/hooks/useEvmBalances";
+import { getEvmBalanceTokensForSymbols, useEvmBalances } from "@/hooks/useEvmBalances";
 import { getNativeSymbol } from "@/lib/chainConfig";
 import { useQuote, KEEPER_TIER_COLORS } from "@/hooks/useQuote";
 import { precheck, TradeTimer, reportTradeMetrics, getBadge, type PrecheckResult } from "@/lib/tradeEngine";
@@ -378,11 +378,13 @@ export function OrderForm({
   const chainId = walletChainId ?? 1;
   const nativeSymbol = (network === "bsv" || network === "bsv-test") ? "BSV" : network === "sol" ? "SOL" : network === "btc" ? "BTC" : getNativeSymbol(chainId);
   const nativeBal = balance ? parseFloat(balance) : 0;
+  const requestedBalanceTokens = getEvmBalanceTokensForSymbols(chainId, symbol.split("/"));
 
   // Fetch real on-chain token balances for the connected EVM wallet
   const { balances: tokenBalances, loading: balancesLoading, refresh: refreshBalances, lastFetch: balancesLastFetch } = useEvmBalances(
     isEvm ? address : null,
-    isEvm ? (chainId ?? 1) : null
+    isEvm ? (chainId ?? 1) : null,
+    requestedBalanceTokens,
   );
 
   // External EVM wallet = MetaMask/WalletConnect that is NOT the Orah-managed internal wallet.
