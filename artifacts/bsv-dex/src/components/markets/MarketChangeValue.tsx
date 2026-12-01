@@ -15,6 +15,27 @@ export type VisibleMarketTicker = {
   priceChangeSource?: string | null;
 };
 
+const VERIFIED_PRICE_SOURCES = new Set([
+  "binance",
+  "gateio",
+  "gateio-cross",
+  "coingecko",
+  "coinpaprika",
+  "dexpaprika",
+  "dexscreener",
+  "freecryptoapi",
+  "letsexchange",
+  "simpleswap",
+  "coinbase",
+  "kraken",
+  "hyperliquid",
+  "whatsonchain",
+]);
+
+export function isVerifiedMarketDataSource(source: unknown): boolean {
+  return VERIFIED_PRICE_SOURCES.has(String(source ?? "").trim().toLowerCase());
+}
+
 function observeMarketRow(element: Element, callback: (visible: boolean) => void) {
   if (typeof IntersectionObserver === "undefined") {
     callback(true);
@@ -71,7 +92,7 @@ export function useVisibleMarketChange<T extends HTMLElement>(
   const { ref, data } = useVisibleMarketTicker<T>(symbol);
   const tickerChange = parsePercentChange(data?.priceChangePercent, data?.priceChangePercent24h);
   const hasVerifiedTickerChange = tickerChange !== null &&
-    (tickerChange !== 0 || typeof data?.priceChangeSource === "string");
+    isVerifiedMarketDataSource(data?.priceChangeSource);
   const change = hasVerifiedTickerChange ? tickerChange : fallbackChange;
 
   return { ref, change };

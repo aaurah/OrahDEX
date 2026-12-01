@@ -231,10 +231,10 @@ const SOURCE_META: Record<CoinSource, { label: string; cls: string; activeCls: s
   ss:  { label: "Bridge Coins",  cls: "border-border text-muted-foreground hover:text-foreground", activeCls: "bg-blue-500/15 border-blue-500/40 text-blue-400" },
 };
 
-const COIN_SOURCE_BADGE: Record<string, { label: string; cls: string }> = {
-  cg: { label: "Market", cls: "bg-orange-500/10 text-orange-400 border-orange-500/20" },
-  le: { label: "Swap",   cls: "bg-green-500/10  text-green-400  border-green-500/20"  },
-  ss: { label: "Bridge", cls: "bg-blue-500/10   text-blue-400   border-blue-500/20"   },
+const COIN_SOURCE_BADGE: Record<string, { label: string; cls: string; description: string }> = {
+  cg: { label: "Market", cls: "bg-orange-500/10 text-orange-400 border-orange-500/20", description: "Listed from OrahDEX spot markets; prices and statistics use verified live feeds when available." },
+  le: { label: "Swap",   cls: "bg-green-500/10  text-green-400  border-green-500/20", description: "Listed because LetsExchange supports this coin; support does not guarantee complete live statistics." },
+  ss: { label: "Bridge", cls: "bg-blue-500/10   text-blue-400   border-blue-500/20", description: "Listed because SimpleSwap supports this coin; support does not guarantee complete live statistics." },
 };
 
 const SORT_LABELS: Record<SortKey, string> = {
@@ -617,6 +617,10 @@ export function DexHub() {
         next.price = override.priceUsd;
         next.priceUsd = override.priceUsd;
       }
+      if (override.marketCap != null && !(Number(coin.marketCap) > 0)) next.marketCap = override.marketCap;
+      if (override.volume24h != null && !(Number(coin.volume24h) > 0)) next.volume24h = override.volume24h;
+      if (override.high24h != null && !(Number(coin.high24h) > 0)) next.high24h = override.high24h;
+      if (override.low24h != null && !(Number(coin.low24h) > 0)) next.low24h = override.low24h;
       if (override.change24h !== null) {
         next.change24h = override.change24h;
         next.changeSource = override.changeSource ?? "cg";
@@ -625,6 +629,14 @@ export function DexHub() {
     });
   }, [coinsRaw, coinMarketOverrides]);
   const coinChanges = useMemo(() => buildCoinChangeMap(allCoins), [allCoins]);
+  const coinSymbolCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const coin of allCoins) {
+      const symbol = String(coin.symbol ?? "").trim().toUpperCase();
+      if (symbol) counts.set(symbol, (counts.get(symbol) ?? 0) + 1);
+    }
+    return counts;
+  }, [allCoins]);
 
   /* ── Contract address debounce + live lookup ── */
   const IS_CONTRACT_RE = /^0x[0-9a-fA-F]{38,42}$/;
@@ -714,15 +726,25 @@ export function DexHub() {
     const normalizedName = name.trim().toLowerCase();
     const overrideKey = `${normalized}:${normalizedName}`;
     setCoinMarketOverrides((current) => {
-      const previous = current[overrideKey] ?? { priceUsd: null, change24h: null };
+      const previous = current[overrideKey] ?? {
+        priceUsd: null, change24h: null, marketCap: null, volume24h: null, high24h: null, low24h: null,
+      };
       const next = {
         priceUsd: data.priceUsd ?? previous.priceUsd,
         change24h: data.change24h ?? previous.change24h,
+        marketCap: data.marketCap ?? previous.marketCap,
+        volume24h: data.volume24h ?? previous.volume24h,
+        high24h: data.high24h ?? previous.high24h,
+        low24h: data.low24h ?? previous.low24h,
         priceSource: data.priceSource ?? previous.priceSource,
         changeSource: data.changeSource ?? previous.changeSource,
       };
       return next.priceUsd === previous.priceUsd &&
         next.change24h === previous.change24h &&
+        next.marketCap === previous.marketCap &&
+        next.volume24h === previous.volume24h &&
+        next.high24h === previous.high24h &&
+        next.low24h === previous.low24h &&
         next.priceSource === previous.priceSource &&
         next.changeSource === previous.changeSource
         ? current
@@ -731,7 +753,8 @@ export function DexHub() {
     setSelectedCoin((current: any) => current &&
       String(current.symbol ?? "").toUpperCase() === normalized &&
       String(current.name ?? "").trim().toLowerCase() === normalizedName &&
-      (data.priceSource === "ticker" || !(Number(current.price) > 0) || data.change24h !== null)
+      (data.priceSource === "ticker" || !(Number(current.price) > 0) || data.change24h !== null ||
+        data.marketCap != null || data.volume24h != null || data.high24h != null || data.low24h != null)
         ? {
             ...current,
             ...(data.priceUsd === null || (Number(current.price) > 0 && data.priceSource !== "ticker")
@@ -741,6 +764,11 @@ export function DexHub() {
               change24h: data.change24h,
               changeSource: data.changeSource ?? "cg",
             }),
+            ...(data.marketCap == null || Number(current.marketCap) > 0 ? {} : { marketCap: data.marketCap }),
+            ...(data.volume24h == null || Number(current.volume24h) > 0 ? {} : { volume24h: data.volume24h }),
+            ...(data.high24h == null || Number(current.high24h) > 0 ? {} : { high24h: data.high24h }),
+            ...(data.low24h == null || Number(current.low24h) > 0 ? {} : { low24h: data.low24h }),
+            ...(data.priceSource == null || current.priceSource ? {} : { priceSource: data.priceSource }),
           }
         : current);
   }, []);
@@ -767,8 +795,16 @@ export function DexHub() {
   const enrichedHigh24h  = (selectedCoin?.high24h   ?? 0) > 0 ? selectedCoin!.high24h   : (selectedTicker?.high24h   ?? 0);
   const enrichedLow24h   = (selectedCoin?.low24h    ?? 0) > 0 ? selectedCoin!.low24h    : (selectedTicker?.low24h    ?? 0);
   const enrichedVol24h   = (selectedCoin?.volume24h ?? 0) > 0 ? selectedCoin!.volume24h : (selectedTicker?.volume24h ?? 0);
-  const enrichedSrcLabel = selectedCoin?.source === "le" || selectedCoin?.source === "ss"
-    ? "OrahSwap" : "OrahDEX";
+  const enrichedSrcLabel = selectedCoin?.priceSource
+    ? ({
+        ticker: "OrahDEX ticker",
+        cg: "CoinGecko",
+        le: "LetsExchange",
+        dexpaprika: "DexPaprika",
+        dexscreener: "DexScreener",
+        freecryptoapi: "FreeCryptoAPI",
+      } as const)[selectedCoin.priceSource as NonNullable<CoinMarketData["priceSource"]>] ?? "Unavailable"
+    : selectedCoin?.source === "le" || selectedCoin?.source === "ss" ? "Swap catalog only" : "Unavailable";
 
   /* Intercept browser back button so it closes the sheet instead of navigating away */
   const popHandledRef = useRef(false);
@@ -1276,6 +1312,11 @@ export function DexHub() {
               {coinsLoading ? "Loading…" : `${filteredCoins.length.toLocaleString()} coins · tap a row to see exchanges`}
             </span>
           </div>
+        <p className="text-[11px] text-muted-foreground -mt-2 mb-3">
+          Listings: <span className="text-orange-400">Market</span> = OrahDEX spot catalog,{" "}
+          <span className="text-green-400">Swap</span> = LetsExchange,{" "}
+          <span className="text-blue-400">Bridge</span> = SimpleSwap. Prices and statistics appear only when a live source provides them.
+        </p>
 
           {/* Table */}
           <div className="bg-card border border-border rounded-2xl shadow-xl overflow-hidden">
@@ -1333,7 +1374,10 @@ export function DexHub() {
                               <div className="flex items-center gap-1.5">
                                 <p className="text-sm font-bold text-foreground leading-tight">{coin.name}</p>
                                 {coin.source && COIN_SOURCE_BADGE[coin.source] && (
-                                  <span className={cn("text-[9px] px-1 py-0.5 rounded border font-bold leading-none shrink-0", COIN_SOURCE_BADGE[coin.source].cls)}>
+                                  <span
+                                    title={COIN_SOURCE_BADGE[coin.source].description}
+                                    className={cn("text-[9px] px-1 py-0.5 rounded border font-bold leading-none shrink-0", COIN_SOURCE_BADGE[coin.source].cls)}
+                                  >
                                     {COIN_SOURCE_BADGE[coin.source].label}
                                   </span>
                                 )}
@@ -1346,6 +1390,8 @@ export function DexHub() {
                         <CoinPriceValue
                           symbol={coin.symbol}
                           name={coin.name}
+                          priceSource={coin.priceSource}
+                          allowFreeCryptoFallback={coinSymbolCounts.get(String(coin.symbol).trim().toUpperCase()) === 1}
                           price={coin.price}
                           changeMissing={change === null}
                           currencySymbol={qSym}

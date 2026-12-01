@@ -429,6 +429,9 @@ interface CoinGeckoPrice {
   usd_24h_change: number;
   usd_24h_vol: number;
   usd_market_cap: number;
+  has24hChange?: boolean;
+  has24hVolume?: boolean;
+  hasMarketCap?: boolean;
 }
 
 /* ── CoinGecko free-tier batch price fetch ─────────────────────────────────
@@ -562,6 +565,9 @@ export async function fetchCoinGeckoPrices(): Promise<Record<string, CoinGeckoPr
       usd_24h_change: v.usd_24h_change ?? 0,
       usd_24h_vol:    v.usd_24h_vol   ?? v.usd * 500_000,
       usd_market_cap: cap,
+      has24hChange:   v.usd_24h_change !== null && v.usd_24h_change !== undefined,
+      has24hVolume:   v.usd_24h_vol !== null && v.usd_24h_vol !== undefined,
+      hasMarketCap:   v.usd_market_cap !== null && v.usd_market_cap !== undefined && v.usd_market_cap > 0,
     };
     if (cap > 0) cgMarketCapCache.set(sym, cap);
   }
