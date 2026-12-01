@@ -35,6 +35,8 @@ const CACHE_TTL = 30_000; // 30 s
 type DexScreenerMarketData = {
   priceUsd: number;
   change24h: number | null;
+  volume24h: number | null;
+  marketCap: number | null;
   priceSource: "dexscreener";
   changeSource: "dexscreener" | null;
 };
@@ -181,10 +183,14 @@ router.get("/coins/:symbol/dexscreener", async (req, res) => {
     const price = Number(pair?.priceUsd);
     const rawChange = pair?.priceChange?.h24;
     const change = rawChange === null || rawChange === undefined ? NaN : Number(rawChange);
+    const volume24h = Number(pair?.volume?.h24);
+    const marketCap = Number(pair?.marketCap);
     const data: DexScreenerMarketData | null = pair && Number.isFinite(price) && price > 0
       ? {
           priceUsd: price,
           change24h: Number.isFinite(change) ? change : null,
+          volume24h: Number.isFinite(volume24h) && volume24h > 0 ? volume24h : null,
+          marketCap: Number.isFinite(marketCap) && marketCap > 0 ? marketCap : null,
           priceSource: "dexscreener",
           changeSource: Number.isFinite(change) ? "dexscreener" : null,
         }

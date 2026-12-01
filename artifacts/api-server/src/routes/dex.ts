@@ -409,10 +409,9 @@ async function buildCgCoins(): Promise<any[]> {
     if (usdPriceMap.has(m.baseAsset)) continue;
     const p = parseFloat(m.lastPrice ?? "0");
     if (!p || !Number.isFinite(p)) continue;
-    const vol = parseFloat(m.volume24h ?? "0");
-    const ex  = usdPriceMap.get(m.baseAsset);
-    if (!ex || vol > parseFloat(ex.market.volume24h ?? "0"))
-      usdPriceMap.set(m.baseAsset, { market: m, usdPrice: p });
+    // Keep the coin in the catalog, but never treat a non-USD quote (e.g. ETH)
+    // as a USD price. The all-sources route can fill it from an exact provider.
+    usdPriceMap.set(m.baseAsset, { market: m, usdPrice: 0 });
   }
 
   const sorted = [...usdPriceMap.values()].sort(
@@ -423,13 +422,11 @@ async function buildCgCoins(): Promise<any[]> {
   let rank = 1;
   for (const { market: m, usdPrice } of sorted) {
     const dbMarketCap = parseFloat(m.marketCap ?? "0");
-    const marketCap   = dbMarketCap || usdPrice * 10_000_000;
-    // Prefer the known-supply table; fall back to deriving from real DB market cap.
-    // Never derive from the synthetic usdPrice * 10_000_000 fallback — it's not real data.
+    const marketCap   = dbMarketCap > 0 ? dbMarketCap : null;
     const circulatingSupply =
       KNOWN_CIRCULATING[m.baseAsset] ??
-      (dbMarketCap > 0 && usdPrice > 0 ? Math.round(dbMarketCap / usdPrice) : 0);
-    const totalSupply = KNOWN_TOTAL[m.baseAsset] ?? 0;
+      (dbMarketCap > 0 && usdPrice > 0 ? Math.round(dbMarketCap / usdPrice) : null);
+    const totalSupply = KNOWN_TOTAL[m.baseAsset] ?? null;
     coins.push({
       id:                `orah-${m.baseAsset.toLowerCase()}`,
       rank:              rank++,
@@ -438,10 +435,10 @@ async function buildCgCoins(): Promise<any[]> {
       image:             null,
       price:             usdPrice,
       marketCap,
-      volume24h:         parseFloat(m.volume24h ?? "0"),
-      change24h:         parseFloat(m.priceChangePercent24h ?? "0"),
-      high24h:           parseFloat(m.high24h ?? "0") || usdPrice * 1.02,
-      low24h:            parseFloat(m.low24h  ?? "0") || usdPrice * 0.98,
+      volume24h:         usdPrice > 0 ? parseFloat(m.volume24h ?? "0") : null,
+      change24h:         usdPrice > 0 ? parseFloat(m.priceChangePercent24h ?? "0") : null,
+      high24h:           parseFloat(m.high24h ?? "0") || null,
+      low24h:            parseFloat(m.low24h  ?? "0") || null,
       circulatingSupply,
       totalSupply,
       source:            "cg",
@@ -500,11 +497,25 @@ const ALL_SOURCES_CACHE_MS = 2 * 60 * 1000;
 type DexPaprikaMarketData = {
   priceUsd: number | null;
   change24h: number | null;
+  volume24h: number | null;
+  marketCap: number | null;
   priceSource: "dexpaprika";
   changeSource: "dexpaprika" | null;
 };
 const dexPaprikaMarketCache = new BoundedMap<string, Cache<DexPaprikaMarketData | null>>(600);
 const DEXPAPRIKA_MARKET_CACHE_MS = 5 * 60 * 1000;
+type FreeCryptoApiMarketData = {
+  priceUsd: number;
+  change24h: number | null;
+  volume24h: number | null;
+  marketCap: number | null;
+  high24h: number | null;
+  low24h: number | null;
+  priceSource: "freecryptoapi";
+  changeSource: "freecryptoapi" | null;
+};
+const freeCryptoApiMarketCache = new BoundedMap<string, Cache<FreeCryptoApiMarketData | null>>(600);
+const FREECRYPTOAPI_MARKET_CACHE_MS = 5 * 60 * 1000;
 
 function normalizeMarketName(value: string): string {
   return value
@@ -602,6 +613,51 @@ router.get("/coins/all-sources", async (req, res) => {
       );
       for (const r of metaRows.rows) coinMetaMap.set(r.symbol.toUpperCase(), r);
     } catch { /* table may not exist yet */ }
+    const getVerifiedCgPrice = (symbol: string, name: string) => {
+      const stats = cgMarketPrices[symbol.toUpperCase()];
+      const metadataName = normalizeMarketName(coinMetaMap.get(symbol.toUpperCase())?.name ?? "");
+      const rowName = normalizeMarketName(name);
+      // CoinGecko's batch endpoint is keyed by ticker. Only trust it when the
+      // catalog name agrees with the name tied to that CoinGecko ID.
+      if (stats && metadataName && rowName && metadataName === rowName) return stats;
+
+      // The batch feed can be rate-limited while a full/detail lookup already
+      // has a verified, cached CoinGecko record. Reuse only fresh exact-identity
+      // cache entries; never substitute a same-symbol record with another name.
+      const now = Date.now();
+      const candidates = [
+        { entry: fullCache.get(symbol.toUpperCase()), maxAge: FULL_CACHE_MS },
+        { entry: detailCache.get(symbol.toUpperCase()), maxAge: DETAIL_CACHE_MS },
+      ];
+      for (const { entry, maxAge } of candidates) {
+        const data = entry?.data;
+        if (
+          !entry ||
+          now - entry.ts >= maxAge ||
+          data?._source !== "coingecko" ||
+          String(data.symbol ?? "").toUpperCase() !== symbol.toUpperCase() ||
+          normalizeMarketName(data.name) !== metadataName ||
+          !metadataName ||
+          !rowName ||
+          metadataName !== rowName
+        ) continue;
+        const usd = Number(data.priceUsd);
+        if (!Number.isFinite(usd) || usd <= 0) continue;
+        const change = Number(data.priceChange24h);
+        const volume = Number(data.totalVolume);
+        const marketCap = Number(data.marketCap);
+        return {
+          usd,
+          usd_24h_change: Number.isFinite(change) ? change : 0,
+          usd_24h_vol: Number.isFinite(volume) && volume > 0 ? volume : 0,
+          usd_market_cap: Number.isFinite(marketCap) && marketCap > 0 ? marketCap : 0,
+          has24hChange: data.priceChange24h !== null && data.priceChange24h !== undefined && Number.isFinite(change),
+          has24hVolume: data.totalVolume !== null && data.totalVolume !== undefined && Number.isFinite(volume) && volume > 0,
+          hasMarketCap: data.marketCap !== null && data.marketCap !== undefined && Number.isFinite(marketCap) && marketCap > 0,
+        };
+      }
+      return null;
+    };
 
     // ── 5. Tag CG coins with availableOn ─────────────────────────────────────
     const taggedCg = cgCoins.map((c: any) => {
@@ -611,12 +667,23 @@ router.get("/coins/all-sources", async (req, res) => {
       if (ssSymbols.has(sym)) availableOn.push("ss");
       const leCoin = leBySym.get(sym);
       const meta   = coinMetaMap.get(sym);
+      const name = meta?.name ?? c.name ?? sym;
+      const cgPrice = getVerifiedCgPrice(sym, name);
+      const change = cgPrice?.has24hChange ? cgPrice.usd_24h_change : null;
       return {
         ...c,
         source: "cg",
         availableOn,
-        name:  meta?.name  ?? c.name  ?? sym,
+        name,
         image: meta?.image_url ?? c.image ?? leCoin?.image ?? null,
+        price: cgPrice?.usd ?? 0,
+        priceSource: cgPrice?.usd ? "cg" : null,
+        marketCap: cgPrice?.hasMarketCap ? cgPrice.usd_market_cap : null,
+        volume24h: cgPrice?.has24hVolume ? cgPrice.usd_24h_vol : null,
+        change24h: typeof change === "number" && Number.isFinite(change) ? change : null,
+        changeSource: typeof change === "number" && Number.isFinite(change) ? "cg" : null,
+        high24h: null,
+        low24h: null,
       };
     });
 
@@ -625,28 +692,31 @@ router.get("/coins/all-sources", async (req, res) => {
     const leOnlyCoins: any[] = [];
     for (const [sym, c] of leBySym) {
       if (cgSymbols.has(sym)) continue;
-      const cgPrice = cgMarketPrices[sym];
-      const price = cgPrice?.usd ?? lePrices[sym] ?? 0;
       const availableOn: string[] = ["le"];
       if (ssSymbols.has(sym)) availableOn.push("ss");
       const meta = coinMetaMap.get(sym);
+      const name = meta?.name ?? c.name ?? sym;
+      const cgPrice = getVerifiedCgPrice(sym, name);
+      const price = cgPrice?.usd ?? lePrices[sym] ?? 0;
+      const change = cgPrice?.has24hChange ? cgPrice.usd_24h_change : null;
       leOnlyCoins.push({
         id:               `le-${sym.toLowerCase()}`,
         rank:             leRank++,
-        name:             meta?.name  ?? c.name ?? sym,
+        name,
         symbol:           sym,
         image:            meta?.image_url ?? c.image ?? null,
         price,
-        marketCap:        0,
-        volume24h:        0,
-        change24h:        cgPrice?.usd_24h_change ?? 0,
-        changeSource:     cgPrice ? "cg" : null,
-        high24h:          0,
-        low24h:           0,
-        circulatingSupply:0,
+        marketCap:        cgPrice?.hasMarketCap ? cgPrice.usd_market_cap : null,
+        volume24h:        cgPrice?.has24hVolume ? cgPrice.usd_24h_vol : null,
+        change24h:        typeof change === "number" && Number.isFinite(change) ? change : null,
+        changeSource:     typeof change === "number" && Number.isFinite(change) ? "cg" : null,
+        high24h:          null,
+        low24h:           null,
+        circulatingSupply:null,
         network:          c.network    ?? null,
         networkName:      c.networkName ?? null,
         source:           "le",
+        priceSource:      cgPrice?.usd ? "cg" : price > 0 ? "le" : null,
         availableOn,
       });
     }
@@ -656,24 +726,27 @@ router.get("/coins/all-sources", async (req, res) => {
     const ssOnlyCoins: any[] = [];
     for (const sym of ssSymbols) {
       if (cgSymbols.has(sym) || leSymbols.has(sym)) continue;
-      const cgPrice = cgMarketPrices[sym];
-      const price = cgPrice?.usd ?? lePrices[sym] ?? 0;
       const meta  = coinMetaMap.get(sym);
+      const name = meta?.name ?? sym;
+      const cgPrice = getVerifiedCgPrice(sym, name);
+      const price = cgPrice?.usd ?? 0;
+      const change = cgPrice?.has24hChange ? cgPrice.usd_24h_change : null;
       ssOnlyCoins.push({
         id:               `ss-${sym.toLowerCase()}`,
         rank:             ssRank++,
-        name:             meta?.name ?? sym,
+        name,
         symbol:           sym,
         image:            meta?.image_url ?? null,
         price,
-        marketCap:        0,
-        volume24h:        0,
-        change24h:        cgPrice?.usd_24h_change ?? 0,
-        changeSource:     cgPrice ? "cg" : null,
-        high24h:          0,
-        low24h:           0,
-        circulatingSupply:0,
+        marketCap:        cgPrice?.hasMarketCap ? cgPrice.usd_market_cap : null,
+        volume24h:        cgPrice?.has24hVolume ? cgPrice.usd_24h_vol : null,
+        change24h:        typeof change === "number" && Number.isFinite(change) ? change : null,
+        changeSource:     typeof change === "number" && Number.isFinite(change) ? "cg" : null,
+        high24h:          null,
+        low24h:           null,
+        circulatingSupply:null,
         source:           "ss",
+        priceSource:      cgPrice?.usd ? "cg" : null,
         availableOn:      ["ss"],
       });
     }
@@ -746,10 +819,16 @@ router.get("/coins/:symbol/dexpaprika", async (req, res) => {
     const price = token ? Number(token.price_usd) : NaN;
     const rawChange = token?.price_usd_change;
     const change = rawChange === null || rawChange === undefined ? NaN : Number(rawChange);
+    const rawVolume = token?.volume_usd ?? token?.volume_24h;
+    const rawMarketCap = token?.market_cap_usd ?? token?.market_cap;
+    const volume24h = rawVolume === null || rawVolume === undefined ? NaN : Number(rawVolume);
+    const marketCap = rawMarketCap === null || rawMarketCap === undefined ? NaN : Number(rawMarketCap);
     const data: DexPaprikaMarketData | null = token && Number.isFinite(price) && price > 0
       ? {
           priceUsd: price,
           change24h: Number.isFinite(change) ? change : null,
+          volume24h: Number.isFinite(volume24h) && volume24h > 0 ? volume24h : null,
+          marketCap: Number.isFinite(marketCap) && marketCap > 0 ? marketCap : null,
           priceSource: "dexpaprika",
           changeSource: Number.isFinite(change) ? "dexpaprika" : null,
         }
@@ -759,6 +838,99 @@ router.get("/coins/:symbol/dexpaprika", async (req, res) => {
     return res.json(data);
   } catch (err) {
     req.log.warn({ err }, "DexPaprika market lookup failed");
+    return res.status(502).json({ error: "Market data provider unavailable" });
+  }
+});
+
+/* ── GET /api/coins/:symbol/freecryptoapi ─────────────────────────────────────
+ * Global-symbol fallback for unresolved Market Hub rows only. The provider is
+ * not contract/network-specific, so the client enables this only for symbols
+ * that occur once in the complete Market Hub catalog.
+ * ──────────────────────────────────────────────────────────────────────────── */
+router.get("/coins/:symbol/freecryptoapi", async (req, res) => {
+  const symbol = String(req.params.symbol ?? "").trim().toUpperCase();
+  if (!/^[A-Z0-9][A-Z0-9._-]{0,31}$/.test(symbol)) {
+    return res.status(400).json({ error: "Invalid coin symbol" });
+  }
+
+  const cached = freeCryptoApiMarketCache.get(symbol);
+  if (cached && Date.now() - cached.ts < FREECRYPTOAPI_MARKET_CACHE_MS) {
+    return res.json(cached.data);
+  }
+
+  const apiKey = process.env.FREECRYPTOAPI_API_KEY?.trim();
+  if (!apiKey) return res.status(503).json({ error: "Market data provider is not configured" });
+
+  try {
+    const url = new URL("https://api.freecryptoapi.com/v1/getData");
+    url.searchParams.set("symbol", symbol);
+    const response = await fetch(url, {
+      headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!response.ok) {
+      req.log.warn({ status: response.status }, "FreeCryptoAPI market lookup failed");
+      return res.status(502).json({ error: "Market data provider unavailable" });
+    }
+
+    const payload = await response.json() as any;
+    const rows: any[] = Array.isArray(payload)
+      ? payload
+      : Array.isArray(payload?.result)
+        ? payload.result
+        : Array.isArray(payload?.data)
+          ? payload.data
+          : Array.isArray(payload?.coins)
+            ? payload.coins
+        : Array.isArray(payload?.symbols)
+          ? payload.symbols
+            : [
+                payload?.result && typeof payload.result === "object" ? payload.result :
+                payload?.data && typeof payload.data === "object" ? payload.data :
+                payload?.coin && typeof payload.coin === "object" ? payload.coin :
+                payload,
+              ];
+    const record = rows.find((row) =>
+      String(row?.symbol ?? row?.ticker ?? row?.coin ?? "").trim().toUpperCase() === symbol
+    );
+    const keyedRecord = payload && typeof payload === "object" && !Array.isArray(payload)
+      ? payload[symbol] ?? payload.symbols?.[symbol]
+      : null;
+    const selectedRecord = keyedRecord ?? record ?? (
+      keyedRecord && typeof keyedRecord === "object"
+        ? { ...keyedRecord, symbol: keyedRecord.symbol ?? symbol }
+        : null
+    );
+    const price = Number(selectedRecord?.price ?? selectedRecord?.price_usd ?? selectedRecord?.last);
+    const rawChange = selectedRecord?.change_24h ?? selectedRecord?.change24h ??
+      selectedRecord?.priceChange24h ?? selectedRecord?.price_change_24h ??
+      selectedRecord?.daily_change_percentage;
+    const change = rawChange === null || rawChange === undefined ? NaN : Number(rawChange);
+    const optionalPositive = (...values: unknown[]) => {
+      for (const value of values) {
+        if (value === null || value === undefined || value === "") continue;
+        const parsed = Number(value);
+        if (Number.isFinite(parsed) && parsed > 0) return parsed;
+      }
+      return null;
+    };
+    const data: FreeCryptoApiMarketData | null = Number.isFinite(price) && price > 0
+      ? {
+          priceUsd: price,
+          change24h: Number.isFinite(change) ? change : null,
+          volume24h: optionalPositive(selectedRecord?.volume24h, selectedRecord?.volume_24h, selectedRecord?.volume),
+          marketCap: optionalPositive(selectedRecord?.marketCap, selectedRecord?.market_cap, selectedRecord?.market_cap_usd),
+          high24h: optionalPositive(selectedRecord?.high24h, selectedRecord?.highest),
+          low24h: optionalPositive(selectedRecord?.low24h, selectedRecord?.lowest),
+          priceSource: "freecryptoapi",
+          changeSource: Number.isFinite(change) ? "freecryptoapi" : null,
+        }
+      : null;
+
+    freeCryptoApiMarketCache.set(symbol, { data, ts: Date.now() });
+    return res.json(data);
+  } catch {
+    req.log.warn({ symbol }, "FreeCryptoAPI market lookup failed");
     return res.status(502).json({ error: "Market data provider unavailable" });
   }
 });
@@ -1079,8 +1251,36 @@ async function searchCgId(symbol: string): Promise<string | null> {
   } catch { return null; }
 }
 
-async function fetchCgFullData(symbol: string, cgId: string): Promise<Record<string, any> | null> {
-  const hit = cgCoinCache.get(symbol);
+async function searchCgIdForCoin(symbol: string, name: string): Promise<string | null> {
+  const expectedName = normalizeMarketName(name);
+  const cacheKey = `${symbol}:${expectedName}`;
+  const hit = cgSearchCache.get(cacheKey);
+  const ttl = hit?.id ? cgSearchCacheMs : cgSearchCacheMs / 2;
+  if (hit && Date.now() - hit.ts < ttl) return hit.id;
+  try {
+    const response = await fetch(
+      `https://api.coingecko.com/api/v3/search?query=${encodeURIComponent(name)}`,
+      { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(8000) },
+    );
+    if (!response.ok) return null;
+    const payload = await response.json() as any;
+    const matches: any[] = (payload.coins ?? []).filter((coin: any) =>
+      String(coin?.symbol ?? "").trim().toUpperCase() === symbol &&
+      normalizeMarketName(String(coin?.name ?? "")) === expectedName
+    );
+    const id = matches.length === 1 ? String(matches[0]?.id ?? "") || null : null;
+    cgSearchCache.set(cacheKey, { id, ts: Date.now() });
+    return id;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchCgFullData(symbol: string, cgId: string, exactName?: string): Promise<Record<string, any> | null> {
+  const cacheKey = exactName
+    ? `${symbol}:${normalizeMarketName(exactName)}`
+    : symbol;
+  const hit = cgCoinCache.get(cacheKey);
   if (hit && Date.now() - hit.ts < cgCoinCacheMs) return hit.data;
   try {
     const r = await fetch(
@@ -1134,7 +1334,7 @@ async function fetchCgFullData(symbol: string, cgId: string): Promise<Record<str
       redditSubscribers: cd.reddit_subscribers ?? null,
     };
     data._partial = true; // detail enrichment fires async; frontend polls until false
-    cgCoinCache.set(symbol, { data, ts: Date.now() });
+    cgCoinCache.set(cacheKey, { data, ts: Date.now() });
     return data;
   } catch { return null; }
 }
@@ -1269,6 +1469,34 @@ router.get("/coins/:symbol/detail", async (req, res) => {
   const symbol = (req.params.symbol ?? "").toUpperCase().trim();
   if (!/^[A-Z0-9][A-Z0-9._-]{0,31}$/.test(symbol)) {
     return res.status(400).json({ error: "Invalid coin symbol" });
+  }
+  const requestedName = typeof req.query.name === "string" ? req.query.name.trim() : "";
+  if (requestedName) {
+    if (requestedName.length > 100) return res.status(400).json({ error: "Invalid coin name" });
+    const expectedName = normalizeMarketName(requestedName);
+    const cachedBySymbol = fullCache.get(symbol)?.data ?? detailCache.get(symbol)?.data;
+    if (
+      cachedBySymbol?._source === "coingecko" &&
+      String(cachedBySymbol.symbol ?? "").toUpperCase() === symbol &&
+      normalizeMarketName(cachedBySymbol.name) === expectedName
+    ) {
+      return res.json(cachedBySymbol);
+    }
+    const identityKey = `${symbol}:${expectedName}`;
+    const cachedByIdentity = cgCoinCache.get(identityKey);
+    if (cachedByIdentity && Date.now() - cachedByIdentity.ts < cgCoinCacheMs) {
+      return res.json(cachedByIdentity.data);
+    }
+    const cgId = await searchCgIdForCoin(symbol, requestedName);
+    if (!cgId) return res.json({ error: "not_found" });
+    const data = await fetchCgFullData(symbol, cgId, requestedName);
+    if (
+      !data ||
+      data._source !== "coingecko" ||
+      String(data.symbol ?? "").toUpperCase() !== symbol ||
+      normalizeMarketName(data.name) !== expectedName
+    ) return res.json({ error: "not_found" });
+    return res.json(data);
   }
 
   // Serve from fullCache if available (seeded by prefetch or a prior /full call).
