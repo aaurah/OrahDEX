@@ -1,5 +1,5 @@
 import { useRememberedView } from "@/hooks/useRememberedView";
-import { useEffect, useMemo, useState, useCallback, type ReactNode } from "react";
+import { useEffect, useMemo, useState, useCallback, useRef, type ReactNode } from "react";
 import {
   Wallet as WalletIcon, Download, ArrowDownUp, Copy, Check,
   ShieldCheck, KeyRound, Plus, ChevronRight, AlertCircle, Sparkles,
@@ -11,7 +11,7 @@ import {
 import { WalletAddresses } from "@/components/wallet/WalletAddresses";
 import { WalletDApps } from "@/components/wallet/WalletDApps";
 import { useLocation } from "wouter";
-import { useWalletStore } from "@/store/useWalletStore";
+import { useWalletStore, type WalletNetwork } from "@/store/useWalletStore";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { useHandCashStore } from "@/store/useHandCashStore";
 import { useEvmBalances, useAllEvmChainBalances, scanTokensFromExplorer } from "@/hooks/useEvmBalances";
@@ -234,12 +234,28 @@ const CHAINS: ChainRow[] = [
   { id: "doge",    name: "Dogecoin",     symbol: "DOGE", color: "#C2A633", family: "doge",                     live: true },
 ];
 
+const NETWORK_BY_FAMILY: Record<ChainRow["family"], WalletNetwork> = {
+  evm: "evm",
+  bsv: "bsv",
+  btc: "btc",
+  bch: "bch",
+  solana: "sol",
+  tron: "tron",
+  xrp: "xrp",
+  ltc: "ltc",
+  doge: "doge",
+};
+
 const CONNECTABLE_WALLET_TARGETS = [
-  { family: "evm", id: "eth", label: "EVM networks", provider: "Reown" },
-  { family: "solana", id: "sol", label: "Solana", provider: "Reown" },
-  { family: "btc", id: "btc", label: "Bitcoin", provider: "Reown" },
-  { family: "bsv", id: "bsv", label: "Bitcoin SV", provider: "HandCash" },
-  { family: "tron", id: "tron", label: "TRON", provider: "TronLink" },
+  { family: "evm", id: "eth", label: "EVM networks", provider: "MetaMask · Phantom · Reown", mode: "wallet" },
+  { family: "solana", id: "sol", label: "Solana", provider: "Phantom · Reown", mode: "wallet" },
+  { family: "btc", id: "btc", label: "Bitcoin", provider: "BIP122 · Reown", mode: "wallet" },
+  { family: "bsv", id: "bsv", label: "Bitcoin SV", provider: "HandCash", mode: "wallet" },
+  { family: "tron", id: "tron", label: "TRON", provider: "TronLink", mode: "wallet" },
+  { family: "bch", id: "bch", label: "Bitcoin Cash", provider: "Public address", mode: "watch-only" },
+  { family: "xrp", id: "xrp", label: "XRP Ledger", provider: "Public address", mode: "watch-only" },
+  { family: "ltc", id: "ltc", label: "Litecoin", provider: "Public address", mode: "watch-only" },
+  { family: "doge", id: "doge", label: "Dogecoin", provider: "Public address", mode: "watch-only" },
 ] as const;
 
 function shortAddr(a: string | null) {
@@ -952,14 +968,15 @@ function StatPill({ label, value, icon: Icon, accent }: { label: string; value: 
 
 export default function Wallet({ afterActions }: { afterActions?: ReactNode } = {}) {
   const {
-    address, network,
+    address, network, provider,
     internalEvmAddress,
     internalBsvAddress, internalBtcAddress, internalBchAddress,
     internalSolAddress, internalTronAddress, internalXrpAddress,
     internalLtcAddress, internalDogeAddress,
+    networkConnections,
     setInternalBsvAddress, setInternalBtcAddress, setInternalBchAddress,
     setInternalSolAddress, setInternalTronAddress, setInternalXrpAddress,
-    setInternalLtcAddress, setInternalDogeAddress,
+    setInternalLtcAddress, setInternalDogeAddress, setNetworkConnection,
   } = useWalletStore();
   const openWalletModal = useWalletModalStore(s => s.open);
   const openHandCashForLink = useWalletModalStore(s => s.openHandCashForLink);
@@ -1015,7 +1032,12 @@ export default function Wallet({ afterActions }: { afterActions?: ReactNode } = 
   const totalUsd = useAllEvmBalances(evmAddress);
 
   // Count linked non-EVM chains
-  const linkedChains = CHAINS.filter(c => c.family !== "evm" && !!addressForChain(c, evmAddress, address, network, derived)).length;
+  const linkedChains = CHAINS.filter(c => {
+    if (c.family === "evm") return false;
+    const connection = networkConnections?.[NETWORK_BY_FAMILY[c.family]];
+    if (connection) return !connection.watchOnly && !!connection.address;
+    return provider === "orah-wallet" && !!addressForChain(c, evmAddress, address, network, derived);
+  }).length;
   const totalNonEvm  = CHAINS.filter(c => c.family !== "evm").length;
 
   const _qs = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
@@ -1057,6 +1079,26 @@ export default function Wallet({ afterActions }: { afterActions?: ReactNode } = 
       const result = await loginWithPasskey();
       if (result.chains) {
         const c = result.chains;
+        const linked = [
+          ["evm", c.evm],
+          ["bsv", c.bsv],
+          ["btc", c.btc],
+          ["bch", c.bch],
+          ["sol", c.sol],
+          ["tron", c.tron],
+          ["xrp", c.xrp],
+          ["ltc", c.ltc],
+          ["doge", c.doge],
+        ] as const;
+        for (const [chainNetwork, chainAddress] of linked) {
+          if (chainAddress) {
+            setNetworkConnection(chainNetwork, {
+              address: chainAddress,
+              provider: "orah-wallet",
+              watchOnly: false,
+            });
+          }
+        }
         if (c.bsv)  setInternalBsvAddress(c.bsv);
         if (c.btc)  setInternalBtcAddress(c.btc);
         if (c.bch)  setInternalBchAddress(c.bch);
@@ -1082,9 +1124,19 @@ export default function Wallet({ afterActions }: { afterActions?: ReactNode } = 
     tron: "tron", xrp: "xrp", ltc: "ltc", doge: "doge",
   };
 
-  const handleImportSave = useCallback((chain: ImportChain, importedAddr: string) => {
+  const handleImportSave = useCallback((
+    chain: ImportChain,
+    importedAddr: string,
+    connectionProvider: string | null = null,
+  ) => {
     const field = familyToField[chain.family];
     if (!field) return;
+    const targetNetwork = NETWORK_BY_FAMILY[chain.family];
+    setNetworkConnection(targetNetwork, {
+      address: importedAddr,
+      provider: connectionProvider ?? "watch-only",
+      watchOnly: !connectionProvider,
+    });
 
     // Keep the link independently when there is no primary EVM wallet yet.
     // Once a primary wallet exists, also index the address under that wallet.
@@ -1111,7 +1163,7 @@ export default function Wallet({ afterActions }: { afterActions?: ReactNode } = 
   }, [
     derivedKey, setInternalBsvAddress, setInternalBtcAddress, setInternalBchAddress,
     setInternalSolAddress, setInternalTronAddress, setInternalXrpAddress,
-    setInternalLtcAddress, setInternalDogeAddress, toast,
+    setInternalLtcAddress, setInternalDogeAddress, setNetworkConnection, toast,
   ]);
 
   useEffect(() => {
@@ -1120,7 +1172,7 @@ export default function Wallet({ afterActions }: { afterActions?: ReactNode } = 
     if (!account.isConnected || !account.address) return;
     const chain = CHAINS.find(item => item.family === pendingConnectFamily);
     if (!chain) return;
-    handleImportSave(chain, account.address);
+    handleImportSave(chain, account.address, "reown");
     // A standalone Reown connection should still open the portfolio when no
     // EVM or BSV primary account was connected first.
     if (!derivedKey) {
@@ -1175,7 +1227,7 @@ export default function Wallet({ afterActions }: { afterActions?: ReactNode } = 
           );
           const result = await response.json().catch(() => ({}));
           if (response.ok && typeof result.address === "string" && result.address) {
-            handleImportSave(chain, result.address);
+            handleImportSave(chain, result.address, "handcash");
             return;
           }
           toast({ title: "Could not resolve the HandCash BSV address", description: "You can link a public BSV address instead." });
@@ -1229,7 +1281,7 @@ export default function Wallet({ afterActions }: { afterActions?: ReactNode } = 
           toast({ title: "TRON wallet did not return an address", description: "Try again or link a public TRON address." });
           return;
         }
-        handleImportSave(chain, address);
+        handleImportSave(chain, address, "tronlink");
       } catch (error) {
         toast({
           title: "TRON wallet connection was not completed",
@@ -1240,24 +1292,52 @@ export default function Wallet({ afterActions }: { afterActions?: ReactNode } = 
     }
 
     toast({
-      title: `No direct ${chain.name} connector is configured`,
-      description: "Link the public address from that chain's wallet. Never paste a recovery phrase.",
+      title: `No signing connector for ${chain.name}`,
+      description: "You can add a public address for viewing only. Never paste a recovery phrase.",
     });
     setImportChain(chain);
   };
 
+  const autoConnectRequestHandled = useRef(false);
+  useEffect(() => {
+    if (autoConnectRequestHandled.current) return;
+    const url = new URL(window.location.href);
+    const requestedId = url.searchParams.get("connect");
+    if (!requestedId) return;
+    const chain = CHAINS.find(item => item.id === requestedId);
+    if (!chain) return;
+    autoConnectRequestHandled.current = true;
+    url.searchParams.delete("connect");
+    window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
+    void handleConnectChain(chain);
+  }, [handleConnectChain]);
+
+  useEffect(() => {
+    const handleNetworkLinkRequest = (event: Event) => {
+      const requestedId = (event as CustomEvent<{ network?: string }>).detail?.network;
+      const chain = CHAINS.find(item => item.id === requestedId);
+      if (chain) void handleConnectChain(chain);
+    };
+    window.addEventListener("orah:wallet-connect-network", handleNetworkLinkRequest);
+    return () => window.removeEventListener("orah:wallet-connect-network", handleNetworkLinkRequest);
+  }, [handleConnectChain]);
+
   const getConnectorTargetAddress = (family: typeof CONNECTABLE_WALLET_TARGETS[number]["family"]) => {
     const chain = CHAINS.find(item => item.family === family);
-    return chain ? addressForChain(chain, evmAddress, address, network, derived) : null;
+    if (!chain) return null;
+    const linked = networkConnections?.[NETWORK_BY_FAMILY[family]];
+    if (linked && !linked.watchOnly) return linked.address;
+    if (provider === "orah-wallet") return addressForChain(chain, evmAddress, address, network, derived);
+    return null;
   };
 
   const handleConnectNextWallet = () => {
     const next = CONNECTABLE_WALLET_TARGETS
-      .find(target => !getConnectorTargetAddress(target.family));
+      .find(target => target.mode === "wallet" && !getConnectorTargetAddress(target.family));
     if (!next) {
       toast({
         title: "All available wallet connectors are linked",
-        description: "BCH, XRP, Litecoin, and Dogecoin can still be added as watch-only addresses.",
+        description: "BCH, XRP, Litecoin, and Dogecoin can be added as watch-only addresses.",
       });
       return;
     }
@@ -1266,18 +1346,20 @@ export default function Wallet({ afterActions }: { afterActions?: ReactNode } = 
   };
 
   const handleImportRemove = (chain: ImportChain) => {
-    if (!derivedKey) return;
     const field = familyToField[chain.family];
     if (!field) return;
+    setNetworkConnection(NETWORK_BY_FAMILY[chain.family], null);
 
-    // Write undefined for this field to clear it
-    const current = getDerivedAddresses(derivedKey) ?? {};
-    delete current[field];
-    const map: Record<string, DerivedAddresses> = {};
-    try { Object.assign(map, JSON.parse(localStorage.getItem("orahdex_derived_addresses_v1") ?? "{}")); } catch {}
-    map[derivedKey.toLowerCase()] = current;
-    localStorage.setItem("orahdex_derived_addresses_v1", JSON.stringify(map));
-    setStoredDerived(getDerivedAddresses(derivedKey));
+    if (derivedKey) {
+      // Write undefined for this field to clear it
+      const current = getDerivedAddresses(derivedKey) ?? {};
+      delete current[field];
+      const map: Record<string, DerivedAddresses> = {};
+      try { Object.assign(map, JSON.parse(localStorage.getItem("orahdex_derived_addresses_v1") ?? "{}")); } catch {}
+      map[derivedKey.toLowerCase()] = current;
+      localStorage.setItem("orahdex_derived_addresses_v1", JSON.stringify(map));
+      setStoredDerived(getDerivedAddresses(derivedKey));
+    }
 
     if (chain.family === "bsv")    setInternalBsvAddress(null);
     if (chain.family === "btc")    setInternalBtcAddress(null);
@@ -1346,7 +1428,7 @@ export default function Wallet({ afterActions }: { afterActions?: ReactNode } = 
           <Plus size={16} /> Connect Wallet
         </button>
         <div className="w-full max-w-xs mt-3">
-          <p className="text-[10px] text-center text-muted-foreground mb-2">Connect directly with a supported chain wallet</p>
+          <p className="text-[10px] text-center text-muted-foreground mb-2">Connect a wallet, or link a public address for viewing only</p>
           <div className="grid grid-cols-2 gap-2">
             {CONNECTABLE_WALLET_TARGETS.map(target => {
               const chain = CHAINS.find(item => item.id === target.id)!;
@@ -1570,7 +1652,7 @@ export default function Wallet({ afterActions }: { afterActions?: ReactNode } = 
           <div className="flex-1 min-w-0">
             <p className="text-sm font-semibold text-foreground">Connect wallets across chains</p>
             <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
-              Each wallet needs your approval. Reown handles EVM, Solana, and Bitcoin; BSV and TRON use their own wallets.
+              Each chain uses its own account. Reown handles EVM, Solana, and Bitcoin; BSV and TRON use their chain wallets. BCH, XRP, Litecoin, and Dogecoin can be linked as view-only addresses.
             </p>
           </div>
           <Button
@@ -1588,6 +1670,9 @@ export default function Wallet({ afterActions }: { afterActions?: ReactNode } = 
           {CONNECTABLE_WALLET_TARGETS.map(target => {
             const chain = CHAINS.find(item => item.id === target.id)!;
             const linked = !!getConnectorTargetAddress(target.family);
+            const targetAddress = addressForChain(chain, evmAddress, address, network, derived);
+            const watchOnly = !!networkConnections?.[NETWORK_BY_FAMILY[target.family]]?.watchOnly ||
+              (!linked && !!targetAddress);
             return (
               <button
                 key={target.family}
@@ -1607,7 +1692,13 @@ export default function Wallet({ afterActions }: { afterActions?: ReactNode } = 
                   "mt-0.5 block truncate text-[9px]",
                   linked ? "text-emerald-400" : "text-muted-foreground",
                 )}>
-                  {linked ? "Address linked" : `Connect · ${target.provider}`}
+                  {linked
+                    ? "Wallet connected"
+                    : watchOnly
+                      ? "Address linked · view-only"
+                      : target.mode === "watch-only"
+                        ? "Link public address"
+                        : `Connect · ${target.provider}`}
                 </span>
               </button>
             );

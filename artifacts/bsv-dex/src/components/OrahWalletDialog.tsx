@@ -25,14 +25,33 @@ function applyOrahWallet(address: string, chains?: PasskeyChainAddresses) {
   store.connect({ address, provider: "orah-wallet", network: "evm", chainId: existingChainId });
   if (chains) {
     store.setInternalEvmAddress(chains.evm ?? address);
-    if (chains.bsv)  store.setInternalBsvAddress(chains.bsv);
-    if (chains.bch)  store.setInternalBchAddress(chains.bch);
-    if (chains.btc)  store.setInternalBtcAddress(chains.btc);
-    if (chains.sol)  store.setInternalSolAddress(chains.sol);
-    if (chains.xrp)  store.setInternalXrpAddress(chains.xrp);
-    if (chains.ltc)  store.setInternalLtcAddress(chains.ltc);
-    if (chains.doge) store.setInternalDogeAddress(chains.doge);
-    if (chains.tron) store.setInternalTronAddress(chains.tron);
+    const linked = [
+      ["evm", chains.evm ?? address],
+      ["bsv", chains.bsv],
+      ["bch", chains.bch],
+      ["btc", chains.btc],
+      ["sol", chains.sol],
+      ["xrp", chains.xrp],
+      ["ltc", chains.ltc],
+      ["doge", chains.doge],
+      ["tron", chains.tron],
+    ] as const;
+    for (const [network, chainAddress] of linked) {
+      if (!chainAddress) continue;
+      store.setNetworkConnection(network, {
+        address: chainAddress,
+        provider: "orah-wallet",
+        watchOnly: false,
+      });
+      if (network === "bsv") store.setInternalBsvAddress(chainAddress);
+      if (network === "bch") store.setInternalBchAddress(chainAddress);
+      if (network === "btc") store.setInternalBtcAddress(chainAddress);
+      if (network === "sol") store.setInternalSolAddress(chainAddress);
+      if (network === "xrp") store.setInternalXrpAddress(chainAddress);
+      if (network === "ltc") store.setInternalLtcAddress(chainAddress);
+      if (network === "doge") store.setInternalDogeAddress(chainAddress);
+      if (network === "tron") store.setInternalTronAddress(chainAddress);
+    }
   }
 }
 

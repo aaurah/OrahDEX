@@ -11,6 +11,13 @@ export interface ConnectedWallet {
   balance?: string;
 }
 
+export interface LinkedNetworkWallet {
+  address: string;
+  provider: string;
+  /** Public-address links can be viewed but cannot sign or switch the active wallet. */
+  watchOnly: boolean;
+}
+
 export type TxStatus = 'pending' | 'confirmed' | 'failed' | 'dropped';
 
 export interface PendingTx {
@@ -53,6 +60,8 @@ interface WalletState {
   internalDogeAddress: string | null;
   /** TRON address for HD-wallet users (same secp256k1 key as EVM, Tron Base58Check 0x41 prefix → "T…"). */
   internalTronAddress: string | null;
+  /** Chain-specific wallet sessions/links; distinct from displayed derived or watch-only addresses. */
+  networkConnections: Partial<Record<WalletNetwork, LinkedNetworkWallet>>;
 
   /** True when the connected wallet is a hardware device (Ledger, Trezor, etc.) */
   isHardwareWallet: boolean;
@@ -78,6 +87,7 @@ interface WalletState {
   setInternalLtcAddress: (addr: string | null) => void;
   setInternalDogeAddress: (addr: string | null) => void;
   setInternalTronAddress: (addr: string | null) => void;
+  setNetworkConnection: (network: WalletNetwork, connection: LinkedNetworkWallet | null) => void;
   /** Switch the active network for multi-chain wallets (HD/passkey). */
   switchNetworkType: (network: WalletNetwork) => void;
   /**
@@ -139,6 +149,7 @@ export const useWalletStore = create<WalletState>()(
       internalLtcAddress: null,
       internalDogeAddress: null,
       internalTronAddress: null,
+      networkConnections: {},
       balanceRefreshKey: 0,
       bsvUnconfirmed: 0,
       isHardwareWallet:   false,
@@ -191,17 +202,39 @@ export const useWalletStore = create<WalletState>()(
             internalLtcAddress:  isNewOrahSeed ? null : s.internalLtcAddress,
             internalDogeAddress: isNewOrahSeed ? null : s.internalDogeAddress,
             internalTronAddress: isNewOrahSeed ? null : s.internalTronAddress,
+            networkConnections: {
+              ...(isNewOrahSeed ? {} : (s.networkConnections ?? {})),
+              [wallet.network]: {
+                address: wallet.address,
+                provider: wallet.provider,
+                watchOnly: false,
+              },
+            },
           };
         }),
 
       disconnect: () =>
-        set({
+        set((s) => {
+          const networkConnections = { ...(s.networkConnections ?? {}) };
+          if (s.provider === "reown") {
+            for (const [network, connection] of Object.entries(networkConnections)) {
+              if (connection?.provider === "reown") delete networkConnections[network as WalletNetwork];
+            }
+          } else if (
+            s.network &&
+            s.provider !== "orah-wallet" &&
+            networkConnections[s.network]?.provider === s.provider
+          ) {
+            delete networkConnections[s.network];
+          }
+          return {
           address: null,
           provider: null,
           network: null,
           chainId: null,
           balance: null,
           isConnecting: false,
+          networkConnections,
           // Intentionally keep all internal*Address fields — they are derived from
           // the user's seed phrase and must persist through disconnect so that the
           // NFT profile address stays stable ("one seed, one profile").  They are
@@ -209,6 +242,7 @@ export const useWalletStore = create<WalletState>()(
           isHardwareWallet:   false,
           hardwareWalletType: null,
           hardwareWalletPath: null,
+          };
         }),
 
       setConnecting: (isConnecting) => set({ isConnecting }),
@@ -224,6 +258,13 @@ export const useWalletStore = create<WalletState>()(
       setInternalLtcAddress:  (internalLtcAddress)  => set({ internalLtcAddress }),
       setInternalDogeAddress: (internalDogeAddress) => set({ internalDogeAddress }),
       setInternalTronAddress: (internalTronAddress) => set({ internalTronAddress }),
+      setNetworkConnection: (network, connection) =>
+        set((s) => {
+          const networkConnections = { ...(s.networkConnections ?? {}) };
+          if (connection) networkConnections[network] = connection;
+          else delete networkConnections[network];
+          return { networkConnections };
+        }),
 
       /**
        * switchChain — update ONLY the EVM chainId.
@@ -234,6 +275,8 @@ export const useWalletStore = create<WalletState>()(
 
       switchNetworkType: (network) =>
         set((s) => {
+          const linked = s.networkConnections?.[network];
+          if (linked?.watchOnly) return {};
           // For each network type, the "authoritative" address is either the
           // stored internal address OR the current live address if that network
           // is already active. This lets native wallets (SOL, BTC, BCH, XRP, LTC
@@ -248,26 +291,27 @@ export const useWalletStore = create<WalletState>()(
           const dogeAddr = s.internalDogeAddress  ?? (s.network === 'doge'                              ? s.address : null);
           const tronAddr = s.internalTronAddress  ?? (s.network === 'tron'                              ? s.address : null);
 
-          let newAddress: string | null = null;
-          if (network === 'evm')       newAddress = evmAddr;
-          if (network === 'bsv')       newAddress = bsvAddr;
-          if (network === 'bsv-test')  newAddress = bsvAddr; // same keypair, testnet params
-          if (network === 'btc')       newAddress = btcAddr;
-          if (network === 'sol')       newAddress = solAddr;
-          if (network === 'bch')       newAddress = bchAddr;
-          if (network === 'xrp')       newAddress = xrpAddr;
-          if (network === 'ltc')       newAddress = ltcAddr;
-          if (network === 'doge')      newAddress = dogeAddr;
-          if (network === 'tron')      newAddress = tronAddr;
+          let newAddress: string | null = linked?.address ?? null;
+          if (!newAddress && s.provider === 'orah-wallet') {
+            if (network === 'evm')       newAddress = evmAddr;
+            if (network === 'bsv')       newAddress = bsvAddr;
+            if (network === 'bsv-test')  newAddress = bsvAddr; // same keypair, testnet params
+            if (network === 'btc')       newAddress = btcAddr;
+            if (network === 'sol')       newAddress = solAddr;
+            if (network === 'bch')       newAddress = bchAddr;
+            if (network === 'xrp')       newAddress = xrpAddr;
+            if (network === 'ltc')       newAddress = ltcAddr;
+            if (network === 'doge')      newAddress = dogeAddr;
+            if (network === 'tron')      newAddress = tronAddr;
+          }
+          if (!newAddress && network === s.network) newAddress = s.address;
           if (!newAddress) return {}; // no address available for this network — no-op
           return {
             network,
             address: newAddress,
             balance: null,
             chainId: null,
-            // Explicitly carry provider forward so it is never dropped by any
-            // render-batching edge case — the NFT profile guard relies on it.
-            provider: s.provider,
+            provider: linked?.provider ?? s.provider,
             // Persist all known addresses so round-trips always work
             internalEvmAddress:  evmAddr,
             internalBsvAddress:  bsvAddr,
@@ -309,10 +353,46 @@ export const useWalletStore = create<WalletState>()(
       // (e.g. 1,472 ETH) that must never be shown to users again.
       // `balance` is always derived from on-chain polling (useEvmBalances / useBsvBalance)
       // so there is no reason to persist it at all.
-      version: 1,
-      migrate: (persisted: any) => {
+      version: 2,
+      migrate: (persisted: any, version: number) => {
         const { balance: _dropped, ...rest } = persisted ?? {};
-        return { ...rest, balance: null };
+        if (version < 2) {
+          const networkConnections: Partial<Record<WalletNetwork, LinkedNetworkWallet>> = {};
+          const provider = typeof rest.provider === "string" ? rest.provider : "";
+          const activeNetwork = rest.network as WalletNetwork | null;
+          const activeAddress = typeof rest.address === "string" ? rest.address : null;
+          if (activeNetwork && activeAddress) {
+            networkConnections[activeNetwork] = {
+              address: activeAddress,
+              provider,
+              watchOnly: false,
+            };
+          }
+          if (provider === "orah-wallet") {
+            const addresses: Partial<Record<WalletNetwork, string | null>> = {
+              evm: rest.internalEvmAddress,
+              bsv: rest.internalBsvAddress,
+              btc: rest.internalBtcAddress,
+              bch: rest.internalBchAddress,
+              sol: rest.internalSolAddress,
+              tron: rest.internalTronAddress,
+              xrp: rest.internalXrpAddress,
+              ltc: rest.internalLtcAddress,
+              doge: rest.internalDogeAddress,
+            };
+            for (const [network, address] of Object.entries(addresses)) {
+              if (address) {
+                networkConnections[network as WalletNetwork] = {
+                  address,
+                  provider: "orah-wallet",
+                  watchOnly: false,
+                };
+              }
+            }
+          }
+          return { ...rest, balance: null, networkConnections };
+        }
+        return { ...rest, balance: null, networkConnections: rest.networkConnections ?? {} };
       },
       partialize: (state) => {
         // Exclude `balance` from storage — it is always fetched live on mount.
