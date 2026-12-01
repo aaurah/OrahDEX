@@ -1,7 +1,8 @@
-import { useEffect, useState, useCallback, useRef } from "react";
+import { useEffect, useState, useCallback, useRef, useMemo } from "react";
 import { CHAIN_RPC_URLS, CHAIN_RPC_FALLBACKS, getWagmiConfig } from "@/lib/reown";
 import { useCustomTokenStore, type CustomToken } from "@/store/useCustomTokenStore";
 import { useCustomChainStore } from "@/store/useCustomChainStore";
+import { CHAIN_TOKEN_ADDRESSES, TOKEN_DECIMALS } from "@/lib/onChainLiquidity";
 
 export interface TokenBalance {
   symbol: string;
@@ -15,6 +16,31 @@ export interface TokenBalance {
   isNative?: boolean;
   contractAddress?: string;
   isCustom?: boolean;
+}
+
+export interface EvmBalanceTokenRequest {
+  symbol: string;
+  address: string;
+  decimals: number;
+}
+
+/** Resolve the selected market's known ERC-20 contracts for a chain. */
+export function getEvmBalanceTokensForSymbols(
+  chainId: number,
+  symbols: string[],
+): EvmBalanceTokenRequest[] {
+  const seen = new Set<string>();
+  return symbols.flatMap((rawSymbol) => {
+    const symbol = rawSymbol.trim().toUpperCase();
+    const address = CHAIN_TOKEN_ADDRESSES[chainId]?.[symbol];
+    if (!address || seen.has(address.toLowerCase())) return [];
+    seen.add(address.toLowerCase());
+    return [{
+      symbol,
+      address,
+      decimals: TOKEN_DECIMALS[symbol] ?? 18,
+    }];
+  });
 }
 
 // ERC-20 token registry per chainId
@@ -854,8 +880,22 @@ const _balanceCache = new Map<string, { balances: TokenBalance[]; fetchedAt: num
 const _inFlight     = new Map<string, Promise<void>>();
 const CACHE_TTL_MS  = 60_000; // re-use cached data if fresher than 60 s
 
-export function useEvmBalances(address: string | null, chainId: number | null) {
-  const cacheKey = address && chainId ? `${address.toLowerCase()}_${chainId}` : null;
+export function useEvmBalances(
+  address: string | null,
+  chainId: number | null,
+  requestedTokens: EvmBalanceTokenRequest[] = [],
+) {
+  const requestedTokenSignature = requestedTokens
+    .map(token => `${token.address.toLowerCase()}:${token.symbol}:${token.decimals}`)
+    .sort()
+    .join("|");
+  const stableRequestedTokens = useMemo(
+    () => [...requestedTokens].sort((a, b) => a.address.toLowerCase().localeCompare(b.address.toLowerCase())),
+    [requestedTokenSignature],
+  );
+  const cacheKey = address && chainId
+    ? `${address.toLowerCase()}_${chainId}${requestedTokenSignature ? `_${requestedTokenSignature}` : ""}`
+    : null;
   const _cached  = cacheKey ? _balanceCache.get(cacheKey) : undefined;
 
   const [balances,  setBalances]  = useState<TokenBalance[]>(_cached?.balances ?? []);
@@ -964,18 +1004,33 @@ export function useEvmBalances(address: string | null, chainId: number | null) {
         isCustom: !ct.isAutoDiscovered,
       }));
 
-      const tokensByAddress = new Map<string, typeof builtInTokens[number] | typeof storeTokens[number]>();
-      for (const token of [...builtInTokens, ...storeTokens]) {
+      const tokensByAddress = new Map<
+        string,
+        { symbol: string; name: string; address: string; decimals: number; color: string; isCustom?: boolean }
+      >();
+      for (const token of builtInTokens) {
+        if (!tokensByAddress.has(token.address.toLowerCase())) {
+          tokensByAddress.set(token.address.toLowerCase(), { ...token, isCustom: false });
+        }
+      }
+      for (const token of storeTokens) {
         if (!tokensByAddress.has(token.address.toLowerCase())) {
           tokensByAddress.set(token.address.toLowerCase(), token);
         }
       }
-      const tokens = [
-        ...[...tokensByAddress.values()].map(t => ({
-          ...t,
-          isCustom: "isCustom" in t ? t.isCustom : false as const,
-        })),
-      ];
+      for (const token of stableRequestedTokens) {
+        if (!tokensByAddress.has(token.address.toLowerCase())) {
+          tokensByAddress.set(token.address.toLowerCase(), {
+            symbol: token.symbol,
+            name: token.symbol,
+            address: token.address,
+            decimals: token.decimals,
+            color: "#6B7280",
+            isCustom: false,
+          });
+        }
+      }
+      const tokens = [...tokensByAddress.values()];
 
       // Batch all balanceOf calls in one JSON-RPC request
       const amounts = await batchFetchBalances(address, tokens, chainId);
@@ -1057,7 +1112,7 @@ export function useEvmBalances(address: string | null, chainId: number | null) {
       if (_inFlight.get(cacheKey) === promise) _inFlight.delete(cacheKey);
       _resolve();
     }
-  }, [address, chainId, cacheKey]);
+  }, [address, chainId, cacheKey, stableRequestedTokens]);
 
   const refresh = useCallback(() => fetch(true), [fetch]);
 
