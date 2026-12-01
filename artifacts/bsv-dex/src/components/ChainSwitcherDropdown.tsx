@@ -1,12 +1,12 @@
 import { useState } from "react";
-import { ChevronDown, CheckCircle2, PlusCircle, Plus, Trash2, Lock } from "lucide-react";
+import { ChevronDown, CheckCircle2, PlusCircle, Plus, Trash2 } from "lucide-react";
+import { useLocation } from "wouter";
 import { cn } from "@/lib/utils";
 import { useWalletStore } from "@/store/useWalletStore";
 import { useToast } from "@/hooks/use-toast";
 import { fetchEvmBalance, CHAIN_RPC_URLS } from "@/lib/reown";
 import { useCustomChainStore } from "@/store/useCustomChainStore";
 import { AddNetworkDialog } from "@/components/AddNetworkDialog";
-import { useWalletModalStore } from "@/store/useWalletModalStore";
 
 interface ChainDef {
   id: number;
@@ -371,9 +371,12 @@ const OTHER_CHAINS_MAINNET = [
   { key: "doge", name: "Dogecoin",     symbol: "DOGE", icon: "Ð",  color: "text-yellow-500", network: "doge" as const },
 ];
 
-/** Returns true only if the wallet store has an address for the given network. */
+/** Only signer-backed connections can become the active trading wallet. */
 function canSwitchToNetwork(network: string): boolean {
   const s = useWalletStore.getState();
+  const linked = s.networkConnections?.[network as keyof typeof s.networkConnections];
+  if (linked) return !!linked.address && !linked.watchOnly;
+  if (s.provider !== "orah-wallet") return s.network === network && !!s.address;
   switch (network) {
     case 'evm':      return !!(s.internalEvmAddress  ?? (s.network === 'evm'                                  ? s.address : null));
     case 'bsv':
@@ -405,12 +408,24 @@ interface Props {
 }
 
 export function ChainSwitcherDropdown({ inline = false, startOpen = false, onChainSelected }: Props) {
-  const { chainId, network, address, connect, provider, switchNetworkType, switchChain } = useWalletStore();
+  const { chainId, network, address, connect, provider, switchNetworkType, switchChain, networkConnections } = useWalletStore();
   const { toast } = useToast();
-  const { open: openWalletModal } = useWalletModalStore();
+  const [, setLocation] = useLocation();
   const [open, setOpen] = useState(startOpen);
   const [switching, setSwitching] = useState<number | null>(null);
   const [addNetworkOpen, setAddNetworkOpen] = useState(false);
+
+  const requestNetworkWallet = (targetNetwork: string) => {
+    setOpen(false);
+    const normalized = targetNetwork === "bsv-test" ? "bsv" : targetNetwork;
+    if (window.location.pathname.replace(/\/+$/, "") === "/wallet") {
+      window.dispatchEvent(new CustomEvent("orah:wallet-connect-network", {
+        detail: { network: normalized },
+      }));
+      return;
+    }
+    setLocation(`/wallet?tab=addresses&connect=${encodeURIComponent(normalized)}`);
+  };
 
   const customChains = useCustomChainStore(s => s.chains);
   const removeCustomChain = useCustomChainStore(s => s.remove);
@@ -705,48 +720,36 @@ export function ChainSwitcherDropdown({ inline = false, startOpen = false, onCha
                 Other Networks
               </p>
               <div className="px-1.5 pb-1.5 space-y-0.5">
-                {OTHER_CHAINS_MAINNET.every(c => !canSwitchToNetwork(c.network)) ? (
-                  <button
-                    onClick={() => { setOpen(false); openWalletModal(); }}
-                    className="w-full flex items-center gap-2.5 px-2.5 py-2.5 rounded-lg text-xs font-medium transition-all text-left bg-primary/5 border border-primary/20 hover:bg-primary/10"
-                  >
-                    <span className="text-base leading-none shrink-0">🔓</span>
-                    <div className="flex-1 min-w-0">
-                      <p className="text-foreground font-semibold text-[11px] leading-snug">SOL · TRON · XRP · LTC + more</p>
-                      <p className="text-muted-foreground text-[10px] leading-snug">Add OrahDEX HD wallet to unlock</p>
-                    </div>
-                    <Plus className="w-3.5 h-3.5 text-primary shrink-0" />
-                  </button>
-                ) : (
-                  OTHER_CHAINS_MAINNET.map(chain => {
-                    const active = network === chain.network;
-                    const canSwitch = canSwitchToNetwork(chain.network);
-                    return (
-                      <button key={chain.key} disabled={active}
-                        onClick={() => {
-                          if (active) return;
-                          if (!canSwitch) {
-                            toast({ title: `No ${chain.name} wallet`, description: "Create or import an OrahDEX multi-chain wallet to use this network.", variant: "destructive" });
-                            return;
-                          }
-                          switchNetworkType(chain.network);
-                          setOpen(false);
-                        }}
-                        className={cn("w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium transition-all text-left",
-                          active     ? "bg-primary/10 text-foreground cursor-default" :
-                          !canSwitch ? "hover:bg-white/5 text-muted-foreground/40 cursor-pointer" :
-                                       "hover:bg-white/5 text-muted-foreground hover:text-foreground")}
-                      >
-                        <span className={cn("text-sm leading-none font-bold w-5 text-center", canSwitch ? chain.color : "text-muted-foreground/25")}>{chain.icon}</span>
-                        <span className="flex-1">{chain.name}</span>
-                        {!canSwitch && !active
-                          ? <Lock className="w-3 h-3 text-muted-foreground/35 shrink-0" />
-                          : <span className="text-[10px] text-muted-foreground/50 shrink-0">{chain.symbol}</span>}
-                        {active && <CheckCircle2 className="w-3.5 h-3.5 text-primary shrink-0" />}
-                      </button>
-                    );
-                  })
-                )}
+                {OTHER_CHAINS_MAINNET.map(chain => {
+                  const active = network === chain.network;
+                  const canSwitch = canSwitchToNetwork(chain.network);
+                  const watchOnly = !!networkConnections?.[chain.network]?.watchOnly;
+                  const disabled = active && !watchOnly;
+                  return (
+                    <button key={chain.key} disabled={disabled}
+                      onClick={() => {
+                        if (active && !watchOnly) return;
+                        if (!canSwitch) {
+                          requestNetworkWallet(chain.network);
+                          return;
+                        }
+                        switchNetworkType(chain.network);
+                        setOpen(false);
+                      }}
+                      className={cn("w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium transition-all text-left",
+                        active && !watchOnly ? "bg-primary/10 text-foreground cursor-default" :
+                        !canSwitch ? "hover:bg-white/5 text-muted-foreground hover:text-foreground" :
+                                     "hover:bg-white/5 text-muted-foreground hover:text-foreground")}
+                    >
+                      <span className={cn("text-sm leading-none font-bold w-5 text-center", canSwitch || watchOnly ? chain.color : "text-muted-foreground/55")}>{chain.icon}</span>
+                      <span className="flex-1">{chain.name}</span>
+                      {!canSwitch
+                        ? <PlusCircle className="w-3 h-3 text-primary/70 shrink-0" />
+                        : <span className="text-[10px] text-muted-foreground/50 shrink-0">{chain.symbol}</span>}
+                      {active && canSwitch && <CheckCircle2 className="w-3.5 h-3.5 text-primary shrink-0" />}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -882,48 +885,36 @@ export function ChainSwitcherDropdown({ inline = false, startOpen = false, onCha
                   Other Networks
                 </p>
                 <div className="space-y-0.5">
-                  {OTHER_CHAINS_MAINNET.every(c => !canSwitchToNetwork(c.network)) ? (
-                    <button
-                      onClick={() => { setOpen(false); openWalletModal(); }}
-                      className="w-full flex items-center gap-3 px-3 py-3 rounded-xl text-sm font-medium transition-all text-left bg-primary/5 border border-primary/20 hover:bg-primary/10"
-                    >
-                      <span className="text-lg leading-none shrink-0">🔓</span>
-                      <div className="flex-1 min-w-0">
-                        <p className="text-foreground font-semibold text-xs leading-snug">SOL · TRON · XRP · LTC + more</p>
-                        <p className="text-muted-foreground text-[11px] leading-snug">Add OrahDEX HD wallet to unlock</p>
-                      </div>
-                      <Plus className="w-4 h-4 text-primary shrink-0" />
-                    </button>
-                  ) : (
-                    OTHER_CHAINS_MAINNET.map(chain => {
-                      const active = network === chain.network;
-                      const canSwitch = canSwitchToNetwork(chain.network);
-                      return (
-                        <button key={chain.key} disabled={active}
-                          onClick={() => {
-                            if (active) return;
-                            if (!canSwitch) {
-                              toast({ title: `No ${chain.name} wallet`, description: "Create or import an OrahDEX multi-chain wallet to use this network.", variant: "destructive" });
-                              return;
-                            }
-                            switchNetworkType(chain.network);
-                            setOpen(false);
-                          }}
-                          className={cn("w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-medium transition-all text-left",
-                            active     ? "bg-primary/10 text-foreground cursor-default" :
-                            !canSwitch ? "hover:bg-white/5 text-muted-foreground/40 cursor-pointer" :
-                                         "hover:bg-white/5 text-muted-foreground hover:text-foreground")}
-                        >
-                          <span className={cn("text-base leading-none font-bold w-6", canSwitch ? chain.color : "text-muted-foreground/25")}>{chain.icon}</span>
-                          <span className="flex-1">{chain.name}</span>
-                          {!canSwitch && !active
-                            ? <Lock className="w-3.5 h-3.5 text-muted-foreground/35 shrink-0" />
-                            : <span className="text-[10px] text-muted-foreground/50">{chain.symbol}</span>}
-                          {active && <CheckCircle2 className="w-3.5 h-3.5 text-primary shrink-0" />}
-                        </button>
-                      );
-                    })
-                  )}
+                  {OTHER_CHAINS_MAINNET.map(chain => {
+                    const active = network === chain.network;
+                    const canSwitch = canSwitchToNetwork(chain.network);
+                    const watchOnly = !!networkConnections?.[chain.network]?.watchOnly;
+                    const disabled = active && !watchOnly;
+                    return (
+                      <button key={chain.key} disabled={disabled}
+                        onClick={() => {
+                          if (active && !watchOnly) return;
+                          if (!canSwitch) {
+                            requestNetworkWallet(chain.network);
+                            return;
+                          }
+                          switchNetworkType(chain.network);
+                          setOpen(false);
+                        }}
+                        className={cn("w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-medium transition-all text-left",
+                          active && !watchOnly ? "bg-primary/10 text-foreground cursor-default" :
+                          !canSwitch ? "hover:bg-white/5 text-muted-foreground hover:text-foreground" :
+                                       "hover:bg-white/5 text-muted-foreground hover:text-foreground")}
+                      >
+                        <span className={cn("text-base leading-none font-bold w-6", canSwitch || watchOnly ? chain.color : "text-muted-foreground/55")}>{chain.icon}</span>
+                        <span className="flex-1">{chain.name}</span>
+                        {!canSwitch
+                          ? <PlusCircle className="w-3.5 h-3.5 text-primary/70 shrink-0" />
+                          : <span className="text-[10px] text-muted-foreground/50">{chain.symbol}</span>}
+                        {active && canSwitch && <CheckCircle2 className="w-3.5 h-3.5 text-primary shrink-0" />}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 

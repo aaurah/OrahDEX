@@ -33,6 +33,7 @@ export function WalletOptionsDropdown({ compact = false }: Props) {
     disconnect, switchNetworkType,
     internalBsvAddress, internalBtcAddress, internalSolAddress, internalEvmAddress, internalBchAddress,
     internalXrpAddress, internalLtcAddress, internalDogeAddress, internalTronAddress,
+    networkConnections,
   } = useWalletStore();
   const { open: openWalletModal } = useWalletModalStore();
   const [, setLocation] = useLocation();
@@ -88,17 +89,29 @@ export function WalletOptionsDropdown({ compact = false }: Props) {
 
   const persistedAddresses = getDerivedAddresses(internalEvmAddress ?? address);
   const networkOptions = getWalletNetworkOptions(network, address, {
-    evm: internalEvmAddress,
-    bsv: internalBsvAddress ?? persistedAddresses?.bsv ?? null,
-    btc: internalBtcAddress ?? persistedAddresses?.btc ?? null,
-    sol: internalSolAddress ?? persistedAddresses?.sol ?? null,
-    bch: internalBchAddress ?? persistedAddresses?.bch ?? null,
-    xrp: internalXrpAddress ?? persistedAddresses?.xrp ?? null,
-    ltc: internalLtcAddress ?? persistedAddresses?.ltc ?? null,
-    doge: internalDogeAddress ?? persistedAddresses?.doge ?? null,
-    tron: internalTronAddress ?? persistedAddresses?.tron ?? null,
+    evm: networkConnections?.evm?.address ?? internalEvmAddress,
+    bsv: networkConnections?.bsv?.address ?? internalBsvAddress ?? persistedAddresses?.bsv ?? null,
+    btc: networkConnections?.btc?.address ?? internalBtcAddress ?? persistedAddresses?.btc ?? null,
+    sol: networkConnections?.sol?.address ?? internalSolAddress ?? persistedAddresses?.sol ?? null,
+    bch: networkConnections?.bch?.address ?? internalBchAddress ?? persistedAddresses?.bch ?? null,
+    xrp: networkConnections?.xrp?.address ?? internalXrpAddress ?? persistedAddresses?.xrp ?? null,
+    ltc: networkConnections?.ltc?.address ?? internalLtcAddress ?? persistedAddresses?.ltc ?? null,
+    doge: networkConnections?.doge?.address ?? internalDogeAddress ?? persistedAddresses?.doge ?? null,
+    tron: networkConnections?.tron?.address ?? internalTronAddress ?? persistedAddresses?.tron ?? null,
   });
-  const linkedNetworkCount = networkOptions.filter(option => !!option.address).length;
+  const isWatchOnly = (net: WalletNetwork, hasAddress: boolean) => {
+    const connection = networkConnections?.[net];
+    if (connection) return connection.watchOnly;
+    return hasAddress && net !== network && provider !== "orah-wallet";
+  };
+  const isConnectableNetwork = (net: WalletNetwork) =>
+    ["evm", "bsv", "btc", "sol", "tron"].includes(net);
+  const linkedNetworkCount = networkOptions.filter(option =>
+    option.active
+      ? !isWatchOnly(option.network, !!option.address)
+      : (!!networkConnections?.[option.network] && !networkConnections[option.network]!.watchOnly) ||
+        (provider === "orah-wallet" && !!option.address)
+  ).length;
 
   return (
     <div ref={ref} className="relative">
@@ -183,7 +196,10 @@ export function WalletOptionsDropdown({ compact = false }: Props) {
             </div>
             <div className="grid grid-cols-3 gap-1.5">
               {networkOptions.map(({ network: net, address: networkAddress, active }) => {
-                const status = active ? "Active" : networkAddress ? "Linked" : "Connect";
+                const watchOnly = isWatchOnly(net, !!networkAddress);
+                const status = watchOnly
+                  ? "Watch only"
+                  : active ? "Active" : networkAddress ? "Linked" : isConnectableNetwork(net) ? "Connect" : "Link address";
                 const label = net === "bsv" && network === "bsv-test" ? NETWORK_LABELS["bsv-test"] : NETWORK_LABELS[net];
                 return (
                   <button
@@ -191,14 +207,29 @@ export function WalletOptionsDropdown({ compact = false }: Props) {
                     type="button"
                     data-testid={`wallet-network-${net}`}
                     aria-label={`${label}: ${status}`}
-                    title={networkAddress ? `${label} address available` : `Connect or link a ${label} address`}
+                    title={watchOnly
+                      ? `${label} public address is view-only; connect a wallet to switch`
+                      : networkAddress
+                        ? `${label} wallet address available`
+                        : isConnectableNetwork(net)
+                          ? `Connect a ${label} wallet`
+                          : `Link a public ${label} address for viewing only`}
                     onClick={() => {
-                      if (active) return;
+                      if (active && !watchOnly) return;
                       setOpen(false);
-                      if (networkAddress) switchNetworkType(net);
-                      else setLocation("/wallet?tab=addresses");
+                      if (!active && networkAddress && !watchOnly) switchNetworkType(net);
+                      else {
+                        const target = net === "bsv-test" ? "bsv" : net;
+                        if (window.location.pathname.replace(/\/+$/, "") === "/wallet") {
+                          window.dispatchEvent(new CustomEvent("orah:wallet-connect-network", {
+                            detail: { network: target },
+                          }));
+                        } else {
+                          setLocation(`/wallet?tab=addresses&connect=${encodeURIComponent(target)}`);
+                        }
+                      }
                     }}
-                    disabled={active}
+                    disabled={active && !watchOnly}
                     className={cn(
                       "flex min-h-14 min-w-0 flex-col items-center justify-center gap-0.5 rounded-lg border px-1 py-1.5 transition-colors",
                       active
@@ -214,9 +245,13 @@ export function WalletOptionsDropdown({ compact = false }: Props) {
                     </span>
                     <span className={cn(
                       "inline-flex items-center gap-0.5 text-[8px] leading-none",
-                      active ? "text-primary" : networkAddress ? "text-green-500" : "text-muted-foreground",
+                      active && !watchOnly
+                        ? "text-primary"
+                        : networkAddress && !watchOnly
+                          ? "text-green-500"
+                          : "text-muted-foreground",
                     )}>
-                      {!networkAddress && <Link2 className="h-2.5 w-2.5" />}
+                      {(!networkAddress || watchOnly) && <Link2 className="h-2.5 w-2.5" />}
                       {status}
                     </span>
                   </button>
