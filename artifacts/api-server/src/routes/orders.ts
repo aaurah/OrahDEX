@@ -745,9 +745,9 @@ router.post("/orders", async (req, res) => {
         chainId === 1 &&
         type === "limit" &&
         supportsEthereumOrderbookPair(baseAsset!, quoteAsset);
-      const isEthereumSpotPair = ethereumTokenPair &&
+      const isEthereumOrderbookPair = ethereumTokenPair &&
         await isActiveEthereumOrderbookPair(symbol);
-      if (ethereumTokenPair && !isEthereumSpotPair) {
+      if (ethereumTokenPair && !isEthereumOrderbookPair) {
         res.status(400).json({
           error: "This Ethereum pair is not currently enabled for escrow-backed limit orders.",
           code: "ORDERBOOK_PAIR_NOT_ENABLED",
@@ -758,7 +758,7 @@ router.post("/orders", async (req, res) => {
       if (requestedOrderbookLock != null) {
         const expiresAt = Number(body.orderbookExpiresAt);
         if (
-          !isEthereumSpotPair ||
+          !isEthereumOrderbookPair ||
           !body.nonce ||
           !Number.isSafeInteger(expiresAt)
         ) {
@@ -792,7 +792,7 @@ router.post("/orders", async (req, res) => {
       } else {
         // When escrow-backed Ethereum orderbook trading is enabled for this
         // pair, never accept an uncollateralized wallet-balance assertion.
-        if (isEthereumSpotPair) {
+        if (isEthereumOrderbookPair) {
           const config = await getEvmOrderbookEscrowConfig();
           if (config.available) {
             res.status(400).json({

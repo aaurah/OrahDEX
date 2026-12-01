@@ -4,7 +4,7 @@ import { useSEO } from "@/hooks/useSEO";
 import { useState, useMemo, useRef, useEffect, useCallback } from "react";
 import { useGetTicker, useGetCandles, useGetOrderBook, useGetRecentTrades, useCancelOrder } from "@workspace/api-client-react";
 import { useStagedMarkets as useGetMarkets, useMarketSearch } from "@/hooks/useStagedMarkets";
-import { useQueryClient, useMutation } from "@tanstack/react-query";
+import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import type { OrderBookFill } from "@/components/trading/OrderBook";
 import type { OrderFormFill } from "@/components/trading/OrderForm";
 import { Chart } from "@/components/trading/Chart";
@@ -34,6 +34,8 @@ import { ExternalLink, CheckCircle2, Search, ChevronDown, X, Droplets, TrendingU
 import { ContractAddressBadge } from "@/components/ContractAddressBadge";
 import { useWalletPrices } from "@/hooks/useWalletPrices";
 import { VENUE_LABELS, VENUE_COLORS } from "@/lib/venues";
+import { CHAIN_TOKEN_ADDRESSES, TOKEN_DECIMALS } from "@/lib/onChainLiquidity";
+import { API_BASE } from "@/lib/api";
 import { useBaseTokenList } from "@/hooks/useBaseTokenList";
 import { useBaseTokenPrices } from "@/hooks/useBaseTokenPrices";
 import { useZoraCoins } from "@/hooks/useZoraCoins";
@@ -59,6 +61,13 @@ const SIDE_TABS: { id: SideTab; label: string; color: string }[] = [
 ];
 
 const STABLES = new Set(["USDT","USDC","DAI","TUSD","USDD","FDUSD","BUSD"]);
+function supportsEthereumWalletOrderbookAsset(symbol: string): boolean {
+  const normalized = symbol.trim().toUpperCase();
+  if (normalized === "ETH") return true;
+  return Boolean(CHAIN_TOKEN_ADDRESSES[1]?.[normalized]) &&
+    (TOKEN_DECIMALS[normalized] ?? 18) === 18;
+}
+
 function matchSideTab(m: any, tab: SideTab): boolean {
   switch (tab) {
     case "usd":  return STABLES.has(m.quoteAsset);
@@ -229,7 +238,7 @@ function normalise(m: any) {
 
 export function SpotTrading() {
   const { symbol: rawSymbol = "BSV-USDT" } = useParams();
-  const { address, provider, internalBsvAddress, internalEvmAddress, chainId: walletChainId } = useWalletStore();
+  const { address, provider, network, internalBsvAddress, internalEvmAddress, chainId: walletChainId } = useWalletStore();
   const { toast } = useToast();
   const { open: openWalletModal } = useWalletModalStore();
   const { cancelOrder: cancelOrderOnChain, escrowAvailable } = useEscrow();
@@ -304,6 +313,32 @@ export function SpotTrading() {
   const decodedRaw = decodeURIComponent(rawSymbol);
   const symbol = decodedRaw.includes('/') ? decodedRaw : decodedRaw.replace(/-/g, '/');
   const [base = '', quote = ''] = symbol.split('/');
+  const isEvmWallet = network === "evm" || address?.startsWith("0x") === true;
+  const evmOrderbookConfigQuery = useQuery({
+    queryKey: ["evm-orderbook-settlement-config", walletChainId],
+    queryFn: async () => {
+      const response = await fetch(`${API_BASE}/orders/evm-settlement/config`, { cache: "no-store" });
+      if (!response.ok) throw new Error("Ethereum order escrow status could not be checked");
+      return await response.json() as {
+        available: boolean;
+        chainId?: number;
+        supportedPairs?: string[];
+      };
+    },
+    enabled: isEvmWallet && !!address && (walletChainId == null || walletChainId === 1),
+    staleTime: 30_000,
+    refetchInterval: 30_000,
+  });
+  const walletEscrowPairAvailable =
+    isEvmWallet &&
+    !!address &&
+    (walletChainId ?? 1) === 1 &&
+    supportsEthereumWalletOrderbookAsset(base) &&
+    supportsEthereumWalletOrderbookAsset(quote) &&
+    evmOrderbookConfigQuery.data?.available === true &&
+    evmOrderbookConfigQuery.data?.chainId === 1 &&
+    Array.isArray(evmOrderbookConfigQuery.data.supportedPairs) &&
+    evmOrderbookConfigQuery.data.supportedPairs.includes(`${base}/${quote}`.toUpperCase());
 
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get("mode") === "swap") {
@@ -447,10 +482,10 @@ export function SpotTrading() {
     return sorted.map(([p, q]) => { cum += p * q; return { price: p, quantity: q, total: cum }; });
   }
   const rawOB = apiOrderBook as any;
-  // Bridge pairs (LE/SS) return isBridgePair:true with empty bids/asks —
-  // they should route to the swap panel, not the DEX order form.
+  // Bridge pairs normally route to provider swaps. A specifically enabled,
+  // verified wallet-escrow pair may also use the real order book.
   const isBridgePair = rawOB?.isBridgePair === true;
-  const hasRealOB = !isBridgePair && (rawOB?.bids?.length > 0 || rawOB?.asks?.length > 0);
+  const hasRealOB = (rawOB?.bids?.length > 0 || rawOB?.asks?.length > 0);
 
   // Auto-switch trade mode based on liquidity, unless the user manually picked.
   // Only real bridge pairs (cross-chain) auto-route to the swap panel.
@@ -459,9 +494,9 @@ export function SpotTrading() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!tradeModeLockedByUser) {
-      setTradeMode(isBridgePair ? "swap" : "order");
+      setTradeMode(isBridgePair && !walletEscrowPairAvailable ? "swap" : "order");
     }
-  }, [hasRealOB, isBridgePair, symbol]); // reset on symbol change too
+  }, [hasRealOB, isBridgePair, symbol, walletEscrowPairAvailable]); // reset on symbol change too
 
   // When pair changes, unlock user preference so auto-routing kicks in fresh
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -474,8 +509,8 @@ export function SpotTrading() {
     minAmount: ssVenuePrice.minAmount != null ? String(ssVenuePrice.minAmount) : "0",
     maxAmount: ssVenuePrice.maxAmount != null ? String(ssVenuePrice.maxAmount) : "999999",
   } : null;
-  const bridgeRate     = leRateData ?? ssRateData;
-  const bridgeProvider = leRateData ? "letsexchange" : ssVenuePrice ? "simpleswap" : null;
+  const bridgeRate     = walletEscrowPairAvailable ? null : (leRateData ?? ssRateData);
+  const bridgeProvider = walletEscrowPairAvailable ? null : leRateData ? "letsexchange" : ssVenuePrice ? "simpleswap" : null;
 
   // Build the order book data passed to the OrderBook component:
   //   - Bridge pair WITH live rate  → empty bids/asks; OrderBook renders bridge levels from leRate
@@ -487,7 +522,7 @@ export function SpotTrading() {
   const isExternalSwapMode = !hasRealOB && !isBridgePair && bridgeRate != null;
 
   const orderBook = (() => {
-    if (isBridgePair && bridgeRate) return { bids: [], asks: [] };
+    if (isBridgePair && bridgeRate && !hasRealOB) return { bids: [], asks: [] };
     // No real orders but LE/SS rate available — let OrderBook render virtual levels.
     if (isExternalSwapMode) return { bids: [], asks: [] };
     if (hasRealOB && Array.isArray(rawOB.bids[0])) return { bids: toEntries(rawOB.bids, true), asks: toEntries(rawOB.asks, false) };
@@ -1447,11 +1482,19 @@ export function SpotTrading() {
             {/* Route indicator */}
             <div className={cn(
               "flex items-center gap-1.5 px-2 py-1 rounded-lg mb-2 text-[10px]",
-              hasRealOB
+              walletEscrowPairAvailable
+                ? "bg-primary/8 text-primary border border-primary/20"
+                : hasRealOB
                 ? "bg-buy/8 text-buy border border-buy/20"
                 : "bg-yellow-500/10 text-yellow-400 border border-yellow-500/25"
             )}>
-              {hasRealOB ? (
+              {walletEscrowPairAvailable ? (
+                <>
+                  <BookOpen className="w-3 h-3 shrink-0" />
+                  <span className="font-semibold">Wallet escrow enabled</span>
+                  <span className="text-muted-foreground ml-auto">Limit orders</span>
+                </>
+              ) : hasRealOB ? (
                 <>
                   <Droplets className="w-3 h-3 shrink-0" />
                   <span className="font-semibold">Liquidity available</span>
@@ -1474,12 +1517,14 @@ export function SpotTrading() {
             {/* Toggle tabs */}
             <div className="flex rounded-lg overflow-hidden border border-border mb-2">
               <button
+                disabled={isBridgePair && !walletEscrowPairAvailable}
                 onClick={() => { setTradeMode("order"); setTradeModeLockedByUser(true); }}
                 className={cn(
                   "flex-1 flex items-center justify-center gap-1.5 py-1.5 text-[11px] font-semibold transition-all",
                   tradeMode === "order"
                     ? "bg-primary text-primary-foreground"
-                    : "text-muted-foreground hover:text-foreground hover:bg-secondary/60"
+                    : "text-muted-foreground hover:text-foreground hover:bg-secondary/60",
+                  isBridgePair && !walletEscrowPairAvailable && "cursor-not-allowed opacity-40"
                 )}
               >
                 <BookOpen className="w-3 h-3" />
@@ -1607,7 +1652,7 @@ export function SpotTrading() {
           </div>
 
           {/* Liquidity badge */}
-          {!hasRealOB && leRateData && (
+          {!walletEscrowPairAvailable && !hasRealOB && leRateData && (
             <div className={cn(
               "flex items-center gap-1.5 px-3 py-1.5 text-[10px]",
               tradeMode === "swap"
