@@ -13,7 +13,7 @@ import { useLocation } from "wouter";
 import { cn } from "@/lib/utils";
 import { buildCoinChangeMap, getCoinPercentChange } from "@/lib/marketChange";
 import { MarketChangeValue } from "@/components/markets/MarketChangeValue";
-import { CoinPriceValue } from "@/components/markets/CoinPriceValue";
+import { CoinPriceValue, type CoinMarketData } from "@/components/markets/CoinPriceValue";
 import { BrandLogo, OrahInline, OrahO } from "@/components/BrandLogo";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { useBsvChain, fmtHashrate, fmtDifficulty, fmtMempoolMb, fmtBlockAge } from "@/hooks/useBsvChain";
@@ -560,7 +560,7 @@ export function DexHub() {
   const [coinSortDir, setCoinSortDir]     = useState<"asc"|"desc">("asc");
   const [coinPage, setCoinPage]           = useState(0);
   const [coinSource, setCoinSource]       = useState<CoinSource>("all");
-  const [coinPriceOverrides, setCoinPriceOverrides] = useState<Record<string, number>>({});
+  const [coinMarketOverrides, setCoinMarketOverrides] = useState<Record<string, CoinMarketData>>({});
   /* Infinite scroll — callback ref so it works with conditional rendering */
   const scrollObserver = useRef<IntersectionObserver | null>(null);
   const setSentinelRef = useCallback((node: HTMLDivElement | null) => {
@@ -605,12 +605,20 @@ export function DexHub() {
   const allCoins: any[] = useMemo(() => {
     const rows: any[] = Array.isArray(coinsRaw) ? coinsRaw : [];
     return rows.map((coin) => {
-      const override = coinPriceOverrides[String(coin.symbol ?? "").toUpperCase()];
-      return Number(coin.price) > 0 || !(override > 0)
-        ? coin
-        : { ...coin, price: override, priceUsd: override };
+      const override = coinMarketOverrides[String(coin.symbol ?? "").toUpperCase()];
+      if (!override) return coin;
+      const next = { ...coin };
+      if (!(Number(coin.price) > 0) && override.priceUsd !== null && override.priceUsd > 0) {
+        next.price = override.priceUsd;
+        next.priceUsd = override.priceUsd;
+      }
+      if (override.change24h !== null) {
+        next.change24h = override.change24h;
+        next.changeSource = "cg";
+      }
+      return next;
     });
-  }, [coinsRaw, coinPriceOverrides]);
+  }, [coinsRaw, coinMarketOverrides]);
   const coinChanges = useMemo(() => buildCoinChangeMap(allCoins), [allCoins]);
 
   /* ── Contract address debounce + live lookup ── */
@@ -696,15 +704,26 @@ export function DexHub() {
 
   /* ── Selected coin detail ── */
   const [selectedCoin, setSelectedCoin] = useState<any | null>(null);
-  const rememberCoinPrice = useCallback((symbol: string, priceUsd: number) => {
+  const rememberCoinMarketData = useCallback((symbol: string, data: CoinMarketData) => {
     const normalized = symbol.trim().toUpperCase();
-    setCoinPriceOverrides((current) => current[normalized] === priceUsd
-      ? current
-      : { ...current, [normalized]: priceUsd });
+    setCoinMarketOverrides((current) => {
+      const previous = current[normalized] ?? { priceUsd: null, change24h: null };
+      const next = {
+        priceUsd: data.priceUsd ?? previous.priceUsd,
+        change24h: data.change24h ?? previous.change24h,
+      };
+      return next.priceUsd === previous.priceUsd && next.change24h === previous.change24h
+        ? current
+        : { ...current, [normalized]: next };
+    });
     setSelectedCoin((current: any) => current &&
       String(current.symbol ?? "").toUpperCase() === normalized &&
-      !(Number(current.price) > 0)
-        ? { ...current, price: priceUsd, priceUsd }
+      (!(Number(current.price) > 0) || data.change24h !== null)
+        ? {
+            ...current,
+            ...(Number(current.price) > 0 || data.priceUsd === null ? {} : { price: data.priceUsd, priceUsd: data.priceUsd }),
+            ...(data.change24h === null ? {} : { change24h: data.change24h, changeSource: "cg" }),
+          }
         : current);
   }, []);
   const [coinDetailTab, setCoinDetailTab] = useState<"overview"|"markets"|"trade">("overview");
@@ -1309,9 +1328,10 @@ export function DexHub() {
                         <CoinPriceValue
                           symbol={coin.symbol}
                           price={coin.price}
+                          changeMissing={change === null}
                           currencySymbol={qSym}
                           formatPrice={fmtPrice}
-                          onResolved={rememberCoinPrice}
+                          onResolved={rememberCoinMarketData}
                         />
 
                         <td className="px-3 py-2.5 text-right">
