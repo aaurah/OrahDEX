@@ -2,6 +2,10 @@ interface PagesContext {
   request: Request;
 }
 
+const LIVE_READ_API_ORIGIN = "https://orah-dex.replit.app";
+const CLOUDFLARE_ORDER_API_ORIGIN =
+  "https://orahdex-cloud-api.orahdex.workers.dev";
+
 export const onRequest = async (
   context: PagesContext
 ): Promise<Response> => {
@@ -12,13 +16,19 @@ export const onRequest = async (
   const isPublicMarketRoute =
     incoming.pathname === "/api/markets" ||
     incoming.pathname.startsWith("/api/markets/");
+  const isBsvStatusRoute = incoming.pathname === "/api/bsv-status";
+  const isWorkerHealthRoute = incoming.pathname === "/api/health";
+  const isSimpleSwapCatalogRoute =
+    incoming.pathname === "/api/simpleswap/currencies";
 
-  // Explicitly allow the read-only market API plus the staging EVM orderbook API.
+  // Serve live, read-only market data from the active app API. Keep the
+  // separately staged escrow order API isolated and fail-closed.
   const allowed =
-    incoming.pathname === "/api/health" ||
+    isWorkerHealthRoute ||
+    isBsvStatusRoute ||
     isPublicMarketRoute ||
     isOrderRoute ||
-    incoming.pathname === "/api/simpleswap/currencies";
+    isSimpleSwapCatalogRoute;
 
   if (!allowed) {
     return new Response(
@@ -63,9 +73,13 @@ export const onRequest = async (
     }
   }
 
+  const usesCloudflareWorker =
+    isOrderRoute || isWorkerHealthRoute || isSimpleSwapCatalogRoute;
   const upstream = new URL(
     incoming.pathname + incoming.search,
-    "https://orahdex-cloud-api.orahdex.workers.dev"
+    usesCloudflareWorker
+      ? CLOUDFLARE_ORDER_API_ORIGIN
+      : LIVE_READ_API_ORIGIN
   );
 
   try {
