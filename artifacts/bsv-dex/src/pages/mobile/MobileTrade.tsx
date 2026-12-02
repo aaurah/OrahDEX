@@ -3,8 +3,8 @@ import { createPortal } from "react-dom";
 import { useLocation } from "wouter";
 import { CoinLogo } from "@/components/CoinLogo";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useSignMessage, useAccount, useBalance } from "wagmi";
-import { formatUnits, keccak256, toBytes } from "viem";
+import { useSignMessage, useAccount, useBalance, useReadContract } from "wagmi";
+import { erc20Abi, formatUnits, keccak256, toBytes } from "viem";
 import { Bell, Star, Share2, AlignJustify, X, TrendingUp, CheckCircle2, AlertCircle, Info, Zap, Check, Wallet, Clock, ListOrdered, ChevronDown, ChevronRight, Plus, Minus, ArrowLeftRight, Download, Users2, CreditCard, ShoppingCart, Link2, XCircle, ShieldCheck } from "lucide-react";
 import { Chart } from "@/components/trading/Chart";
 import { ChartTimeControls } from "@/components/trading/ChartTimeControls";
@@ -344,19 +344,21 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   const needsBnbChainBalance = isEvm &&
     (base.toUpperCase() === "BNB" || quote.toUpperCase() === "BNB") &&
     (walletChainId ?? 1) !== 56;
-  const bnbBalanceAddress = isExternalEvm
+  const crossChainBalanceAddress = isExternalEvm
     ? evmConnected && evmAccountAddress?.toLowerCase() === address?.toLowerCase()
       ? evmAccountAddress
       : undefined
     : isEvm ? address ?? undefined : undefined;
-  const bnbBalanceAccountMismatch = needsBnbChainBalance && isExternalEvm && !bnbBalanceAddress;
-  const canReadBnbChainBalance = needsBnbChainBalance && !!bnbBalanceAddress;
+  const crossChainBalanceAccountMismatch =
+    (needsBnbChainBalance || (isEvm && base.toUpperCase() === "A8" && (walletChainId ?? 1) !== 1)) &&
+    isExternalEvm && !crossChainBalanceAddress;
+  const canReadBnbChainBalance = needsBnbChainBalance && !!crossChainBalanceAddress;
   const {
     data: bnbChainBalanceData,
     isLoading: bnbChainBalanceLoading,
     isError: bnbChainBalanceError,
   } = useBalance({
-    address: bnbBalanceAddress as `0x${string}` | undefined,
+    address: crossChainBalanceAddress as `0x${string}` | undefined,
     chainId: 56,
     query: {
       enabled: canReadBnbChainBalance,
@@ -365,10 +367,40 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     },
   });
   const bnbChainBalanceFailed = needsBnbChainBalance &&
-    (bnbBalanceAccountMismatch || (canReadBnbChainBalance && bnbChainBalanceError));
+    (crossChainBalanceAccountMismatch || (canReadBnbChainBalance && bnbChainBalanceError));
   const bnbChainBalancePending = canReadBnbChainBalance && bnbChainBalanceLoading;
   const bnbChainBalance = bnbChainBalanceData
     ? Number.parseFloat(formatUnits(bnbChainBalanceData.value, bnbChainBalanceData.decimals)) || 0
+    : 0;
+  const needsA8EthereumBalance = isEvm &&
+    base.toUpperCase() === "A8" &&
+    (walletChainId ?? 1) !== 1;
+  const a8EthereumAddress = CHAIN_TOKEN_ADDRESSES[1]?.A8 as `0x${string}` | undefined;
+  const canReadA8EthereumBalance =
+    needsA8EthereumBalance && !!a8EthereumAddress && !!crossChainBalanceAddress;
+  const {
+    data: a8EthereumBalanceRaw,
+    isLoading: a8EthereumBalanceLoading,
+    isError: a8EthereumBalanceError,
+  } = useReadContract({
+    address: a8EthereumAddress,
+    abi: erc20Abi,
+    functionName: "balanceOf",
+    args: crossChainBalanceAddress
+      ? [crossChainBalanceAddress as `0x${string}`]
+      : undefined,
+    chainId: 1,
+    query: {
+      enabled: canReadA8EthereumBalance,
+      staleTime: 30_000,
+      refetchInterval: 60_000,
+    },
+  });
+  const a8EthereumBalanceFailed = needsA8EthereumBalance &&
+    (crossChainBalanceAccountMismatch || (canReadA8EthereumBalance && a8EthereumBalanceError));
+  const a8EthereumBalancePending = canReadA8EthereumBalance && a8EthereumBalanceLoading;
+  const a8EthereumBalance = a8EthereumBalanceRaw != null
+    ? Number.parseFloat(formatUnits(a8EthereumBalanceRaw, TOKEN_DECIMALS.A8 ?? 18)) || 0
     : 0;
   // Default to chainId 1 (Ethereum mainnet) when wallet hasn't reported a chain yet,
   // matching Portfolio behavior — otherwise the balance fetch never starts and Trade
@@ -1396,10 +1428,12 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   // useEvmBalances always includes the native token in its results alongside ERC-20s.
   // Prefer the hook value so we never show the stale wallet-store ledger balance.
   // Fall back to walletBal only before the hook's first fetch (evmTokenBalances empty).
-  const walletBaseBalance = base.toUpperCase() === "BNB" && needsBnbChainBalance
-    ? bnbChainBalance
-    : linkedWalletBalances[base.toUpperCase()]
-      ?? (evmTokenBalances.length > 0 ? erc20BaseBalance : isNativeBase ? walletBal : 0);
+  const walletBaseBalance = base.toUpperCase() === "A8" && needsA8EthereumBalance
+    ? a8EthereumBalance
+    : base.toUpperCase() === "BNB" && needsBnbChainBalance
+      ? bnbChainBalance
+      : linkedWalletBalances[base.toUpperCase()]
+        ?? (evmTokenBalances.length > 0 ? erc20BaseBalance : isNativeBase ? walletBal : 0);
   const walletQuoteBalance = quote.toUpperCase() === "BNB" && needsBnbChainBalance
     ? bnbChainBalance
     : linkedWalletBalances[quote.toUpperCase()]
@@ -1431,8 +1465,10 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   const walletAvailable = side === "sell" ? walletBaseBalance : walletQuoteBalance;
   const walletAvailableOnBnbChain =
     availableSym.toUpperCase() === "BNB" && needsBnbChainBalance && walletAvailable > 0;
+  const walletAvailableOnEthereum =
+    availableSym.toUpperCase() === "A8" && needsA8EthereumBalance && walletAvailable > 0;
   const walletAvailableLoading = linkedWalletBalancesLoading ||
-    (isEvm && evmBalancesLoading) || bnbChainBalancePending;
+    (isEvm && evmBalancesLoading) || bnbChainBalancePending || a8EthereumBalancePending;
   const formatBalance = (value: number) => value > 0
     ? value.toLocaleString("en-US", { maximumFractionDigits: 8, useGrouping: false })
     : "0.0000";
@@ -1562,9 +1598,17 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     // Quick-fill values are floored to eight decimals, leaving only a tiny
     // floating-point tolerance rather than accepting a rounded-up amount.
     if (side === "sell" && amtNum > sellBalance + 1e-9) {
+      const readOnlyBalanceNetwork = walletAvailableOnEthereum
+        ? " on Ethereum"
+        : walletAvailableOnBnbChain
+          ? " on BNB Chain"
+          : "";
+      const insufficientBalanceDescription = usesApiBalance && walletAvailable > 0
+        ? `This order can spend only your trading balance (${maxSell} ${base}). Your ${formatBalance(walletAvailable)} ${base}${readOnlyBalanceNetwork} is view-only for this orderbook route.`
+        : `Available ${usesApiBalance ? "trading" : "wallet"} balance is ${maxSell} ${base}, but this order asks for ${formatBalance(amtNum)} ${base}. Reduce the amount or choose MAX.`;
       toast({
         title:       "Insufficient balance",
-        description: `Your wallet has ${maxSell} ${base}, but this order asks for ${formatBalance(amtNum)} ${base}. Reduce the amount or choose MAX.`,
+        description: insufficientBalanceDescription,
         variant:     "destructive",
       });
       isSubmittingRef.current = false;
@@ -2901,12 +2945,12 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                     {balancesPending || (available <= 0 && walletAvailableLoading)
                       ? "—"
                       : formatBalance(available > 0 ? available : walletAvailable)}&nbsp;{availableSym}
-                    {walletAvailableOnBnbChain && (
+                    {(walletAvailableOnBnbChain || walletAvailableOnEthereum) && (
                       <span
                         data-testid="text-trade-wallet-balance-chain"
                         className="text-[9px] font-bold px-1 py-0.5 rounded border border-yellow-500/30 bg-yellow-500/10 text-yellow-300 leading-none"
                       >
-                        BNB Chain
+                        {walletAvailableOnBnbChain ? "BNB Chain" : "Ethereum"}
                       </span>
                     )}
                     {!isEvm && side === "sell" && isNativeBase && chainInfo?.l2Label && (
@@ -2925,7 +2969,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                 </div>
               </div>
               {/* Low balance hint — shown when no balance available on any source */}
-              {address && available === 0 && !apiBalancesLoading && (!isEvm || !evmBalancesLoading) && !linkedWalletBalancesLoading && !bnbChainBalancePending && !bnbChainBalanceFailed && walletAvailable <= 0 && (
+              {address && available === 0 && !apiBalancesLoading && (!isEvm || !evmBalancesLoading) && !linkedWalletBalancesLoading && !bnbChainBalancePending && !a8EthereumBalancePending && !bnbChainBalanceFailed && !a8EthereumBalanceFailed && walletAvailable <= 0 && (
                 <div className="flex items-center gap-1.5 text-[10px] text-amber-400/80 leading-tight px-0.5">
                   <span>
                     No {availableSym} in {isEvm ? "trading balance or connected wallet" : "wallet"} —{" "}
@@ -2943,7 +2987,9 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
               {!walletAvailableLoading && usesApiBalance && walletAvailable > 0 && (
                 <div className="flex items-center gap-1.5 text-[10px] text-amber-400/80 leading-tight px-0.5">
                   <span>
-                    {walletAvailableOnBnbChain
+                    {walletAvailableOnEthereum
+                      ? `Your ${formatBalance(walletAvailable)} A8 is on Ethereum. This A8/BNB orderbook cannot spend it because cross-chain escrow is not verified. Min/Max stay disabled. Use `
+                      : walletAvailableOnBnbChain
                       ? `Your ${formatBalance(walletAvailable)} BNB is on BNB Chain. This pair has no verified BNB Chain escrow, so Min/Max cannot use it. Use `
                       : available <= 0
                         ? "Wallet funds shown above are not available to this order-book route. Min/Max stay disabled. Use "
@@ -2959,6 +3005,14 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   className="flex items-center gap-1.5 text-[10px] text-amber-400/80 leading-tight px-0.5"
                 >
                   Could not verify BNB on BNB Chain for this connected wallet. Min/Max stay disabled until a spendable balance and supported route are available.
+                </div>
+              )}
+              {a8EthereumBalanceFailed && (
+                <div
+                  data-testid="status-a8-ethereum-balance-unavailable"
+                  className="flex items-center gap-1.5 text-[10px] text-amber-400/80 leading-tight px-0.5"
+                >
+                  Could not verify A8 on Ethereum for this connected wallet. Min/Max stay disabled until a spendable balance and supported route are available.
                 </div>
               )}
               <div className="flex items-center justify-between">
