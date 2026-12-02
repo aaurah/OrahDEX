@@ -69,9 +69,6 @@ Thumbs.db
 # Database and local backup artifacts must never be committed.
 backups/
 secure-recovery/
-/generated-artifacts/
-# Generated, public Solidity deployment artifact consumed by the Vite Admin build.
-/artifacts/bsv-dex/src/generated-contract-artifacts/
 *.sql
 !artifacts/orahdex-cloud-api/migrations/*.sql
 *.sql.gz

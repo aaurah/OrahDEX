@@ -160,19 +160,23 @@ router.get("/trade/modes", (_req, res) => {
       {
         id: "wallet",
         name: "Wallet Mode (On-chain Swap)",
-        description: "Routes through an on-chain DEX router (Uniswap-style). User signs the transaction with their own wallet. Funds never touch OrahDEX — ETH leaves the wallet, USDC returns directly to it.",
+        available: false,
+        reason: "Disabled until a live, chain-specific DEX quote, executable route, slippage bound, and verified settlement path are available.",
+        description: "Reference-price estimates are not executable swap quotes and are not offered as trades.",
         settlementLayer: "on-chain",
         gasRequired: true,
         custodial: false,
         endpoints: {
           quote: "POST /api/trade/wallet/quote",
-          execute: "POST /api/trade/wallet  (params only — tx signed client-side)",
+          execute: "Disabled until the route is verified.",
         },
       },
       {
         id: "exchange",
         name: "Exchange Mode (Internal Ledger)",
-        description: "Trades execute against the internal OrahDEX ledger. No gas, instant settlement. Withdraw via /withdraw which calls the Vault contract or hot-wallet broadcast.",
+        available: false,
+        reason: "Disabled until input and output are backed by verified funded reserves or matched customer orders with settlement.",
+        description: "Reference-price ledger credits are not verified liquidity and are not offered as executable trades.",
         settlementLayer: "internal-ledger",
         gasRequired: false,
         custodial: true,
@@ -186,93 +190,18 @@ router.get("/trade/modes", (_req, res) => {
   });
 });
 
-router.post("/trade/wallet/quote", async (req, res) => {
-  const { assetIn, assetOut, amountIn, chainId } = req.body ?? {};
-  if (!assetIn || !assetOut || !amountIn) {
-    res.status(400).json({ error: "assetIn, assetOut, amountIn are required" });
-    return;
-  }
-
-  try {
-    const rate = await resolveRate(assetIn.toUpperCase(), assetOut.toUpperCase());
-    if (!rate) {
-      res.status(422).json({ error: "No price available for this pair" });
-      return;
-    }
-
-    const amtIn    = parseFloat(amountIn);
-    const grossOut = amtIn * rate;
-    const fee      = grossOut * FEE_PCT;
-    const amtOut   = grossOut - fee;
-
-    const ROUTERS: Record<number, string> = {
-      1:     "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45",
-      56:    "0x13f4EA83D0bd40E75C8222255bc855a974568Dd4",
-      137:   "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45",
-      42161: "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45",
-      10:    "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45",
-      8453:  "0x2626664c2603336E57B271c5C0b26F421741e481",
-      324:   "0x99c56385daBCE3E81d8499d0b8d0257aBC07E8A3",
-    };
-
-    res.json({
-      mode: "wallet",
-      assetIn:   assetIn.toUpperCase(),
-      assetOut:  assetOut.toUpperCase(),
-      amountIn:  amtIn.toFixed(8),
-      amountOut: amtOut.toFixed(8),
-      fee:       fee.toFixed(8),
-      feePct:    FEE_PCT * 100,
-      rate:      rate.toFixed(8),
-      chainId:   chainId ?? null,
-      router:    chainId ? (ROUTERS[Number(chainId)] ?? null) : null,
-      note: "Transaction must be signed and submitted by the user's wallet. OrahDEX never holds funds in wallet mode.",
-    });
-  } catch (err: any) {
-    logger.error({ err: err?.message }, "trade/wallet/quote failed");
-    res.status(500).json({ error: "Quote failed" });
-  }
+router.post("/trade/wallet/quote", (_req, res) => {
+  res.status(503).json({
+    code: "UNVERIFIED_SWAP_ROUTE",
+    error: "Wallet swap quotes are disabled until a live chain-specific DEX route, slippage bound, and settlement path can be verified.",
+  });
 });
 
-router.post("/trade/wallet", async (req, res) => {
-  const { assetIn, assetOut, amountIn, walletAddress, chainId, slippagePct } = req.body ?? {};
-  if (!assetIn || !assetOut || !amountIn || !walletAddress) {
-    res.status(400).json({ error: "assetIn, assetOut, amountIn, walletAddress are required" });
-    return;
-  }
-
-  try {
-    const rate = await resolveRate(assetIn.toUpperCase(), assetOut.toUpperCase());
-    if (!rate) {
-      res.status(422).json({ error: "No price available for this pair" });
-      return;
-    }
-
-    const amtIn        = parseFloat(amountIn);
-    const grossOut     = amtIn * rate;
-    const fee          = grossOut * FEE_PCT;
-    const amtOut       = grossOut - fee;
-    const slip         = parseFloat(slippagePct ?? "0.5") / 100;
-    const minAmountOut = amtOut * (1 - slip);
-
-    res.json({
-      mode:          "wallet",
-      walletAddress,
-      assetIn:       assetIn.toUpperCase(),
-      assetOut:      assetOut.toUpperCase(),
-      amountIn:      amtIn.toFixed(8),
-      amountOut:     amtOut.toFixed(8),
-      minAmountOut:  minAmountOut.toFixed(8),
-      fee:           fee.toFixed(8),
-      feePct:        FEE_PCT * 100,
-      slippagePct:   slippagePct ?? "0.5",
-      chainId:       chainId ?? null,
-      instructions: "Sign and submit the swap transaction via your wallet using the Uniswap V3 router for this chain.",
-    });
-  } catch (err: any) {
-    logger.error({ err: err?.message }, "trade/wallet failed");
-    res.status(500).json({ error: "Routing failed" });
-  }
+router.post("/trade/wallet", (_req, res) => {
+  res.status(503).json({
+    code: "UNVERIFIED_SWAP_ROUTE",
+    error: "Wallet swap execution is disabled until a live chain-specific DEX route, slippage bound, and settlement path can be verified.",
+  });
 });
 
 // ── POST /trade/wallet/settle — record confirmed on-chain swap & credit balance ──
@@ -496,6 +425,16 @@ router.get("/trade/settlements/:walletAddress", async (req, res) => {
     res.status(500).json({ error: "Failed to fetch settlement history" });
   }
 });
+
+const internalLiquidityUnavailable = (_req: unknown, res: any) => res.status(503).json({
+  code: "UNVERIFIED_INTERNAL_LIQUIDITY",
+  error: "Internal exchange trading is disabled until verified funded reserves or matched customer orders can back settlement.",
+});
+
+router.post("/trade/exchange/challenge", internalLiquidityUnavailable);
+router.post("/trade/exchange/quote", internalLiquidityUnavailable);
+router.post("/trade/exchange/advanced", internalLiquidityUnavailable);
+router.post("/trade/exchange", internalLiquidityUnavailable);
 
 router.post("/trade/exchange/challenge", (req, res) => {
   const { walletAddress, assetIn, assetOut, amountIn } = req.body as {

@@ -1,7 +1,13 @@
 /**
- * AdminContractBuilder — exchange contract registry and wallet deployment tools.
- * The visible registry is the source of truth; legacy metadata-only helpers below
- * remain unused so they cannot be mistaken for real on-chain deployments.
+ * AdminContractBuilder — Contracts & New Coins admin page.
+ *
+ * Sections:
+ *   1. ThirdWeb v5 status strip (SDK version, client, active account, Bridge)
+ *   2. OrahDEXEscrow on-chain overview (all deployed chains, live balance checks)
+ *   3. HTLC reference panel (cross-chain atomic swap contracts)
+ *   4. Smart Account (EIP-4337) integration notes
+ *   5. Deploy Contract wizard (token deployer + ThirdWeb EVM deploy path)
+ *   6. Deployed-from-DB contract list
  */
 
 import { adminFetch } from "@/lib/adminFetch";
@@ -15,7 +21,6 @@ import {
 import { cn } from "@/lib/utils";
 import { ESCROW_ADDRESSES, ESCROW_ABI, RELAYER_ADDRESS } from "@/lib/escrowConfig";
 import { createPublicClient, http, formatEther } from "viem";
-import { ExchangeContractRegistry } from "./ExchangeContractRegistry";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -755,6 +760,8 @@ function DeployedContractsList() {
 // ── Main Page ─────────────────────────────────────────────────────────────────
 
 export function AdminContractBuilder() {
+  const [showDeploy, setShowDeploy] = useState(false);
+
   return (
     <div className="space-y-5">
       {/* Page header */}
@@ -762,13 +769,30 @@ export function AdminContractBuilder() {
         <div>
           <h2 className="text-2xl font-bold">Contracts &amp; New Coins</h2>
           <p className="text-sm text-muted-foreground mt-0.5">
-            Review public addresses, fee routing, deployment records, and verification status
+            Deploy smart contracts · manage escrow &amp; HTLC · ThirdWeb v5 integration
           </p>
         </div>
+        <button
+          onClick={() => setShowDeploy(true)}
+          className="flex items-center gap-2 bg-gradient-to-r from-violet-600 to-primary text-white px-5 py-2.5 rounded-xl font-semibold shadow-lg hover:scale-[1.02] transition-all"
+        >
+          <Plus size={15} />
+          Deploy Contract
+        </button>
       </div>
 
-      <ExchangeContractRegistry />
+      {/* On-chain escrow contracts */}
+      <EscrowContractsPanel />
+
+      {/* HTLC + Smart Account info */}
+      <HtlcPanel />
       <SmartAccountInfoPanel />
+
+      {/* DB contract registry */}
+      <DeployedContractsList />
+
+      {/* Deploy modal */}
+      {showDeploy && <DeployModal onClose={() => setShowDeploy(false)} />}
     </div>
   );
 }

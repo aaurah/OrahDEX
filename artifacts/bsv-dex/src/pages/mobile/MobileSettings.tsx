@@ -12,7 +12,6 @@ import { listPasskeyWallets } from "@/lib/passkeyWallet";
 import { RevealSecretSheet } from "@/components/wallet/RevealSecretSheet";
 import { NotificationAdvancedRows } from "@/components/NotificationAdvancedRows";
 import { useLocation } from "wouter";
-import { AndroidAppSettings, SettingsTabs, useSettingsTab, tabId, panelId } from "@/components/settings/AndroidAppSettings";
 import { useWalletStore } from "@/store/useWalletStore";
 import { SocialBar } from "@/components/SocialBar";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
@@ -140,7 +139,6 @@ export function MobileSettings() {
   const hapticsEnabled = useSettingsStore((s) => s.hapticsEnabled);
   const setHapticsEnabled = useSettingsStore((s) => s.setHapticsEnabled);
   const [, navigate] = useLocation();
-  const [settingsTab, setSettingsTab] = useSettingsTab();
   const alertsEnabled = usePriceAlertsStore((s) => s.enabled);
   const setAlertsEnabled = usePriceAlertsStore((s) => s.setEnabled);
   const alertsCount = usePriceAlertsStore((s) => s.alerts.length);
@@ -171,11 +169,6 @@ export function MobileSettings() {
         <h1 className="text-xl font-bold text-foreground">Settings</h1>
       </div>
 
-      <SettingsTabs value={settingsTab} onChange={setSettingsTab} className="mx-4" />
-      {settingsTab === "android-app" ? (
-        <AndroidAppSettings compact />
-      ) : (
-      <div role="tabpanel" id={panelId("general")} aria-labelledby={tabId("general")} data-testid="panel-settings-general">
       <Section title="Wallet">
         {address ? (
           <>
@@ -394,9 +387,6 @@ export function MobileSettings() {
         <Row icon={FileText} label="Terms of Service" onClick={() => navigate("/terms")} />
         <Row icon={Shield} label="Privacy Policy" onClick={() => navigate("/privacy")} />
       </Section>
-
-      </div>
-      )}
 
       {/* Branding */}
       <div className="flex flex-col items-center py-10 px-4 gap-1.5">

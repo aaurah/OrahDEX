@@ -14,6 +14,7 @@ import type { ExternalFlash } from "@/components/trading/OrderBook";
 import { OrderForm } from "@/components/trading/OrderForm";
 import { LetsExchangePanel } from "@/components/LetsExchangePanel";
 import { CrossChainSwapPanel } from "@/components/trading/CrossChainSwapPanel";
+import { TradingRouteReadiness } from "@/components/trading/TradingRouteReadiness";
 import { PriceCompareBar } from "@/components/trading/PriceCompareBar";
 import { useLetsExchangeCoins } from "@/hooks/useLetsExchangeCoins";
 import { usePairPrices } from "@/hooks/usePairPrices";
@@ -1477,6 +1478,14 @@ export function SpotTrading() {
 
         {/* FAR-RIGHT: Smart-routed Trade Panel */}
         <div className="hidden lg:flex w-[270px] xl:w-[300px] shrink-0 border-l border-border flex-col min-h-0 bg-card">
+          <div className="shrink-0 px-2 pt-2">
+            <TradingRouteReadiness
+              apiBase={API_BASE}
+              symbol={symbol}
+              walletChainId={walletChainId}
+              compact
+            />
+          </div>
           {/* ── Mode selector ─────────────────────────────────────────────── */}
           <div className="shrink-0 border-b border-border px-2 pt-2 pb-0">
             {/* Route indicator */}

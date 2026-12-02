@@ -11,17 +11,14 @@ import {
   Linking,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import Feather from "@expo/vector-icons/Feather";
+import { Feather } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { router } from "expo-router";
 import { useWallet } from "@/context/WalletContext";
 import { Colors } from "@/constants/colors";
-import { getWebsiteUrl } from "@/lib/query-client";
-import { openPasskeyWallet, saveAndShareReport, csvCell } from "@/lib/native-tools";
-import { useConnection } from "@/context/ConnectionContext";
 
 const C = Colors.dark;
-const ADMIN_URL = `${getWebsiteUrl()}/admin`;
+const ADMIN_URL = `https://${process.env.EXPO_PUBLIC_DOMAIN}/admin`;
 
 function SettingRow({
   icon, label, value, onPress, rightEl, showChevron = true,
@@ -52,27 +49,8 @@ export default function SettingsScreen() {
   const {
     wallet, disconnect,
     pinEnabled, biometricsEnabled, hasBiometrics,
-    clearPin, toggleBiometrics, lock, exchangeBalances, balanceUpdatedAt, balanceError, isLocked,
+    clearPin, toggleBiometrics, lock,
   } = useWallet();
-  const { offline, retry } = useConnection();
-  const [exporting, setExporting] = React.useState(false);
-  const reportError = (error: unknown) => Alert.alert("Could not complete action", error instanceof Error ? error.message : "Please retry.");
-  const exportBalances = async () => {
-    if (isLocked || exporting) return;
-    if (!wallet || !balanceUpdatedAt || exchangeBalances.length === 0) {
-      Alert.alert("No verified balance snapshot", "Connect your wallet and refresh balances before exporting.");
-      return;
-    }
-    setExporting(true);
-    try {
-      const rows = [
-        ["Snapshot time", "Asset", "Available", "Locked", "Total", "Value USD"],
-        ...exchangeBalances.map(b => [new Date(balanceUpdatedAt).toISOString(), b.asset, b.available, b.locked, b.total, b.valueUSD]),
-      ];
-      await saveAndShareReport(rows.map(row => row.map(csvCell).join(",")).join("\r\n"));
-    } catch (error) { reportError(error); }
-    finally { setExporting(false); }
-  };
   const [notifications, setNotifications] = React.useState(true);
   const [haptics, setHaptics] = React.useState(true);
 
@@ -98,7 +76,7 @@ export default function SettingsScreen() {
         style: "destructive",
         onPress: () => {
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-          void clearPin().catch(reportError);
+          clearPin();
         },
       },
     ]);
@@ -147,15 +125,14 @@ export default function SettingsScreen() {
         </View>
 
         {/* Security — shown when wallet is connected */}
-        {(
+        {wallet && (
           <>
             <SectionHeader title="Security" />
             <View style={styles.card}>
               <SettingRow
                 icon="lock"
                 label="PIN Lock"
-                value={pinEnabled ? "Enabled — locks when backgrounded" : "Tap to set a six-digit app PIN"}
-                onPress={!pinEnabled ? () => router.push("/wallet?security=1" as any) : undefined}
+                value={pinEnabled ? "Enabled" : "Not set — set PIN via wallet screen"}
                 showChevron={false}
                 rightEl={
                   pinEnabled ? (
@@ -188,8 +165,7 @@ export default function SettingsScreen() {
                     rightEl={
                       <Switch
                         value={biometricsEnabled}
-                        testID="biometric-toggle"
-                        onValueChange={(v) => { Haptics.selectionAsync(); void toggleBiometrics(v).catch(reportError); }}
+                        onValueChange={(v) => { Haptics.selectionAsync(); toggleBiometrics(v); }}
                         trackColor={{ false: C.surface, true: C.primary + "60" }}
                         thumbColor={biometricsEnabled ? C.primary : C.textMuted}
                       />
@@ -200,15 +176,6 @@ export default function SettingsScreen() {
             </View>
           </>
         )}
-
-        <SectionHeader title="Native tools" />
-        <View style={styles.card}>
-          <SettingRow icon="key" label="Passkey wallet" value="Secure website browser · existing passkey" onPress={() => void openPasskeyWallet().catch(reportError)} />
-          <View style={styles.separator} />
-          <SettingRow icon="download" label={exporting ? "Preparing report…" : "Download & share balances"} value={balanceError ? "Last successful snapshot; may be out of date" : "CSV report · no private keys or recovery phrases"} onPress={() => void exportBalances()} />
-          <View style={styles.separator} />
-          <SettingRow icon="wifi" label={offline ? "Offline — retry connection" : "Refresh connection & data"} value="No automatic transaction replay" onPress={() => void retry().catch(reportError)} />
-        </View>
 
         {/* Trading Preferences */}
         <SectionHeader title="Trading" />
@@ -292,7 +259,7 @@ export default function SettingsScreen() {
         {/* About */}
         <SectionHeader title="About" />
         <View style={styles.card}>
-          <SettingRow icon="info" label="Version" value="1.1.0 · native source" showChevron={false} />
+          <SettingRow icon="info" label="Version" value="1.0.0" showChevron={false} />
           <View style={styles.separator} />
           <SettingRow icon="file-text" label="Terms of Service" onPress={() => {}} />
           <View style={styles.separator} />

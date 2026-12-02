@@ -122,9 +122,6 @@ function createScannerHarness({ failAtRequest, logChunks = new Map() } = {}) {
       if (moduleName === "viem/accounts") return { privateKeyToAccount: () => ({}) };
       if (moduleName === "./tokenRegistry.js") return { getTokenInfo: () => null, isNativeAsset: () => false };
       if (moduleName === "./boundedMap.js") return { BoundedMap: TestBoundedMap };
-      if (moduleName === "./evmSettlementSubmission.js") {
-        return { serializedSettlementSubmission: (submit) => submit() };
-      }
       throw new Error(`Unexpected scanner dependency: ${moduleName}`);
     },
     process: {
@@ -162,7 +159,6 @@ function createDatabase(shared) {
           query.fundingRef = fundingCondition?.value;
           return query;
         },
-        orderBy: () => query,
         limit: async () => {
           if (query.recoveryRows) {
             return [...shared.orders.values()]
@@ -264,7 +260,6 @@ function createRouteProcess(shared) {
     EVM_ORDERBOOK_RECOVERY_CURSOR_RETENTION_MS: 90 * 24 * 60 * 60 * 1000,
     ordersTable,
     and: (...conditions) => conditions,
-    desc: (column) => ({ sortColumn: column }),
     eq: (column, value) => ({ column, value }),
     sql: (strings, ...values) => ({ sql: strings.join("?"), values }),
     findActiveEvmOrderbookOrders: async (_wallet, _hashes, startBlock, knownOrderKeys = []) => {

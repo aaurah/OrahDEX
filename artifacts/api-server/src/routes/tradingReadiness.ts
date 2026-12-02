@@ -1,0 +1,260 @@
+import { Router } from "express";
+import { and, eq, gt, like, ne, or } from "drizzle-orm";
+import { db } from "@workspace/db";
+import { marketsTable, ordersTable } from "@workspace/db/schema";
+import { BOT_ADDRESS } from "../lib/liquidityBot.js";
+import { EVM_CHAINS } from "../lib/evmHtlc.js";
+import {
+  getDeployedOrderbookEscrowConfig,
+  getEvmOrderbookEscrowConfig,
+  getVerifiedEthereumOrderbookAsset,
+  verifyEthereumMainnetRpc,
+} from "../lib/evmOrderbookEscrow.js";
+import { getActiveEthereumOrderbookPairs } from "../lib/ethereumOrderbookMarkets.js";
+import {
+  classifyOrderbookObservation,
+  evaluateEthereumOrderbookReadiness,
+} from "../lib/tradingReadinessPolicy.js";
+
+const router = Router();
+
+const NON_EVM_NETWORKS = [
+  {
+    id: "bsv",
+    name: "Bitcoin SV",
+    reason: "External BSV orders do not yet pass a spendable UTXO into the wallet-order route, and the matcher does not settle that UTXO atomically.",
+  },
+  {
+    id: "btc",
+    name: "Bitcoin",
+    reason: "No verified Bitcoin wallet-funding, order escrow, settlement, and refund adapter is wired to this order book.",
+  },
+  {
+    id: "sol",
+    name: "Solana",
+    reason: "Wallet signing exists, but this order book has no verified Solana escrow settlement and refund/recovery path.",
+  },
+  {
+    id: "tron",
+    name: "TRON",
+    reason: "No verified TRON wallet-funding, order escrow, settlement, and refund adapter is wired to this order book.",
+  },
+  {
+    id: "xrp",
+    name: "XRP Ledger",
+    reason: "No verified XRP Ledger wallet-funding, order escrow, settlement, and refund adapter is wired to this order book.",
+  },
+] as const;
+
+function normalizeSymbol(raw: unknown): string | null {
+  const symbol = String(raw ?? "").trim().toUpperCase().replace(/-/g, "/");
+  if (!/^[A-Z0-9][A-Z0-9._-]{0,23}\/[A-Z0-9][A-Z0-9._-]{0,23}$/.test(symbol)) return null;
+  return symbol;
+}
+
+router.get("/trading/readiness", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  const symbol = normalizeSymbol(req.query.symbol);
+  if (!symbol) {
+    res.status(400).json({ error: "A valid symbol such as BSV/USDT is required." });
+    return;
+  }
+
+  const rawWalletChainId = req.query.walletChainId;
+  const walletChainId = rawWalletChainId == null || rawWalletChainId === ""
+    ? null
+    : Number(rawWalletChainId);
+  if (walletChainId != null && (!Number.isSafeInteger(walletChainId) || walletChainId <= 0)) {
+    res.status(400).json({ error: "walletChainId must be a positive integer." });
+    return;
+  }
+
+  try {
+    const [market] = await db
+      .select({
+        symbol: marketsTable.symbol,
+        baseAsset: marketsTable.baseAsset,
+        quoteAsset: marketsTable.quoteAsset,
+        type: marketsTable.type,
+        status: marketsTable.status,
+        enabled: marketsTable.enabled,
+        lastPrice: marketsTable.lastPrice,
+      })
+      .from(marketsTable)
+      .where(eq(marketsTable.symbol, symbol))
+      .limit(1);
+
+    const [escrowConfig, deployedEscrow, supportedPairs, ethereumRpcVerified] = await Promise.all([
+      getEvmOrderbookEscrowConfig(),
+      getDeployedOrderbookEscrowConfig(),
+      getActiveEthereumOrderbookPairs(),
+      verifyEthereumMainnetRpc(),
+    ]);
+    const activePricedPair = Boolean(
+      market &&
+      market.status === "active" &&
+      market.enabled &&
+      Number(market.lastPrice) > 0 &&
+      market.baseAsset.toUpperCase() === symbol.split("/")[0] &&
+      market.quoteAsset.toUpperCase() === symbol.split("/")[1]
+    );
+    const pairEligible = supportedPairs.includes(symbol);
+    const canonicalAssetsVerified = pairEligible;
+    const ethereumOrderbook = evaluateEthereumOrderbookReadiness({
+      walletChainId,
+      counterpartyChainId: 1,
+      activePricedPair: activePricedPair && pairEligible,
+      ethereumRpcVerified,
+      escrowInterfaceVerified: deployedEscrow.available,
+      canonicalAssetsVerified,
+      confirmedWalletLockSupported: escrowConfig.available,
+      signedLimitProtectionSupported: deployedEscrow.available,
+      feeReadAndBounded:
+        deployedEscrow.available &&
+        Number.isFinite(deployedEscrow.feeBps) &&
+        (deployedEscrow.feeBps ?? Infinity) <= 200,
+      makerRefundRecoverySupported: deployedEscrow.available,
+    });
+
+    const openOrders = await db
+      .select({
+        side: ordersTable.side,
+        price: ordersTable.price,
+        remainingQuantity: ordersTable.remainingQuantity,
+        fundingRef: ordersTable.fundingRef,
+      })
+      .from(ordersTable)
+      .where(and(
+        eq(ordersTable.symbol, symbol),
+        eq(ordersTable.status, "open"),
+        eq(ordersTable.type, "limit"),
+        gt(ordersTable.expiry, String(Math.floor(Date.now() / 1000))),
+        ne(ordersTable.walletAddress, BOT_ADDRESS),
+        or(
+          like(ordersTable.fundingRef, "ledger:%"),
+          like(ordersTable.fundingRef, "evm-order:1:%"),
+        ),
+      ));
+    const validOrders = openOrders.filter(order =>
+      Number(order.price) > 0 &&
+      Number(order.remainingQuantity) > 0 &&
+      (order.side === "buy" || order.side === "sell")
+    );
+    const bookObservation = classifyOrderbookObservation({
+      querySucceeded: true,
+      eligibleOrderCount: validOrders.length,
+    });
+    const escrowOrderCount = validOrders.filter(order =>
+      order.fundingRef?.startsWith("evm-order:1:")
+    ).length;
+    const [base, quote] = symbol.split("/");
+    const ethereumAssets = pairEligible
+      ? await Promise.all([
+          getVerifiedEthereumOrderbookAsset(base),
+          getVerifiedEthereumOrderbookAsset(quote),
+        ])
+      : [];
+
+    const evmNetworks = Object.values(EVM_CHAINS)
+      .sort((left, right) => left.chainId - right.chainId)
+      .map(chain => ({
+        chainId: chain.chainId,
+        name: chain.name,
+        runtimeChainIdVerified: chain.chainId === 1 && ethereumRpcVerified,
+        orderbook: chain.chainId === 1 && ethereumOrderbook.available
+          ? "available"
+          : "disabled",
+        reason: chain.chainId === 1 && ethereumOrderbook.available
+          ? "Same-chain Ethereum escrow only; actual customer orders determine available liquidity."
+          : chain.chainId === 1
+            ? ethereumOrderbook.reason
+            : "No verified wallet-orderbook escrow settlement and refund/recovery path for this chain.",
+        htlcContractConfigured: Boolean(chain.contractAddress),
+        configurationAloneEnablesTrading: false,
+      }));
+
+    const providerMarket = market?.type === "simpleswap" || market?.type === "letsexchange";
+    res.json({
+      symbol,
+      checkedAt: new Date().toISOString(),
+      market: market
+        ? {
+            listingActive: activePricedPair,
+            type: market.type,
+            lastPrice: market.lastPrice,
+          }
+        : { listingActive: false, type: null, lastPrice: null },
+      routes: {
+        ethereumWalletOrderbook: {
+          ...ethereumOrderbook,
+          chainId: 1,
+          feeBps: ethereumOrderbook.available ? deployedEscrow.feeBps : null,
+          assets: ethereumAssets.filter(Boolean),
+          canPlaceLimit: ethereumOrderbook.available,
+          immediateLiquidity: escrowOrderCount > 0,
+          immediateLiquidityNote: escrowOrderCount > 0
+            ? "Verified Ethereum escrow orders are resting; execution still depends on price crossing and order size."
+            : "No Ethereum escrow-backed customer orders are resting. A limit order can wait, but an immediate fill is not available from this route.",
+        },
+        orderbook: {
+          state: bookObservation,
+          source: "verified-open-orders-only",
+          eligibleOrderCount: validOrders.length,
+          note: bookObservation === "empty"
+            ? "The database query succeeded and returned no eligible open limit orders. Provider depth and synthetic quotes are not included."
+            : bookObservation === "resting_orders"
+              ? "Only open, unexpired ledger-funded or Ethereum escrow-funded limit orders are counted."
+              : "Orderbook ingestion could not be verified.",
+        },
+        providerSwap: {
+          state: providerMarket ? "quote-required" : "separate-route",
+          available: false,
+          orderbookLiquidity: false,
+          reason: providerMarket
+            ? "A fresh third-party quote must be obtained in the separate swap flow; a provider market listing is not executable orderbook depth."
+            : "Provider swaps are separate from orderbook settlement and must be confirmed by their own live quote.",
+        },
+        crossChainOrderbook: {
+          available: false,
+          reason: "Cross-chain orderbook fills are not enabled. EVM counterparties must be on the same verified chain; other networks need a verified two-chain settlement and refund path.",
+        },
+        onchainAmm: {
+          available: false,
+          reason: "No live mainnet pool reserves and wallet execution route were verified. The legacy wallet quote is based on reference prices, not an executable pool quote.",
+        },
+        internalLedgerAmm: {
+          available: false,
+          reason: "Ledger-based pools are a separate balance model and are not presented as wallet-to-wallet trading or external-wallet liquidity.",
+        },
+        virtualAmmSimulation: {
+          simulationAvailable: true,
+          liveTradingAvailable: false,
+          simulationOnly: true,
+          reason: "Genesis uses seed prices and virtual treasury depth for explicitly simulated paper trades; it is not real market liquidity or wallet settlement.",
+        },
+        externalVenueDepth: {
+          available: true,
+          executable: false,
+          reason: "Aggregated Gate.io/MEXC depth is display-only and cannot be filled through OrahDEX.",
+        },
+      },
+      networkCoverage: {
+        evm: evmNetworks,
+        nonEvm: NON_EVM_NETWORKS.map(network => ({
+          id: network.id,
+          name: network.name,
+          orderbook: "disabled",
+          reason: network.reason,
+        })),
+      },
+    });
+  } catch (error: any) {
+    req.log.warn({ err: error?.message, symbol }, "Trading readiness could not be verified");
+    res.status(503).json({
+      error: "Trading route readiness could not be verified. Order entry remains subject to server-side checks.",
+      symbol,
+    });
+  }
+});
+
+export default router;

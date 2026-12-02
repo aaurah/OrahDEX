@@ -3,7 +3,7 @@ import {
   View, Text, StyleSheet, TouchableOpacity, TextInput,
   Modal, ScrollView, ActivityIndicator,
 } from "react-native";
-import Feather from "@expo/vector-icons/Feather";
+import { Feather } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { useWallet, ExchangeBalance, getCoinColor } from "@/context/WalletContext";
 import { Colors } from "@/constants/colors";

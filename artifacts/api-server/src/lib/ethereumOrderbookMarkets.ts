@@ -2,7 +2,10 @@ import { and, eq, gt, inArray } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { marketsTable } from "@workspace/db/schema";
 import { NATIVE_SYMBOLS, TOKEN_REGISTRY } from "./tokenRegistry.js";
-import { supportsEthereumOrderbookPair } from "./evmOrderbookEscrow.js";
+import {
+  supportsEthereumOrderbookPair,
+  verifyEthereumOrderbookAsset,
+} from "./evmOrderbookEscrow.js";
 
 const ETHEREUM_CHAIN_ID = 1;
 const PAIR_CACHE_TTL_MS = 30_000;
@@ -45,10 +48,29 @@ async function loadActiveEthereumOrderbookPairs(): Promise<string[]> {
       gt(marketsTable.lastPrice, "0"),
     ));
 
-  return rows
+  const candidates = rows
     .filter(row =>
       (row.type === "spot" || WALLET_ESCROW_BRIDGE_PAIR_ALLOWLIST.has(row.symbol.toUpperCase())) &&
       supportsEthereumOrderbookPair(row.baseAsset, row.quoteAsset)
+    );
+
+  const assets = [...new Set(candidates.flatMap(row => [row.baseAsset, row.quoteAsset]))];
+  const verifiedAssets = new Set<string>();
+  for (let offset = 0; offset < assets.length; offset += 6) {
+    const chunk = assets.slice(offset, offset + 6);
+    const results = await Promise.all(chunk.map(async asset => ({
+      asset,
+      verified: await verifyEthereumOrderbookAsset(asset),
+    })));
+    for (const result of results) {
+      if (result.verified) verifiedAssets.add(result.asset.toUpperCase());
+    }
+  }
+
+  return candidates
+    .filter(row =>
+      verifiedAssets.has(row.baseAsset.toUpperCase()) &&
+      verifiedAssets.has(row.quoteAsset.toUpperCase())
     )
     .map(row => row.symbol.toUpperCase())
     .sort();
@@ -94,11 +116,19 @@ export async function isActiveEthereumOrderbookPair(symbol: string): Promise<boo
     ))
     .limit(1);
 
+  const assetsVerified = row
+    ? await Promise.all([
+        verifyEthereumOrderbookAsset(row.baseAsset),
+        verifyEthereumOrderbookAsset(row.quoteAsset),
+      ]).then(results => results.every(Boolean))
+    : false;
+
   return Boolean(
     row &&
     (row.type === "spot" || WALLET_ESCROW_BRIDGE_PAIR_ALLOWLIST.has(row.symbol.toUpperCase())) &&
     row.baseAsset.toUpperCase() === base &&
     row.quoteAsset.toUpperCase() === quote &&
-    supportsEthereumOrderbookPair(row.baseAsset, row.quoteAsset),
+    supportsEthereumOrderbookPair(row.baseAsset, row.quoteAsset) &&
+    assetsVerified,
   );
 }

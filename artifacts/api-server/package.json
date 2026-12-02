@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "API_MAX_OLD_SPACE_MB=${API_MAX_OLD_SPACE_MB:-1024} bash watchdog.sh",
+    "dev": "bash watchdog.sh",
     "build": "node ./build.mjs",
     "start": "node run-supervised.mjs",
     "typecheck": "tsc -b --force ../../lib/db ../../lib/api-zod ../../lib/integrations-openai-ai-server && tsc -p tsconfig.json --noEmit",

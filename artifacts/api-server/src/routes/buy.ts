@@ -1,16 +1,14 @@
 /**
- * buy.ts — Hybrid BUY routing (oracle price, no orderbook)
+ * buy.ts — Provider-backed BUY routing
  *
  * Routing decision:
- *  1. Look up the pair in marketsTable (spot type only).
- *     If a price exists → "native": settle atomically via the ledger at the
- *     oracle price.  No orderbook walk, no VWAP, no AMM depth checks.
- *  2. Otherwise → "letsexchange": proxy the exchange to LetsExchange.io.
+ *  1. A market reference price alone is not executable liquidity; the legacy
+ *     internal-ledger route now returns 503.
+ *  2. Provider execution is available only through its own live quote flow.
  *
  * Endpoints:
- *   POST /api/buy/quote   — read-only; returns route + price estimate
- *   POST /api/buy/execute — executes the buy; native clears instantly,
- *                           LE returns a deposit address + transaction ID
+ *   POST /api/buy/quote   — provider quote when the provider route applies
+ *   POST /api/buy/execute — creates a provider transaction when supported
  *
  * Body fields (both endpoints):
  *   coinToSpend   {string}  Asset the user pays with        (e.g. "BSV")
@@ -18,7 +16,6 @@
  *   amountToSpend {number}  How much of coinToSpend to send
  *
  * Additional fields for /execute:
- *   walletAddress        {string}  Required for native route (internal ledger)
  *   withdrawal           {string}  Required for LE route (destination address)
  *   networkFrom          {string}  Required for LE route
  *   networkTo            {string}  Required for LE route
@@ -26,10 +23,9 @@
  *   return               {string?} LE optional refund address
  *   rate_id              {string?} LE optional locked-rate ID from quote
  *   email                {string?} LE optional notification email
- *   minAmountOut         {number?} Slippage guard for native route
  *
- * Additional fields for /quote (LE path only):
- *   networkFrom  {string}  Required when not native (needed for /v1/info call)
+ * Additional fields for /quote (provider path only):
+ *   networkFrom  {string}  Required for the LetsExchange quote
  *   networkTo    {string}  Required when not native
  */
 
@@ -37,15 +33,12 @@ import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
 import { marketsTable, leSwapsTable } from "@workspace/db/schema";
 import { or, eq, and } from "drizzle-orm";
-import { settleSwap } from "../lib/ledger.js";
-import { recordPlatformFee } from "../lib/feeCollector.js";
 import { leRequest, AFFILIATE_ID, getCachedLEPrices } from "../lib/lePriceCache.js";
 import { logger } from "../lib/logger.js";
 
 const router: IRouter = Router();
 
 // ── Constants ──────────────────────────────────────────────────────────────────
-const NATIVE_FEE_PCT = 0.003; // 0.3% platform fee on native swaps
 const SYMBOL_RE      = /^[A-Z0-9.]{1,20}$/;
 const MAX_SPEND      = 1_000_000; // hard cap — prevents overflow attacks
 
@@ -138,21 +131,9 @@ router.post("/buy/quote", async (req, res) => {
     const rate = await resolveNativeRate(from, to);
 
     if (rate !== null) {
-      // Native path — oracle price, no orderbook
-      const grossOut = amt * rate;
-      const fee      = grossOut * NATIVE_FEE_PCT;
-      const amtOut   = grossOut - fee;
-
-      res.json({
-        route:                "native",
-        coinToSpend:          from,
-        coinToBuy:            to,
-        amountToSpend:        amt.toFixed(8),
-        estimatedAmountOut:   amtOut.toFixed(8),
-        grossOut:             grossOut.toFixed(8),
-        fee:                  fee.toFixed(8),
-        feePct:               NATIVE_FEE_PCT * 100,
-        rate:                 rate.toFixed(8),
+      res.status(503).json({
+        code: "UNVERIFIED_INTERNAL_LIQUIDITY",
+        error: "Reference prices do not establish executable liquidity. Use the separate provider flow with a fresh live quote.",
       });
       return;
     }
@@ -245,7 +226,6 @@ router.post("/buy/execute", async (req, res) => {
   const {
     coinToSpend, coinToBuy, amountToSpend,
     // Native-only
-    walletAddress, minAmountOut,
     // LE-only
     withdrawal, networkFrom, networkTo,
     withdrawal_extra_id, return: refund, rate_id, email,
@@ -280,62 +260,9 @@ router.post("/buy/execute", async (req, res) => {
     // NATIVE PATH
     // ════════════════════════════════════════════════════════════════════════════
     if (rate !== null) {
-      if (!walletAddress) {
-        res.status(400).json({ error: "walletAddress is required for a native buy" });
-        return;
-      }
-
-      const grossOut = amt * rate;
-      const fee      = grossOut * NATIVE_FEE_PCT;
-      const amtOut   = grossOut - fee;
-
-      // Slippage guard
-      if (minAmountOut != null) {
-        const minOut = parseFloat(String(minAmountOut));
-        if (Number.isFinite(minOut) && amtOut < minOut) {
-          res.status(422).json({
-            error:         "Slippage exceeded",
-            code:          "SLIPPAGE_EXCEEDED",
-            amountOut:     amtOut.toFixed(8),
-            minAmountOut:  minOut.toFixed(8),
-          });
-          return;
-        }
-      }
-
-      // Atomic ledger settlement: debit coinToSpend, credit coinToBuy
-      await settleSwap({
-        walletAddress,
-        assetIn:   from,
-        assetOut:  to,
-        amountIn:  amt.toFixed(18),
-        amountOut: amtOut.toFixed(18),
-      });
-
-      // Record platform revenue
-      await recordPlatformFee({
-        source: "buy",
-        amount: fee,
-        asset:  to,
-        txRef:  walletAddress,
-      });
-
-      logger.info({
-        walletMask: `${walletAddress.slice(0, 6)}…${walletAddress.slice(-4)}`,
-        from, to, amt, amtOut, fee, route: "native",
-      }, "buy/execute: native settled");
-
-      res.json({
-        success:         true,
-        route:           "native",
-        coinToSpend:     from,
-        coinToBuy:       to,
-        amountSpent:     amt.toFixed(8),
-        amountReceived:  amtOut.toFixed(8),
-        fee:             fee.toFixed(8),
-        feePct:          NATIVE_FEE_PCT * 100,
-        rate:            rate.toFixed(8),
-        timestamp:       new Date().toISOString(),
+      res.status(503).json({
+        code: "UNVERIFIED_INTERNAL_LIQUIDITY",
+        error: "Reference-price ledger buys are disabled until verified funded reserves or matched customer orders can back settlement. Use the separate provider flow with a fresh quote.",
       });
       return;
     }

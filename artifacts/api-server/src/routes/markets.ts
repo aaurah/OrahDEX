@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
 import { db, pool, withDbRetry } from "@workspace/db";
 import { marketsTable, ordersTable, tradesTable } from "@workspace/db/schema";
-import { eq, and, desc, inArray, ne, or, sql } from "drizzle-orm";
+import { eq, and, desc, gt, inArray, ne, or, sql } from "drizzle-orm";
 import { FALLBACK_PRICES, fetchGatePairPrices, fetchMarketUsdPrices } from "../lib/priceUpdater.js";
 import { fetchKeyPrices } from "./dex.js";
 import { generateRecentTrades, generateTicker } from "../lib/mockData.js";
@@ -746,6 +746,7 @@ async function fetchVerifiedEscrowOrderbook(symbol: string, depth = 20): Promise
       eq(ordersTable.symbol, symbol),
       eq(ordersTable.status, "open"),
       eq(ordersTable.type, "limit"),
+      gt(ordersTable.expiry, String(Math.floor(Date.now() / 1000))),
       or(
         sql`${ordersTable.fundingRef} LIKE 'ledger:%'`,
         sql`${ordersTable.fundingRef} LIKE 'evm-order:1:%'`,
@@ -1058,7 +1059,7 @@ router.get("/markets/:symbol/trades", async (req, res) => {
     const cached = tradesCache.get(symbol);
     if (cached) { res.json(cached); return; }
 
-    // Wrap DB lookup so a transient DB failure falls through to synthetic trades
+    // A failed market lookup must not be replaced with invented trade history.
     let market: (typeof marketsTable.$inferSelect) | undefined;
     try {
       [market] = await db.select().from(marketsTable).where(eq(marketsTable.symbol, symbol));
@@ -1067,7 +1068,7 @@ router.get("/markets/:symbol/trades", async (req, res) => {
       market = undefined;
     }
 
-    // If market not in DB (or DB unavailable), derive price from FALLBACK_PRICES and return synthetic trades
+    // Missing market data yields an empty history; never fabricate trades.
     if (!market) {
       res.json([]);
       return;
