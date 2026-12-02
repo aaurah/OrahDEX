@@ -4,12 +4,13 @@ import {
   TextInput, Platform, Alert,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Feather } from "@expo/vector-icons";
+import Feather from "@expo/vector-icons/Feather";
 import { router, useLocalSearchParams } from "expo-router";
 import * as Haptics from "expo-haptics";
 import { Colors } from "@/constants/colors";
 import { useWallet } from "@/context/WalletContext";
 import { getMockMarket, genOrderBook, fmtPrice } from "@/utils/mockMarkets";
+import { openTrading } from "@/lib/native-tools";
 
 const C = Colors.dark;
 
@@ -56,16 +57,15 @@ export default function TradeScreen() {
       return;
     }
     if (!amount || parseFloat(amount) <= 0) return;
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    Alert.alert(
-      "Order Placed",
-      `${side.toUpperCase()} ${amount} ${base} @ ${orderType === "market" ? "Market" : fmtPrice(parseFloat(limitPrice))} ${quote}`,
-    );
-    setAmount("");
+    void openTrading(displaySymbol).catch(() => Alert.alert("Unable to open trading", "No order was placed. Please retry when connected."));
   };
 
   return (
     <View style={[styles.container, { backgroundColor: C.background }]}>
+      <TouchableOpacity testID="open-live-trading" accessibilityRole="button" onPress={() => void openTrading(displaySymbol).catch(() => Alert.alert("Trading unavailable", "Please reconnect and retry."))} style={{ paddingHorizontal: 20, paddingTop: Platform.OS === "web" ? 67 : insets.top, paddingBottom: 12, backgroundColor: C.card }}>
+        <Text style={{ color: C.primary, fontWeight: "600" }}>Preview data only · Open live trading</Text>
+        <Text style={{ color: C.textSecondary, fontSize: 12 }}>Orders and wallet signatures run on the secure OrahDEX website. This preview does not place orders.</Text>
+      </TouchableOpacity>
       {/* Header */}
       <View style={[styles.header, { paddingTop: Platform.OS === "web" ? 67 : insets.top + 12 }]}>
         <TouchableOpacity style={styles.backBtn} onPress={() => router.back()}>
