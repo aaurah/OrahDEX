@@ -42,6 +42,7 @@ jobs:
         run: |
           pnpm --filter orahdex-cloud-api check
           pnpm --filter orahdex-cloud-api test
+          test -n "$(find artifacts/orahdex-cloud-api/migrations -maxdepth 1 -type f -name '*.sql' -print -quit)"
           pnpm --filter orahdex-cloud-api exec wrangler d1 migrations apply \
             orahdex-cloud-staging --local --persist-to "${RUNNER_TEMP}/orahdex-cloud-d1"
           pnpm --filter orahdex-cloud-api exec wrangler deploy \
