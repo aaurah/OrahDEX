@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useCallback, useMemo } from 'react';
-import type { ReactNode } from 'react';
+import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
   createChart, ColorType, PriceScaleMode,
@@ -407,6 +407,14 @@ function OrahChart({
   const effectiveIntervalRef = useRef(interval);
   const syncingTimeRangeRef = useRef(false);
   const candleRequestVersionRef = useRef(0);
+  const priceScaleGestureRef = useRef<{
+    pointerId: number;
+    startY: number;
+    startX: number;
+    height: number;
+    range: { from: number; to: number };
+  } | null>(null);
+  const priceAxisTapRef = useRef<{ at: number; x: number; y: number } | null>(null);
 
   const { theme } = useThemeStore();
   const fullscreenBg = getChartColors(theme).bg;
@@ -1323,6 +1331,108 @@ function OrahChart({
   };
   const zoomIn = () => changeZoom(0.7);
   const zoomOut = () => changeZoom(1.4);
+  const resizePriceRange = (range: { from: number; to: number }, factor: number) => {
+    if (useLogPriceScale && range.from > 0) {
+      const logFrom = Math.log(range.from);
+      const logTo = Math.log(range.to);
+      const midpoint = (logFrom + logTo) / 2;
+      const halfSpan = ((logTo - logFrom) * factor) / 2;
+      return { from: Math.exp(midpoint - halfSpan), to: Math.exp(midpoint + halfSpan) };
+    }
+    const midpoint = (range.from + range.to) / 2;
+    const halfSpan = ((range.to - range.from) * factor) / 2;
+    return { from: Math.max(0, midpoint - halfSpan), to: midpoint + halfSpan };
+  };
+  const priceScaleZoom = (factor: number) => {
+    const scale = chartRef.current?.priceScale('right');
+    const visibleRange = scale?.getVisibleRange();
+    if (!scale || !visibleRange || !Number.isFinite(visibleRange.from) || !Number.isFinite(visibleRange.to)) return;
+
+    const nextRange = resizePriceRange(visibleRange, factor);
+    if (Number.isFinite(nextRange.from) && Number.isFinite(nextRange.to) && nextRange.from < nextRange.to) {
+      try { scale.setVisibleRange(nextRange); } catch { /* The chart may be updating its data. */ }
+    }
+  };
+  const resetPriceScale = () => {
+    try { chartRef.current?.priceScale('right').setAutoScale(true); } catch { /* The chart may be unmounted. */ }
+  };
+  const startPriceScaleGesture = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    const chart = chartRef.current;
+    const scale = chart?.priceScale('right');
+    const rect = mainRef.current?.getBoundingClientRect();
+    if (!chart || !scale || !rect || rect.height <= 0) return;
+
+    let range = scale.getVisibleRange();
+    if (!range || !Number.isFinite(range.from) || !Number.isFinite(range.to) || range.from >= range.to) {
+      const rows = priceSeriesRef.current?.data?.() as Array<{ low?: number; high?: number; value?: number }> | undefined;
+      let min = Infinity;
+      let max = -Infinity;
+      for (const row of rows ?? []) {
+        const low = Number(row.low ?? row.value);
+        const high = Number(row.high ?? row.value);
+        if (Number.isFinite(low)) min = Math.min(min, low);
+        if (Number.isFinite(high)) max = Math.max(max, high);
+      }
+      if (!Number.isFinite(min) || !Number.isFinite(max) || min >= max) return;
+      const padding = Math.max((max - min) * 0.1, Math.abs(max) * 0.001);
+      range = {
+        from: useLogPriceScale ? Math.max(Number.MIN_VALUE, min - padding) : Math.max(0, min - padding),
+        to: max + padding,
+      };
+    }
+
+    event.preventDefault();
+    event.stopPropagation();
+    priceScaleGestureRef.current = {
+      pointerId: event.pointerId,
+      startY: event.clientY,
+      startX: event.clientX,
+      height: rect.height,
+      range: { from: range.from, to: range.to },
+    };
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* Pointer capture is optional. */ }
+  };
+  const movePriceScaleGesture = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const gesture = priceScaleGestureRef.current;
+    const scale = chartRef.current?.priceScale('right');
+    if (!gesture || gesture.pointerId !== event.pointerId || !scale) return;
+    event.preventDefault();
+    event.stopPropagation();
+
+    const direction = (event.clientY - gesture.startY) / Math.max(gesture.height, 1);
+    const factor = Math.max(0.08, Math.min(12, Math.exp(direction * 3)));
+    const nextRange = resizePriceRange(gesture.range, factor);
+    if (Number.isFinite(nextRange.from) && Number.isFinite(nextRange.to) && nextRange.from < nextRange.to) {
+      try { scale.setVisibleRange(nextRange); } catch { /* Ignore transient chart updates. */ }
+    }
+  };
+  const endPriceScaleGesture = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const gesture = priceScaleGestureRef.current;
+    if (gesture?.pointerId !== event.pointerId) return;
+    priceScaleGestureRef.current = null;
+    const moved = Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) > 10;
+    if (event.pointerType === "touch") {
+      if (moved) {
+        priceAxisTapRef.current = null;
+      } else {
+        const now = performance.now();
+        const previousTap = priceAxisTapRef.current;
+        if (previousTap && now - previousTap.at <= 350 && Math.hypot(event.clientX - previousTap.x, event.clientY - previousTap.y) <= 28) {
+          priceAxisTapRef.current = null;
+          resetPriceScale();
+        } else {
+          priceAxisTapRef.current = { at: now, x: event.clientX, y: event.clientY };
+        }
+      }
+    }
+    try {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+    } catch { /* The browser may already have released the pointer. */ }
+  };
+  const priceAxisWidth = Math.max(72, chartReady ? (chartRef.current?.priceScale('right').width() ?? 72) : 72);
 
   /* ── Screenshot ─────────────────────────────────────────────────────── */
   const screenshot = () => {
@@ -1835,6 +1945,39 @@ function OrahChart({
           onPointerLeave={() => {
             touchScrubbingRef.current = false;
             lastTouchCandleRef.current = null;
+          }}
+        />
+        <div
+          className="absolute right-0 top-0 z-[9] select-none"
+          style={{
+            width: priceAxisWidth,
+            height: "100%",
+            touchAction: "none",
+            cursor: "ns-resize",
+          }}
+          role="group"
+          aria-label="Price scale. Drag up or down to zoom; double-tap on a phone or double-click on desktop to reset."
+          tabIndex={0}
+          data-testid="chart-price-scale-control"
+          onPointerDown={startPriceScaleGesture}
+          onPointerMove={movePriceScaleGesture}
+          onPointerUp={endPriceScaleGesture}
+          onPointerCancel={endPriceScaleGesture}
+          onDoubleClick={(event) => {
+            event.preventDefault();
+            resetPriceScale();
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowUp" || event.key === "+") {
+              event.preventDefault();
+              priceScaleZoom(0.8);
+            } else if (event.key === "ArrowDown" || event.key === "-") {
+              event.preventDefault();
+              priceScaleZoom(1.25);
+            } else if (event.key === "Home") {
+              event.preventDefault();
+              resetPriceScale();
+            }
           }}
         />
         <ChartDrawingSurface
