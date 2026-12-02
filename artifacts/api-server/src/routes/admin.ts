@@ -18,7 +18,7 @@ import {
   preflightStoredBsvWalletReencryption,
 } from "../lib/internalBsvWallet.js";
 import { getEvmHotWalletAddress, getOrCreateEvmHotWallet } from "../lib/exchangeHotWallet.js";
-import { createPublicClient, createWalletClient, http as viemHttp, parseEther, formatEther } from "viem";
+import { createPublicClient, createWalletClient, http as viemHttp, parseEther, formatEther, isAddress, parseAbi } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { base } from "viem/chains";
 import * as secp from "@noble/secp256k1";
@@ -39,6 +39,11 @@ import {
 } from "../lib/evmWebhook.js";
 import { getAllChains, saveCustomChain, removeCustomChain } from "../lib/chainRegistry.js";
 import { getEvmOrderbookRelayerPreflight } from "../lib/evmOrderbookEscrow.js";
+import {
+  DEFAULT_EXCHANGE_CONTRACT_REGISTRY,
+  sanitizeExchangeContractRecord,
+  type ExchangeContractRecord,
+} from "../lib/exchangeContractRegistry.js";
 
 /* ─── SERVICE STATE TRACKING ─────────────────────────────────────────────── */
 export { serviceState } from "../lib/serviceState.js";
@@ -933,6 +938,35 @@ async function saveContracts(contracts: any[]): Promise<void> {
     .onConflictDoUpdate({ target: platformSettingsTable.key, set: { value: JSON.stringify(contracts) } });
 }
 
+const EXCHANGE_CONTRACT_REGISTRY_DB_KEY = "admin_exchange_contract_registry_v1";
+async function loadExchangeContractRegistry(): Promise<ExchangeContractRecord[]> {
+  const rows = await db.select().from(platformSettingsTable)
+    .where(eq(platformSettingsTable.key, EXCHANGE_CONTRACT_REGISTRY_DB_KEY));
+  let stored: ExchangeContractRecord[] = [];
+  if (rows.length) {
+    try {
+      const parsed = JSON.parse(rows[0].value);
+      if (Array.isArray(parsed)) stored = parsed as ExchangeContractRecord[];
+    } catch {
+      stored = [];
+    }
+  }
+  const byId = new Map(stored.map((record) => [record.id, record]));
+  const defaults = DEFAULT_EXCHANGE_CONTRACT_REGISTRY.map((record) => byId.get(record.id) ?? record);
+  const defaultIds = new Set(DEFAULT_EXCHANGE_CONTRACT_REGISTRY.map((record) => record.id));
+  const custom = stored.filter((record) => !defaultIds.has(record.id));
+  return [...defaults, ...custom];
+}
+
+async function saveExchangeContractRegistry(records: ExchangeContractRecord[]): Promise<void> {
+  await db.insert(platformSettingsTable)
+    .values({ key: EXCHANGE_CONTRACT_REGISTRY_DB_KEY, value: JSON.stringify(records) })
+    .onConflictDoUpdate({
+      target: platformSettingsTable.key,
+      set: { value: JSON.stringify(records), updatedAt: new Date() },
+    });
+}
+
 /* ─── STATS ─── */
 router.get("/stats", async (_req, res) => {
   const marketStats = await getExchangePairCounts();
@@ -1652,6 +1686,226 @@ router.post("/api-config/reset", async (_req, res) => {
 });
 
 /* ─── CONTRACTS / NEW COIN ─── */
+const EXCHANGE_REGISTRY_PUBLIC_RPCS: Record<number, string> = {
+  1: "https://ethereum-rpc.publicnode.com",
+  56: "https://bsc-rpc.publicnode.com",
+  137: "https://polygon-bor-rpc.publicnode.com",
+  8453: "https://base-rpc.publicnode.com",
+  42161: "https://arbitrum-one-rpc.publicnode.com",
+  10: "https://optimism-rpc.publicnode.com",
+  43114: "https://avalanche-c-chain-rpc.publicnode.com",
+  324: "https://mainnet.era.zksync.io",
+  59144: "https://rpc.linea.build",
+  534352: "https://rpc.scroll.io",
+  1329: "https://evm-rpc.sei-apis.com",
+  130: "https://mainnet.unichain.org",
+  11155111: "https://ethereum-sepolia-rpc.publicnode.com",
+};
+
+const ORDERBOOK_REGISTRY_ABI = parseAbi([
+  "function feeBps() view returns (uint16)",
+  "function feeRecipient() view returns (address)",
+]);
+const GENERIC_ESCROW_REGISTRY_ABI = parseAbi([
+  "function relayer() view returns (address)",
+]);
+const HTLC_REGISTRY_ABI = parseAbi([
+  "function getLock(bytes32 id) view returns (address sender,address recipient,address token,uint256 amount,bytes32 secretHash,uint256 timelockUnix,bool revealed,bool refunded)",
+]);
+const FACTORY_REGISTRY_ABI = parseAbi([
+  "function allPairsLength() view returns (uint256)",
+]);
+const ROUTER_REGISTRY_ABI = parseAbi([
+  "function factory() view returns (address)",
+]);
+const TOKEN_REGISTRY_ABI = parseAbi([
+  "function decimals() view returns (uint8)",
+]);
+
+router.get("/contracts/registry", async (_req, res) => {
+  try {
+    res.json({ records: await loadExchangeContractRegistry() });
+  } catch {
+    res.status(500).json({ error: "Failed to load exchange contract registry" });
+  }
+});
+
+router.put("/contracts/registry", async (req, res) => {
+  try {
+    const submitted = req.body?.records;
+    if (!Array.isArray(submitted) || submitted.length > 300) {
+      res.status(400).json({ error: "Provide up to 300 registry records." });
+      return;
+    }
+    const current = await loadExchangeContractRegistry();
+    const currentById = new Map(current.map((record) => [record.id, record]));
+    const nextById = new Map<string, ExchangeContractRecord>();
+    for (const raw of submitted) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        res.status(400).json({ error: "Each registry record must be an object." });
+        return;
+      }
+      const forbiddenField = Object.keys(raw as Record<string, unknown>)
+        .find((key) => /private.?key|seed.?phrase|mnemonic|api.?key|secret|password|credential/i.test(key));
+      if (forbiddenField) {
+        res.status(400).json({ error: "Secret and credential fields are not accepted in the contract registry." });
+        return;
+      }
+      const rawId = typeof (raw as Record<string, unknown>).id === "string"
+        ? String((raw as Record<string, unknown>).id)
+        : "";
+      const record = sanitizeExchangeContractRecord(raw, currentById.get(rawId));
+      if (!record) {
+        res.status(400).json({ error: "A registry record contains invalid public metadata." });
+        return;
+      }
+      if (nextById.has(record.id)) {
+        res.status(400).json({ error: "Registry record IDs must be unique." });
+        return;
+      }
+      nextById.set(record.id, record);
+    }
+
+    // Keep the shipped inventory visible even if a client omits a default row.
+    const merged = DEFAULT_EXCHANGE_CONTRACT_REGISTRY.map((record) =>
+      nextById.get(record.id) ?? currentById.get(record.id) ?? record,
+    );
+    const defaultIds = new Set(DEFAULT_EXCHANGE_CONTRACT_REGISTRY.map((record) => record.id));
+    for (const record of nextById.values()) {
+      if (!defaultIds.has(record.id)) merged.push(record);
+    }
+    await saveExchangeContractRegistry(merged);
+    res.json({ success: true, records: merged });
+  } catch {
+    res.status(500).json({ error: "Failed to save exchange contract registry" });
+  }
+});
+
+router.post("/contracts/registry/verify", async (req, res) => {
+  const id = typeof req.body?.id === "string" ? req.body.id : "";
+  try {
+    const records = await loadExchangeContractRegistry();
+    const record = records.find((candidate) => candidate.id === id);
+    if (!record) {
+      res.status(404).json({ error: "Registry record not found." });
+      return;
+    }
+    if (record.ecosystem !== "EVM") {
+      res.status(422).json({
+        error: "This network needs chain-specific manual verification; no EVM RPC check was attempted.",
+        verificationStatus: "manual_review_required",
+      });
+      return;
+    }
+    if (!record.address || record.address === "native" || !isAddress(record.address) || !record.chainId) {
+      res.status(400).json({ error: "Add a valid EVM contract address and chain ID before verifying." });
+      return;
+    }
+    const rpcUrl = EXCHANGE_REGISTRY_PUBLIC_RPCS[record.chainId];
+    if (!rpcUrl) {
+      res.status(422).json({ error: "No public read-only RPC is configured for this EVM network." });
+      return;
+    }
+
+    let verificationStatus: ExchangeContractRecord["verificationStatus"] = "code_present";
+    let verificationDetails = "";
+    try {
+      const client = createPublicClient({
+        transport: viemHttp(rpcUrl, { timeout: 12_000, retryCount: 0 }),
+      });
+      const actualChainId = await client.getChainId();
+      if (actualChainId !== record.chainId) {
+        throw new Error(`RPC chain ID mismatch: expected ${record.chainId}, received ${actualChainId}.`);
+      }
+      const bytecode = await client.getBytecode({ address: record.address as `0x${string}` });
+      if (!bytecode || bytecode === "0x") {
+        verificationStatus = "verification_failed";
+        verificationDetails = "No deployed bytecode was returned for this address on the selected chain.";
+      } else {
+        const bytecodeBytes = Math.max(0, (bytecode.length - 2) / 2);
+        verificationDetails = `Deployed bytecode found (${bytecodeBytes} bytes).`;
+        if (record.contractType === "orderbook-escrow") {
+          const [feeRecipient, feeBps] = await Promise.all([
+            client.readContract({
+              address: record.address as `0x${string}`,
+              abi: ORDERBOOK_REGISTRY_ABI,
+              functionName: "feeRecipient",
+            }),
+            client.readContract({
+              address: record.address as `0x${string}`,
+              abi: ORDERBOOK_REGISTRY_ABI,
+              functionName: "feeBps",
+            }),
+          ]);
+          const recipientMatches = !record.feeRecipient ||
+            String(feeRecipient).toLowerCase() === record.feeRecipient.toLowerCase();
+          const feeMatches = record.feeBps === null || Number(feeBps) === record.feeBps;
+          verificationStatus = recipientMatches && feeMatches ? "interface_verified" : "mismatch";
+          verificationDetails = `Orderbook interface read succeeded. On-chain fee recipient: ${feeRecipient}; fee: ${Number(feeBps)} bps.` +
+            (recipientMatches && feeMatches ? "" : " The saved fee configuration does not match the chain.");
+        } else if (record.contractType === "generic-escrow") {
+          const relayer = await client.readContract({
+            address: record.address as `0x${string}`,
+            abi: GENERIC_ESCROW_REGISTRY_ABI,
+            functionName: "relayer",
+          });
+          const matches = !record.relayer || String(relayer).toLowerCase() === record.relayer.toLowerCase();
+          verificationStatus = matches ? "interface_verified" : "mismatch";
+          verificationDetails = `Generic escrow relayer: ${relayer}.` +
+            (matches ? "" : " The saved relayer does not match the chain.");
+        } else if (record.contractType === "htlc") {
+          await client.readContract({
+            address: record.address as `0x${string}`,
+            abi: HTLC_REGISTRY_ABI,
+            functionName: "getLock",
+            args: [`0x${"0".repeat(64)}`],
+          });
+          verificationStatus = "interface_verified";
+          verificationDetails = `${verificationDetails} The HTLC getLock view is callable. This does not verify a specific lock or activate trading.`;
+        } else if (record.contractType === "amm-factory") {
+          await client.readContract({
+            address: record.address as `0x${string}`,
+            abi: FACTORY_REGISTRY_ABI,
+            functionName: "allPairsLength",
+          });
+          verificationStatus = "interface_verified";
+          verificationDetails = `${verificationDetails} The AMM factory interface is callable.`;
+        } else if (record.contractType === "amm-router") {
+          const factory = await client.readContract({
+            address: record.address as `0x${string}`,
+            abi: ROUTER_REGISTRY_ABI,
+            functionName: "factory",
+          });
+          verificationStatus = "interface_verified";
+          verificationDetails = `${verificationDetails} Router factory: ${factory}.`;
+        } else if (record.contractType === "erc20-token" || record.contractType === "wrapped-native-token") {
+          const decimals = await client.readContract({
+            address: record.address as `0x${string}`,
+            abi: TOKEN_REGISTRY_ABI,
+            functionName: "decimals",
+          });
+          verificationStatus = "interface_verified";
+          verificationDetails = `${verificationDetails} ERC-20 decimals: ${Number(decimals)}.`;
+        }
+      }
+    } catch (error) {
+      verificationStatus = "verification_failed";
+      verificationDetails = `Read-only RPC verification failed: ${String((error as Error)?.message ?? error).slice(0, 400)}`;
+    }
+
+    const updated: ExchangeContractRecord = {
+      ...record,
+      verificationStatus,
+      verificationDetails,
+      lastVerifiedAt: new Date().toISOString(),
+    };
+    await saveExchangeContractRegistry(records.map((candidate) => candidate.id === updated.id ? updated : candidate));
+    res.json({ record: updated, tradingConfigurationChanged: false });
+  } catch {
+    res.status(500).json({ error: "Failed to verify registry record." });
+  }
+});
+
 router.get("/contracts", async (_req, res) => {
   try { res.json(await loadContracts()); }
   catch (e: any) { res.status(500).json({ error: "Failed to load contracts" }); }
@@ -1676,8 +1930,9 @@ router.post("/contracts/deploy", async (req, res) => {
       description: description?.trim() || "",
       address: "",
       txid: "",
-      status: "pending",
+      status: "metadata_only",
       deployedAt: new Date().toISOString().split("T")[0],
+      notice: "Metadata saved only. No wallet transaction or on-chain deployment was performed.",
     };
     contracts.push(newContract);
     await saveContracts(contracts);

@@ -4,8 +4,12 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "prepare:orderbook-artifact": "node ../orahdex-contracts/scripts/export-orderbook-artifact.mjs",
+    "predev": "pnpm run prepare:orderbook-artifact",
     "dev": "vite build --config vite.config.ts && node serve-static.mjs",
+    "prebuild": "pnpm run prepare:orderbook-artifact",
     "build": "vite build --config vite.config.ts",
+    "pretypecheck": "pnpm run prepare:orderbook-artifact",
     "serve": "vite preview --port 3000 --strictPort --config vite.config.ts --host 0.0.0.0",
     "typecheck": "tsc -b --force ../../lib/api-client-react ../../lib/integrations-openai-ai-react && tsc -p tsconfig.json --noEmit"
   },

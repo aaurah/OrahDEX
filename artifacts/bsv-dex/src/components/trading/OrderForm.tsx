@@ -543,6 +543,10 @@ export function OrderForm({
     !walletOrderbookAvailable;
   const usesApiBalance =
     !(externalSwapMode && type === "market") && !walletOrderbookAvailable;
+  const externalWalletOrderbookUnavailable =
+    !!address &&
+    !externalSwapMode &&
+    ((isEvm && !walletOrderbookAvailable) || (!isEvm && !isOrahWallet));
 
   useEffect(() => {
     if (walletOrderbookAvailable && type !== "limit") setType("limit");
@@ -846,6 +850,14 @@ export function OrderForm({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!address || !amount || parseFloat(amount) <= 0) return;
+    if (externalWalletOrderbookUnavailable) {
+      toast({
+        title: "Wallet order-book route unavailable",
+        description: "This wallet and pair do not have verified escrow settlement. Use the separate Swap route only if it supports this exact pair.",
+        variant: "destructive",
+      });
+      return;
+    }
     if (walletOrderbookNetworkPending) {
       toast({
         title: "Wallet network not detected",
@@ -1258,6 +1270,7 @@ export function OrderForm({
     !isPending &&
     !walletOrderbookNetworkPending &&
     !walletOrderbookConfigPending &&
+    !externalWalletOrderbookUnavailable &&
     !submittedOrderbookTx &&
     !!amount &&
     parseFloat(amount) > 0 &&
@@ -1382,6 +1395,19 @@ export function OrderForm({
         {walletOrderbookUnavailable && (
           <div className="rounded-lg border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-[11px] text-amber-300" role="status">
             Ethereum wallet escrow is currently unavailable. Do not send funds to an exchange account; use a wallet-to-wallet swap or try again when escrow is available.
+          </div>
+        )}
+        {externalWalletOrderbookUnavailable &&
+          !walletOrderbookWrongChain &&
+          !walletOrderbookUnavailable &&
+          !walletOrderbookNetworkPending &&
+          !walletOrderbookConfigPending && (
+          <div
+            data-testid="status-wallet-orderbook-unavailable"
+            className="rounded-lg border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-[11px] text-amber-300"
+            role="status"
+          >
+            Wallet-funded order-book settlement is not verified for this wallet and pair. This order form is disabled. Use the separate Swap route only if it supports this exact pair.
           </div>
         )}
         {submittedOrderbookTx && (
@@ -1650,11 +1676,13 @@ export function OrderForm({
                 key={String(opt)}
                 type="button"
                 data-testid={`order-amount-${String(opt).toLowerCase()}`}
+                disabled={externalWalletOrderbookUnavailable || availableAmt <= 0}
                 className={cn(
                   "flex-1 py-1.5 text-xs font-semibold border rounded-md transition-all",
                   opt === "MAX"
                     ? "bg-primary/10 border-primary/30 text-primary hover:bg-primary/20"
-                    : "bg-secondary hover:bg-secondary/80 border-border text-muted-foreground hover:text-foreground"
+                    : "bg-secondary hover:bg-secondary/80 border-border text-muted-foreground hover:text-foreground",
+                  (externalWalletOrderbookUnavailable || availableAmt <= 0) && "opacity-50 cursor-not-allowed"
                 )}
                 onClick={() => {
                   if (opt === "MIN") {

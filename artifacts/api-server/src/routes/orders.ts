@@ -546,6 +546,33 @@ router.post("/orders", async (req, res) => {
       : "orah";
 
     const isExternalWallet = walletSource === "external";
+    const isExplicitOrahLedgerOrder = body.walletSource === "orah";
+
+    if (isExplicitOrahLedgerOrder && !isEvmAddress && !isBsvAddress && !isSolAddress) {
+      res.status(400).json({
+        error: "This wallet format is not supported for Orah wallet orders.",
+        code: "UNSUPPORTED_WALLET_FORMAT",
+      });
+      return;
+    }
+    if (isExplicitOrahLedgerOrder && body.utxoRef != null) {
+      res.status(400).json({
+        error: "An unlocked UTXO is not an order-book escrow lock.",
+        code: "UNLOCKED_UTXO_NOT_ESCROW",
+      });
+      return;
+    }
+
+    // External non-EVM wallets do not yet have a verified order-book escrow
+    // lifecycle. Do not let a displayed on-chain balance or an unlocked UTXO
+    // substitute for an escrow lock. Orah wallet ledger orders remain separate.
+    if (isExternalWallet && !isExplicitOrahLedgerOrder && !isEvmAddress) {
+      res.status(503).json({
+        error: "Wallet-funded order-book settlement is not verified for this network. Use the separate Swap route only if it supports this exact pair.",
+        code: "WALLET_SETTLEMENT_UNAVAILABLE",
+      });
+      return;
+    }
 
     // ── Verify wallet ownership for external wallets ─────────────────────────
     // The signature must have been produced by the private key of walletAddress
@@ -701,6 +728,19 @@ router.post("/orders", async (req, res) => {
       chainId = n;
     }
 
+    const externalEvmWalletOrder =
+      isExternalWallet && !isExplicitOrahLedgerOrder;
+    if (
+      externalEvmWalletOrder &&
+      (!isEvmAddress || networkType !== "evm" || chainId !== 1)
+    ) {
+      res.status(503).json({
+        error: "Wallet-funded order-book settlement is currently verified on Ethereum mainnet only. Use the separate Swap route only if it supports this exact pair.",
+        code: "WALLET_SETTLEMENT_UNAVAILABLE",
+      });
+      return;
+    }
+
     // Warn when an EVM external order arrives without chainId — the matching engine
     // can still handle it (legacy-compatible) but cannot reject cross-chain mismatches.
     if (walletSource === "external" && networkType === "evm" && chainId == null) {
@@ -747,6 +787,13 @@ router.post("/orders", async (req, res) => {
         supportsEthereumOrderbookPair(baseAsset!, quoteAsset);
       const isEthereumOrderbookPair = ethereumTokenPair &&
         await isActiveEthereumOrderbookPair(symbol);
+      if (externalEvmWalletOrder && !isEthereumOrderbookPair) {
+        res.status(503).json({
+          error: "This pair does not have an active Ethereum wallet-escrow order-book route. Use the separate Swap route only if it supports this exact pair.",
+          code: "WALLET_SETTLEMENT_UNAVAILABLE",
+        });
+        return;
+      }
       if (ethereumTokenPair && !isEthereumOrderbookPair) {
         res.status(400).json({
           error: "This Ethereum pair is not currently enabled for escrow-backed limit orders.",
@@ -790,6 +837,22 @@ router.post("/orders", async (req, res) => {
           return;
         }
       } else {
+        if (externalEvmWalletOrder) {
+          const config = await getEvmOrderbookEscrowConfig();
+          if (!config.available) {
+            res.status(503).json({
+              error: "Ethereum wallet escrow is unavailable. No wallet-funded order-book order was placed.",
+              code: "WALLET_SETTLEMENT_UNAVAILABLE",
+            });
+            return;
+          }
+          res.status(400).json({
+            error: "A confirmed Ethereum escrow lock is required for this wallet-funded order.",
+            code: "ORDERBOOK_LOCK_REQUIRED",
+          });
+          return;
+        }
+
         // When escrow-backed Ethereum orderbook trading is enabled for this
         // pair, never accept an uncollateralized wallet-balance assertion.
         if (isEthereumOrderbookPair) {

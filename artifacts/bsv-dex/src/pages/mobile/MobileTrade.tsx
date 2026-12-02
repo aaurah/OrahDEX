@@ -431,6 +431,9 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     (!Array.isArray(evmOrderbookConfig?.supportedPairs) ||
       evmOrderbookConfig.supportedPairs.includes(`${base}/${quote}`.toUpperCase())) &&
     evmOrderbookConfig?.available === true;
+  const externalWalletOrderbookUnavailable =
+    !!address &&
+    ((isEvm && !walletOrderbookAvailable) || (!isEvm && !isOrahWallet));
   const { open: openWallet } = useWalletModalStore();
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -1491,7 +1494,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   // BUY : fee is charged on the quote spend, so max base = balance / (price × (1 + fee))
   // SELL: fee is deducted from the quote received, so max base = full base balance (no adjustment)
   const handleFillMax = () => {
-    if (!address || available <= 0) return;
+    if (!address || available <= 0 || externalWalletOrderbookUnavailable) return;
     if (side === "buy") {
       if (effectivePrice <= 0) return;
       const maxQty = buyBalance / (effectivePrice * (1 + FEE_RATE));
@@ -1501,7 +1504,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     }
   };
   const handleFillMin = () => {
-    if (!address || available <= 0) return;
+    if (!address || available <= 0 || externalWalletOrderbookUnavailable) return;
     if (side === "buy") {
       if (effectivePrice <= 0) return;
       const maxQty = buyBalance / (effectivePrice * (1 + FEE_RATE));
@@ -1538,6 +1541,13 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
 
   async function handlePlaceOrder() {
     if (!address || !amount || amtNum <= 0) return;
+    if (externalWalletOrderbookUnavailable) {
+      setOrderError({
+        message: "Wallet-funded order-book settlement is not verified for this wallet and pair. Use the separate Swap route only if it supports this exact pair.",
+        code: "WALLET_SETTLEMENT_UNAVAILABLE",
+      });
+      return;
+    }
 
     // ── LetsExchange max guard ────────────────────────────────────────────────
     // belowLeMin is intentionally not a hard block here — the multi-venue router
@@ -2923,7 +2933,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                     type="button"
                     data-testid="trade-amount-min"
                     onClick={handleFillMin}
-                    disabled={!address || available <= 0 || balancesPending}
+                    disabled={!address || available <= 0 || balancesPending || externalWalletOrderbookUnavailable}
                     aria-label="Fill minimum spendable trade amount"
                     title={available <= 0 ? "Min is unavailable because this order route has no spendable trading balance." : "Fill the minimum spendable amount"}
                     className="text-[10px] font-bold px-2 py-1 rounded border border-border text-muted-foreground hover:text-foreground hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-40 disabled:text-muted-foreground disabled:border-border"
@@ -2934,7 +2944,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                     type="button"
                     data-testid="trade-amount-max"
                     onClick={handleFillMax}
-                    disabled={!address || available <= 0 || balancesPending}
+                    disabled={!address || available <= 0 || balancesPending || externalWalletOrderbookUnavailable}
                     aria-label="Fill maximum spendable trade amount"
                     title={available <= 0 ? "Max is unavailable because this order route has no spendable trading balance." : "Fill the maximum spendable amount"}
                     className="text-[10px] font-bold px-2 py-1 rounded border border-primary/30 text-primary hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-40 disabled:text-muted-foreground disabled:border-border"
@@ -2997,6 +3007,15 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                     <a href="/swap" className="text-cyan-400 underline underline-offset-2 font-semibold">Swap</a>
                     {" "}or use a wallet-funded P2P market where available.
                   </span>
+                </div>
+              )}
+              {externalWalletOrderbookUnavailable && (
+                <div
+                  data-testid="status-wallet-orderbook-unavailable"
+                  className="flex items-center gap-1.5 text-[10px] text-amber-400/80 leading-tight px-0.5"
+                  role="status"
+                >
+                  Wallet-funded order-book settlement is not verified for this wallet and pair. This order form is disabled. Use the separate Swap route only if it supports this exact pair.
                 </div>
               )}
               {bnbChainBalanceFailed && (
@@ -3283,13 +3302,13 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
               <>
               <button
                 onClick={handlePlaceOrder}
-                disabled={!amount || amtNum <= 0 || isSubmitting || aboveLeMax}
+                disabled={!amount || amtNum <= 0 || isSubmitting || aboveLeMax || externalWalletOrderbookUnavailable}
                 className={cn(
                   "w-full py-3.5 rounded-xl text-sm font-bold text-white transition-all active:opacity-80 flex items-center justify-center gap-2",
                   side === "sell"
                     ? "bg-red-600 shadow-lg shadow-red-500/20"
                     : "bg-green-600 shadow-lg shadow-green-500/20",
-                  (!amount || amtNum <= 0 || isSubmitting || aboveLeMax) && "opacity-50 cursor-not-allowed"
+                  (!amount || amtNum <= 0 || isSubmitting || aboveLeMax || externalWalletOrderbookUnavailable) && "opacity-50 cursor-not-allowed"
                 )}
               >
                 {isSubmitting ? (
