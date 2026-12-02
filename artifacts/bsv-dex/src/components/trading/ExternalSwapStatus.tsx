@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils";
-import { CheckCircle2, XCircle, Clock, Send, Loader2, Copy } from "lucide-react";
+import { CheckCircle2, XCircle, Clock, Send, Loader2, Copy, AlertTriangle } from "lucide-react";
 import { useState } from "react";
 import type { ExternalSwapData, ExternalSwapStatus } from "@/hooks/useExternalSwap";
 
@@ -33,6 +33,38 @@ export function ExternalSwapStatus({ status, swap, error, onReset }: Props) {
           <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 text-primary" />
           <span>Routing via external swap provider…</span>
         </div>
+      </div>
+    );
+  }
+
+  if (status === "execution_disabled") {
+    return (
+      <div className="mx-3 mb-3 rounded-lg border border-yellow-500/30 bg-yellow-500/5 p-3 space-y-1.5">
+        <div className="flex items-center gap-2">
+          <AlertTriangle className="w-3.5 h-3.5 text-yellow-500 shrink-0" />
+          <span className="text-xs font-medium text-yellow-500">Provider execution is not enabled</span>
+        </div>
+        <p className="text-[10px] text-muted-foreground pl-5">{error ?? "No provider order was created."}</p>
+        <button
+          onClick={onReset}
+          className="ml-5 text-[10px] underline text-muted-foreground hover:text-foreground"
+        >
+          Dismiss
+        </button>
+      </div>
+    );
+  }
+
+  if (status === "commit_unknown") {
+    return (
+      <div className="mx-3 mb-3 rounded-lg border border-destructive/30 bg-destructive/5 p-3 space-y-1.5">
+        <div className="flex items-center gap-2">
+          <AlertTriangle className="w-3.5 h-3.5 text-destructive shrink-0" />
+          <span className="text-xs font-medium text-destructive">Swap outcome is unconfirmed</span>
+        </div>
+        <p className="text-[10px] text-muted-foreground pl-5">
+          {error ?? "Do not submit again until you verify whether the provider received the request."}
+        </p>
       </div>
     );
   }

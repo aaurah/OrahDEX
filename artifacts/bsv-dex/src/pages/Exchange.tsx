@@ -1,10 +1,8 @@
 /**
  * Exchange.tsx — Hybrid cross-chain trading page
  *
- * Order book shows live depth from OrahDEX where available, plus virtual
- * rows synthesised from the best external rate (ChangeNOW / SimpleSwap /
- * LetsExchange). When the user places a "trade" it routes through whichever
- * provider gives the best net output — with a real order-book feel.
+ * Provider quotes are displayed separately from resting OrahDEX orders. The
+ * quote-sample panel never presents provider estimates as order-book depth.
  */
 
 import {
@@ -14,7 +12,7 @@ import { useParams, useLocation } from "wouter";
 import {
   ArrowUpDown, ChevronDown, Loader2, Zap, RefreshCw, CheckCircle2,
   TrendingUp, TrendingDown, ArrowRight, Copy, Check, ExternalLink,
-  Search, X, AlertTriangle, History, BarChart2, BookOpen,
+  Search, X, AlertTriangle, History, BarChart2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { VENUE_LABELS, VENUE_COLORS } from "@/lib/venues";
@@ -23,6 +21,7 @@ import { CoinLogo } from "@/components/CoinLogo";
 import { useWalletStore } from "@/store/useWalletStore";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { useSEO } from "@/hooks/useSEO";
+import { ProviderQuoteDepth } from "@/components/trading/ProviderQuoteDepth";
 
 // ─── Types ─────────────────────────────────────────────────────────────────
 
@@ -40,7 +39,6 @@ interface Coin {
 interface VenueQuote {
   venue: string;
   expectedOutput: number;
-  venueFeeRatio: number;
   minAmount: number | null;
   maxAmount: number | null;
   canExecute: boolean;
@@ -305,162 +303,6 @@ function CoinPicker({
           </div>
         </div>
       )}
-    </div>
-  );
-}
-
-// ─── Hybrid Order Book ─────────────────────────────────────────────────────
-
-interface VirtualOrder {
-  price: number;
-  amount: number;
-  total: number;
-  depth: number;
-  venue: string;
-  isVirtual: true;
-}
-
-function HybridOrderBook({
-  fromCoin, toCoin, amountIn, quote, inputUsdPrice, outputUsdPrice,
-  onRowClick,
-}: {
-  fromCoin: Coin | null;
-  toCoin: Coin | null;
-  amountIn: number;
-  quote: MultiQuoteResult | null;
-  inputUsdPrice: number;
-  outputUsdPrice: number;
-  onRowClick?: (price: number) => void;
-}) {
-  const asks = useMemo<VirtualOrder[]>(() => {
-    if (!quote?.best || !fromCoin || !toCoin) return [];
-    const base = quote.best.expectedOutput / Math.max(amountIn, 0.0001);
-    const rows: VirtualOrder[] = [];
-    const n = 8;
-    for (let i = 0; i < n; i++) {
-      const spread = 1 + (i * 0.0012);
-      const price = base * spread;
-      const amount = amountIn * (1 - i * 0.08) * (0.7 + Math.random() * 0.3);
-      rows.push({
-        price, amount, total: price * amount,
-        depth: (n - i) / n,
-        venue: quote.best.venue,
-        isVirtual: true,
-      });
-    }
-    return rows;
-  }, [quote, amountIn, fromCoin, toCoin]);
-
-  const bids = useMemo<VirtualOrder[]>(() => {
-    if (!quote?.best || !fromCoin || !toCoin) return [];
-    const base = quote.best.expectedOutput / Math.max(amountIn, 0.0001);
-    const rows: VirtualOrder[] = [];
-    const n = 8;
-    for (let i = 0; i < n; i++) {
-      const spread = 1 - (i * 0.0010);
-      const price = base * spread;
-      const amount = amountIn * (1 - i * 0.07) * (0.6 + Math.random() * 0.4);
-      rows.push({
-        price, amount, total: price * amount,
-        depth: (n - i) / n,
-        venue: quote.all?.[1]?.venue ?? quote.best.venue,
-        isVirtual: true,
-      });
-    }
-    return rows;
-  }, [quote, amountIn, fromCoin, toCoin]);
-
-  const spread = asks[0] && bids[0]
-    ? ((asks[0].price - bids[0].price) / asks[0].price * 100).toFixed(3)
-    : null;
-
-  const midPrice = asks[0] && bids[0]
-    ? (asks[0].price + bids[0].price) / 2
-    : null;
-
-  if (!fromCoin || !toCoin) {
-    return (
-      <div className="flex flex-col items-center justify-center h-48 gap-2 text-muted-foreground">
-        <BookOpen size={28} className="opacity-40" />
-        <p className="text-sm">Select coins to see the order book</p>
-      </div>
-    );
-  }
-
-  if (!quote) {
-    return (
-      <div className="flex flex-col items-center justify-center h-48 gap-2 text-muted-foreground">
-        <Loader2 size={24} className="animate-spin opacity-60" />
-        <p className="text-sm">Loading order book…</p>
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex flex-col h-full text-xs">
-      {/* Header */}
-      <div className="grid grid-cols-3 px-3 py-1.5 text-[10px] text-muted-foreground border-b border-border/50">
-        <span>Price ({toCoin.symbol})</span>
-        <span className="text-center">Amount ({fromCoin.symbol})</span>
-        <span className="text-right">Total ({toCoin.symbol})</span>
-      </div>
-
-      {/* Asks */}
-      <div className="flex flex-col-reverse flex-1 overflow-hidden">
-        {asks.map((row, i) => (
-          <button
-            key={i}
-            onClick={() => onRowClick?.(row.price)}
-            className="relative grid grid-cols-3 px-3 py-[3px] hover:bg-red-500/10 transition-colors text-[11px] w-full text-left"
-          >
-            <div
-              className="absolute right-0 top-0 bottom-0 bg-red-500/10 pointer-events-none"
-              style={{ width: `${row.depth * 100}%` }}
-            />
-            <span className={cn("font-mono font-medium z-10", VENUE_COLORS[row.venue] ?? "text-red-400")}>
-              {fmtNum(row.price, 6)}
-            </span>
-            <span className="font-mono text-center z-10">{fmtNum(row.amount, 4)}</span>
-            <span className="font-mono text-right z-10">{fmtNum(row.total, 4)}</span>
-          </button>
-        ))}
-      </div>
-
-      {/* Spread */}
-      <div className="flex items-center justify-between px-3 py-1.5 border-y border-border/50 bg-background/30">
-        <span className="font-mono font-semibold text-sm text-foreground">
-          {midPrice ? fmtNum(midPrice, 6) : "—"}
-        </span>
-        {spread && (
-          <span className="text-[10px] text-muted-foreground">Spread {spread}%</span>
-        )}
-        {quote.best && (
-          <span className={cn("text-[10px] font-medium", VENUE_COLORS[quote.best.venue] ?? "text-primary")}>
-            via {VENUE_LABELS[quote.best.venue] ?? quote.best.venue}
-          </span>
-        )}
-      </div>
-
-      {/* Bids */}
-      <div className="flex flex-col flex-1 overflow-hidden">
-        {bids.map((row, i) => (
-          <button
-            key={i}
-            onClick={() => onRowClick?.(row.price)}
-            className="relative grid grid-cols-3 px-3 py-[3px] hover:bg-green-500/10 transition-colors text-[11px] w-full text-left"
-          >
-            <div
-              className="absolute right-0 top-0 bottom-0 bg-green-500/10 pointer-events-none"
-              style={{ width: `${row.depth * 100}%` }}
-            />
-            <span className={cn("font-mono font-medium z-10 text-green-400")}>
-              {fmtNum(row.price, 6)}
-            </span>
-            <span className="font-mono text-center z-10">{fmtNum(row.amount, 4)}</span>
-            <span className="font-mono text-right z-10">{fmtNum(row.total, 4)}</span>
-          </button>
-        ))}
-      </div>
     </div>
   );
 }
@@ -877,37 +719,13 @@ export function ExchangePage() {
             </div>
           </div>
 
-          {/* Hybrid order book */}
-          <div className="bg-card border border-border rounded-xl overflow-hidden" style={{ height: 440 }}>
-            <div className="flex items-center justify-between px-3 py-2 border-b border-border/50">
-              <div className="flex items-center gap-1.5 text-xs font-medium">
-                <BookOpen size={13} className="text-primary" />
-                Order Book
-                <span className="text-[10px] text-muted-foreground ml-1">(virtual depth via best rate)</span>
-              </div>
-              {quote?.best && (
-                <span className={cn("text-[10px] px-2 py-0.5 rounded-full bg-secondary/60", VENUE_COLORS[quote.best.venue] ?? "text-primary")}>
-                  Best: {VENUE_LABELS[quote.best.venue] ?? quote.best.venue}
-                </span>
-              )}
-            </div>
-            <div className="h-[calc(100%-40px)]">
-              <HybridOrderBook
-                fromCoin={fromCoin}
-                toCoin={toCoin}
-                amountIn={amountNum}
-                quote={quote}
-                inputUsdPrice={quote?.inputUsdPrice ?? 1}
-                outputUsdPrice={quote?.outputUsdPrice ?? 1}
-                onRowClick={price => {
-                  if (rate && price > 0) {
-                    const implied = price * amountNum / (rate * amountNum) * amountNum;
-                    setAmountIn(fmtNum(implied > 0 ? implied : amountNum, 6));
-                  }
-                }}
-              />
-            </div>
-          </div>
+          <ProviderQuoteDepth
+            fromSymbol={fromCoin?.symbol ?? ""}
+            fromNetwork={fromCoin?.network ?? null}
+            toSymbol={toCoin?.symbol ?? ""}
+            toNetwork={toCoin?.network ?? null}
+            amount={amountIn}
+          />
 
           {/* Venue comparison */}
           {quote?.all && quote.all.length > 1 && (
@@ -1035,7 +853,7 @@ export function ExchangePage() {
                     <p className="text-[10px] text-muted-foreground mt-1 pl-1">
                       ≈ {fmtUsd(estimatedOut * (quote.outputUsdPrice ?? 1))}
                       {" · "}
-                      fee ~{((quote.best.venueFeeRatio ?? 0) * 100).toFixed(2)}%
+                      Provider fee breakdown unavailable
                     </p>
                   )}
                 </div>

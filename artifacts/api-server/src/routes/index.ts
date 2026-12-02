@@ -89,12 +89,14 @@ import { fetchPublicJson } from "../lib/safePublicFetch.js";
 import externalDepthRouter from "./externalDepth";
 import leEstimateShimRouter from "./leEstimateShim";
 import tradingReadinessRouter from "./tradingReadiness.js";
+import universalLiquidityRouter from "./universalLiquidity.js";
 
 const router: IRouter = Router()
 
 router.use(externalDepthRouter);
 router.use(leEstimateShimRouter);;
 router.use(tradingReadinessRouter);
+router.use(universalLiquidityRouter);
 
 // Public settings — only whitelisted keys exposed (Reown project ID is a public identifier)
 const PUBLIC_SETTING_KEYS = ["reown_project_id"];
