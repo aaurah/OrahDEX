@@ -123,6 +123,7 @@ const START_TIME = Date.now();
 
 const server = http.createServer((req, res) => {
   const urlPath = req.url.split("?")[0];
+  const isAndroidAssociation = urlPath === "/.well-known/assetlinks.json";
 
   if (urlPath === "/healthz" || urlPath === "/health") {
     res.writeHead(200, { "Content-Type": "application/json" });
@@ -158,6 +159,11 @@ const server = http.createServer((req, res) => {
       filePath = path.join(ROOT, "index.html");
     }
   } catch {
+    if (isAndroidAssociation) {
+      res.writeHead(404, { "Content-Type": "application/json", "Cache-Control": "no-store", ...SECURITY_HEADERS });
+      res.end(JSON.stringify({ error: "Android credential association is unavailable" }));
+      return;
+    }
     filePath = path.join(ROOT, "index.html");
   }
 
@@ -177,7 +183,9 @@ const server = http.createServer((req, res) => {
       return;
     }
 
-    const cacheControl = isHtml
+    const cacheControl = isAndroidAssociation
+      ? "public, max-age=300"
+      : isHtml
       ? "no-cache, no-store, must-revalidate"
       : "public, max-age=31536000, immutable";
 
