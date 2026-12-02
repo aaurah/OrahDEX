@@ -622,6 +622,13 @@ export function OrderForm({
   const availableAmt   = side === "sell" ? baseAvailable  : quoteAvailable;
   const availableSym   = side === "sell" ? base : quote;
   const walletAvailable = side === "sell" ? walletBase : walletQuote;
+  const formatAmountInput = (value: number) => {
+    if (!Number.isFinite(value) || value <= 0) return "";
+    // Keep precision for low-priced assets while flooring so quick-fill never
+    // requests more than the verified available balance.
+    const floored = Math.floor(value * 1e18) / 1e18;
+    return floored > 0 ? floored.toFixed(18).replace(/\.?0+$/, "") : "";
+  };
 
   // ── Locked amount for open orders (from API ledger) ────────────────────────
   const apiLockedAmt = usesApiBalance
@@ -1642,6 +1649,7 @@ export function OrderForm({
               <button
                 key={String(opt)}
                 type="button"
+                data-testid={`order-amount-${String(opt).toLowerCase()}`}
                 className={cn(
                   "flex-1 py-1.5 text-xs font-semibold border rounded-md transition-all",
                   opt === "MAX"
@@ -1655,11 +1663,11 @@ export function OrderForm({
                       if (px > 0) {
                         const maxQty = availableAmt / px;
                         const minQty = Math.min(maxQty, MIN_QUICK_FILL_QTY);
-                        setAmount(minQty > 0 ? minQty.toFixed(6) : "");
+                        setAmount(formatAmountInput(minQty));
                       }
                     } else {
                       const minQty = Math.min(availableAmt, MIN_QUICK_FILL_QTY);
-                      setAmount(minQty > 0 ? minQty.toFixed(6) : "");
+                      setAmount(formatAmountInput(minQty));
                     }
                     return;
                   }
@@ -1670,10 +1678,10 @@ export function OrderForm({
                     // divide it out here so the locked amount never exceeds available balance.
                     const px = price && parseFloat(price) > 0 ? parseFloat(price) : currentPrice;
                     const slipFactor = type === "market" ? 1.005 : 1;
-                    if (px > 0) setAmount((portion / (px * slipFactor)).toFixed(6));
+                    if (px > 0) setAmount(formatAmountInput(portion / (px * slipFactor)));
                   } else {
                     // available is already in base tokens
-                    setAmount(portion > 0 ? portion.toFixed(6) : "");
+                    setAmount(formatAmountInput(portion));
                   }
                 }}
               >
