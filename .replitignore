@@ -11,4 +11,5 @@
 backups/orahdex_full_backup_20260701.sql.gz
 secure-recovery/
 /generated-artifacts/
+/.local/recovery/native-sdk55/
 /artifacts/bsv-dex/src/generated-contract-artifacts/
