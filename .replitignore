@@ -10,4 +10,5 @@
 # Public database backup; retain only as an ignored local recovery copy.
 backups/orahdex_full_backup_20260701.sql.gz
 secure-recovery/
+/generated-artifacts/
 /artifacts/bsv-dex/src/generated-contract-artifacts/

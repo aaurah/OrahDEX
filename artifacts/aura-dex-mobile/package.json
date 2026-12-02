@@ -26,15 +26,15 @@
     "expo": "~55.0.11",
     "expo-blur": "~55.0.12",
     "expo-constants": "~55.0.11",
+    "expo-crypto": "~55.0.19",
     "expo-font": "~55.0.6",
     "expo-glass-effect": "~55.0.10",
     "expo-haptics": "~55.0.11",
-    "expo-local-authentication": "~15.0.2",
-    "expo-crypto": "~14.0.1",
     "expo-image": "~55.0.8",
     "expo-image-picker": "~55.0.16",
     "expo-linear-gradient": "~55.0.11",
     "expo-linking": "~55.0.11",
+    "expo-local-authentication": "~55.0.18",
     "expo-location": "~55.1.6",
     "expo-router": "~55.0.10",
     "expo-splash-screen": "~55.0.15",
@@ -56,5 +56,12 @@
     "typescript": "~6.0.2",
     "zod": "catalog:",
     "zod-validation-error": "^5.0.0"
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.0.1",
+    "expo-file-system": "~55.0.26",
+    "expo-network": "~55.0.18",
+    "expo-secure-store": "~55.0.18",
+    "expo-sharing": "~55.0.25"
   }
 }

@@ -2,10 +2,11 @@ import React, { useState, useEffect, useCallback } from "react";
 import {
   View, Text, StyleSheet, TouchableOpacity, Platform, ActivityIndicator,
 } from "react-native";
-import { Feather } from "@expo/vector-icons";
+import Feather from "@expo/vector-icons/Feather";
 import * as Haptics from "expo-haptics";
 import { useWallet } from "@/context/WalletContext";
 import { Colors } from "@/constants/colors";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 const C = Colors.dark;
 const PIN_LENGTH = 6;
@@ -20,11 +21,12 @@ const KEYPAD_ROWS = [
 ] as const;
 
 export function PinLock() {
-  const { verifyPin, unlock, wallet, biometricsEnabled, authenticateWithBiometrics } = useWallet();
+  const { verifyPin, unlock, wallet, biometricsEnabled, authenticateWithBiometrics, pinLockoutUntil } = useWallet();
+  const insets = useSafeAreaInsets();
   const [digits, setDigits] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [attempts, setAttempts] = useState(0);
-  const [lockoutUntil, setLockoutUntil] = useState<number | null>(null);
+  const lockoutUntil = pinLockoutUntil > Date.now() ? pinLockoutUntil : null;
   const [countdown, setCountdown] = useState(0);
   const [checking, setChecking] = useState(false);
 
@@ -34,7 +36,6 @@ export function PinLock() {
     const id = setInterval(() => {
       const remaining = Math.ceil((lockoutUntil - Date.now()) / 1000);
       if (remaining <= 0) {
-        setLockoutUntil(null);
         setAttempts(0);
         setCountdown(0);
       } else {
@@ -69,8 +70,6 @@ export function PinLock() {
           setAttempts(next);
           setDigits([]);
           if (next >= MAX_ATTEMPTS) {
-            const until = Date.now() + LOCKOUT_SECONDS * 1000;
-            setLockoutUntil(until);
             setCountdown(LOCKOUT_SECONDS);
             setError(`Too many attempts. Try again in ${LOCKOUT_SECONDS}s`);
           } else {
@@ -79,6 +78,9 @@ export function PinLock() {
             );
           }
         }
+      } catch {
+        setDigits([]);
+        setError("Could not verify the app PIN. Please retry.");
       } finally {
         setChecking(false);
       }
@@ -112,7 +114,7 @@ export function PinLock() {
     : "Unlock your wallet";
 
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, { paddingTop: Platform.OS === "web" ? 67 : insets.top, paddingBottom: Platform.OS === "web" ? 34 : insets.bottom }]}>
       <View style={styles.content}>
         {/* Branding */}
         <View style={styles.logoRow}>
@@ -154,7 +156,7 @@ export function PinLock() {
               {row.map((key) => {
                 if (key === "bio") {
                   return biometricsEnabled ? (
-                    <TouchableOpacity key="bio" style={styles.keyBtn} onPress={tryBiometrics}>
+                    <TouchableOpacity key="bio" testID="unlock-biometric" accessibilityLabel="Unlock using biometrics" style={styles.keyBtn} onPress={tryBiometrics} disabled={!!lockoutUntil || checking}>
                       <Feather name="smile" size={24} color={C.textSecondary} />
                     </TouchableOpacity>
                   ) : (
@@ -171,6 +173,8 @@ export function PinLock() {
                 return (
                   <TouchableOpacity
                     key={key}
+                    testID={`pin-digit-${key}`}
+                    accessibilityLabel={`PIN digit ${key}`}
                     style={[
                       styles.keyBtn,
                       styles.keyBtnNum,
@@ -199,7 +203,6 @@ const styles = StyleSheet.create({
     zIndex: 9999,
     justifyContent: "center",
     alignItems: "center",
-    paddingTop: Platform.OS === "web" ? 0 : 40,
   },
   content: { alignItems: "center", width: "100%", paddingHorizontal: 40 },
   logoRow: { flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 36 },

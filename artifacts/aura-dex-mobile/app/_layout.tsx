@@ -1,11 +1,9 @@
-import {
-  Inter_400Regular,
-  Inter_500Medium,
-  Inter_600SemiBold,
-  Inter_700Bold,
-  useFonts,
-} from "@expo-google-fonts/inter";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useFonts } from "expo-font";
+import { Inter_400Regular } from "@expo-google-fonts/inter/400Regular";
+import { Inter_500Medium } from "@expo-google-fonts/inter/500Medium";
+import { Inter_600SemiBold } from "@expo-google-fonts/inter/600SemiBold";
+import { Inter_700Bold } from "@expo-google-fonts/inter/700Bold";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { Stack } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import React, { useEffect } from "react";
@@ -16,17 +14,19 @@ import { StatusBar } from "expo-status-bar";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { PinLock } from "@/components/PinLock";
 import { WalletProvider, useWallet } from "@/context/WalletContext";
+import { queryClient } from "@/lib/query-client";
+import { ConnectionProvider, ConnectionBanner } from "@/context/ConnectionContext";
+import { ActivityIndicator, View } from "react-native";
+import { Colors } from "@/constants/colors";
 
 SplashScreen.preventAutoHideAsync();
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: { retry: false, refetchOnWindowFocus: false, staleTime: 5000 },
-  },
-});
-
 function RootLayoutNav() {
-  const { isLocked } = useWallet();
+  const { isLocked, securityReady, securityError } = useWallet();
+
+  if (!securityReady) return <View style={{ flex: 1, backgroundColor: Colors.dark.background, justifyContent: "center" }}><ActivityIndicator color={Colors.dark.primary} /></View>;
+  if (securityError) throw new Error(securityError);
+  if (isLocked) return <PinLock />;
 
   return (
     <>
@@ -47,8 +47,7 @@ function RootLayoutNav() {
           }}
         />
       </Stack>
-      {/* PIN lock overlay — rendered above all navigation when wallet is locked */}
-      {isLocked && <PinLock />}
+      <ConnectionBanner />
     </>
   );
 }
@@ -75,9 +74,11 @@ export default function RootLayout() {
       <ErrorBoundary>
         <QueryClientProvider client={queryClient}>
           <GestureHandlerRootView style={{ flex: 1 }}>
-            <WalletProvider>
-              <RootLayoutNav />
-            </WalletProvider>
+            <ConnectionProvider>
+              <WalletProvider>
+                <RootLayoutNav />
+              </WalletProvider>
+            </ConnectionProvider>
           </GestureHandlerRootView>
         </QueryClientProvider>
       </ErrorBoundary>
