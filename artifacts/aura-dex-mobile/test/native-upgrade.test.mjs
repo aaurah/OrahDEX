@@ -124,3 +124,15 @@ test("Android identity remains unchanged and sensitive OS backups are disabled",
   assert.ok(config.android.permissions.includes("USE_BIOMETRIC"));
   assert.equal(config.version, "1.1.0");
 });
+
+test("Android download profile builds an internal APK without a development client", () => {
+  const profile = JSON.parse(source("eas.json")).build["android-apk"];
+  assert.equal(profile.distribution, "internal");
+  assert.equal(profile.android.buildType, "apk");
+  assert.equal(profile.developmentClient, false);
+  assert.equal(profile.autoSubmit, undefined);
+  const app = JSON.parse(source("package.json"));
+  assert.equal(app.devDependencies.react, "19.2.0");
+  assert.equal(app.devDependencies["react-native"], "0.83.10");
+  assert.equal(app.devDependencies["@react-native-async-storage/async-storage"], "2.2.0");
+});
