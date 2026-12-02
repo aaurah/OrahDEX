@@ -1402,10 +1402,10 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   // Quick-fill values must never round above the actual wallet balance.
   const formatAmountInput = (value: number) => {
     if (!Number.isFinite(value) || value <= 0) return "";
-    const scale = 100_000_000;
-    const roundingGuard = Number.EPSILON * Math.max(1, Math.abs(value)) * 8;
-    const floored = Math.floor((value + roundingGuard) * scale) / scale;
-    return floored > 0 ? floored.toFixed(8).replace(/\.?0+$/, "") : "";
+    // Preserve low-decimal token amounts while flooring to avoid requesting
+    // even a fraction more than the verified spendable balance.
+    const floored = Math.floor(value * 1e18) / 1e18;
+    return floored > 0 ? floored.toFixed(18).replace(/\.?0+$/, "") : "";
   };
   const fundingAsset = (side === "sell" ? base : quote).toUpperCase();
   const coinWalletHref = `/portfolio/${encodeURIComponent(fundingAsset)}`;
@@ -2839,6 +2839,8 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                 </span>
                 <div className="flex items-center gap-2">
                   <button
+                    type="button"
+                    data-testid="trade-amount-min"
                     onClick={handleFillMin}
                     disabled={!address || available <= 0 || balancesPending}
                     className="text-[10px] font-bold px-2 py-1 rounded border border-border text-muted-foreground hover:text-foreground hover:bg-secondary disabled:opacity-50"
@@ -2846,6 +2848,8 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                     MIN
                   </button>
                   <button
+                    type="button"
+                    data-testid="trade-amount-max"
                     onClick={handleFillMax}
                     disabled={!address || available <= 0 || balancesPending}
                     className="text-[10px] font-bold px-2 py-1 rounded border border-primary/30 text-primary hover:bg-primary/10 disabled:opacity-50"
