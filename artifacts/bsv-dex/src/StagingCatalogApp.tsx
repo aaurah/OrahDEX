@@ -17,7 +17,7 @@ export default function StagingCatalogApp() {
     async function load() {
       try {
         const [health, catalog] = await Promise.all([
-          fetch("/api/health", {
+          fetch("/api/cloudflare/health", {
             signal: controller.signal,
           }),
           fetch("/api/simpleswap/currencies", {

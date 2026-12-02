@@ -63,6 +63,78 @@ test("Pages proxy loads current market data from the active API", async () => {
   assert.deepEqual(await response.json(), marketRows);
 });
 
+test("Pages proxy loads main API service health from the active API", async () => {
+  let capturedUrl = "";
+  const health = {
+    status: "ok",
+    uptime: 120,
+    services: [{ name: "price-updater", status: "healthy" }],
+  };
+  globalThis.fetch = async (input) => {
+    capturedUrl = String(input);
+    return Response.json(health);
+  };
+
+  const response = await onRequest({
+    request: new Request(
+      "https://orahdex-preview.pages.dev/api/health",
+    ),
+  });
+
+  assert.equal(response.status, 200);
+  const upstream = new URL(capturedUrl);
+  assert.equal(upstream.origin, "https://orah-dex.replit.app");
+  assert.equal(upstream.pathname, "/api/health");
+  assert.deepEqual(await response.json(), health);
+});
+
+test("Pages proxy keeps Worker health available on its dedicated route", async () => {
+  let capturedOrigin = "";
+  let capturedPath = "";
+  globalThis.fetch = async (input) => {
+    const upstream = new URL(String(input));
+    capturedOrigin = upstream.origin;
+    capturedPath = upstream.pathname;
+    return Response.json({ service: "orahdex-cloud-api", apiReady: true });
+  };
+
+  const response = await onRequest({
+    request: new Request(
+      "https://orahdex-preview.pages.dev/api/cloudflare/health",
+    ),
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(capturedOrigin, "https://orahdex-cloud-api.orahdex.workers.dev");
+  assert.equal(capturedPath, "/api/health");
+});
+
+test("Pages proxy loads exchange pair counts from the active API", async () => {
+  let capturedUrl = "";
+  const counts = {
+    count: 3788,
+    activeExchangePairs: 3788,
+    totalExchangePairs: 3788,
+  };
+  globalThis.fetch = async (input) => {
+    capturedUrl = String(input);
+    return Response.json(counts);
+  };
+
+  const response = await onRequest({
+    request: new Request(
+      "https://orahdex-preview.pages.dev/api/letsexchange/pairs/count?all=true",
+    ),
+  });
+
+  assert.equal(response.status, 200);
+  const upstream = new URL(capturedUrl);
+  assert.equal(upstream.origin, "https://orah-dex.replit.app");
+  assert.equal(upstream.pathname, "/api/letsexchange/pairs/count");
+  assert.equal(upstream.searchParams.get("all"), "true");
+  assert.deepEqual(await response.json(), counts);
+});
+
 test("Pages proxy exposes the live BSV status route", async () => {
   let capturedOrigin = "";
   globalThis.fetch = async (input) => {
@@ -109,6 +181,22 @@ test("Pages proxy rejects writes to the read-only market API", async () => {
   };
   const response = await onRequest({
     request: new Request("https://orahdex.example/api/markets", { method: "POST" }),
+  });
+  assert.equal(response.status, 405);
+  assert.equal(upstreamCalled, false);
+});
+
+test("Pages proxy rejects writes to live exchange pair counts", async () => {
+  let upstreamCalled = false;
+  globalThis.fetch = async () => {
+    upstreamCalled = true;
+    return new Response("unexpected");
+  };
+  const response = await onRequest({
+    request: new Request(
+      "https://orahdex.example/api/letsexchange/pairs/count",
+      { method: "POST" },
+    ),
   });
   assert.equal(response.status, 405);
   assert.equal(upstreamCalled, false);
