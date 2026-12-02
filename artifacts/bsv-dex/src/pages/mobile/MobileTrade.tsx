@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils";
 import { useWalletStore } from "@/store/useWalletStore";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { getEvmBalanceTokensForSymbols, useEvmBalances } from "@/hooks/useEvmBalances";
+import { useTradeWalletBalances } from "@/hooks/useTradeWalletBalances";
 import { useNotificationStore } from "@/store/useNotificationStore";
 import { useToast } from "@/hooks/use-toast";
 import { useWalletPrices } from "@/hooks/useWalletPrices";
@@ -332,6 +333,8 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   const chartSymbol = isFutures ? symbol.replace(/-PERP$/i, "") : symbol;
 
   const { address, balance: walletBalance, chainId: walletChainId, network, provider, internalEvmAddress, internalBsvAddress, internalBchAddress, internalBtcAddress, internalSolAddress, internalXrpAddress, internalLtcAddress, internalDogeAddress, switchChain } = useWalletStore();
+  const { balances: linkedWalletBalances, loading: linkedWalletBalancesLoading } =
+    useTradeWalletBalances([base, quote]);
   const { signMessageAsync } = useSignMessage();
   const { address: evmAccountAddress, isConnected: evmConnected } = useAccount();
   const isEvm = network === "evm" || (!network && !!walletChainId);
@@ -1337,9 +1340,14 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   };
   const chainInfo = walletChainId ? CHAIN_INFO[walletChainId] : null;
   // Native symbol for non-EVM networks (BSV, BTC, SOL)
-  const nativeSymbol: string = network === "bsv" ? "BSV"
+  const nativeSymbol: string = network === "bsv" || network === "bsv-test" ? "BSV"
     : network === "btc" ? "BTC"
+    : network === "bch" ? "BCH"
     : network === "sol" ? "SOL"
+    : network === "xrp" ? "XRP"
+    : network === "ltc" ? "LTC"
+    : network === "doge" ? "DOGE"
+    : network === "tron" ? "TRX"
     : chainInfo?.nativeSymbol ?? "ETH";
   // For EVM external wallets: never use the persisted wallet store balance as a fallback.
   // It may hold a stale internal-ledger value (e.g. 1,472 ETH). Use 0 until useEvmBalances
@@ -1359,8 +1367,10 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   // useEvmBalances always includes the native token in its results alongside ERC-20s.
   // Prefer the hook value so we never show the stale wallet-store ledger balance.
   // Fall back to walletBal only before the hook's first fetch (evmTokenBalances empty).
-  const walletBaseBalance  = evmTokenBalances.length > 0 ? erc20BaseBalance  : (isNativeBase  ? walletBal : 0);
-  const walletQuoteBalance = evmTokenBalances.length > 0 ? erc20QuoteBalance : (isNativeQuote ? walletBal  : 0);
+  const walletBaseBalance = linkedWalletBalances[base.toUpperCase()]
+    ?? (evmTokenBalances.length > 0 ? erc20BaseBalance : isNativeBase ? walletBal : 0);
+  const walletQuoteBalance = linkedWalletBalances[quote.toUpperCase()]
+    ?? (evmTokenBalances.length > 0 ? erc20QuoteBalance : isNativeQuote ? walletBal : 0);
 
   // Orah Wallet users use the API ledger balance.
   // External wallets are on-chain-first: availability comes from wallet balances,
@@ -2821,7 +2831,11 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
             <div className="space-y-1.5 px-1">
               <div className="flex items-center justify-between">
                 <span className="text-xs text-muted-foreground border-b border-dashed border-muted-foreground/40">
-                  {walletOrderbookAvailable ? "Wallet available" : isEvm ? "Trading balance" : "Available"}
+                  {walletOrderbookAvailable
+                    ? "Wallet available"
+                    : available <= 0 && walletAvailable > 0
+                      ? "Wallet balance · view only"
+                      : isEvm ? "Trading balance" : "Available"}
                 </span>
                 <div className="flex items-center gap-2">
                   <button
@@ -2839,7 +2853,9 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                     MAX
                   </button>
                   <span className="text-xs font-semibold tabular-nums text-primary flex items-center gap-1">
-                    {balancesPending ? "—" : formatBalance(available)}&nbsp;{availableSym}
+                    {balancesPending || (available <= 0 && (linkedWalletBalancesLoading || (isEvm && evmBalancesLoading)))
+                      ? "—"
+                      : formatBalance(available > 0 ? available : walletAvailable)}&nbsp;{availableSym}
                     {!isEvm && side === "sell" && isNativeBase && chainInfo?.l2Label && (
                       <span className="text-[9px] font-bold px-1 py-0.5 rounded border border-primary/30 bg-primary/10 text-primary leading-none">
                         {chainInfo.l2Label}
@@ -2856,7 +2872,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                 </div>
               </div>
               {/* Low balance hint — shown when no balance available on any source */}
-              {address && available === 0 && !apiBalancesLoading && (!isEvm || !evmBalancesLoading) && walletAvailable <= 0 && (
+              {address && available === 0 && !apiBalancesLoading && (!isEvm || !evmBalancesLoading) && !linkedWalletBalancesLoading && walletAvailable <= 0 && (
                 <div className="flex items-center gap-1.5 text-[10px] text-amber-400/80 leading-tight px-0.5">
                   <span>
                     No {availableSym} in {isEvm ? "trading balance or connected wallet" : "wallet"} —{" "}
@@ -2871,10 +2887,12 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   </span>
                 </div>
               )}
-              {address && isEvm && available === 0 && !apiBalancesLoading && !evmBalancesLoading && walletAvailable > 0 && (
+              {!linkedWalletBalancesLoading && (isEvm ? !evmBalancesLoading : true) && usesApiBalance && walletAvailable > 0 && (
                 <div className="flex items-center gap-1.5 text-[10px] text-amber-400/80 leading-tight px-0.5">
                   <span>
-                    Your wallet holds {availableSym}, but this order-book route cannot use wallet funds directly. Use{" "}
+                    {available <= 0
+                      ? "Wallet funds shown above are not available to this order-book route yet. Use "
+                      : `Your wallet holds ${formatBalance(walletAvailable)} ${availableSym}, but this order-book route cannot use those funds directly. Use `}
                     <a href="/swap" className="text-cyan-400 underline underline-offset-2 font-semibold">Swap</a>
                     {" "}or use a wallet-funded P2P market where available.
                   </span>

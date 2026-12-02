@@ -11,6 +11,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useNotificationStore } from "@/store/useNotificationStore";
 import { cn, formatPrice } from "@/lib/utils";
 import { getEvmBalanceTokensForSymbols, useEvmBalances } from "@/hooks/useEvmBalances";
+import { useTradeWalletBalances } from "@/hooks/useTradeWalletBalances";
 import { getNativeSymbol } from "@/lib/chainConfig";
 import { useQuote, KEEPER_TIER_COLORS } from "@/hooks/useQuote";
 import { precheck, TradeTimer, reportTradeMetrics, getBadge, type PrecheckResult } from "@/lib/tradeEngine";
@@ -376,7 +377,15 @@ export function OrderForm({
   const [signingOrder, setSigningOrder] = useState(false);
 
   const chainId = walletChainId ?? 1;
-  const nativeSymbol = (network === "bsv" || network === "bsv-test") ? "BSV" : network === "sol" ? "SOL" : network === "btc" ? "BTC" : getNativeSymbol(chainId);
+  const nativeSymbol = (network === "bsv" || network === "bsv-test") ? "BSV"
+    : network === "sol" ? "SOL"
+    : network === "btc" ? "BTC"
+    : network === "bch" ? "BCH"
+    : network === "xrp" ? "XRP"
+    : network === "ltc" ? "LTC"
+    : network === "doge" ? "DOGE"
+    : network === "tron" ? "TRX"
+    : getNativeSymbol(chainId);
   const nativeBal = balance ? parseFloat(balance) : 0;
   const requestedBalanceTokens = getEvmBalanceTokensForSymbols(chainId, symbol.split("/"));
 
@@ -488,6 +497,8 @@ export function OrderForm({
 
   const parts = symbol.split("/");
   const [base, quote = "USDT"] = parts;
+  const { balances: linkedWalletBalances, loading: linkedWalletBalancesLoading } =
+    useTradeWalletBalances([base, quote]);
   const ethereumOrderbookPair =
     supportsEthereumWalletOrderbookAsset(base) &&
     supportsEthereumWalletOrderbookAsset(quote);
@@ -574,6 +585,7 @@ export function OrderForm({
   const quoteBalEntry = tokenBalances.find(t => t.symbol.toUpperCase() === quote.toUpperCase());
   // If base is the native token (ETH, BNB, etc.), fall back to native balance from store
   const isNativeBase = base.toUpperCase() === nativeSymbol.toUpperCase();
+  const isNativeQuote = quote.toUpperCase() === nativeSymbol.toUpperCase();
 
   // Non-custodial: trade directly from on-chain wallet balance — no deposit required.
   // useEvmBalances includes the native token (ETH/BNB/…) in its results, so prefer that
@@ -582,8 +594,12 @@ export function OrderForm({
   // RPC fetch is in flight. The store `balance` may hold a stale internal-ledger value.
   // For non-EVM wallets (BSV/BTC/SOL): the store balance is set by on-chain polling hooks
   // (useBsvBalance etc.) so it is safe to use as a fallback.
-  const walletBase  = baseBalEntry?.amount ?? (isNativeBase && !isEvm ? nativeBal : 0);
-  const walletQuote = quoteBalEntry?.amount ?? 0;
+  const walletBase  = baseBalEntry?.amount
+    ?? linkedWalletBalances[base.toUpperCase()]
+    ?? (isNativeBase && !isEvm ? nativeBal : 0);
+  const walletQuote = quoteBalEntry?.amount
+    ?? linkedWalletBalances[quote.toUpperCase()]
+    ?? (isNativeQuote && !isEvm ? nativeBal : 0);
 
   // Non-custodial: EVM wallets trade directly from their on-chain wallet.
   // Orah Wallet users use the API ledger exclusively.
@@ -591,7 +607,6 @@ export function OrderForm({
   // assets accumulated via exchange trades can also be sold / used.
   const internalBase  = apiBalances[base]  ?? 0;
   const internalQuote = apiBalances[quote] ?? 0;
-  const isNativeQuote = quote.toUpperCase() === nativeSymbol.toUpperCase();
   // For OrahWallet (non-EVM): merge on-chain native balance so BSV shows correctly
   // even when no funds have been deposited to the internal ledger yet.
   const baseAvailable = walletOrderbookAvailable
@@ -606,6 +621,7 @@ export function OrderForm({
       : Math.max(walletQuote, internalQuote);
   const availableAmt   = side === "sell" ? baseAvailable  : quoteAvailable;
   const availableSym   = side === "sell" ? base : quote;
+  const walletAvailable = side === "sell" ? walletBase : walletQuote;
 
   // ── Locked amount for open orders (from API ledger) ────────────────────────
   const apiLockedAmt = usesApiBalance
@@ -1428,20 +1444,22 @@ export function OrderForm({
             {isEvm ? (
               <>
                 <Wallet className="w-3 h-3 text-emerald-400/70" />
-                {usesApiBalance ? "Trading Balance" : "Wallet Balance"}
+                {availableAmt <= 0 && walletAvailable > 0
+                  ? "Wallet Balance · View Only"
+                  : usesApiBalance ? "Trading Balance" : "Wallet Balance"}
               </>
-            ) : "Available"}
+            ) : availableAmt <= 0 && walletAvailable > 0 ? "Wallet Balance · View Only" : "Available"}
           </div>
           <div className="flex items-center gap-1.5">
-            {balancesLoading && isEvm ? (
+            {(balancesLoading && isEvm) || linkedWalletBalancesLoading ? (
               <RefreshCw className="w-3 h-3 animate-spin text-muted-foreground/40" />
             ) : (
               <span className={cn(
                 "font-mono font-semibold",
                 availableAmt > 0 ? "text-foreground" : "text-muted-foreground/60"
               )}>
-                {availableAmt > 0
-                  ? availableAmt.toLocaleString("en-US", { maximumFractionDigits: 6 })
+                {(availableAmt > 0 ? availableAmt : walletAvailable) > 0
+                  ? (availableAmt > 0 ? availableAmt : walletAvailable).toLocaleString("en-US", { maximumFractionDigits: 6 })
                   : "0.0000"}{" "}{availableSym}
               </span>
             )}
@@ -1449,15 +1467,20 @@ export function OrderForm({
         </div>
 
         {/* Non-custodial mode disclosure */}
-        {isEvm && !!address && !walletOrderbookAvailable && (
+        {usesApiBalance && walletAvailable > 0 && !linkedWalletBalancesLoading && !balancesLoading && (
           <div className="flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs -mt-0.5 bg-primary/8 border border-primary/20">
             <ShieldCheck className="w-3.5 h-3.5 text-primary shrink-0" />
-            <span className="text-primary/80 font-medium">Wallet-funded order-book trading is unavailable for this route. Use Swap for wallet-held funds or select a supported wallet-escrow market.</span>
+            <span className="text-primary/80 font-medium">
+              {availableAmt <= 0
+                ? "Wallet funds are shown for reference, but this order-book route cannot spend them directly."
+                : `Your wallet holds ${walletAvailable.toLocaleString("en-US", { maximumFractionDigits: 8 })} ${availableSym}, but this order-book route cannot spend those funds directly.`}{" "}
+              Use Swap or a supported wallet-escrow market.
+            </span>
           </div>
         )}
 
         {/* Low balance hint + ThirdWeb Universal Bridge */}
-        {availableAmt <= 0 && (
+        {availableAmt <= 0 && walletAvailable <= 0 && (
           <div className="flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs -mt-0.5 bg-amber-500/8 border border-amber-500/20">
             <span className="text-amber-400/80">
               No {availableSym} in {usesApiBalance ? "trading balance" : "wallet"} — bridge into your connected wallet, or{" "}
