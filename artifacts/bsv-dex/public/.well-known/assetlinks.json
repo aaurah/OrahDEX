@@ -1,0 +1,15 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.get_login_creds",
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.orahdex.app",
+      "sha256_cert_fingerprints": [
+        "F9:4B:09:7D:8C:E3:DD:47:5A:9B:DF:FE:CE:86:2A:C6:C9:54:CC:1F:05:05:1A:B0:22:95:F4:7D:BE:89:B6:4C"
+      ]
+    }
+  }
+]
