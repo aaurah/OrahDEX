@@ -93,6 +93,64 @@ pool.query(`
   );
 `).catch((err: Error) => logger.warn({ err: err.message }, "external_swaps table creation failed (non-fatal)"));
 
+// Universal Liquidity Engine quote snapshots and idempotent settlement journal.
+// Quote samples stay separate from orderbook orders; executions are only
+// journaled after a route-specific authorization flow is enabled.
+pool.query(`
+  CREATE TABLE IF NOT EXISTS universal_liquidity_quotes (
+    quote_id          TEXT PRIMARY KEY,
+    provider_id       TEXT NOT NULL,
+    from_asset_id     TEXT NOT NULL,
+    to_asset_id       TEXT NOT NULL,
+    from_amount_atomic NUMERIC(78,0) NOT NULL,
+    to_amount_atomic   NUMERIC(78,0) NOT NULL,
+    quoted_at         TIMESTAMPTZ NOT NULL,
+    expires_at        TIMESTAMPTZ,
+    provenance        TEXT NOT NULL,
+    quote_payload     JSONB NOT NULL,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+  CREATE INDEX IF NOT EXISTS universal_liquidity_quotes_pair_time_idx
+    ON universal_liquidity_quotes (from_asset_id, to_asset_id, quoted_at DESC);
+
+  CREATE TABLE IF NOT EXISTS universal_liquidity_settlements (
+    idempotency_key   TEXT PRIMARY KEY,
+    quote_id          TEXT NOT NULL REFERENCES universal_liquidity_quotes(quote_id),
+    provider_id       TEXT NOT NULL,
+    wallet_address    TEXT NOT NULL,
+    recipient_network TEXT NOT NULL,
+    recipient_address TEXT NOT NULL,
+    refund_network    TEXT NOT NULL,
+    refund_address    TEXT NOT NULL,
+    authorization_proof_hash TEXT NOT NULL,
+    state             TEXT NOT NULL,
+    provider_order_id TEXT,
+    deposit_tx_id     TEXT,
+    payout_tx_id      TEXT,
+    refund_tx_id      TEXT,
+    version           INTEGER NOT NULL DEFAULT 0,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS universal_liquidity_provider_order_idx
+    ON universal_liquidity_settlements (provider_id, provider_order_id)
+    WHERE provider_order_id IS NOT NULL;
+  ALTER TABLE universal_liquidity_settlements
+    ADD COLUMN IF NOT EXISTS authorization_proof_hash TEXT;
+
+  CREATE TABLE IF NOT EXISTS universal_liquidity_settlement_events (
+    id                BIGSERIAL PRIMARY KEY,
+    idempotency_key   TEXT NOT NULL REFERENCES universal_liquidity_settlements(idempotency_key),
+    prior_state       TEXT NOT NULL,
+    next_state        TEXT NOT NULL,
+    event_type        TEXT NOT NULL,
+    event_data        JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+  CREATE INDEX IF NOT EXISTS universal_liquidity_settlement_events_key_idx
+    ON universal_liquidity_settlement_events (idempotency_key, created_at);
+`).catch((err: Error) => logger.warn({ err: err.message }, "universal liquidity tables creation failed (non-fatal)"));
+
 // SPV pending deposits table — tracks mempool-detected BSV deposits.
 pool.query(`
   CREATE TABLE IF NOT EXISTS bsv_pending_deposits (

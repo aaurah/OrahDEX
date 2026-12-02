@@ -1051,6 +1051,11 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   }, [rawSymbol]);
   const [showOrderForm, setShowOrderForm] = useState(false);
   const [atomicSwapOpen, setAtomicSwapOpen] = useState(false);
+  const closeOrderForm = useCallback(() => {
+    if (isSubmitting) return;
+    setOrderTypeOpen(false);
+    setShowOrderForm(false);
+  }, [isSubmitting]);
   const scrollBodyRef  = useRef<HTMLDivElement>(null);
   const orderFormRef   = useRef<HTMLDivElement>(null);
   const revealOrderForm = useCallback(() => {
@@ -1061,14 +1066,19 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !isSubmitting) setShowOrderForm(false);
+      if (event.key !== "Escape") return;
+      if (orderTypeOpen) {
+        setOrderTypeOpen(false);
+      } else if (!isSubmitting) {
+        setShowOrderForm(false);
+      }
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => {
       document.body.style.overflow = previousOverflow;
       window.removeEventListener("keydown", closeOnEscape);
     };
-  }, [showOrderForm, isSubmitting]);
+  }, [showOrderForm, isSubmitting, orderTypeOpen]);
   const [receiveAddress, setReceiveAddress] = useState("");
   const baseChain = getAssetNativeChain(base);
   const canReceiveBase = walletCanReceive(network, baseChain);
@@ -2356,14 +2366,14 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
         {showOrderForm && createPortal(
           <div
             data-testid="order-form-overlay"
-            className="fixed inset-0 z-[120] flex items-end bg-black/65 backdrop-blur-[2px] animate-in fade-in-0 duration-150"
+            className="fixed inset-0 z-[120] flex items-end bg-black/65 animate-in fade-in-0 duration-150"
           >
             <button
               type="button"
               data-testid="close-order-form-backdrop"
               aria-label="Close order form"
               disabled={isSubmitting}
-              onClick={() => setShowOrderForm(false)}
+              onClick={closeOrderForm}
               className="absolute inset-0 h-full w-full cursor-default disabled:cursor-not-allowed"
             />
             <section
@@ -2389,7 +2399,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                     data-testid="close-order-form"
                     aria-label="Close order form"
                     disabled={isSubmitting}
-                    onClick={() => setShowOrderForm(false)}
+                    onClick={closeOrderForm}
                     className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-border text-muted-foreground transition-colors hover:bg-secondary disabled:opacity-40"
                   >
                     <X size={18} />
@@ -3307,7 +3317,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       {fundingSheetOpen && (
         <>
           <div
-            className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm"
+            className="fixed inset-0 z-50 bg-black/60"
             onClick={() => setFundingSheetOpen(false)}
           />
           <div
@@ -3380,14 +3390,20 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       )}
 
       {/* ── ORDER TYPE SHEET ── */}
-      {orderTypeOpen && (
-        <>
-          <div
-            className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm"
-            onClick={() => setOrderTypeOpen(false)}
-          />
-          <div className="fixed bottom-0 left-0 right-0 z-50 bg-card rounded-t-2xl shadow-2xl overflow-hidden"
+      {showOrderForm && orderTypeOpen && createPortal(
+        <div
+          data-testid="order-type-overlay"
+          className="fixed inset-0 z-[140] flex items-end bg-black/60 animate-in fade-in-0 duration-150"
+          onClick={() => setOrderTypeOpen(false)}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-label="Select order type"
+            data-testid="order-type-sheet"
+            className="relative w-full overflow-hidden rounded-t-2xl bg-card shadow-2xl"
             style={{ paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 8px)" }}
+            onClick={event => event.stopPropagation()}
           >
             <div className="w-10 h-1 bg-border rounded-full mx-auto mt-3 mb-1" />
             <p className="text-center text-xs text-muted-foreground pb-2 px-6">Order Type</p>
@@ -3412,8 +3428,9 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                 {orderType === t && <div className="w-2 h-2 rounded-full bg-primary shrink-0" />}
               </button>
             ))}
-          </div>
-        </>
+          </section>
+        </div>,
+        document.body,
       )}
 
       {/* ── MARKET SELECTOR DRAWER ── */}

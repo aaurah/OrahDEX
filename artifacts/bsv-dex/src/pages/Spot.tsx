@@ -18,7 +18,7 @@ import { TradingRouteReadiness } from "@/components/trading/TradingRouteReadines
 import { PriceCompareBar } from "@/components/trading/PriceCompareBar";
 import { useLetsExchangeCoins } from "@/hooks/useLetsExchangeCoins";
 import { usePairPrices } from "@/hooks/usePairPrices";
-import { MOCK_TICKER, generateMockCandles, generateMockOrderBook, generateMockTrades, generateTickerForSymbol, ALL_SPOT_MOCK } from "@/lib/mock-data";
+import { ALL_SPOT_MOCK } from "@/lib/mock-data";
 import { formatPrice, formatPercent, cn, formatVolume, marketMatchesQuery } from "@/lib/utils";
 import { useWalletStore } from "@/store/useWalletStore";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
@@ -31,7 +31,7 @@ import { SettlementPendingNotice, isPendingEvmOrder } from "@/components/Settlem
 import { useWalletOrderPages } from "@/hooks/useWalletOrderPages";
 import { WalletOrdersSummary } from "@/components/WalletOrdersSummary";
 import { isActiveOrder } from "@/lib/walletOrderPages";
-import { ExternalLink, CheckCircle2, Search, ChevronDown, X, Droplets, TrendingUp, BarChart3, Zap, Building2, ArrowUpDown, ArrowLeftRight, BookOpen, RefreshCw } from "lucide-react";
+import { ExternalLink, CheckCircle2, Search, ChevronDown, X, TrendingUp, BarChart3, Zap, ArrowUpDown, ArrowLeftRight, BookOpen, RefreshCw } from "lucide-react";
 import { ContractAddressBadge } from "@/components/ContractAddressBadge";
 import { useWalletPrices } from "@/hooks/useWalletPrices";
 import { VENUE_LABELS, VENUE_COLORS } from "@/lib/venues";
@@ -173,38 +173,6 @@ const CHAIN_PILLS = [
   { id: -16,     name: "Monero",   icon: "ɱ",  group: "l1"  },
 ];
 
-const POOL_MAP: Record<string, { tvl: number; vol24: number; fee: number; farmApr: number }> = {
-  "BTC/USDT":  { tvl: 423_600_000, vol24: 98_200_000,  fee: 0.3,  farmApr: 4.2  },
-  "ETH/USDT":  { tvl: 187_400_000, vol24: 44_100_000,  fee: 0.3,  farmApr: 6.1  },
-  "SOL/USDT":  { tvl: 95_700_000,  vol24: 21_300_000,  fee: 0.3,  farmApr: 8.4  },
-  "BSV/USDT":  { tvl: 8_240_000,   vol24: 1_920_000,   fee: 0.2,  farmApr: 18.2 },
-  "BNB/USDT":  { tvl: 67_300_000,  vol24: 14_800_000,  fee: 0.3,  farmApr: 5.9  },
-  "XRP/USDT":  { tvl: 52_100_000,  vol24: 12_700_000,  fee: 0.3,  farmApr: 7.3  },
-  "ADA/USDT":  { tvl: 29_800_000,  vol24: 6_400_000,   fee: 0.3,  farmApr: 9.1  },
-  "DOGE/USDT": { tvl: 41_200_000,  vol24: 9_300_000,   fee: 0.25, farmApr: 7.8  },
-  "DOT/USDT":  { tvl: 18_600_000,  vol24: 3_900_000,   fee: 0.3,  farmApr: 11.2 },
-  "LINK/USDT": { tvl: 22_900_000,  vol24: 5_100_000,   fee: 0.3,  farmApr: 10.1 },
-  "BSV/BTC":   { tvl: 4_100_000,   vol24: 980_000,     fee: 0.2,  farmApr: 22.8 },
-  "ETH/BTC":   { tvl: 76_500_000,  vol24: 17_200_000,  fee: 0.3,  farmApr: 5.3  },
-  "AVAX/USDT": { tvl: 31_400_000,  vol24: 8_200_000,   fee: 0.3,  farmApr: 9.8  },
-  "MATIC/USDT":{ tvl: 22_100_000,  vol24: 5_600_000,   fee: 0.3,  farmApr: 10.5 },
-};
-
-const CEX_SOURCES: { name: string; share: number; depth: number }[] = [
-  { name: "OrahDEX AMM",     share: 42.1, depth: 2.8 },
-  { name: "OrahDEX P2P",     share: 24.3, depth: 2.0 },
-  { name: "OrahDEX Vault",   share: 16.4, depth: 1.5 },
-  { name: "OrahDEX Futures", share: 11.6, depth: 1.2 },
-  { name: "OrahDEX Bridge",  share:  5.6, depth: 0.8 },
-];
-
-function fmtLiq(n: number): string {
-  if (n >= 1e9) return "$" + (n / 1e9).toFixed(2) + "B";
-  if (n >= 1e6) return "$" + (n / 1e6).toFixed(2) + "M";
-  if (n >= 1e3) return "$" + (n / 1e3).toFixed(1) + "K";
-  return "$" + n.toFixed(2);
-}
-
 function formatDateTime(value: string | Date) {
   const dt = new Date(value);
   return dt.toLocaleString([], {
@@ -302,13 +270,16 @@ export function SpotTrading() {
   };
 
   // Flash the OrderBook spread row when a trade is placed or LE swap confirmed
-  const handleTradeFlash = useCallback((fill: { price: number; side: "buy" | "sell"; source?: "order" | "letsexchange" }) => {
-    setObFlash({ price: fill.price, side: fill.side, ts: Date.now(), source: fill.source ?? "order" });
+  const handleTradeFlash = useCallback((fill: { price: number; side: "buy" | "sell" }) => {
+    setObFlash({ price: fill.price, side: fill.side, ts: Date.now() });
   }, []);
 
-  const handleLeExchangeCreated = useCallback((fill: { price: number; side: "buy" | "sell" }) => {
-    handleTradeFlash({ ...fill, source: "letsexchange" });
-  }, [handleTradeFlash]);
+  const handleLeExchangeCreated = useCallback((_fill: { price: number; side: "buy" | "sell" }) => {
+    toast({
+      title: "Provider swap order created",
+      description: "The provider is waiting for a deposit. This is not a native order-book fill.",
+    });
+  }, [toast]);
 
   // Handle both dash-separated (/trade/BTC-USDT) and URL-encoded slash (/trade/BTC%2FUSDT)
   const decodedRaw = decodeURIComponent(rawSymbol);
@@ -402,13 +373,6 @@ export function SpotTrading() {
     fromNetwork: fromLECoin?.network ?? fromLECoin?.symbol ?? "",
     toNetwork:   toLECoin?.network   ?? toLECoin?.symbol   ?? "",
   } : null;
-
-  // Callback for OrderBook LE rows — switch to swap mode and remount LE panel
-  const handleLeSwap = useCallback(() => {
-    setLePanelKey(k => k + 1);
-    setTradeMode("swap");
-    setTradeModeLockedByUser(true);
-  }, []);
 
   // Real price for catalog tokens (Base chain DexScreener / Zora Coins API / LE-SS rate)
   // Used when the API has no stored ticker for the pair.
@@ -513,20 +477,15 @@ export function SpotTrading() {
   const bridgeRate     = walletEscrowPairAvailable ? null : (leRateData ?? ssRateData);
   const bridgeProvider = walletEscrowPairAvailable ? null : leRateData ? "letsexchange" : ssVenuePrice ? "simpleswap" : null;
 
-  // Build the order book data passed to the OrderBook component:
-  //   - Bridge pair WITH live rate  → empty bids/asks; OrderBook renders bridge levels from leRate
-  //   - Bridge pair WITHOUT rate yet → fall back to mock visual so depth isn't blank during loading
-  //   - Standard pair with real orders → toEntries (raw [price,qty] tuples) or apiOrderBook
-  //   - Standard pair with no orders  → generateMockOrderBook for visual depth
-  // isExternalSwapMode: pair has no real DEX liquidity but LE/SS can fill it.
-  // In this mode OrderBook shows virtual levels; market orders route via LE/SS.
+  // Native book rows are only real customer orders. Provider quotes are shown
+  // in the separate Exchange comparison and never become resting depth.
   const isExternalSwapMode = !hasRealOB && !isBridgePair && bridgeRate != null;
 
   const orderBook = (() => {
-    if (isBridgePair && bridgeRate && !hasRealOB) return { bids: [], asks: [] };
-    // No real orders but LE/SS rate available — let OrderBook render virtual levels.
-    if (isExternalSwapMode) return { bids: [], asks: [] };
-    if (hasRealOB && Array.isArray(rawOB.bids[0])) return { bids: toEntries(rawOB.bids, true), asks: toEntries(rawOB.asks, false) };
+    if (!hasRealOB) return { bids: [], asks: [] };
+    if (Array.isArray(rawOB.bids[0]) || Array.isArray(rawOB.asks[0])) {
+      return { bids: toEntries(rawOB.bids, true), asks: toEntries(rawOB.asks, false) };
+    }
     if (hasRealOB) return apiOrderBook;
     return { bids: [], asks: [] };
   })() as import("@workspace/api-client-react").OrderBook;
@@ -1110,7 +1069,7 @@ export function SpotTrading() {
                   { key: "open",      label: `Open Orders(${orderPages.active})` },
                   { key: "history",   label: `Order History(${Math.max(0, orderPages.total - orderPages.active)})` },
                   { key: "trades",    label: "Trade History" },
-                  { key: "liquidity", label: "Liquidity & CEX" },
+                  { key: "liquidity", label: "Native Book" },
                 ] as { key: BottomTab; label: string }[]).map(t => (
                   <button
                     key={t.key}
@@ -1340,114 +1299,55 @@ export function SpotTrading() {
                 );
               })()}
 
-              {/* ── Liquidity & CEX Panel ── */}
+              {/* Verified native book summary; provider quotes stay separate */}
               {bottomTab === "liquidity" && (() => {
                 const bids = (orderBook as any).bids ?? [];
                 const asks = (orderBook as any).asks ?? [];
-                const bidWall = bids.reduce((s: number, b: any) => s + (b.price * b.quantity), 0);
-                const askWall = asks.reduce((s: number, a: any) => s + (a.price * a.quantity), 0);
-                const bestBid = bids[0]?.price ?? 0;
-                // asks are sorted ascending (lowest first) — index 0 is the best (cheapest) ask
-                const bestAsk = asks[0]?.price ?? 0;
-                const spread = bestAsk > bestBid ? bestAsk - bestBid : 0;
-                const midPrice = (bestBid + bestAsk) / 2;
-                const spreadPct = midPrice > 0 ? (spread / midPrice) * 100 : 0;
-                const pool = POOL_MAP[symbol] ?? null;
-                const dexVol24 = pool?.vol24 ?? (ticker.quoteVolume ?? 0);
-                const dexTvl = pool?.tvl ?? (bidWall + askWall);
-                const poolApr = pool ? ((pool.vol24 * (pool.fee / 100)) / pool.tvl) * 365 * 100 : 0;
-                const totalCexVol = dexVol24 * 26; // DEX ~4% of total market
+                const bestBid = bids[0] ? Number(bids[0].price ?? bids[0][0]) : null;
+                const bestAsk = asks[0] ? Number(asks[0].price ?? asks[0][0]) : null;
                 return (
-                  <div className="h-full overflow-y-auto">
-                    <div className="p-3 grid grid-cols-2 md:grid-cols-4 xl:grid-cols-8 gap-2">
-                      {/* Order Book Depth */}
-                      <div className="col-span-2 md:col-span-4 xl:col-span-8">
-                        <p className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1.5">
-                          <BarChart3 className="w-3 h-3" /> Live Order Book Depth
+                  <div className="h-full overflow-y-auto p-4 space-y-4">
+                    <div>
+                      <p className="text-xs font-semibold flex items-center gap-2">
+                        <BarChart3 className="w-4 h-4 text-primary" />
+                        Native customer order book · {symbol}
+                      </p>
+                      <p className="text-[10px] text-muted-foreground mt-1">
+                        Counts and best prices come from the current order-book response. Provider swap quotes are not counted as resting liquidity.
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="rounded-xl border border-buy/20 bg-buy/5 p-3">
+                        <p className="text-[10px] text-muted-foreground">Bid price levels</p>
+                        <p className="mt-1 font-mono font-semibold text-buy">{bids.length}</p>
+                        <p className="mt-1 text-[10px] text-muted-foreground">
+                          Best bid {bestBid != null && Number.isFinite(bestBid) ? formatPrice(bestBid) : "—"}
                         </p>
-                        <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-                          <div className="bg-buy/5 border border-buy/20 rounded-xl p-2.5">
-                            <p className="text-[9px] text-muted-foreground mb-0.5">Buy Wall (Bids)</p>
-                            <p className="text-sm font-mono font-bold text-buy">{fmtLiq(bidWall)}</p>
-                            <p className="text-[9px] text-muted-foreground mt-0.5">{bids.length} bid levels</p>
-                          </div>
-                          <div className="bg-sell/5 border border-sell/20 rounded-xl p-2.5">
-                            <p className="text-[9px] text-muted-foreground mb-0.5">Sell Wall (Asks)</p>
-                            <p className="text-sm font-mono font-bold text-sell">{fmtLiq(askWall)}</p>
-                            <p className="text-[9px] text-muted-foreground mt-0.5">{asks.length} ask levels</p>
-                          </div>
-                          <div className="bg-card border border-border rounded-xl p-2.5">
-                            <p className="text-[9px] text-muted-foreground mb-0.5">Bid-Ask Spread</p>
-                            <p className="text-sm font-mono font-bold text-foreground">{spread > 0 ? `$${spread.toFixed(4)}` : "—"}</p>
-                            <p className="text-[9px] text-muted-foreground mt-0.5">{spreadPct.toFixed(3)}% of mid</p>
-                          </div>
-                          <div className="bg-card border border-border rounded-xl p-2.5">
-                            <p className="text-[9px] text-muted-foreground mb-0.5">24h Volume</p>
-                            <p className="text-sm font-mono font-bold text-foreground">{fmtLiq(ticker.quoteVolume ?? dexVol24)}</p>
-                            <p className="text-[9px] text-muted-foreground mt-0.5">{formatVolume(ticker.volume ?? 0)} {base}</p>
-                          </div>
-                        </div>
                       </div>
-                      {/* DEX Pool Section */}
-                      <div className="col-span-2 md:col-span-2 xl:col-span-4">
-                        <p className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1.5 mt-2">
-                          <Droplets className="w-3 h-3 text-primary" /> DEX Liquidity Pool — {symbol}
+                      <div className="rounded-xl border border-sell/20 bg-sell/5 p-3">
+                        <p className="text-[10px] text-muted-foreground">Ask price levels</p>
+                        <p className="mt-1 font-mono font-semibold text-sell">{asks.length}</p>
+                        <p className="mt-1 text-[10px] text-muted-foreground">
+                          Best ask {bestAsk != null && Number.isFinite(bestAsk) ? formatPrice(bestAsk) : "—"}
                         </p>
-                        <div className="grid grid-cols-2 gap-2">
-                          <div className="bg-primary/5 border border-primary/20 rounded-xl p-2.5">
-                            <p className="text-[9px] text-muted-foreground mb-0.5">Pool TVL</p>
-                            <p className="text-sm font-mono font-bold text-primary">{fmtLiq(dexTvl)}</p>
-                            <p className="text-[9px] text-muted-foreground mt-0.5">Total Value Locked</p>
-                          </div>
-                          <div className="bg-green-400/5 border border-green-400/20 rounded-xl p-2.5">
-                            <p className="text-[9px] text-muted-foreground mb-0.5">Pool APR</p>
-                            <p className="text-sm font-mono font-bold text-green-400">{pool ? `${poolApr.toFixed(1)}%` : "—"}</p>
-                            <p className="text-[9px] text-muted-foreground mt-0.5">LP fee income</p>
-                          </div>
-                          <div className="bg-card border border-border rounded-xl p-2.5">
-                            <p className="text-[9px] text-muted-foreground mb-0.5">Pool Fee</p>
-                            <p className="text-sm font-mono font-bold text-foreground">{pool ? `${pool.fee}%` : "—"}</p>
-                            <p className="text-[9px] text-muted-foreground mt-0.5">per trade</p>
-                          </div>
-                          <div className="bg-card border border-border rounded-xl p-2.5">
-                            <p className="text-[9px] text-muted-foreground mb-0.5">24h Pool Vol</p>
-                            <p className="text-sm font-mono font-bold text-foreground">{fmtLiq(dexVol24)}</p>
-                            <p className="text-[9px] text-muted-foreground mt-0.5">LP earnings: {fmtLiq(dexVol24 * ((pool?.fee ?? 0.3) / 100) * (5 / 6))}</p>
-                          </div>
-                        </div>
                       </div>
-                      {/* CEX Market Share */}
-                      <div className="col-span-2 md:col-span-2 xl:col-span-4">
-                        <p className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1.5 mt-2">
-                          <Building2 className="w-3 h-3 text-blue-400" /> CEX Market Liquidity
-                        </p>
-                        <div className="space-y-1.5">
-                          {CEX_SOURCES.map(cex => {
-                            const vol = totalCexVol * (cex.share / 100);
-                            const isOrah = cex.name === "OrahDEX";
-                            return (
-                              <div key={cex.name} className="flex items-center gap-2">
-                                <span className={cn(
-                                  "text-[10px] font-semibold w-20 shrink-0",
-                                  isOrah ? "text-primary" : "text-foreground"
-                                )}>{cex.name}</span>
-                                <div className="flex-1 h-1.5 bg-secondary rounded-full overflow-hidden">
-                                  <div
-                                    className={cn("h-full rounded-full transition-all", isOrah ? "bg-primary" : "bg-blue-400/60")}
-                                    style={{ width: `${cex.share}%` }}
-                                  />
-                                </div>
-                                <span className="text-[10px] font-mono text-muted-foreground w-10 text-right">{cex.share}%</span>
-                                <span className="text-[10px] font-mono text-foreground w-16 text-right">{fmtLiq(vol)}</span>
-                              </div>
-                            );
-                          })}
-                          <div className="flex items-center justify-between pt-1 border-t border-border mt-2">
-                            <span className="text-[10px] text-muted-foreground">Est. Total Market</span>
-                            <span className="text-[10px] font-mono font-bold text-foreground">{fmtLiq(totalCexVol)}</span>
-                          </div>
-                        </div>
-                      </div>
+                    </div>
+                    {bids.length === 0 && asks.length === 0 && (
+                      <p className="rounded-lg border border-border bg-background/50 p-3 text-xs text-muted-foreground">
+                        No eligible customer orders are currently reported for this pair. This is not provider liquidity.
+                      </p>
+                    )}
+                    <div className="rounded-xl border border-border p-3">
+                      <p className="text-xs font-medium">Provider quote route</p>
+                      <p className="mt-1 text-[10px] text-muted-foreground">
+                        Provider quotes are amount-specific observations. Select exact networks on Exchange to compare them; they do not become order-book orders.
+                      </p>
+                      <Link
+                        href={`/exchange/${encodeURIComponent(`${base}-${quote}`)}`}
+                        className="inline-flex mt-3 rounded-lg border border-primary/30 px-3 py-2 text-[11px] font-medium text-primary hover:bg-primary/5"
+                      >
+                        Open provider quote comparison
+                      </Link>
                     </div>
                   </div>
                 );
@@ -1464,14 +1364,6 @@ export function SpotTrading() {
             onFill={handleOrderBookFill}
             symbol={symbol}
             trades={trades as any}
-            leRate={bridgeRate ? {
-              rate:      bridgeRate.rate,
-              minAmount: bridgeRate.minAmount,
-              maxAmount: bridgeRate.maxAmount,
-            } : null}
-            bridgeProvider={bridgeProvider ?? undefined}
-            hasInternalLiquidity={hasRealOB}
-            onLeSwap={handleLeSwap}
             externalFlash={obFlash}
           />
         </div>
@@ -1512,8 +1404,8 @@ export function SpotTrading() {
               ) : leRateData ? (
                 <>
                   <Zap className="w-3 h-3 shrink-0" />
-                  <span className="font-semibold">Auto-routed → Swap</span>
-                  <span className="text-muted-foreground ml-auto text-[9px]">no DEX depth</span>
+                  <span className="font-semibold">Provider quote found</span>
+                  <span className="text-muted-foreground ml-auto text-[9px]">execution disabled</span>
                 </>
               ) : (
                 <>
@@ -1587,7 +1479,7 @@ export function SpotTrading() {
                   <div className="flex items-center gap-1.5 px-3 py-1.5 border-t border-yellow-500/20 bg-yellow-500/5">
                     <Zap className="w-2.5 h-2.5 text-yellow-400 shrink-0" />
                     <span className="text-[9px] text-yellow-400/80">
-                      External routing via {bridgeProvider === "letsexchange" ? "OrahRouter" : "OrahSwap"} · 1 {base} ≈ {parseFloat(bridgeRate.rate).toFixed(6)} {quote}
+                      Indicative provider quote only · execution is not enabled for this route.
                     </span>
                   </div>
                 )}
