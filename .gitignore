@@ -68,6 +68,7 @@ Thumbs.db
 
 # Database and local backup artifacts must never be committed.
 backups/
+secure-recovery/
 *.sql
 !artifacts/orahdex-cloud-api/migrations/*.sql
 *.sql.gz
