@@ -16,17 +16,23 @@ export const onRequest = async (
   const isPublicMarketRoute =
     incoming.pathname === "/api/markets" ||
     incoming.pathname.startsWith("/api/markets/");
+  const isCloudflareHealthRoute =
+    incoming.pathname === "/api/cloudflare/health";
+  const isAppHealthRoute = incoming.pathname === "/api/health";
+  const isExchangePairCountRoute =
+    incoming.pathname === "/api/letsexchange/pairs/count";
   const isBsvStatusRoute = incoming.pathname === "/api/bsv-status";
-  const isWorkerHealthRoute = incoming.pathname === "/api/health";
   const isSimpleSwapCatalogRoute =
     incoming.pathname === "/api/simpleswap/currencies";
 
   // Serve live, read-only market data from the active app API. Keep the
   // separately staged escrow order API isolated and fail-closed.
   const allowed =
-    isWorkerHealthRoute ||
+    isCloudflareHealthRoute ||
+    isAppHealthRoute ||
     isBsvStatusRoute ||
     isPublicMarketRoute ||
+    isExchangePairCountRoute ||
     isOrderRoute ||
     isSimpleSwapCatalogRoute;
 
@@ -74,9 +80,12 @@ export const onRequest = async (
   }
 
   const usesCloudflareWorker =
-    isOrderRoute || isWorkerHealthRoute || isSimpleSwapCatalogRoute;
+    isOrderRoute || isCloudflareHealthRoute || isSimpleSwapCatalogRoute;
+  const upstreamPath = isCloudflareHealthRoute
+    ? "/api/health"
+    : incoming.pathname;
   const upstream = new URL(
-    incoming.pathname + incoming.search,
+    upstreamPath + incoming.search,
     usesCloudflareWorker
       ? CLOUDFLARE_ORDER_API_ORIGIN
       : LIVE_READ_API_ORIGIN
