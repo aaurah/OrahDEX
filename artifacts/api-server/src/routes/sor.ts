@@ -18,6 +18,13 @@ import { FALLBACK_PRICES } from "../lib/priceUpdater.js";
 
 const router = Router();
 
+router.use("/sor", (_req, res) => {
+  res.status(503).json({
+    code: "SIMULATION_ONLY",
+    error: "These routes are calculated from synthetic reserves and market reference prices; they are not executable liquidity.",
+  });
+});
+
 // Cache the pool graph for 15 s to avoid rebuilding on every request
 let cachedGraph: ReturnType<typeof buildPoolGraph> | null = null;
 let cacheAt = 0;

@@ -42,6 +42,7 @@ import { buildOrderIntentMessage, buildOrderActionMessage, signWalletMessage } f
 import { CoinInfoSheet } from "@/components/mobile/CoinInfoSheet";
 import { CHAIN_TOKEN_ADDRESSES, TOKEN_DECIMALS } from "@/lib/onChainLiquidity";
 import { withWalletRequestTimeout } from "@/lib/walletRequestTimeout.mjs";
+import { TradingRouteReadiness } from "@/components/trading/TradingRouteReadiness";
 
 /* ── Notifications drawer — backed by the real notification store ── */
 const TYPE_ICON: Record<string, React.ReactNode> = {
@@ -2418,6 +2419,12 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                 </span>
               </div>
             )}
+            <TradingRouteReadiness
+              apiBase={`${BASE}/api`}
+              symbol={symbol}
+              walletChainId={isEvm ? walletChainId : null}
+              compact
+            />
 
             {/* Order type dropdown row */}
             <div className="flex items-center gap-2">
@@ -2822,7 +2829,6 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   {walletOrderbookAvailable
                     ? <><span className="font-bold text-blue-300">Wallet-funded limit trading is enabled.</span> Required funds are locked in Ethereum escrow until filled or canceled.</>
                     : <><span className="font-bold text-blue-300">Wallet funds stay yours.</span> This order-book route uses your trading balance; use Swap for wallet-held funds.</>}
-                  {hasEscrow(walletChainId ?? 0) && <span className="text-emerald-400"> On-chain escrow available on this chain.</span>}
                 </div>
               </div>
             )}

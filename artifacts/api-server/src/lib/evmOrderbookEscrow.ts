@@ -13,6 +13,7 @@ import {
   parseAbiParameters,
   parseUnits,
   stringToHex,
+  toFunctionSelector,
   TransactionReceiptNotFoundError,
   toBytes,
   type Address,
@@ -26,6 +27,7 @@ import { serializedSettlementSubmission } from "./evmSettlementSubmission.js";
 
 const CHAIN_ID = 1;
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000" as Address;
+const ZERO_BYTES32 = `0x${"00".repeat(32)}` as Hex;
 const PRICE_SCALE = 10n ** 18n;
 const MIN_CONFIRMATIONS = 3n;
 // Recovery scans are user-triggered; retain dormant per-wallet cursors long
@@ -42,6 +44,18 @@ export const ORDERBOOK_ESCROW_ABI = parseAbi([
   "event OrderSettled(bytes32 indexed settlementId,bytes32 indexed buyOrderId,bytes32 indexed sellOrderId,address buyer,address seller,uint256 baseAmount,uint256 grossQuoteAmount,uint256 feeAmount)",
   "event OrderCancelled(bytes32 indexed orderId,address indexed maker,uint256 refundAmount)",
 ]);
+const REQUIRED_ORDERBOOK_WRITE_FUNCTIONS = [
+  "openOrder(bytes32,uint8,address,address,uint256,uint256,uint256,uint64)",
+  "settle(bytes32,bytes32,bytes32,uint256,uint256)",
+  "cancel(bytes32)",
+] as const;
+
+function hasRequiredOrderbookWriteFunctions(bytecode: Hex): boolean {
+  const runtime = bytecode.toLowerCase();
+  return REQUIRED_ORDERBOOK_WRITE_FUNCTIONS.every(signature =>
+    runtime.includes(toFunctionSelector(signature).slice(2).toLowerCase())
+  );
+}
 const ORDER_SETTLED_EVENT = ORDERBOOK_ESCROW_ABI.find(
   (entry) => entry.type === "event" && entry.name === "OrderSettled",
 ) as any;
@@ -54,6 +68,10 @@ const cancellationLookupCache = new BoundedMap<string, {
   result: { txHash: Hex; refundAmount: bigint } | null;
 }>(2_000);
 const CANCELLATION_LOOKUP_TTL_MS = 3_000;
+const assetVerificationCache = new Map<string, { expiresAt: number; result: boolean }>();
+const ASSET_VERIFICATION_TTL_MS = 60_000;
+let mainnetRpcIdentityCache: { expiresAt: number; result: boolean } | null = null;
+let mainnetRpcIdentityCheck: Promise<boolean> | null = null;
 
 export interface OnchainOrderLockParams {
   chainId: number;
@@ -83,6 +101,28 @@ export function publicClient() {
     chain: mainnet,
     transport: http(getEthRpcUrl(), { timeout: 8_000, retryCount: 0 }),
   });
+}
+
+export async function verifyEthereumMainnetRpc(): Promise<boolean> {
+  if (mainnetRpcIdentityCache && mainnetRpcIdentityCache.expiresAt > Date.now()) {
+    return mainnetRpcIdentityCache.result;
+  }
+  if (mainnetRpcIdentityCheck) return mainnetRpcIdentityCheck;
+  mainnetRpcIdentityCheck = (async () => {
+    let result = false;
+    try {
+      result = await publicClient().getChainId() === CHAIN_ID;
+    } catch {
+      result = false;
+    }
+    mainnetRpcIdentityCache = { expiresAt: Date.now() + 10_000, result };
+    return result;
+  })();
+  try {
+    return await mainnetRpcIdentityCheck;
+  } finally {
+    mainnetRpcIdentityCheck = null;
+  }
 }
 
 function getEthRpcUrl() {
@@ -133,6 +173,69 @@ export function supportsEthereumOrderbookPair(base: string, quote: string): bool
   }
 }
 
+const ERC20_DECIMALS_ABI = parseAbi(["function decimals() view returns (uint8)"]);
+
+export async function verifyEthereumOrderbookAsset(symbol: string): Promise<boolean> {
+  const normalized = symbol.trim().toUpperCase();
+  const cached = assetVerificationCache.get(normalized);
+  if (cached && cached.expiresAt > Date.now()) return cached.result;
+
+  let result = false;
+  try {
+    const client = publicClient();
+    if (!await verifyEthereumMainnetRpc()) {
+      result = false;
+    } else if (isNativeAsset(CHAIN_ID, normalized)) {
+      result = normalized === "ETH";
+    } else {
+      const token = getTokenInfo(CHAIN_ID, normalized);
+      if (token && token.decimals === 18) {
+        const address = token.address as Address;
+        const [bytecode, decimals] = await Promise.all([
+          client.getBytecode({ address }),
+          client.readContract({
+            address,
+            abi: ERC20_DECIMALS_ABI,
+            functionName: "decimals",
+          }),
+        ]);
+        result = Boolean(bytecode && bytecode !== "0x" && Number(decimals) === token.decimals);
+      }
+    }
+  } catch {
+    result = false;
+  }
+
+  assetVerificationCache.set(normalized, {
+    expiresAt: Date.now() + ASSET_VERIFICATION_TTL_MS,
+    result,
+  });
+  if (assetVerificationCache.size > 256) {
+    const now = Date.now();
+    for (const [key, value] of assetVerificationCache) {
+      if (value.expiresAt <= now || assetVerificationCache.size > 192) {
+        assetVerificationCache.delete(key);
+      }
+    }
+  }
+  return result;
+}
+
+export async function getVerifiedEthereumOrderbookAsset(symbol: string): Promise<{
+  symbol: string;
+  address: string | null;
+  decimals: number;
+} | null> {
+  const normalized = symbol.trim().toUpperCase();
+  if (!await verifyEthereumOrderbookAsset(normalized)) return null;
+  if (isNativeAsset(CHAIN_ID, normalized)) {
+    return { symbol: normalized, address: null, decimals: 18 };
+  }
+  const token = getTokenInfo(CHAIN_ID, normalized);
+  if (!token) return null;
+  return { symbol: normalized, address: token.address, decimals: token.decimals };
+}
+
 function orderTerms(params: Pick<OnchainOrderLockParams, "side" | "base" | "quote" | "quantity" | "price">) {
   const baseAsset = assetDetails(params.base);
   const quoteAsset = assetDetails(params.quote);
@@ -168,15 +271,40 @@ export async function getDeployedOrderbookEscrowConfig() {
   if (!address || getDeploymentBlock() == null) {
     return { chainId: CHAIN_ID, available: false as const };
   }
-  const client = publicClient();
-  const bytecode = await client.getBytecode({ address });
-  if (!bytecode || bytecode === "0x") return { chainId: CHAIN_ID, available: false as const };
   try {
-    const feeBps = await client.readContract({
-      address,
-      abi: ORDERBOOK_ESCROW_ABI,
-      functionName: "feeBps",
-    });
+    const client = publicClient();
+    const [rpcChainVerified, bytecode, feeBps] = await Promise.all([
+      verifyEthereumMainnetRpc(),
+      client.getBytecode({ address }),
+      client.readContract({
+        address,
+        abi: ORDERBOOK_ESCROW_ABI,
+        functionName: "feeBps",
+      }),
+    ]);
+    if (!rpcChainVerified || !bytecode || bytecode === "0x") {
+      return { chainId: CHAIN_ID, available: false as const };
+    }
+    if (!hasRequiredOrderbookWriteFunctions(bytecode)) {
+      return { chainId: CHAIN_ID, available: false as const };
+    }
+    // Read-only probes require the deployed contract to expose the same order
+    // state interface used for reconciliation. A generic escrow with feeBps()
+    // alone must never appear as an orderbook settlement route.
+    await Promise.all([
+      client.readContract({
+        address,
+        abi: ORDERBOOK_ESCROW_ABI,
+        functionName: "orders",
+        args: [ZERO_BYTES32],
+      }),
+      client.readContract({
+        address,
+        abi: ORDERBOOK_ESCROW_ABI,
+        functionName: "settledFills",
+        args: [ZERO_BYTES32],
+      }),
+    ]);
     if (feeBps > 200n) return { chainId: CHAIN_ID, available: false as const };
     return { chainId: CHAIN_ID, address, feeBps: Number(feeBps), available: true as const };
   } catch {

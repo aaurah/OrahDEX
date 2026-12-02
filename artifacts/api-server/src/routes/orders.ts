@@ -19,6 +19,7 @@ import {
   planEvmOrderbookFill,
   remainingIocLockRaw,
 } from "../lib/orderMatchingAmounts.js";
+import { isSameChainExternalEvmCounterOrder } from "../lib/evmOrderMatching.js";
 import { initiateEvmHtlcSession, EVM_CHAINS } from "../lib/evmHtlc.js";
 import { settleEscrowMatch, isEscrowChain, findEscrowChain, ESCROW_ADDRESSES } from "../lib/escrowRelayer.js";
 import type { WalletSource }     from "../lib/orderIntent.js";
@@ -941,7 +942,6 @@ router.post("/orders", async (req, res) => {
       const requiresDefiWalletToWallet = walletSource === "external" && networkType === "evm";
       const walletToWalletCandidateConditions = requiresDefiWalletToWallet
         ? [
-            ne(ordersTable.walletAddress, BOT_ADDRESS),
             ...(chainId == null ? [sql`false`] : [eq(ordersTable.chainId, chainId)]),
             or(
               like(ordersTable.fundingRef, "evm-sig:%"),
@@ -974,6 +974,7 @@ router.post("/orders", async (req, res) => {
           // P1: expired orders must never be matchable before/without the expiry worker
           sql`${ordersTable.expiry} > ${String(Math.floor(Date.now() / 1000))}`,
           ne(ordersTable.walletAddress, body.walletAddress),
+          ne(ordersTable.walletAddress, BOT_ADDRESS),
           ...walletToWalletCandidateConditions,
           ...(incomingLimitPriceText
             ? [side === "buy"
@@ -994,8 +995,6 @@ router.post("/orders", async (req, res) => {
       // cross-chain EVM fills (e.g. Ethereum vs Arbitrum) are rejected here.
       const eligibleMatches = requiresDefiWalletToWallet
         ? sorted.filter((candidate) => {
-            const isBot = candidate.walletAddress === BOT_ADDRESS;
-            if (isBot) return false;
             const ref = candidate.fundingRef ?? "";
             const candidateClaimsOrderbookEscrow = ref.startsWith("evm-order:");
             const candidateOrderbookFunding = parseEvmOrderbookFundingRef(ref);
@@ -1005,20 +1004,9 @@ router.post("/orders", async (req, res) => {
               candidateOrderbookFunding &&
               candidateOrderbookFunding.escrowAddress.toLowerCase() !== incomingOrderbookFunding?.escrowAddress.toLowerCase()
             ) return false;
-            const isEvmExternal = (
-              ref.startsWith("evm-sig:") ||
-              ref.startsWith("evm-balance:") ||
-              (candidate.walletAddress.startsWith("0x") &&
-                (candidate.networkType ?? "evm") === "evm" &&
-                !ref.startsWith("ledger:") &&
-                !ref.startsWith("margin:"))
-            );
-            if (!isEvmExternal) return false;
-            // Audit P0: same-chain invariant — external EVM orders may only match
-            // a counterparty on the SAME chain. Cross-chain EVM needs the two-chain
-            // HTLC protocol, not this single-chain session.
-            if (chainId == null || candidate.chainId == null || candidate.chainId !== chainId) return false;
-            return true;
+            // Same-chain only: cross-chain EVM fills need a verified dual-chain
+            // HTLC flow and must not fall through to this one-chain session.
+            return isSameChainExternalEvmCounterOrder(candidate, chainId, BOT_ADDRESS);
           })
         : sorted;
 
