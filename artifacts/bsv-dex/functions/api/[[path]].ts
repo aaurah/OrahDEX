@@ -24,9 +24,22 @@ export const onRequest = async (
   const isBsvStatusRoute = incoming.pathname === "/api/bsv-status";
   const isSimpleSwapCatalogRoute =
     incoming.pathname === "/api/simpleswap/currencies";
+  const isSwapCurrenciesRoute =
+    incoming.pathname === "/api/letsexchange/currencies";
+  const isSwapStatusRoute =
+    /^\/api\/letsexchange\/status\/[^/]+$/.test(incoming.pathname);
+  const isSwapEstimateRoute =
+    incoming.pathname === "/api/letsexchange/estimate";
+  const isSwapRouteCheck =
+    incoming.pathname === "/api/swap/route";
+  const isSwapExecutionRoute =
+    incoming.pathname === "/api/letsexchange/exchange";
+  const isSwapPostRoute =
+    isSwapEstimateRoute || isSwapRouteCheck || isSwapExecutionRoute;
 
   // Serve live, read-only market data from the active app API. Keep the
-  // separately staged escrow order API isolated and fail-closed.
+  // separately staged escrow order API isolated and fail-closed. Provider
+  // swap routes are proxied to the Replit API, where provider credentials stay.
   const allowed =
     isCloudflareHealthRoute ||
     isAppHealthRoute ||
@@ -34,7 +47,10 @@ export const onRequest = async (
     isPublicMarketRoute ||
     isExchangePairCountRoute ||
     isOrderRoute ||
-    isSimpleSwapCatalogRoute;
+    isSimpleSwapCatalogRoute ||
+    isSwapCurrenciesRoute ||
+    isSwapStatusRoute ||
+    isSwapPostRoute;
 
   if (!allowed) {
     return new Response(
@@ -49,10 +65,11 @@ export const onRequest = async (
   const method = context.request.method.toUpperCase();
   const orderIdRoute = /^\/api\/orders\/[^/]+$/.test(incoming.pathname);
   const methodAllowed =
-    method === "GET" ||
+    (method === "GET" && !isSwapPostRoute) ||
     (method === "POST" &&
       (incoming.pathname === "/api/orders" ||
-        incoming.pathname === "/api/orders/recover-evm")) ||
+        incoming.pathname === "/api/orders/recover-evm" ||
+        isSwapPostRoute)) ||
     (method === "DELETE" && orderIdRoute);
 
   if (!methodAllowed) {

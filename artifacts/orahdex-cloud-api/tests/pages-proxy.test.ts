@@ -135,6 +135,147 @@ test("Pages proxy loads exchange pair counts from the active API", async () => {
   assert.deepEqual(await response.json(), counts);
 });
 
+test("Pages proxy loads swap currencies from the active API", async () => {
+  let capturedUrl = "";
+  const currencies = [{ symbol: "BTC", network: "bitcoin" }];
+  globalThis.fetch = async (input) => {
+    capturedUrl = String(input);
+    return Response.json(currencies);
+  };
+
+  const response = await onRequest({
+    request: new Request(
+      "https://orahdex-preview.pages.dev/api/letsexchange/currencies",
+    ),
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(new URL(capturedUrl).origin, "https://orah-dex.replit.app");
+  assert.equal(new URL(capturedUrl).pathname, "/api/letsexchange/currencies");
+  assert.deepEqual(await response.json(), currencies);
+});
+
+test("Pages proxy forwards read-only swap quotes to the active API", async () => {
+  let capturedUrl = "";
+  let capturedBody = "";
+  const quote = { amount: "1.25", best_venue: "changenow" };
+  globalThis.fetch = async (input, init) => {
+    capturedUrl = String(input);
+    capturedBody = await new Response(init?.body).text();
+    return Response.json(quote);
+  };
+
+  const requestBody = {
+    from: "BTC",
+    to: "ETH",
+    network_from: "BTC",
+    network_to: "ETH",
+    amount: 0.01,
+    float: true,
+  };
+  const response = await onRequest({
+    request: new Request(
+      "https://orahdex-preview.pages.dev/api/letsexchange/estimate",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(requestBody),
+      },
+    ),
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(new URL(capturedUrl).origin, "https://orah-dex.replit.app");
+  assert.equal(new URL(capturedUrl).pathname, "/api/letsexchange/estimate");
+  assert.deepEqual(JSON.parse(capturedBody), requestBody);
+  assert.deepEqual(await response.json(), quote);
+});
+
+test("Pages proxy forwards swap route checks to the active API", async () => {
+  let capturedPath = "";
+  let capturedOrigin = "";
+  globalThis.fetch = async (input) => {
+    const upstream = new URL(String(input));
+    capturedPath = upstream.pathname;
+    capturedOrigin = upstream.origin;
+    return Response.json({ source: "letsexchange" });
+  };
+
+  const response = await onRequest({
+    request: new Request("https://orahdex-preview.pages.dev/api/swap/route", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ assetIn: "BTC", assetOut: "ETH", amountIn: 0.01 }),
+    }),
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(capturedOrigin, "https://orah-dex.replit.app");
+  assert.equal(capturedPath, "/api/swap/route");
+  assert.deepEqual(await response.json(), { source: "letsexchange" });
+});
+
+test("Pages proxy forwards explicit swap creation requests to the active API", async () => {
+  let capturedPath = "";
+  let capturedBody = "";
+  let capturedOrigin = "";
+  globalThis.fetch = async (input, init) => {
+    const upstream = new URL(String(input));
+    capturedPath = upstream.pathname;
+    capturedOrigin = upstream.origin;
+    capturedBody = await new Response(init?.body).text();
+    return new Response('{"transaction_id":"swap-123"}', {
+      status: 201,
+      headers: { "content-type": "application/json" },
+    });
+  };
+
+  const body = {
+    coin_from: "BTC",
+    coin_to: "ETH",
+    network_from: "BTC",
+    network_to: "ETH",
+    deposit_amount: 0.01,
+    withdrawal: "0x1111111111111111111111111111111111111111",
+    best_venue: "changenow",
+  };
+  const response = await onRequest({
+    request: new Request(
+      "https://orahdex-preview.pages.dev/api/letsexchange/exchange",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      },
+    ),
+  });
+
+  assert.equal(response.status, 201);
+  assert.equal(capturedOrigin, "https://orah-dex.replit.app");
+  assert.equal(capturedPath, "/api/letsexchange/exchange");
+  assert.deepEqual(JSON.parse(capturedBody), body);
+});
+
+test("Pages proxy loads swap status from the active API", async () => {
+  let capturedUrl = "";
+  globalThis.fetch = async (input) => {
+    capturedUrl = String(input);
+    return Response.json({ transaction_id: "swap-123", status: "waiting" });
+  };
+
+  const response = await onRequest({
+    request: new Request(
+      "https://orahdex-preview.pages.dev/api/letsexchange/status/swap-123?venue=changenow",
+    ),
+  });
+
+  assert.equal(response.status, 200);
+  const upstream = new URL(capturedUrl);
+  assert.equal(upstream.origin, "https://orah-dex.replit.app");
+  assert.equal(upstream.pathname, "/api/letsexchange/status/swap-123");
+  assert.equal(upstream.searchParams.get("venue"), "changenow");
+});
+
 test("Pages proxy exposes the live BSV status route", async () => {
   let capturedOrigin = "";
   globalThis.fetch = async (input) => {
@@ -199,6 +340,36 @@ test("Pages proxy rejects writes to live exchange pair counts", async () => {
     ),
   });
   assert.equal(response.status, 405);
+  assert.equal(upstreamCalled, false);
+});
+
+test("Pages proxy rejects incorrect methods for swap endpoints", async () => {
+  let upstreamCalled = false;
+  globalThis.fetch = async () => {
+    upstreamCalled = true;
+    return new Response("unexpected");
+  };
+
+  const currencyResponse = await onRequest({
+    request: new Request(
+      "https://orahdex.example/api/letsexchange/currencies",
+      { method: "POST" },
+    ),
+  });
+  const estimateResponse = await onRequest({
+    request: new Request(
+      "https://orahdex.example/api/letsexchange/estimate",
+    ),
+  });
+  const exchangeResponse = await onRequest({
+    request: new Request(
+      "https://orahdex.example/api/letsexchange/exchange",
+    ),
+  });
+
+  assert.equal(currencyResponse.status, 405);
+  assert.equal(estimateResponse.status, 405);
+  assert.equal(exchangeResponse.status, 405);
   assert.equal(upstreamCalled, false);
 });
 
