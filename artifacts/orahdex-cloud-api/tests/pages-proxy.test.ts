@@ -11,8 +11,10 @@ test.afterEach(() => {
 test("Pages proxy forwards signed-order POST bodies to the Worker", async () => {
   let capturedMethod = "";
   let capturedBody = "";
+  let capturedOrigin = "";
   globalThis.fetch = async (input, init) => {
     capturedMethod = String(init?.method);
+    capturedOrigin = new URL(String(input)).origin;
     capturedBody = await new Response(init?.body).text();
     return new Response('{"id":"staging-order"}', {
       status: 201,
@@ -28,7 +30,52 @@ test("Pages proxy forwards signed-order POST bodies to the Worker", async () => 
   });
   assert.equal(response.status, 201);
   assert.equal(capturedMethod, "POST");
+  assert.equal(capturedOrigin, "https://orahdex-cloud-api.orahdex.workers.dev");
   assert.deepEqual(JSON.parse(capturedBody), { symbol: "A8/ETH", side: "sell" });
+});
+
+test("Pages proxy loads current market data from the active API", async () => {
+  let capturedUrl = "";
+  const marketRows = [{
+    symbol: "BTC/USDT",
+    baseAsset: "BTC",
+    lastPrice: 59964.25,
+    priceChangePercent24h: -0.725,
+    status: "active",
+  }];
+  globalThis.fetch = async (input) => {
+    capturedUrl = String(input);
+    return Response.json(marketRows);
+  };
+
+  const response = await onRequest({
+    request: new Request(
+      "https://orahdex-preview.pages.dev/api/markets?type=spot&quoteAssets=USDT&limit=5",
+    ),
+  });
+
+  assert.equal(response.status, 200);
+  const upstream = new URL(capturedUrl);
+  assert.equal(upstream.origin, "https://orah-dex.replit.app");
+  assert.equal(upstream.pathname, "/api/markets");
+  assert.equal(upstream.searchParams.get("type"), "spot");
+  assert.equal(upstream.searchParams.get("quoteAssets"), "USDT");
+  assert.deepEqual(await response.json(), marketRows);
+});
+
+test("Pages proxy exposes the live BSV status route", async () => {
+  let capturedOrigin = "";
+  globalThis.fetch = async (input) => {
+    capturedOrigin = new URL(String(input)).origin;
+    return Response.json({ online: true, blockHeight: 1 });
+  };
+
+  const response = await onRequest({
+    request: new Request("https://orahdex-preview.pages.dev/api/bsv-status"),
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(capturedOrigin, "https://orah-dex.replit.app");
 });
 
 test("Pages proxy forwards on-chain recovery requests to the Worker", async () => {
