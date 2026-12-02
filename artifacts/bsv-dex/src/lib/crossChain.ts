@@ -1,6 +1,7 @@
 export const ASSET_NATIVE_CHAIN: Record<string, string> = {
   BSV:  "bsv",
   BTC:  "bitcoin",
+  BCH:  "bitcoin-cash",
   LTC:  "litecoin",
   DOGE: "dogecoin",
   ADA:  "cardano",
@@ -45,6 +46,7 @@ export const CHAIN_DISPLAY: Record<string, string> = {
   kaspa:               "Kaspa",
   multiversx:          "MultiversX",
   bitcoin:             "Bitcoin",
+  "bitcoin-cash":      "Bitcoin Cash",
   litecoin:            "Litecoin",
   dogecoin:            "Dogecoin",
   dash:                "Dash",
@@ -80,7 +82,12 @@ export function walletCanReceive(
   const net = walletNetwork ?? "evm";
   if (assetChain === "evm")    return net === "evm";
   if (assetChain === "bsv")    return net === "bsv" || net === "bsv-test";
+  if (assetChain === "bitcoin") return net === "btc";
+  if (assetChain === "bitcoin-cash") return net === "bch";
   if (assetChain === "tron")   return net === "tron";
   if (assetChain === "solana") return net === "sol";
+  if (assetChain === "ripple") return net === "xrp";
+  if (assetChain === "litecoin") return net === "ltc";
+  if (assetChain === "dogecoin") return net === "doge";
   return false;
 }
