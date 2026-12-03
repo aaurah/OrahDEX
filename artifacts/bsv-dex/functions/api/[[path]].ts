@@ -19,6 +19,9 @@ export const onRequest = async (
   const isCloudflareHealthRoute =
     incoming.pathname === "/api/cloudflare/health";
   const isAppHealthRoute = incoming.pathname === "/api/health";
+  // Wallet valuations are public reads, not ledger credits or trading funds.
+  // Keep the separate order API and its escrow readiness checks unchanged.
+  const isWalletPricesRoute = incoming.pathname === "/api/prices-full";
   const isExchangePairCountRoute =
     incoming.pathname === "/api/letsexchange/pairs/count";
   const isBsvStatusRoute = incoming.pathname === "/api/bsv-status";
@@ -43,6 +46,7 @@ export const onRequest = async (
   const allowed =
     isCloudflareHealthRoute ||
     isAppHealthRoute ||
+    isWalletPricesRoute ||
     isBsvStatusRoute ||
     isPublicMarketRoute ||
     isExchangePairCountRoute ||
