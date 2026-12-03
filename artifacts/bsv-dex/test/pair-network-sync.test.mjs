@@ -160,7 +160,7 @@ test("desktop, mobile and WebView use the same guarded flow without changing aut
   assert.match(mobile, /if \(walletSessionBlocksOrder\)/);
   assert.match(mobile, /const walletSessionBlocksOrder = pairNetwork\.blocked && !pairNetwork\.routeUnavailable/);
   assert.equal((mobile.match(/disabled=\{isSubmitting \|\| walletSessionBlocksOrder \|\| \(showOrderForm && amtNum > 0 && \(externalWalletOrderbookUnavailable \|\| pairNetwork\.blocked\)\)\}/g) ?? []).length, 2);
-  assert.match(mobile, /disabled=\{!amount \|\| amtNum <= 0 \|\| isSubmitting \|\| aboveLeMax \|\| externalWalletOrderbookUnavailable \|\| pairNetwork\.blocked\}/);
+  assert.match(mobile, /disabled=\{!amount \|\| amtNum <= 0 \|\| isSubmitting \|\| externalWalletOrderbookUnavailable \|\| pairNetwork\.blocked\}/);
   assert.match(mobile, /data-testid="order-sheet-side-sell"[\s\S]*setSide\("sell"\);[\s\S]*setAmount\(""\)/);
   assert.match(mobile, /data-testid="order-sheet-side-buy"[\s\S]*setSide\("buy"\);[\s\S]*setAmount\(""\)/);
   assert.match(mobile, /usesApiBalance && walletAvailable > 0 && !externalWalletOrderbookUnavailable/);

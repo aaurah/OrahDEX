@@ -555,6 +555,7 @@ export async function findActiveEvmOrderbookOrders(
   knownLockTxHashes: string[] = [],
   requestedStartBlock?: bigint,
   knownOrderKeys: string[] = [],
+  scanRecentLogs = true,
 ): Promise<{
   orders: Array<{
     orderKey: Hex;
@@ -570,6 +571,8 @@ export async function findActiveEvmOrderbookOrders(
   }>;
   scannedThroughBlock: bigint | null;
   orphanedOrderKeys: Hex[];
+  unavailableLockTxHashes: Hex[];
+  escrowAvailable: boolean;
 }> {
   if (!/^0x[0-9a-fA-F]{40}$/.test(walletAddress)) {
     throw new Error("A valid Ethereum wallet address is required");
@@ -577,11 +580,18 @@ export async function findActiveEvmOrderbookOrders(
   const config = await getDeployedOrderbookEscrowConfig();
   const deploymentBlock = getDeploymentBlock();
   if (!config.available || deploymentBlock == null) {
-    return { orders: [], scannedThroughBlock: null, orphanedOrderKeys: [] };
+    return {
+      orders: [],
+      scannedThroughBlock: null,
+      orphanedOrderKeys: [],
+      unavailableLockTxHashes: [],
+      escrowAvailable: false,
+    };
   }
 
   const client = publicClient();
   const latestBlock = await client.getBlockNumber();
+  const unavailableLockTxHashes: Hex[] = [];
   const recentScanFloor = latestBlock > 999n ? latestBlock - 999n : 0n;
   const defaultStartBlock = deploymentBlock > recentScanFloor ? deploymentBlock : recentScanFloor;
   const requestedOrDefaultStart = requestedStartBlock ?? defaultStartBlock;
@@ -595,7 +605,10 @@ export async function findActiveEvmOrderbookOrders(
     try {
       receipt = await client.getTransactionReceipt({ hash: txHash as Hex });
     } catch (error) {
-      if (error instanceof TransactionReceiptNotFoundError) continue;
+      if (error instanceof TransactionReceiptNotFoundError) {
+        unavailableLockTxHashes.push(txHash as Hex);
+        continue;
+      }
       throw error;
     }
     if (receipt.status !== "success") continue;
@@ -623,20 +636,22 @@ export async function findActiveEvmOrderbookOrders(
   const makerTopic = encodeAbiParameters(parseAbiParameters("address"), [walletAddress as Address]);
 
   // Respect RPC plans that cap eth_getLogs at ten blocks per request.
-  for (let fromBlock = scanFromBlock; fromBlock <= latestBlock;) {
-    const toBlock = fromBlock + 9n < latestBlock ? fromBlock + 9n : latestBlock;
-    const chunk = await client.request({
-      method: "eth_getLogs",
-      params: [{
-        address: config.address,
-        fromBlock: `0x${fromBlock.toString(16)}`,
-        toBlock: `0x${toBlock.toString(16)}`,
-        topics: [ORDER_OPENED_TOPIC, null, makerTopic],
-      }],
-    } as any) as Array<{ blockNumber: string; transactionHash: Hex }>;
-    for (const log of chunk) logsByTx.set(log.transactionHash.toLowerCase(), log);
-    fromBlock = toBlock + 1n;
-    if (fromBlock <= latestBlock) await new Promise((resolve) => setTimeout(resolve, 75));
+  if (scanRecentLogs) {
+    for (let fromBlock = scanFromBlock; fromBlock <= latestBlock;) {
+      const toBlock = fromBlock + 9n < latestBlock ? fromBlock + 9n : latestBlock;
+      const chunk = await client.request({
+        method: "eth_getLogs",
+        params: [{
+          address: config.address,
+          fromBlock: `0x${fromBlock.toString(16)}`,
+          toBlock: `0x${toBlock.toString(16)}`,
+          topics: [ORDER_OPENED_TOPIC, null, makerTopic],
+        }],
+      } as any) as Array<{ blockNumber: string; transactionHash: Hex }>;
+      for (const log of chunk) logsByTx.set(log.transactionHash.toLowerCase(), log);
+      fromBlock = toBlock + 1n;
+      if (fromBlock <= latestBlock) await new Promise((resolve) => setTimeout(resolve, 75));
+    }
   }
 
   const recovered = new Map<string, {
@@ -721,8 +736,10 @@ export async function findActiveEvmOrderbookOrders(
   }
   return {
     orders: [...recovered.values()],
-    scannedThroughBlock: scanFromBlock <= latestBlock ? latestBlock : null,
+    scannedThroughBlock: scanRecentLogs && scanFromBlock <= latestBlock ? latestBlock : null,
     orphanedOrderKeys,
+    unavailableLockTxHashes,
+    escrowAvailable: true,
   };
 }
 
