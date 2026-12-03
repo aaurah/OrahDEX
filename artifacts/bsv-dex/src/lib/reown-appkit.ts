@@ -84,6 +84,11 @@ const appKit = createAppKit({
     icons: typeof window !== "undefined"
       ? [`${window.location.origin}${import.meta.env.BASE_URL}icon-512.png`]
       : ["https://orahdex.io/icon-512.png"],
+    // Only advertise a native return URL inside the signed OrahDEX Android WebView.
+    // Normal browser sessions keep browser-based WalletConnect redirect behavior.
+    redirect: typeof window !== "undefined" && "OrahNativeNotifications" in window
+      ? { native: "orahdex://" }
+      : undefined,
   },
   features: {
     analytics:     false,
