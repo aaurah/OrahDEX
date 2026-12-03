@@ -9,7 +9,7 @@ const exports = {};
 vm.runInNewContext(ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, { exports, Error });
-const { resolvePairNetwork, resolveSourceNetwork, pairNetworkAttemptKey, parseProviderChainId, isVerifiedPairSupported, verifyWalletSession, createWalletOperationGuard } = exports;
+const { resolvePairNetwork, describeUnavailablePairRoute, resolveSourceNetwork, pairNetworkAttemptKey, parseProviderChainId, isVerifiedPairSupported, verifyWalletSession, createWalletOperationGuard } = exports;
 
 const address = `0x${"a".repeat(40)}`;
 const other = `0x${"b".repeat(40)}`;
@@ -33,6 +33,15 @@ test("verified EVM routes require an explicit exact supported-pair entry", () =>
   for (const pairs of [undefined, null, {}, [], ["A8/BNB"], ["A8/ETH-PERP"], [1, "A8/BNB"]]) {
     assert.equal(isVerifiedPairSupported(pairs, "A8/ETH"), false);
   }
+});
+
+test("disabled Ethereum readiness is distinguished from an unregistered pair", () => {
+  const status = describeUnavailablePairRoute({ available: false, chainId: 1, supportedPairs: [] });
+  assert.equal(status.label, "Ethereum route unavailable");
+  assert.match(status.message, /server-side route enablement or escrow relayer readiness/i);
+  assert.match(status.message, /trading remains blocked/);
+  assert.equal(describeUnavailablePairRoute({ available: true, chainId: 1 }), null);
+  assert.equal(describeUnavailablePairRoute({ available: false, chainId: 56 }), null);
 });
 
 test("Exchange uses the exact canonical EVM source chain, independently of destination", () => {
@@ -155,6 +164,8 @@ test("desktop, mobile and WebView use the same guarded flow without changing aut
   assert.match(hook, /document.visibilityState/);
   assert.match(hook, /chainChanged/);
   assert.match(hook, /No verified EVM escrow route is registered for this pair/);
+  assert.match(hook, /describeUnavailablePairRoute/);
+  assert.match(hook, /blocked: settlementMode/);
   assert.match(hook, /eth_chainId/);
   assert.match(hook, /wallet.provider === "reown" && wallet.network === "evm"/);
   assert.match(hook, /verifyWalletSession/);
@@ -169,6 +180,7 @@ test("desktop, mobile and WebView use the same guarded flow without changing aut
   assert.doesNotMatch(hook, /console\.|wallet_addEthereumChain|signMessage|sendTransaction|seedPhrase|privateKey/);
   assert.match(escrow, /allowChainSwitch: false/);
   assert.match(banner, /state\.pairSymbol/);
+  assert.match(banner, /state\.routeLabel/);
   assert.match(banner, /state\.walletAddress/);
   assert.match(banner, /state\.connectedNetworkName/);
   assert.match(banner, /Check wallet session/);

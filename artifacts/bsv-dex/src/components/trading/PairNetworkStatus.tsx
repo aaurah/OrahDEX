@@ -14,7 +14,7 @@ export function PairNetworkStatus({ state }: { state: PairNetworkState }) {
         className={state.stage === "verified" ? "text-emerald-400" : state.stage === "error" ? "text-red-300" : "text-amber-200"}
       >
         <p className="font-semibold">
-          {state.pairSymbol} · {state.requiredNetworkName || "No verified route"}
+          {state.pairSymbol} · {state.routeLabel || "No verified route"}
         </p>
         <p className="mt-0.5 text-[11px] text-muted-foreground">
           Wallet {address}

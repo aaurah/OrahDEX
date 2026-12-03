@@ -38,6 +38,16 @@ export function resolvePairNetwork(symbol: string, metadata: unknown): PairNetwo
   return { chainId: Number(value.chainId), identity: value.address.toLowerCase() };
 }
 
+export function describeUnavailablePairRoute(metadata: unknown): { label: string; message: string } | null {
+  if (!metadata || typeof metadata !== "object") return null;
+  const value = metadata as Record<string, unknown>;
+  if (value.available !== false || value.chainId !== 1) return null;
+  return {
+    label: "Ethereum route unavailable",
+    message: "Ethereum wallet-orderbook trading is currently unavailable. Server-side route enablement or escrow relayer readiness has not passed. OrahDEX did not switch networks; trading remains blocked.",
+  };
+}
+
 /** Exchange source assets retain their canonical namespace and contract identity. */
 export function resolveSourceNetwork(asset: { id?: string; chainRef?: string } | null | undefined): PairNetworkTarget | null {
   if (!asset?.id || !asset.chainRef) return null;

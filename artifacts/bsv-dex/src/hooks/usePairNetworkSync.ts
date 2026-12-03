@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useWalletStore } from "@/store/useWalletStore";
 import { API_BASE } from "@/lib/api";
-import { pairNetworkAttemptKey, parseProviderChainId, resolvePairNetwork, resolveSourceNetwork, verifyWalletSession } from "@/lib/pairNetwork";
+import { describeUnavailablePairRoute, pairNetworkAttemptKey, parseProviderChainId, resolvePairNetwork, resolveSourceNetwork, verifyWalletSession } from "@/lib/pairNetwork";
 
 export function useNetworkSensitiveState<T>(initial: T) {
   const [value, setValue] = useState(initial);
@@ -20,6 +20,7 @@ export interface PairNetworkState {
   blocked: boolean;
   stage: Stage;
   pairSymbol: string;
+  routeLabel: string;
   walletAddress: string;
   requiredNetworkName: string;
   connectedNetworkName: string;
@@ -208,27 +209,32 @@ export function usePairNetworkSync(symbol: string, options: {
   }, [metadata.isError, metadata.refetch, settlementMode]);
   const pairSymbol = symbol.trim().toUpperCase();
   if (!visible) return {
-    visible, blocked: false, stage: "manual", pairSymbol, walletAddress: "",
+    visible, blocked: false, stage: "manual", pairSymbol, routeLabel: "", walletAddress: "",
     requiredNetworkName: "", connectedNetworkName: "", networkName: "", message: "", retry,
   };
   if (settlementMode && metadata.isError) return {
-    visible, blocked: true, stage: "error", pairSymbol, walletAddress: address ?? "",
+    visible, blocked: true, stage: "error", pairSymbol, routeLabel: "Route status unavailable", walletAddress: address ?? "",
     requiredNetworkName: "", connectedNetworkName: "", networkName: "",
     message: "Pair network metadata could not be checked. Retry before trading.", retry,
   };
   if (settlementMode && metadata.isPending) return {
-    visible, blocked: true, stage: "checking", pairSymbol, walletAddress: address ?? "",
+    visible, blocked: true, stage: "checking", pairSymbol, routeLabel: "Checking route…", walletAddress: address ?? "",
     requiredNetworkName: "", connectedNetworkName: "", networkName: "",
     message: "Checking the pair's verified network…", retry,
   };
-  if (!target) return {
-    visible, blocked: false, stage: "manual", pairSymbol, walletAddress: address ?? "",
-    requiredNetworkName: "", connectedNetworkName: "", networkName: "",
-    message: settlementMode
-      ? "No verified EVM escrow route is registered for this pair. No network switch was made; other chain and provider routes remain separate."
-      : "Select a canonical EVM source asset. Other chains need their own wallet connection; OrahDEX will not change the active network.",
-    retry,
-  };
+  if (!target) {
+    const unavailableRoute = settlementMode ? describeUnavailablePairRoute(metadata.data) : null;
+    return {
+      visible, blocked: settlementMode, stage: "manual", pairSymbol,
+      routeLabel: unavailableRoute?.label ?? "No verified route",
+      walletAddress: address ?? "",
+      requiredNetworkName: "", connectedNetworkName: "", networkName: "",
+      message: unavailableRoute?.message ?? (settlementMode
+        ? "No verified EVM escrow route is registered for this pair. No network switch was made; other chain and provider routes remain separate."
+        : "Select a canonical EVM source asset. Other chains need their own wallet connection; OrahDEX will not change the active network."),
+      retry,
+    };
+  }
   const selectedResult = result.key === key;
   const verified = selectedResult && result.stage === "verified" &&
     observedChainId === target.chainId && chainId === target.chainId;
@@ -243,6 +249,7 @@ export function usePairNetworkSync(symbol: string, options: {
     blocked: !verified,
     stage,
     pairSymbol,
+    routeLabel: requiredNetworkName || (target.chainId === 1 ? "Ethereum Mainnet" : `Chain ${target.chainId}`),
     walletAddress: address ?? "",
     requiredNetworkName,
     connectedNetworkName,
