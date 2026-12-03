@@ -57,3 +57,37 @@ test("the production confirmation input defaults to false", () => {
   assert.match(dispatch, /required: true/);
   assert.match(dispatch, /default: false/);
 });
+
+
+test("CI workflows use the pinned pnpm version and frozen lockfile", async () => {
+  for (const path of [
+    "../.github/workflows/cloudflare-pages.yml",
+    "../.github/workflows/orahdex-staging-validate.yml",
+    "../.github/workflows/orahdex-cloud-api.yml",
+  ]) {
+    const source = await readFile(new URL(path, import.meta.url), "utf8");
+    assert.match(source, /version: 10\\.26\\.1/);
+    assert.match(source, /pnpm install --frozen-lockfile/);
+    assert.doesNotMatch(source, /pnpm install --no-frozen-lockfile|npm install/);
+  }
+});
+
+test("staging frontend typecheck is a blocking validation step", async () => {
+  const source = await readFile(new URL("../.github/workflows/orahdex-staging-validate.yml", import.meta.url), "utf8");
+  const section = source.split("      - name: Audit frontend TypeScript\\n")[1]?.split("\\n      - name:")[0];
+  assert.ok(section);
+  assert.doesNotMatch(section, /continue-on-error:\\s*true/);
+  assert.match(section, /pnpm --filter @workspace\\/bsv-dex typecheck/);
+});
+
+test("Cloud API deployment is staging-only and requires explicit manual confirmation", async () => {
+  const source = await readFile(new URL("../.github/workflows/orahdex-cloud-api.yml", import.meta.url), "utf8");
+  const section = source.split("      - name: Deploy staging Worker\\n")[1];
+  assert.ok(section);
+  const condition = section.match(/^        if: \\$\\{\\{ (.+) \\}\\}$/m)?.[1];
+  assert.ok(condition);
+  assert.match(condition, /workflow_dispatch/);
+  assert.match(condition, /refs\\/heads\\/Main/);
+  assert.match(condition, /confirm_staging_deploy == true/);
+  assert.match(source, /default: false/);
+});
