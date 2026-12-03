@@ -9,6 +9,20 @@ export function pairNetworkAttemptKey(identity: string, observedChainId: number 
   return `${identity}:observed-chain:${observedChainId ?? "unknown"}`;
 }
 
+export function isDisconnectedPairNetworkSession(args: {
+  enabled: boolean;
+  pairSymbol: string;
+  previous: { pairSymbol: string; walletAddress: string } | null;
+  walletAddress: string | null;
+  provider: string | null;
+}): boolean {
+  return args.enabled &&
+    args.previous?.pairSymbol === args.pairSymbol &&
+    args.previous.walletAddress.length > 0 &&
+    !args.walletAddress &&
+    args.provider === null;
+}
+
 export function parseProviderChainId(value: unknown): number | null {
   if (typeof value !== "string" || !/^0x[0-9a-f]+$/i.test(value)) return null;
   try {
