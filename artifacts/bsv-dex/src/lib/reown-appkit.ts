@@ -84,6 +84,11 @@ const appKit = createAppKit({
     icons: typeof window !== "undefined"
       ? [`${window.location.origin}${import.meta.env.BASE_URL}icon-512.png`]
       : ["https://orahdex.io/icon-512.png"],
+    // Return users to the installed OrahDEX Android app after MetaMask/WalletConnect.
+    redirect: {
+      native: "com.orahdex.app://wallet-connect",
+      universal: "https://orahdex.com/wallet-connect",
+    },
   },
   features: {
     analytics:     false,
