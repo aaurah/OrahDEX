@@ -643,7 +643,9 @@ export function ExchangePage() {
                 settlement, confirmation, refund and recovery are verified end to end.
               </p>
             </div>
-            {false && (
+            {/* Keep legacy execution disabled without defeating TypeScript's
+                null checks inside this retained, non-executable reference UI. */}
+            {Boolean(false) && (
               <div className="mt-3">
             {orderResult ? (
               /* ── Success: show deposit address + tracker ── */

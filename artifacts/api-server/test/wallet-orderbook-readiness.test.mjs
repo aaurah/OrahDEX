@@ -33,7 +33,7 @@ test("external EVM wallet orders require the active Ethereum escrow route", () =
 
 test("unsupported external wallet routes disable desktop and mobile quick-fill and submission", () => {
   assert.match(desktopOrderForm, /externalWalletOrderbookUnavailable/);
-  assert.match(desktopOrderForm, /disabled=\{externalWalletOrderbookUnavailable \|\| availableAmt <= 0\}/);
+  assert.match(desktopOrderForm, /disabled=\{externalWalletOrderbookUnavailable \|\| availableAmt <= 0 \|\| \(walletOrderbookAvailable && !walletMax\.ready\)\}/);
   assert.match(desktopOrderForm, /!externalWalletOrderbookUnavailable/);
 
   assert.match(mobileTrade, /externalWalletOrderbookUnavailable/);

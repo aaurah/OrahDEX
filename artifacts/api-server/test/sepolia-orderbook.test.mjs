@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { toFunctionSelector } from "viem";
 import vm from "node:vm";
 import ts from "typescript";
 
@@ -49,8 +50,13 @@ function createScannerHarness({ failAtRequest, logChunks = new Map() } = {}) {
   const eventLog = { address: escrowAddress, data: "0xopened", topics: [] };
   decodedEvents.set(eventLog.data, orderEvent);
   const rpcClient = {
+    async getChainId() { return 1; },
     async getBytecode() {
-      return "0x1234";
+      return `0x${[
+        "openOrder(bytes32,uint8,address,address,uint256,uint256,uint256,uint64)",
+        "settle(bytes32,bytes32,bytes32,uint256,uint256)",
+        "cancel(bytes32)",
+      ].map(signature => toFunctionSelector(signature).slice(2)).join("")}`;
     },
     async readContract({ functionName }) {
       if (functionName === "feeBps") return 25n;
@@ -112,6 +118,7 @@ function createScannerHarness({ failAtRequest, logChunks = new Map() } = {}) {
     parseUnits: () => 1n,
     stringToHex: (value) => value,
     toBytes: () => new Uint8Array(),
+    toFunctionSelector,
     TransactionReceiptNotFoundError: class TransactionReceiptNotFoundError extends Error {},
   };
   const context = vm.createContext({

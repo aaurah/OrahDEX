@@ -8,13 +8,6 @@ on:
         required: true
         type: boolean
         default: false
-  push:
-    branches:
-      - feature/orahdex-cloud-api
-    paths:
-      - "artifacts/bsv-dex/**"
-      - "artifacts/orahdex-cloud-api/**"
-      - ".github/workflows/orahdex-staging-validate.yml"
 
 permissions:
   contents: read
@@ -84,7 +77,7 @@ jobs:
     needs: validate
     if: >-
       github.event_name == 'workflow_dispatch' &&
-      github.ref == 'refs/heads/feature/orahdex-cloud-api' &&
+      github.ref == 'refs/heads/Main' &&
       inputs.deploy_preview == true
     runs-on: ubuntu-latest
     timeout-minutes: 30

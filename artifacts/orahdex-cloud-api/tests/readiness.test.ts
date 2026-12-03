@@ -18,8 +18,9 @@ function fixture(overrides: Record<string, string> = {}, unresolved = 0) {
     ...overrides,
   };
   globalThis.fetch = async (input, init) => {
-    assert.equal(String(input), "https://rpc.fixture.invalid");
-    const request = JSON.parse(String(init?.body));
+    const incoming = input instanceof Request ? input : new Request(input, init);
+    assert.equal(incoming.url, "https://rpc.fixture.invalid/");
+    const request = await incoming.json() as { id: number; method: string };
     calls.push(request.method);
     assert.ok(Object.hasOwn(results, request.method), `Only fixture read methods allowed: ${request.method}`);
     return Response.json({ jsonrpc: "2.0", id: request.id, result: results[request.method] });
