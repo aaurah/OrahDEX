@@ -9,7 +9,7 @@ const exports = {};
 vm.runInNewContext(ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, { exports, Error });
-const { resolvePairNetwork, resolveSourceNetwork, pairNetworkAttemptKey, verifyPairNetwork, createPairNetworkQueue, createWalletOperationGuard } = exports;
+const { resolvePairNetwork, resolveSourceNetwork, pairNetworkAttemptKey, parseProviderChainId, verifyPairNetwork, createPairNetworkQueue, createWalletOperationGuard } = exports;
 
 const address = `0x${"a".repeat(40)}`;
 const other = `0x${"b".repeat(40)}`;
@@ -83,6 +83,14 @@ test("a manual wallet chain change re-verifies the current pair without guessing
   const onEthereum = pairNetworkAttemptKey(selection, 1);
   assert.notEqual(onPolygon, onEthereum);
   assert.equal(pairNetworkAttemptKey(selection, 137), onPolygon);
+});
+
+test("EIP-1193 chain notifications are parsed exactly and reject malformed values", () => {
+  assert.equal(parseProviderChainId("0x1"), 1);
+  assert.equal(parseProviderChainId("0x89"), 137);
+  for (const value of ["1", "0x0", "0x-1", "", null, 1, "ethereum"]) {
+    assert.equal(parseProviderChainId(value), null);
+  }
 });
 
 test("MOCK: already-correct wallet is verified without a switch request", async () => {
@@ -175,6 +183,8 @@ test("desktop, mobile and WebView use the same guarded flow without changing aut
   assert.match(hook, /getAppKitWagmiConfig/);
   assert.match(hook, /transaction.status === "pending"/);
   assert.match(hook, /document.visibilityState/);
+  assert.match(hook, /chainChanged/);
+  assert.match(hook, /eth_chainId/);
   assert.match(hook, /wallet.provider === "reown" && wallet.network === "evm"/);
   assert.match(exchange, /canonicalId: asset.id/);
   assert.match(exchange, /mode: "source"/);

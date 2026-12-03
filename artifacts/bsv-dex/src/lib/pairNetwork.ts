@@ -9,6 +9,14 @@ export function pairNetworkAttemptKey(identity: string, observedChainId: number 
   return `${identity}:observed-chain:${observedChainId ?? "unknown"}`;
 }
 
+export function parseProviderChainId(value: unknown): number | null {
+  if (typeof value !== "string" || !/^0x[0-9a-f]+$/i.test(value)) return null;
+  try {
+    const id = Number(BigInt(value));
+    return Number.isSafeInteger(id) && id > 0 ? id : null;
+  } catch { return null; }
+}
+
 export function resolvePairNetwork(symbol: string, metadata: unknown): PairNetworkTarget | null {
   if (!metadata || typeof metadata !== "object") return null;
   const value = metadata as Record<string, unknown>;
@@ -51,7 +59,7 @@ export async function verifyPairNetwork(args: {
   switchChain: (chainId: number) => Promise<unknown>;
   blocked: () => boolean;
   current: () => boolean;
-}): Promise<void> {
+}): Promise<number> {
   const initial = args.connection();
   const assertCurrent = () => {
     const account = args.connection();
@@ -81,9 +89,11 @@ export async function verifyPairNetwork(args: {
     assertCurrent();
     await args.switchChain(args.chainId);
   }
-  if (await inspect() !== BigInt(args.chainId)) {
+  const after = await inspect();
+  if (after !== BigInt(args.chainId)) {
     throw new Error("The wallet has not confirmed the pair's network. Trading remains blocked.");
   }
+  return Number(after);
 }
 
 /** Serialize network prompts across desktop/mobile mounts; never retry a pending request. */

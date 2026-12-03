@@ -3,7 +3,7 @@ import { useIsMutating, useQuery, useQueryClient } from "@tanstack/react-query";
 import { create } from "zustand";
 import { useWalletStore } from "@/store/useWalletStore";
 import { API_BASE } from "@/lib/api";
-import { createPairNetworkQueue, createWalletOperationGuard, pairNetworkAttemptKey, resolvePairNetwork, resolveSourceNetwork, verifyPairNetwork } from "@/lib/pairNetwork";
+import { createPairNetworkQueue, createWalletOperationGuard, pairNetworkAttemptKey, parseProviderChainId, resolvePairNetwork, resolveSourceNetwork, verifyPairNetwork } from "@/lib/pairNetwork";
 
 const queue = createPairNetworkQueue();
 const activity = create<{ operations: number; switching: boolean }>(() => ({ operations: 0, switching: false }));
@@ -27,6 +27,11 @@ export function useNetworkSensitiveState<T>(initial: T) {
 }
 
 type Stage = "checking" | "manual" | "deferred" | "switching" | "verified" | "error";
+type Eip1193EventProvider = {
+  on?: (event: string, handler: (value: unknown) => void) => void;
+  removeListener?: (event: string, handler: (value: unknown) => void) => void;
+  request: (args: { method: string }) => Promise<unknown>;
+};
 export interface PairNetworkState {
   visible: boolean;
   blocked: boolean;
@@ -64,6 +69,7 @@ export function usePairNetworkSync(symbol: string, options: {
   const key = `${options.mode ?? "orderbook"}:${address?.toLowerCase()}:${symbol.toUpperCase()}:${target?.chainId}:${target?.identity}`;
   const requestKey = pairNetworkAttemptKey(key, chainId);
   const [result, setResult] = useState({ key: "", stage: "checking" as Stage, message: "", name: "" });
+  const [observedChainId, setObservedChainId] = useState<number | null>(chainId);
   const [retryCount, setRetryCount] = useState(0);
   const [foreground, setForeground] = useState(() => document.visibilityState === "visible");
   const attempted = useRef("");
@@ -78,6 +84,48 @@ export function usePairNetworkSync(symbol: string, options: {
     document.addEventListener("visibilitychange", update);
     return () => { mounted.current = false; document.removeEventListener("visibilitychange", update); };
   }, []);
+
+  useEffect(() => {
+    if (!visible) return;
+    let cancelled = false;
+    let connectedProvider: Eip1193EventProvider | null = null;
+    const onChainChanged = (value: unknown) => {
+      const nextChain = parseProviderChainId(value);
+      if (!nextChain || !mounted.current) return;
+      const wallet = useWalletStore.getState();
+      if (wallet.provider !== "reown" || wallet.address?.toLowerCase() !== address?.toLowerCase()) return;
+      setObservedChainId(nextChain);
+      if (wallet.chainId !== nextChain) {
+        wallet.switchChain(nextChain);
+        void queryClient.invalidateQueries({
+          predicate: query => query.queryKey.some(part => typeof part === "string" && /balance/i.test(part)),
+        });
+      }
+    };
+    void (async () => {
+      try {
+        const { getAccount } = await import("wagmi/actions");
+        const { getAppKitWagmiConfig } = await import("@/lib/reown-appkit");
+        const account = getAccount(getAppKitWagmiConfig());
+        if (cancelled || !account.isConnected ||
+            account.address?.toLowerCase() !== address?.toLowerCase()) return;
+        const candidate = await account.connector?.getProvider();
+        if (cancelled || !candidate || typeof candidate !== "object" ||
+            typeof (candidate as { request?: unknown }).request !== "function") return;
+        const typedProvider = candidate as Eip1193EventProvider;
+        connectedProvider = typedProvider;
+        const liveChain = parseProviderChainId(await typedProvider.request({ method: "eth_chainId" }));
+        if (liveChain && !cancelled) onChainChanged(`0x${liveChain.toString(16)}`);
+        typedProvider.on?.("chainChanged", onChainChanged);
+      } catch {
+        // Live chain events are a freshness path; the pre-sign verification remains authoritative.
+      }
+    })();
+    return () => {
+      cancelled = true;
+      connectedProvider?.removeListener?.("chainChanged", onChainChanged);
+    };
+  }, [visible, address, queryClient]);
 
   useEffect(() => {
     if (!visible || !target || (settlementMode && (metadata.isError || metadata.isFetching)) || !foreground) return;
@@ -100,7 +148,7 @@ export function usePairNetworkSync(symbol: string, options: {
       const config = getAppKitWagmiConfig();
       const chain = config.chains.find(chain => chain.id === selectedTarget.chainId);
       if (!chain) throw new Error("This pair's network is not supported by the connected Reown configuration.");
-      await verifyPairNetwork({
+      const verifiedChain = await verifyPairNetwork({
         address: selectedAddress,
         chainId: selectedTarget.chainId,
         connection: () => {
@@ -123,6 +171,7 @@ export function usePairNetworkSync(symbol: string, options: {
       if (!isCurrent()) return;
       const wallet = useWalletStore.getState();
       if (wallet.address?.toLowerCase() !== selectedAddress.toLowerCase() || wallet.provider !== "reown") return;
+      setObservedChainId(verifiedChain);
       if (wallet.chainId !== selectedTarget.chainId) {
         wallet.switchChain(selectedTarget.chainId);
         void queryClient.invalidateQueries({
@@ -167,7 +216,8 @@ export function usePairNetworkSync(symbol: string, options: {
     retry,
   };
   const selectedResult = result.key === key;
-  const verified = selectedResult && result.stage === "verified" && chainId === target.chainId;
+  const verified = selectedResult && result.stage === "verified" &&
+    observedChainId === target.chainId && chainId === target.chainId;
   const stage = verified ? "verified" : selectedResult && result.stage === "error" ? "error"
     : busy || !foreground ? "deferred" : selectedResult && result.stage === "switching" && switching ? "switching" : "checking";
   return {
