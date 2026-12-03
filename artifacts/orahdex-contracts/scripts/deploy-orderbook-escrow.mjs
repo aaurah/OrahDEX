@@ -5,6 +5,7 @@ import { ContractFactory, Interface, Wallet, formatEther, isAddress, ZeroAddress
 
 const CHAIN_ID = 1;
 const FEE_BPS = 10;
+const REQUIRED_WALLET = "0x67C7f23eE49B6417661748F23F743C0B274039e2";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const artifactPath = path.join("/tmp/orahdex-hardhat-artifacts", "contracts", "OrahDEXOrderbookEscrow.sol", "OrahDEXOrderbookEscrow.json");
 const outputPath = path.join(__dirname, "..", "deployments", "orderbook-1.json");
@@ -54,6 +55,9 @@ async function main() {
   if (!feeRecipient || !isAddress(feeRecipient) || feeRecipient.toLowerCase() === ZeroAddress) {
     throw new Error("EVM_ORDERBOOK_FEE_RECIPIENT must be a non-zero Ethereum address.");
   }
+  if (feeRecipient.toLowerCase() !== REQUIRED_WALLET.toLowerCase()) {
+    throw new Error("Orderbook deployment is restricted to the configured wallet fee recipient.");
+  }
   if (fs.existsSync(outputPath)) {
     throw new Error(`Deployment record already exists at ${outputPath}; refusing a second mainnet deployment.`);
   }
@@ -61,6 +65,9 @@ async function main() {
 
   const artifact = JSON.parse(fs.readFileSync(artifactPath, "utf8"));
   const wallet = new Wallet(privateKey);
+  if (wallet.address.toLowerCase() !== REQUIRED_WALLET.toLowerCase()) {
+    throw new Error("The deployment signer must be the configured wallet. A server or relayer key cannot deploy this escrow.");
+  }
   const iface = new Interface(artifact.abi);
   const factory = new ContractFactory(artifact.abi, artifact.bytecode, wallet);
   const deployRequest = await factory.getDeployTransaction(feeRecipient, FEE_BPS);
@@ -93,6 +100,10 @@ async function main() {
   }
   if (process.env.EVM_ORDERBOOK_DEPLOY_DRY_RUN === "true") {
     console.log("Dry run: gas estimate completed; no transaction was sent.");
+    return;
+  }
+  if (process.env.EVM_ORDERBOOK_DEPLOY_BROADCAST !== "true") {
+    console.log("Preparation only: no transaction was sent. Mainnet broadcast requires separate explicit approval.");
     return;
   }
 

@@ -57,6 +57,10 @@ export interface QuoteFailure {
   maxAmountAtomic?: string;
 }
 
+type ProviderQuoteResult =
+  | { quote: ProviderQuote; failure?: never }
+  | { quote?: null; failure: QuoteFailure };
+
 export const CANONICAL_ASSETS: CanonicalAsset[] = [
   {
     id: "bip122:000000000019d6689c085ae165831e93/slip44:0",
@@ -288,13 +292,13 @@ function hasCredential(...keys: string[]): boolean {
   return keys.every((key) => Boolean(process.env[key]?.trim()));
 }
 
-export function getUniversalProviderRegistry() {
+export async function getUniversalProviderRegistry() {
   const changellyReady = hasCredential("CHANGELLY_API_KEY", "CHANGELLY_PRIVATE_KEY");
   const zeroXReady = hasCredential("ZEROX_API_KEY");
   const oneInchReady = hasCredential("ONEINCH_API_KEY");
   const jupiterReady = hasCredential("JUPITER_API_KEY");
   const simpleSwapReady = hasCredential("SIMPLESWAP_API_KEY");
-  const letsExchangeReady = isLetsExchangeConfigured();
+  const letsExchangeReady = await isLetsExchangeConfigured();
 
   const rows: Array<{
     id: UniversalProviderId;
@@ -595,7 +599,7 @@ async function quoteChangeNOW(
   toAsset: CanonicalAsset,
   fromAmountAtomic: string,
   fetchImpl: typeof fetch,
-): Promise<{ quote: ProviderQuote | null; failure?: QuoteFailure }> {
+): Promise<ProviderQuoteResult> {
   const fromId = changeNowAssetId(fromAsset);
   const toId = changeNowAssetId(toAsset);
   if (!fromId || !toId) return { failure: { providerId: "changenow", reason: "This exact asset/network is not mapped for ChangeNOW." } };
@@ -682,7 +686,7 @@ async function quoteSimpleSwap(
   toAsset: CanonicalAsset,
   fromAmountAtomic: string,
   fetchImpl: typeof fetch,
-): Promise<{ quote: ProviderQuote | null; failure?: QuoteFailure }> {
+): Promise<ProviderQuoteResult> {
   const apiKey = process.env.SIMPLESWAP_API_KEY?.trim();
   if (!apiKey) return { failure: { providerId: "simpleswap", reason: "SimpleSwap v3 API key is not configured." } };
   const fromTicker = fromAsset.providerIds.simpleswap;
@@ -799,8 +803,8 @@ async function quoteLetsExchange(
   fromAsset: CanonicalAsset,
   toAsset: CanonicalAsset,
   fromAmountAtomic: string,
-): Promise<{ quote: ProviderQuote | null; failure?: QuoteFailure }> {
-  if (!isLetsExchangeConfigured()) {
+): Promise<ProviderQuoteResult> {
+  if (!await isLetsExchangeConfigured()) {
     return { failure: { providerId: "letsexchange", reason: "LetsExchange API credential is not configured." } };
   }
   const catalogResponse = await leRequest("/v2/coins", "GET", undefined, 8_000);

@@ -8,9 +8,12 @@ import React, {
   ReactNode,
 } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { AppState } from "react-native";
+import { AppState, Platform } from "react-native";
 import * as LocalAuthentication from "expo-local-authentication";
 import * as Crypto from "expo-crypto";
+import * as SecureStore from "expo-secure-store";
+import { derivePin, equalHash } from "@/lib/pin-crypto";
+import { apiRequest } from "@/lib/query-client";
 
 export type WalletNetwork = "bsv" | "evm";
 
@@ -34,6 +37,11 @@ export interface ExchangeBalance {
 }
 
 interface WalletContextType {
+  securityReady: boolean;
+  securityError: string | null;
+  balanceError: string | null;
+  balanceUpdatedAt: number | null;
+  pinLockoutUntil: number;
   wallet: ConnectedWallet | null;
   isConnecting: boolean;
   connect: (wallet: ConnectedWallet) => void;
@@ -66,7 +74,20 @@ const STORAGE_KEYS = {
   BIOMETRICS_ENABLED: "aura_biometrics_enabled",
 } as const;
 
-const BASE_URL = `https://${process.env.EXPO_PUBLIC_DOMAIN}`;
+const SECURE_PIN = "orahdex.pin.v2";
+const SECURE_ATTEMPTS = "orahdex.pin.attempts";
+type PinRecord = { hash: string; salt: string; algorithm: "legacy" | "pbkdf2"; biometrics: boolean };
+async function readProtected(key: string) {
+  return Platform.OS === "web" ? AsyncStorage.getItem(key) : SecureStore.getItemAsync(key);
+}
+async function writeProtected(key: string, value: string) {
+  if (Platform.OS === "web") await AsyncStorage.setItem(key, value);
+  else await SecureStore.setItemAsync(key, value, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY });
+}
+async function deleteProtected(key: string) {
+  if (Platform.OS === "web") await AsyncStorage.removeItem(key);
+  else await SecureStore.deleteItemAsync(key);
+}
 
 const COIN_COLORS: Record<string, string> = {
   BSV: "#EAB308", BTC: "#F97316", ETH: "#8B5CF6", SOL: "#06B6D4",
@@ -104,6 +125,11 @@ function genSalt(): string {
 }
 
 const WalletContext = createContext<WalletContextType>({
+  securityReady: false,
+  securityError: null,
+  balanceError: null,
+  balanceUpdatedAt: null,
+  pinLockoutUntil: 0,
   wallet: null,
   isConnecting: false,
   connect: () => {},
@@ -127,6 +153,16 @@ const WalletContext = createContext<WalletContextType>({
 });
 
 export function WalletProvider({ children }: { children: ReactNode }) {
+  const [securityReady, setSecurityReady] = useState(false);
+  const [securityError, setSecurityError] = useState<string | null>(null);
+  const [balanceError, setBalanceError] = useState<string | null>(null);
+  const [balanceUpdatedAt, setBalanceUpdatedAt] = useState<number | null>(null);
+  const [pinLockoutUntil, setPinLockoutUntil] = useState(0);
+  const pinRecord = useRef<PinRecord | null>(null);
+  const failedAttempts = useRef({ count: 0, until: 0 });
+  const authenticating = useRef(false);
+  const verifying = useRef(false);
+  const balanceGeneration = useRef(0);
   const [wallet, setWallet] = useState<ConnectedWallet | null>(null);
   const [isConnecting] = useState(false);
   const [exchangeBalances, setExchangeBalances] = useState<ExchangeBalance[]>([]);
@@ -146,9 +182,10 @@ export function WalletProvider({ children }: { children: ReactNode }) {
 
   // Detect device biometric capability once
   useEffect(() => {
+    if (Platform.OS === "web") return;
     LocalAuthentication.hasHardwareAsync().then((has) => {
       if (has) LocalAuthentication.isEnrolledAsync().then(setHasBiometrics);
-    });
+    }).catch(() => setHasBiometrics(false));
   }, []);
 
   // Hydrate persisted state on mount
@@ -163,32 +200,52 @@ export function WalletProvider({ children }: { children: ReactNode }) {
           AsyncStorage.getItem(STORAGE_KEYS.BIOMETRICS_ENABLED),
         ]);
 
+      let record: PinRecord | null = null;
+      const secure = await readProtected(SECURE_PIN);
+      if (secure) {
+        record = JSON.parse(secure);
+        if (!record?.hash || !record.salt || !["legacy", "pbkdf2"].includes(record.algorithm)) {
+          throw new Error("App lock data is invalid. Protection has not been disabled.");
+        }
+      } else if (storedPinEnabled === "true") {
+        if (!storedHash || !storedSalt) throw new Error("App lock data is incomplete.");
+        record = { hash: storedHash, salt: storedSalt, algorithm: "legacy", biometrics: storedBio === "true" };
+        await writeProtected(SECURE_PIN, JSON.stringify(record));
+      }
+      if (record) {
+        pinRecord.current = record;
+        setPinHash(record.hash);
+        setPinSalt(record.salt);
+        setPinEnabled(true);
+        pinEnabledRef.current = true;
+        setBiometricsEnabled(record.biometrics);
+        setIsLocked(true);
+        const attempts = await readProtected(SECURE_ATTEMPTS);
+        if (attempts) {
+          const parsed = JSON.parse(attempts);
+          if (!Number.isFinite(parsed.count) || !Number.isFinite(parsed.until)) throw new Error("App lock attempt data is invalid.");
+          failedAttempts.current = parsed;
+          setPinLockoutUntil(parsed.until);
+        }
+        await Promise.all([STORAGE_KEYS.PIN_HASH, STORAGE_KEYS.PIN_SALT].map(key => AsyncStorage.removeItem(key)));
+      }
       if (rawWallet) {
         try {
           const w: ConnectedWallet = JSON.parse(rawWallet);
           setWallet(w);
           walletRef.current = w;
-          if (storedPinEnabled === "true" && storedHash) {
-            setIsLocked(true);
-          }
         } catch {
           // corrupted storage — ignore
         }
       }
-      if (storedHash) setPinHash(storedHash);
-      if (storedSalt) setPinSalt(storedSalt);
-      if (storedPinEnabled === "true") {
-        setPinEnabled(true);
-        pinEnabledRef.current = true;
-      }
-      if (storedBio === "true") setBiometricsEnabled(true);
-    })();
+    })().catch(() => setSecurityError("Could not read protected app-lock storage. Restart the app; protection has not been disabled."))
+      .finally(() => setSecurityReady(true));
   }, []);
 
   // Auto-lock when app goes to background
   useEffect(() => {
     const sub = AppState.addEventListener("change", (state) => {
-      if ((state === "background" || state === "inactive") && pinEnabledRef.current && walletRef.current) {
+      if (state === "background" && pinEnabledRef.current && !authenticating.current) {
         setIsLocked(true);
       }
     });
@@ -199,21 +256,23 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   const refreshBalance = useCallback(async () => {
     const w = walletRef.current;
     if (!w) return;
+    const generation = balanceGeneration.current;
     setIsLoadingBalances(true);
     try {
-      const r = await fetch(
-        `${BASE_URL}/api/portfolio?walletAddress=${encodeURIComponent(w.address)}`
-      );
-      if (r.ok) {
+      const r = await apiRequest(`/api/portfolio?walletAddress=${encodeURIComponent(w.address)}`);
+      if (generation === balanceGeneration.current && walletRef.current?.address === w.address) {
         const data = await r.json();
+        if (generation !== balanceGeneration.current) return;
         setExchangeBalances(data.balances ?? []);
         setTotalValueUSD(data.totalValueUSD ?? 0);
         setTotalPnlPercent(data.totalPnlPercent ?? 0);
+        setBalanceError(null);
+        setBalanceUpdatedAt(Date.now());
       }
-    } catch {
-      // silently ignore – show stale data
+    } catch (error) {
+      if (generation === balanceGeneration.current) setBalanceError(error instanceof Error ? error.message : "Balance refresh failed.");
     } finally {
-      setIsLoadingBalances(false);
+      if (generation === balanceGeneration.current) setIsLoadingBalances(false);
     }
   }, []);
 
@@ -230,60 +289,99 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   }, [wallet, refreshBalance]);
 
   const connect = useCallback((w: ConnectedWallet) => {
+    balanceGeneration.current++;
+    setExchangeBalances([]);
+    setBalanceError(null);
+    setBalanceUpdatedAt(null);
     setWallet(w);
     walletRef.current = w;
     AsyncStorage.setItem(STORAGE_KEYS.WALLET, JSON.stringify(w));
   }, []);
 
   const disconnect = useCallback(() => {
+    balanceGeneration.current++;
     setWallet(null);
     walletRef.current = null;
     setExchangeBalances([]);
     setTotalValueUSD(0);
     setTotalPnlPercent(0);
-    setIsLocked(false);
-    setPinEnabled(false);
-    pinEnabledRef.current = false;
-    setPinHash(null);
-    setPinSalt(null);
-    setBiometricsEnabled(false);
+    setBalanceError(null);
+    setBalanceUpdatedAt(null);
+    setIsLoadingBalances(false);
     AsyncStorage.removeItem(STORAGE_KEYS.WALLET);
-    AsyncStorage.removeItem(STORAGE_KEYS.PIN_HASH);
-    AsyncStorage.removeItem(STORAGE_KEYS.PIN_SALT);
-    AsyncStorage.removeItem(STORAGE_KEYS.PIN_ENABLED);
-    AsyncStorage.removeItem(STORAGE_KEYS.BIOMETRICS_ENABLED);
+    // Disconnecting a wallet must not turn off device app-lock protection.
   }, []);
 
   const setPin = useCallback(async (pin: string) => {
     const salt = genSalt();
-    const hash = await hashPin(pin, salt);
+    const hash = await derivePin(pin, salt);
+    const record: PinRecord = { hash, salt, algorithm: "pbkdf2", biometrics: false };
+    await writeProtected(SECURE_PIN, JSON.stringify(record));
+    await writeProtected(SECURE_ATTEMPTS, JSON.stringify({ count: 0, until: 0 }));
+    pinRecord.current = record;
+    failedAttempts.current = { count: 0, until: 0 };
+    setPinLockoutUntil(0);
+    setBiometricsEnabled(false);
     setPinHash(hash);
     setPinSalt(salt);
     setPinEnabled(true);
     pinEnabledRef.current = true;
     setIsLocked(false);
-    await Promise.all([
-      AsyncStorage.setItem(STORAGE_KEYS.PIN_HASH, hash),
-      AsyncStorage.setItem(STORAGE_KEYS.PIN_SALT, salt),
-      AsyncStorage.setItem(STORAGE_KEYS.PIN_ENABLED, "true"),
-    ]);
+    await Promise.all([STORAGE_KEYS.PIN_HASH, STORAGE_KEYS.PIN_SALT, STORAGE_KEYS.PIN_ENABLED, STORAGE_KEYS.BIOMETRICS_ENABLED].map(key => AsyncStorage.removeItem(key)));
   }, []);
 
   const verifyPin = useCallback(
     async (pin: string): Promise<boolean> => {
-      if (!pinHash || !pinSalt) return false;
-      const candidate = await hashPin(pin, pinSalt);
-      return candidate === pinHash;
+      if (verifying.current || failedAttempts.current.until > Date.now()) return false;
+      const record = pinRecord.current;
+      if (!record || !pinHash || !pinSalt || !/^\d{6}$/.test(pin)) return false;
+      verifying.current = true;
+      try {
+        const candidate = record.algorithm === "legacy" ? await hashPin(pin, pinSalt) : await derivePin(pin, pinSalt);
+        const valid = equalHash(candidate, pinHash);
+        if (!valid) {
+          const count = failedAttempts.current.until > 0 && failedAttempts.current.until <= Date.now()
+            ? 1 : failedAttempts.current.count + 1;
+          const until = count >= 5 ? Date.now() + 30_000 : 0;
+          failedAttempts.current = { count, until };
+          await writeProtected(SECURE_ATTEMPTS, JSON.stringify({ count, until }));
+          setPinLockoutUntil(until);
+          return false;
+        }
+        if (record.algorithm === "legacy") {
+          const salt = genSalt();
+          const hash = await derivePin(pin, salt);
+          const upgraded = { ...record, hash, salt, algorithm: "pbkdf2" as const };
+          await writeProtected(SECURE_PIN, JSON.stringify(upgraded));
+          pinRecord.current = upgraded;
+          setPinHash(hash);
+          setPinSalt(salt);
+        }
+        failedAttempts.current = { count: 0, until: 0 };
+        await writeProtected(SECURE_ATTEMPTS, JSON.stringify(failedAttempts.current));
+        setPinLockoutUntil(0);
+        return true;
+      } finally { verifying.current = false; }
     },
     [pinHash, pinSalt]
   );
 
   const clearPin = useCallback(async () => {
+    if (Platform.OS === "web") throw new Error("Use the native app to remove app-lock protection.");
+    authenticating.current = true;
+    try {
+      const result = await LocalAuthentication.authenticateAsync({ promptMessage: "Authorize removing the OrahDEX app lock", disableDeviceFallback: false });
+      if (!result.success) throw new Error("Device authentication is required. App lock is unchanged.");
+      await deleteProtected(SECURE_PIN);
+      await deleteProtected(SECURE_ATTEMPTS);
+    } finally { authenticating.current = false; }
+    pinRecord.current = null;
     setPinEnabled(false);
     pinEnabledRef.current = false;
     setPinHash(null);
     setPinSalt(null);
     setIsLocked(false);
+    setBiometricsEnabled(false);
     await Promise.all([
       AsyncStorage.removeItem(STORAGE_KEYS.PIN_HASH),
       AsyncStorage.removeItem(STORAGE_KEYS.PIN_SALT),
@@ -298,27 +396,53 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const toggleBiometrics = useCallback(async (enabled: boolean) => {
-    setBiometricsEnabled(enabled);
-    await AsyncStorage.setItem(STORAGE_KEYS.BIOMETRICS_ENABLED, enabled ? "true" : "false");
+    const record = pinRecord.current;
+    if (!record || !pinEnabledRef.current) throw new Error("Set an app PIN first.");
+    if (Platform.OS === "web") throw new Error("Biometric app lock requires Android or iOS.");
+    if (enabled && (!(await LocalAuthentication.hasHardwareAsync()) || !(await LocalAuthentication.isEnrolledAsync()))) {
+      throw new Error("Enroll a fingerprint or face in your device settings first.");
+    }
+    if (authenticating.current) throw new Error("Authentication is already open.");
+    authenticating.current = true;
+    try {
+      const result = await LocalAuthentication.authenticateAsync({
+        promptMessage: enabled ? "Enable biometric app unlock" : "Disable biometric app unlock",
+        disableDeviceFallback: !enabled ? false : true,
+        biometricsSecurityLevel: "strong",
+      });
+      if (!result.success) throw new Error("Authentication cancelled. Settings unchanged.");
+      const next = { ...record, biometrics: enabled };
+      await writeProtected(SECURE_PIN, JSON.stringify(next));
+      pinRecord.current = next;
+      setBiometricsEnabled(enabled);
+    } finally { authenticating.current = false; }
   }, []);
 
   const authenticateWithBiometrics = useCallback(async (): Promise<boolean> => {
+    if (Platform.OS === "web" || !pinRecord.current?.biometrics || authenticating.current || failedAttempts.current.until > Date.now()) return false;
+    authenticating.current = true;
     try {
       const result = await LocalAuthentication.authenticateAsync({
         promptMessage: "Authenticate to unlock Orah DEX",
         fallbackLabel: "Use PIN",
         cancelLabel: "Cancel",
-        disableDeviceFallback: false,
+        disableDeviceFallback: true,
+        biometricsSecurityLevel: "strong",
       });
-      return result.success;
+      return result.success && AppState.currentState === "active";
     } catch {
       return false;
-    }
+    } finally { authenticating.current = false; }
   }, []);
 
   return (
     <WalletContext.Provider
       value={{
+        securityReady,
+        securityError,
+        balanceError,
+        balanceUpdatedAt,
+        pinLockoutUntil,
         wallet,
         isConnecting,
         connect,

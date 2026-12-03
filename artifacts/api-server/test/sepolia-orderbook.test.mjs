@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { toFunctionSelector } from "viem";
 import vm from "node:vm";
 import ts from "typescript";
 
@@ -49,8 +50,13 @@ function createScannerHarness({ failAtRequest, logChunks = new Map() } = {}) {
   const eventLog = { address: escrowAddress, data: "0xopened", topics: [] };
   decodedEvents.set(eventLog.data, orderEvent);
   const rpcClient = {
+    async getChainId() { return 1; },
     async getBytecode() {
-      return "0x1234";
+      return `0x${[
+        "openOrder(bytes32,uint8,address,address,uint256,uint256,uint256,uint64)",
+        "settle(bytes32,bytes32,bytes32,uint256,uint256)",
+        "cancel(bytes32)",
+      ].map(signature => toFunctionSelector(signature).slice(2)).join("")}`;
     },
     async readContract({ functionName }) {
       if (functionName === "feeBps") return 25n;
@@ -112,6 +118,7 @@ function createScannerHarness({ failAtRequest, logChunks = new Map() } = {}) {
     parseUnits: () => 1n,
     stringToHex: (value) => value,
     toBytes: () => new Uint8Array(),
+    toFunctionSelector,
     TransactionReceiptNotFoundError: class TransactionReceiptNotFoundError extends Error {},
   };
   const context = vm.createContext({
@@ -122,6 +129,9 @@ function createScannerHarness({ failAtRequest, logChunks = new Map() } = {}) {
       if (moduleName === "viem/accounts") return { privateKeyToAccount: () => ({}) };
       if (moduleName === "./tokenRegistry.js") return { getTokenInfo: () => null, isNativeAsset: () => false };
       if (moduleName === "./boundedMap.js") return { BoundedMap: TestBoundedMap };
+      if (moduleName === "./evmSettlementSubmission.js") {
+        return { serializedSettlementSubmission: (submit) => submit() };
+      }
       throw new Error(`Unexpected scanner dependency: ${moduleName}`);
     },
     process: {
@@ -159,6 +169,7 @@ function createDatabase(shared) {
           query.fundingRef = fundingCondition?.value;
           return query;
         },
+        orderBy: () => query,
         limit: async () => {
           if (query.recoveryRows) {
             return [...shared.orders.values()]
@@ -260,6 +271,7 @@ function createRouteProcess(shared) {
     EVM_ORDERBOOK_RECOVERY_CURSOR_RETENTION_MS: 90 * 24 * 60 * 60 * 1000,
     ordersTable,
     and: (...conditions) => conditions,
+    desc: (column) => ({ sortColumn: column }),
     eq: (column, value) => ({ column, value }),
     sql: (strings, ...values) => ({ sql: strings.join("?"), values }),
     findActiveEvmOrderbookOrders: async (_wallet, _hashes, startBlock, knownOrderKeys = []) => {

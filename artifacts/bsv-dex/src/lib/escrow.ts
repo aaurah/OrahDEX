@@ -13,6 +13,7 @@ import {
   getAccount as wagmiGetAccount,
 } from "@wagmi/core";
 import { ESCROW_ADDRESSES, ESCROW_ABI, ORDERBOOK_ESCROW_ABI, ESCROW_CHAIN_ID } from "./escrowConfig";
+import { readOrderGasBudget } from "./orderGasBudget";
 import { CHAIN_TOKEN_ADDRESSES, TOKEN_DECIMALS } from "./onChainLiquidity";
 import { CHAIN_RPC_URLS, CHAIN_RPC_FALLBACKS, getWagmiConfig } from "./reown";
 import { getAppKitWagmiConfig } from "./reown-appkit";
@@ -154,13 +155,42 @@ export function buildCancelCalldata(orderId: string): `0x${string}` {
  */
 async function tryTxWithProvider(
   provider: any,
-  params: { from: string; to: string; value?: bigint; data: `0x${string}`; chainId: number; gasHex?: string },
+  params: {
+    from: string;
+    to: string;
+    value?: bigint;
+    data: `0x${string}`;
+    chainId: number;
+    gasHex?: string;
+    allowChainSwitch?: boolean;
+  },
 ): Promise<string | null> {
   try {
     const chainHex = "0x" + params.chainId.toString(16);
     const currentHex: string = await provider.request({ method: "eth_chainId" });
+    const accounts: unknown = await provider.request({ method: "eth_accounts" });
+    if (!Array.isArray(accounts) ||
+        !accounts.some(account => typeof account === "string" && account.toLowerCase() === params.from.toLowerCase())) {
+      return null;
+    }
     if (parseInt(currentHex, 16) !== params.chainId) {
+      if (params.allowChainSwitch === false) {
+        throw Object.assign(new Error("The connected wallet is on another network."), { code: "PAIR_WALLET_WRONG_NETWORK" });
+      }
       await provider.request({ method: "wallet_switchEthereumChain", params: [{ chainId: chainHex }] });
+    }
+    if (params.allowChainSwitch === false) {
+      const [finalChainHex, finalAccounts]: [string, unknown] = await Promise.all([
+        provider.request({ method: "eth_chainId" }),
+        provider.request({ method: "eth_accounts" }),
+      ]);
+      if (parseInt(finalChainHex, 16) !== params.chainId) {
+        throw Object.assign(new Error("The connected wallet changed networks before signing."), { code: "PAIR_WALLET_WRONG_NETWORK" });
+      }
+      if (!Array.isArray(finalAccounts) ||
+          !finalAccounts.some(account => typeof account === "string" && account.toLowerCase() === params.from.toLowerCase())) {
+        return null;
+      }
     }
     const tx: Record<string, string> = { from: params.from, to: params.to, data: params.data };
     if (params.value !== undefined && params.value > 0n) {
@@ -170,6 +200,7 @@ async function tryTxWithProvider(
     const hash: string = await provider.request({ method: "eth_sendTransaction", params: [tx] });
     return hash ?? null;
   } catch (err: any) {
+    if (err?.code === "PAIR_WALLET_WRONG_NETWORK") throw err;
     const msg = (err?.message ?? "").toLowerCase();
     const isReject = err?.code === 4001 || err?.code === "ACTION_REJECTED" ||
       msg.includes("rejected") || msg.includes("denied") || msg.includes("cancel");
@@ -201,6 +232,7 @@ async function sendTxUniversal(params: {
   value?:  bigint;
   data:    `0x${string}`;
   chainId: number;
+  allowChainSwitch?: boolean;
 }): Promise<string> {
   // Pre-estimate gas with our own RPC (200 % padding) so wallets don't need to
   // call eth_estimateGas themselves.  Silently falls back to wallet estimation
@@ -218,10 +250,22 @@ async function sendTxUniversal(params: {
   } catch { /* wallet will estimate on its own */ }
 
   const paramsWithGas = { ...params, gasHex };
+  let pairWalletWrongNetwork = false;
+  const trySelectedProvider = async (provider: any) => {
+    try {
+      return await tryTxWithProvider(provider, paramsWithGas);
+    } catch (err: any) {
+      if (err?.code === "PAIR_WALLET_WRONG_NETWORK") {
+        pairWalletWrongNetwork = true;
+        return null;
+      }
+      throw err;
+    }
+  };
 
   const injected = (window as any).ethereum;
   if (injected) {
-    const h = await tryTxWithProvider(injected, paramsWithGas);
+    const h = await trySelectedProvider(injected);
     if (h) return h;
   }
 
@@ -232,7 +276,7 @@ async function sendTxUniversal(params: {
       try {
         const provider = await (connector as any).getProvider?.();
         if (!provider) continue;
-        const h = await tryTxWithProvider(provider, paramsWithGas);
+        const h = await trySelectedProvider(provider);
         if (h) return h;
       } catch (err: any) {
         const msg = (err?.message ?? "").toLowerCase();
@@ -248,15 +292,17 @@ async function sendTxUniversal(params: {
   let lastProviderError: Error | null = null;
 
   // Try AppKit (Reown/WalletConnect) connectors.
-  // IMPORTANT: do NOT use tryTxWithProvider here — it uses raw wallet_switchEthereumChain
-  // which silently fails (non-rejection) for WalletConnect relays. Instead use
-  // wagmiSwitchChain (which sends a proper WC session_update) then send directly.
+  // For non-orderbook paths, preserve the established explicit chain-switch flow.
+  // Orderbook transactions pass allowChainSwitch=false and must use an already-
+  // connected account session on the verified settlement chain.
   const appKitConfig = getAppKitWagmiConfig();
   if (appKitConfig) {
     try {
       const acct = wagmiGetAccount(appKitConfig);
-      if (acct.address && acct.chainId !== undefined && acct.chainId !== params.chainId) {
-        await wagmiSwitchChain(appKitConfig, { chainId: params.chainId });
+      if (acct.address?.toLowerCase() === params.from.toLowerCase() &&
+          acct.chainId !== undefined && acct.chainId !== params.chainId) {
+        if (params.allowChainSwitch === false) pairWalletWrongNetwork = true;
+        else await wagmiSwitchChain(appKitConfig, { chainId: params.chainId });
       }
       const txObj: Record<string, string> = { from: params.from, to: params.to, data: params.data };
       if (params.value !== undefined && params.value > 0n) {
@@ -267,7 +313,7 @@ async function sendTxUniversal(params: {
         try {
           const provider = await (connector as any).getProvider?.();
           if (!provider) continue;
-          const hash: string = await provider.request({ method: "eth_sendTransaction", params: [txObj] });
+          const hash = await trySelectedProvider(provider);
           if (hash) return hash;
         } catch (err: any) {
           const msg = (err?.message ?? "").toLowerCase();
@@ -285,6 +331,10 @@ async function sendTxUniversal(params: {
       if (isReject) throw err;
       // Chain switch or provider setup failed non-rejection → fall through to error
     }
+  }
+
+  if (params.allowChainSwitch === false && pairWalletWrongNetwork) {
+    throw new Error("The selected wallet session is not on Ethereum mainnet. No network change was requested; select a wallet session already on Ethereum.");
   }
 
   // Surface the last real provider error rather than the generic "No wallet found"
@@ -636,6 +686,23 @@ async function sendOrderbookWalletTx(params: {
   onStage?: (stage: string) => void;
   onSubmitted?: (hash: `0x${string}`) => void;
 }): Promise<`0x${string}`> {
+  // Check actual transaction value plus live native gas before asking a wallet
+  // to sign. A MAX chosen before a fee increase must not spend the gas reserve.
+  params.onStage?.("Checking Ethereum network fees…");
+  let gasBudget: Awaited<ReturnType<typeof readOrderGasBudget>>;
+  try {
+    const publicClient = getPublicClient(params.chainId);
+    if (await publicClient.getChainId() !== params.chainId) throw new Error("RPC chain mismatch");
+    gasBudget = await readOrderGasBudget(publicClient, {
+      account: params.from as `0x${string}`,
+      to: params.to as `0x${string}`, data: params.data, value: params.value,
+    });
+  } catch {
+    throw new Error("Ethereum network fees could not be verified. No wallet transaction was requested; retry when fees are available.");
+  }
+  if ((params.value ?? 0n) + gasBudget.reserve > gasBudget.nativeBalance) {
+    throw new Error("Not enough ETH remains for network fees. For a new order, click MAX again. Token approvals, cancellations and refunds also require ETH in your own wallet.");
+  }
   let txHash: `0x${string}`;
   params.onStage?.("Preparing wallet transaction…");
   if (params.isOrahWallet) {
@@ -662,6 +729,7 @@ async function sendOrderbookWalletTx(params: {
       data: params.data,
       value: params.value,
       chainId: params.chainId,
+      allowChainSwitch: false,
     }) as `0x${string}`;
   }
 
@@ -674,6 +742,38 @@ async function sendOrderbookWalletTx(params: {
   });
   if (receipt.status !== "success") throw new Error("Ethereum order escrow transaction reverted");
   return txHash;
+}
+
+export async function estimateNativeOrderbookMaxGas(params: {
+  from: string; escrowAddress: string; chainId: number;
+  side: "buy" | "sell"; base: string; quote: string; price: string;
+}) {
+  if (params.chainId !== 1 || !/^0x[0-9a-fA-F]{40}$/.test(params.escrowAddress)) {
+    throw new Error("A verified Ethereum escrow route is required for MAX");
+  }
+  const baseAsset = orderbookToken(params.base, params.chainId);
+  const quoteAsset = orderbookToken(params.quote, params.chainId);
+  const nativeSpend = params.side === "buy" ? quoteAsset.native : baseAsset.native;
+  if (!nativeSpend) throw new Error("Native gas reservation is separate from token quantities");
+  const price = amountAsUnits(params.price, 18);
+  const quoteAmount = (price + 10n ** 18n - 1n) / (10n ** 18n);
+  // A unique, one-base-unit read-only probe avoids estimating an already
+  // unaffordable full-balance transfer. It is never signed or broadcast.
+  const data = encodeFunctionData({
+    abi: ORDERBOOK_ESCROW_ABI, functionName: "openOrder",
+    args: [
+      keccak256(toBytes(crypto.randomUUID())), params.side === "buy" ? 0 : 1,
+      baseAsset.address, quoteAsset.address, 1n,
+      params.side === "buy" ? quoteAmount : 0n, price,
+      BigInt(Math.floor(Date.now() / 1000) + 3600),
+    ],
+  });
+  const publicClient = getPublicClient(params.chainId);
+  if (await publicClient.getChainId() !== params.chainId) throw new Error("RPC chain mismatch");
+  return readOrderGasBudget(publicClient, {
+    account: params.from as `0x${string}`, to: params.escrowAddress as `0x${string}`,
+    data, value: params.side === "buy" ? quoteAmount : 1n,
+  });
 }
 
 export async function lockOrderbookOrder(params: {

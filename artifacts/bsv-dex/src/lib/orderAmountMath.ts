@@ -99,9 +99,18 @@ export function percentOfUnits(balance: bigint, percent: number): bigint {
   return balance * BigInt(percent) / 100n;
 }
 
-export function maxBuyBaseUnits(quoteBalance: bigint, priceUnits: bigint): bigint {
-  if (quoteBalance < 0n || priceUnits <= 0n) return 0n;
-  return quoteBalance * 10n ** 18n / priceUnits;
+export function maxBuyBaseUnits(
+  quoteBalance: bigint,
+  priceUnits: bigint,
+  networkReserve = 0n,
+  feeBps = 0n,
+): bigint {
+  if (quoteBalance < 0n || priceUnits <= 0n || networkReserve < 0n ||
+      feeBps < 0n || feeBps > 10_000n || quoteBalance <= networkReserve) return 0n;
+  // Reserve network gas first, then conservatively leave a trading-fee
+  // allowance. This is unspent wallet capacity, not an extra fee charged.
+  const quoteBudget = (quoteBalance - networkReserve) * 10_000n / (10_000n + feeBps);
+  return quoteBudget * 10n ** 18n / priceUnits;
 }
 
 export function limitBuyQuoteUnits(baseUnits: bigint, priceUnits: bigint): bigint {

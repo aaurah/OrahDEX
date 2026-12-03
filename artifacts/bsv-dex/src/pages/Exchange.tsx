@@ -22,10 +22,14 @@ import { useWalletStore } from "@/store/useWalletStore";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { useSEO } from "@/hooks/useSEO";
 import { ProviderQuoteDepth } from "@/components/trading/ProviderQuoteDepth";
+import { usePairNetworkSync } from "@/hooks/usePairNetworkSync";
+import { PairNetworkStatus } from "@/components/trading/PairNetworkStatus";
 
 // ─── Types ─────────────────────────────────────────────────────────────────
 
 interface Coin {
+  canonicalId?: string;
+  chainRef?: string;
   symbol: string;
   name: string;
   network: string | null;
@@ -106,6 +110,8 @@ async function fetchCoins(): Promise<Coin[]> {
   _coinsInflight = fetch(`${API_BASE}/universal-liquidity/assets`, { cache: "no-store" })
     .then(r => { if (!r.ok) throw new Error("Canonical asset catalog unavailable"); return r.json(); })
     .then((d: { assets?: Array<{
+      id: string;
+      chainRef: string;
       symbol: string;
       name: string;
       displayNetwork: string;
@@ -115,6 +121,8 @@ async function fetchCoins(): Promise<Coin[]> {
         const network = asset.legacyNetworkAliases[0];
         if (!network) return [];
         return [{
+          canonicalId: asset.id,
+          chainRef: asset.chainRef,
           symbol: asset.symbol,
           name: asset.name,
           network,
@@ -480,6 +488,10 @@ export function ExchangePage() {
   // ── Selected pair — initialise from URL param
   const [fromCoin, setFromCoin] = useState<Coin | null>(null);
   const [toCoin, setToCoin] = useState<Coin | null>(null);
+  const pairNetwork = usePairNetworkSync(`${fromCoin?.symbol ?? ""}/${toCoin?.symbol ?? ""}`, {
+    mode: "source",
+    sourceAsset: fromCoin ? { id: fromCoin.canonicalId, chainRef: fromCoin.chainRef } : null,
+  });
 
   useEffect(() => {
     if (!coins.length) return;
@@ -541,7 +553,6 @@ export function ExchangePage() {
   const [extraId, setExtraId] = useState("");
   const submitting = false;
   const submitError: string | null = null;
-  const orderResult: OrderResult | null = null;
   const resetForm = () => setAmountIn("0.01");
 
   // ── History
@@ -552,6 +563,7 @@ export function ExchangePage() {
 
   return (
     <div className="min-h-screen bg-background">
+      <PairNetworkStatus state={pairNetwork} />
       <div className="max-w-[1400px] mx-auto px-4 py-4">
         <header className="mb-4">
           <a href="/markets" className="mb-2 inline-block text-xs text-muted-foreground hover:text-foreground">
@@ -643,51 +655,11 @@ export function ExchangePage() {
                 settlement, confirmation, refund and recovery are verified end to end.
               </p>
             </div>
-            {false && (
+            {/* Keep legacy execution disabled without defeating TypeScript's
+                null checks inside this retained, non-executable reference UI. */}
+            {Boolean(false) && (
               <div className="mt-3">
-            {orderResult ? (
-              /* ── Success: show deposit address + tracker ── */
-              <div className="space-y-4">
-                <div className="flex items-center gap-2 text-green-400 text-sm font-medium">
-                  <CheckCircle2 size={16} />
-                  Order created successfully
-                </div>
-                <div className="bg-green-500/10 border border-green-500/20 rounded-xl p-3 space-y-2">
-                  <p className="text-xs text-muted-foreground">Send exactly</p>
-                  <p className="font-mono font-bold text-lg text-foreground">
-                    {orderResult.deposit_amount} {orderResult.coin_from}
-                  </p>
-                  <p className="text-xs text-muted-foreground mt-1">to deposit address</p>
-                  <div className="flex items-center gap-2 bg-background rounded-lg p-2">
-                    <p className="font-mono text-xs flex-1 break-all">{orderResult.deposit}</p>
-                    <button
-                      onClick={() => navigator.clipboard.writeText(orderResult.deposit)}
-                      className="shrink-0 text-muted-foreground hover:text-foreground"
-                    >
-                      <Copy size={12} />
-                    </button>
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    You will receive ≈ <span className="text-foreground font-medium">{orderResult.withdrawal_amount} {orderResult.coin_to}</span>
-                  </p>
-                  {orderResult.best_venue && (
-                    <p className={cn("text-[10px]", VENUE_COLORS[orderResult.best_venue] ?? "text-muted-foreground")}>
-                      Routed via {VENUE_LABELS[orderResult.best_venue] ?? orderResult.best_venue}
-                    </p>
-                  )}
-                </div>
-
-                <StatusTracker txId={orderResult.transaction_id} venue={orderResult.best_venue} />
-
-                <button
-                  onClick={resetForm}
-                  className="w-full py-2 rounded-xl text-sm text-muted-foreground hover:text-foreground border border-border hover:border-foreground/30 transition-colors"
-                >
-                  Start new exchange
-                </button>
-              </div>
-            ) : (
-              /* ── Order form ── */
+              {/* Legacy order form remains disabled. */}
               <div className="space-y-3">
                 {/* Amount in */}
                 <div>
@@ -854,7 +826,6 @@ export function ExchangePage() {
                   </p>
                 )}
               </div>
-            )}
               </div>
             )}
           </div>

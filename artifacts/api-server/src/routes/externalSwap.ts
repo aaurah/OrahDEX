@@ -18,6 +18,7 @@ import { leRequest } from "../lib/lePriceCache.js";
 import { getSsExchange } from "../lib/simpleswap.js";
 import { getSzTransactionStatus } from "../lib/swapzone.js";
 import { getLifiOutputAmount, resolveLifiToken } from "../lib/lifi.js";
+import { getBestExternalQuote } from "../lib/metaRouter.js";
 import { logger } from "../lib/logger.js";
 
 const router = Router();

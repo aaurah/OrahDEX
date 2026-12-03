@@ -43,6 +43,9 @@ import { useZoraCoins } from "@/hooks/useZoraCoins";
 import { buildOrderActionMessage, signWalletMessage } from "@/lib/tradeAuth";
 import { TradeExecutionTracker, type TradeExecutionSubjectType } from "@/components/trading/TradeExecutionTracker";
 import { ExecutionHistoryButtons } from "@/components/trading/ExecutionHistoryButtons";
+import { usePairNetworkSync } from "@/hooks/usePairNetworkSync";
+import { isVerifiedPairSupported } from "@/lib/pairNetwork";
+import { PairNetworkStatus } from "@/components/trading/PairNetworkStatus";
 
 type BottomTab = "open" | "history" | "trades" | "liquidity";
 // Markets-style category tabs — same structure as the Markets page
@@ -301,6 +304,7 @@ export function SpotTrading() {
   // Handle both dash-separated (/trade/BTC-USDT) and URL-encoded slash (/trade/BTC%2FUSDT)
   const decodedRaw = decodeURIComponent(rawSymbol);
   const symbol = decodedRaw.includes('/') ? decodedRaw : decodedRaw.replace(/-/g, '/');
+  const pairNetwork = usePairNetworkSync(symbol);
   const [base = '', quote = ''] = symbol.split('/');
   const isEvmWallet = network === "evm" || address?.startsWith("0x") === true;
   const evmOrderbookConfigQuery = useQuery({
@@ -326,8 +330,7 @@ export function SpotTrading() {
     supportsEthereumWalletOrderbookAsset(quote) &&
     evmOrderbookConfigQuery.data?.available === true &&
     evmOrderbookConfigQuery.data?.chainId === 1 &&
-    Array.isArray(evmOrderbookConfigQuery.data.supportedPairs) &&
-    evmOrderbookConfigQuery.data.supportedPairs.includes(`${base}/${quote}`.toUpperCase());
+    isVerifiedPairSupported(evmOrderbookConfigQuery.data.supportedPairs, `${base}/${quote}`);
 
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get("mode") === "swap") {
@@ -748,6 +751,7 @@ export function SpotTrading() {
   return (
     <>
     <div className="flex flex-col h-[calc(100vh-5.75rem)] bg-background overflow-hidden">
+      <PairNetworkStatus state={pairNetwork} />
       {/* Ticker Header */}
       <div className="flex items-center gap-6 px-4 py-3 border-b border-border bg-card shrink-0">
         {/* Pair selector trigger + dropdown */}
@@ -1555,6 +1559,7 @@ export function SpotTrading() {
               <>
                 <OrderForm
                   symbol={symbol}
+                  networkBlocked={pairNetwork.blocked}
                   currentPrice={ticker.lastPrice}
                   externalFill={orderBookFill}
                   onOrderPlaced={(execution) => {
@@ -1668,6 +1673,7 @@ export function SpotTrading() {
           {tradeMode === "order" ? (
             <OrderForm
               symbol={symbol}
+              networkBlocked={pairNetwork.blocked}
               currentPrice={ticker.lastPrice}
               externalFill={orderBookFill}
               onOrderPlaced={(execution) => {

@@ -11,14 +11,22 @@
 
 name: "Frogbot Scan and Fix"
 on:
-  push:
-    branches: [ "replit-agent" ]
+  # Fix PRs create branches. They require an explicit manual exception to the
+  # normal Main-only workflow; scanning without writes remains in CodeQL/Codacy.
+  workflow_dispatch:
+    inputs:
+      confirm_fix_branches:
+        description: Explicitly allow Frogbot to create fix branches
+        type: boolean
+        required: true
+        default: false
 permissions:
   contents: write
   pull-requests: write
   security-events: write
 jobs:
   create-fix-pull-requests:
+    if: ${{ github.ref == 'refs/heads/Main' && inputs.confirm_fix_branches == true }}
     runs-on: ubuntu-latest
     env:
       # Secrets are supported in job env, but not directly in step conditions.
@@ -42,13 +50,9 @@ jobs:
           # The command that installs the project dependencies (e.g "npm i", "nuget restore" or "dotnet restore")
           # JF_INSTALL_DEPS_CMD: ""
 
-          # [Mandatory]
-          # JFrog platform URL
           JF_URL: ${{ secrets.JF_URL || vars.JF_URL }}
-
-          # [Mandatory if JF_USER and JF_PASSWORD are not provided]
-          # JFrog access token with 'read' permissions on Xray service
           JF_ACCESS_TOKEN: ${{ secrets.JF_ACCESS_TOKEN || secrets.JFROG_ACCESS_TOKEN }}
+          JF_GIT_BASE_BRANCH: Main
 
           # [Mandatory if JF_ACCESS_TOKEN is not provided]
           # JFrog username with 'read' permissions for Xray. Must be provided with JF_PASSWORD
