@@ -83,7 +83,7 @@ export function MobileLayout({ children }: { children: React.ReactNode }) {
   const { icon: ThemeIcon, label: themeLabel } = THEME_META[theme];
 
   return (
-    <div className="flex flex-col h-full bg-background overflow-hidden" style={{ paddingTop: "env(safe-area-inset-top, 0px)" }}>
+    <div className="mobile-app-shell flex flex-col h-full bg-background overflow-hidden">
 
       <div className="shrink-0 bg-card">
         <div className="flex items-center h-12">
