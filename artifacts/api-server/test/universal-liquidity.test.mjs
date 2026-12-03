@@ -42,6 +42,41 @@ const liquidity = await loadTsModule("../src/lib/universalLiquidity.ts", {
   },
 });
 
+test("MOCK: provider readiness awaits credential checks and never treats a Promise as authorization", async () => {
+  for (const configured of [false, true]) {
+    const isolated = await loadTsModule("../src/lib/universalLiquidity.ts", {
+      "./lePriceCache.js": {
+        isLetsExchangeConfigured: async () => configured,
+        leRequest: async () => { throw Error("No provider request allowed in readiness test"); },
+      },
+    });
+    const providers = await isolated.getUniversalProviderRegistry();
+    const provider = providers.find(row => row.id === "letsexchange");
+    assert.equal(provider.quoteStatus, configured ? "available" : "credential_required");
+    assert.ok(providers.every(row => row.executionStatus === "disabled"));
+  }
+  const route = await readFile(new URL("../src/routes/universalLiquidity.ts", import.meta.url), "utf8");
+  assert.match(route, /providers: await getUniversalProviderRegistry\(\)/);
+});
+
+test("MOCK: a missing async credential blocks LetsExchange quote requests", async () => {
+  let requests = 0;
+  const isolated = await loadTsModule("../src/lib/universalLiquidity.ts", {
+    "./lePriceCache.js": {
+      isLetsExchangeConfigured: async () => false,
+      leRequest: async () => { requests++; throw Error("Unauthorized quote request"); },
+    },
+  });
+  const btc = isolated.CANONICAL_ASSETS.find(asset => asset.symbol === "BTC");
+  const eth = isolated.CANONICAL_ASSETS.find(asset => asset.symbol === "ETH");
+  const depth = await isolated.getProviderQuoteDepth({
+    fromAssetId: btc.id, toAssetId: eth.id, amountInAtomic: "100000000",
+  }, async () => new Response("{}", { status: 503 }));
+  assert.equal(requests, 0);
+  assert.ok(depth.failures.some(row => row.providerId === "letsexchange" && /credential/i.test(row.reason)));
+  assert.equal(depth.executionStatus, "disabled");
+});
+
 test("decimal conversion uses exact atomic units and rejects excess precision", () => {
   assert.equal(liquidity.decimalToAtomic("2", 8), "200000000");
   assert.equal(liquidity.decimalToAtomic("0.00000001", 8), "1");
