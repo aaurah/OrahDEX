@@ -8,7 +8,6 @@ import { BOT_ADDRESS } from "../lib/liquidityBot.js";
 import { getBsvChainStatus, queryHtlcStatus } from "../lib/bsvChainMonitor.js";
 import { pushNotification } from "../lib/notifQueue.js";
 import { recordTradeMetric, getMetricsSummary } from "../lib/tradeMetrics.js";
-import { getCachedQuote } from "../lib/routeCache.js";
 import { unlockFunds, getBalances } from "../lib/ledger.js";
 import { verifyAndLockFunding }  from "../lib/fundingVerifier.js";
 import { settleSpotFill }        from "../lib/spotSettlement.js";
@@ -2865,10 +2864,10 @@ router.post("/orders/recover-locked", async (req, res) => {
 
 // ── POST /orders/precheck ─────────────────────────────────────────────────────
 // Validates a potential order WITHOUT creating any DB record or transaction.
-// Returns: { ok, errors[], warnings[], priceImpactPct, minReceived, route }
+// This is order-book validation only; it never estimates AMM or swap liquidity.
 router.post("/orders/precheck", async (req, res) => {
   try {
-    const { side, type, amount, price, slippageBps = 50, currentPrice } = req.body;
+    const { side, type, amount, price, currentPrice } = req.body;
     // Normalize symbol format: accept both "BSV-USDT" (URL style) and "BSV/USDT" (DB style)
     const symbol: string = (req.body.symbol ?? "").replace(/-/g, "/");
 
@@ -2892,8 +2891,8 @@ router.post("/orders/precheck", async (req, res) => {
     }
 
     const marketPrice = parseFloat(mkt.lastPrice);
-    // For market orders without a price, fall back to the live market price
-    // so slippage/impact calculations work correctly.
+    // For market orders without a price, use the stored market-data reference
+    // only to validate the minimum order value. It is not an execution quote.
     const px  = price ? parseFloat(price) : (currentPrice ?? marketPrice ?? 0);
     const orderValue  = px * qty;
 
@@ -2905,33 +2904,8 @@ router.post("/orders/precheck", async (req, res) => {
       errors.push({ code: "PRICE_REQUIRED" });
     }
 
-    // Slippage / price impact (approximate AMM model)
-    // For limit orders, use the market price (not the limit price) to compute
-    // impact — a limit order far from market will just sit in the book and not
-    // cause any immediate impact. Using the limit price would cause false
-    // positives for high-value or off-market limit orders.
-    const isTopTier  = ["BSV","BTC","ETH","BNB","SOL"].some(s => symbol.startsWith(s));
-    const poolTvlUsd = isTopTier ? 500_000 : 50_000;
-    const execPrice  = (type === "limit" || type === "stop") ? marketPrice : px;
-    const impact     = ((execPrice * qty) / poolTvlUsd) * 100;
-    const slipPct    = (slippageBps ?? 50) / 100;
-
-    // Limit/stop orders execute at an exact price — slippage tolerance doesn't apply.
-    // Only block truly extreme impact (>5%) that would severely move the market.
-    if (impact > 5) {
-      errors.push({ code: "PRICE_IMPACT_HIGH",
-        detail: `${impact.toFixed(1)}% impact — split into smaller orders` });
-    } else if (type === "market" && impact > slipPct && impact > 0.1) {
-      // Slippage tolerance check applies to market orders only
-      errors.push({ code: "SLIPPAGE_TOO_HIGH",
-        detail: `Impact ${impact.toFixed(2)}% > tolerance ${slipPct.toFixed(2)}%` });
-    } else if (impact > 1) {
-      warnings.push({ code: "PRICE_IMPACT_MODERATE", message: "Your order will move the price by >1%." });
-    }
-
     // Liquidity check — no open orders on the counter side? warn.
     // Uses LIMIT 1 so we only need to know existence, not count the entire book.
-    const [base, quote = "USDT"] = symbol.split("/");
     const counterSide = side === "buy" ? "sell" : "buy";
     const counterOrders = await db.select({ id: ordersTable.id }).from(ordersTable).where(
       and(eq(ordersTable.symbol, symbol), eq(ordersTable.side, counterSide), eq(ordersTable.status, "open"))
@@ -2940,21 +2914,11 @@ router.post("/orders/precheck", async (req, res) => {
       warnings.push({ code: "LOW_LIQUIDITY", message: "No counter-orders visible — your order may wait for a match." });
     }
 
-    // Route from hot cache (if available)
-    const cached = getCachedQuote(base, quote);
-    const route  = cached?.route ?? [base, quote];
-    const feePct = cached?.feePct ?? 0.25;
-    const minReceived = qty * (1 - feePct / 100) * (1 - slipPct / 100);
-
     res.json({
       ok:            errors.length === 0,
       errors,
       warnings,
-      priceImpactPct: parseFloat(impact.toFixed(4)),
-      minReceived:   parseFloat(minReceived.toFixed(8)),
-      route,
       marketPrice,
-      feePct,
     });
   } catch (err) {
     req.log.error({ err }, "Precheck error");

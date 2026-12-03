@@ -181,8 +181,7 @@ test("desktop, mobile and WebView use the same guarded flow without changing aut
   assert.match(injectedChainHandler, /p === "orah-wallet" \|\| p === "reown"/);
   assert.ok(injectedChainHandler.indexOf('p === "reown"') < injectedChainHandler.indexOf("parseInt(chainHex, 16)"));
   assert.match(exchange, /canonicalId: asset.id/);
-  assert.match(exchange, /mode: "source"/);
-  assert.match(exchange, /<PairNetworkStatus state=\{pairNetwork\}/);
+  assert.match(exchange, /chainRef: asset\.chainRef/);
   assert.doesNotMatch(hook, /console\.|wallet_addEthereumChain|signMessage|sendTransaction|seedPhrase|privateKey/);
   assert.match(escrow, /allowChainSwitch: false/);
   assert.match(banner, /state\.pairSymbol/);

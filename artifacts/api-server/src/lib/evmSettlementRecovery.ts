@@ -89,13 +89,14 @@ export async function reconcileSettlementProof(txHash: Hex): Promise<boolean> {
       [`evm-order:1:${config.address.toLowerCase()}:${buyKey.toLowerCase()}:%`,
        `evm-order:1:${config.address.toLowerCase()}:${sellKey.toLowerCase()}:%`],
     );
+    const pendingStatuses = ["processing", "settlement_pending"];
     if (rows.length !== 2 || rows.some(row => owners.has(row.id)) ||
-        !rows.some(row => row.status === "processing" && row.txid?.toLowerCase() === txHash.toLowerCase())) {
+        !rows.some(row => pendingStatuses.includes(row.status) && row.txid?.toLowerCase() === txHash.toLowerCase())) {
       await connection.query("ROLLBACK");
       return false;
     }
-    if (rows.some(row => !["processing", "open", "filled", "cancelled"].includes(row.status) ||
-        (row.status === "processing" && (row.txid?.toLowerCase() !== txHash.toLowerCase() ||
+    if (rows.some(row => !["processing", "settlement_pending", "open", "filled", "cancelled"].includes(row.status) ||
+        (pendingStatuses.includes(row.status) && (row.txid?.toLowerCase() !== txHash.toLowerCase() ||
           row.matched_order_id !== rows.find(other => other.id !== row.id)!.id))) ||
         rows[0].symbol !== rows[1].symbol || rows[0].side === rows[1].side) {
       throw new Error("Settlement proof does not own both matching orders.");

@@ -51,6 +51,7 @@ export interface ExecutionSnapshotView {
   amountOut?: string | null;
   amountLocked?: string | null;
   amountFilled?: string | null;
+  amountRemaining?: string | null;
   amountRefunded?: string | null;
   assetIn?: string | null;
   assetOut?: string | null;
@@ -74,6 +75,10 @@ export interface ExecutionTransparencyDialogProps {
   errorMessage?: string | null;
   onDownloadReceipt(): void;
   onRetry(): void;
+  settlementSyncAvailable?: boolean;
+  settlementSyncState?: "idle" | "signing" | "syncing" | "success" | "error";
+  settlementSyncMessage?: string | null;
+  onSyncSettlement?(): void;
 }
 
 const sourceLabels: Record<ExecutionEventView["source"], string> = {
@@ -149,6 +154,10 @@ export function ExecutionTransparencyDialog({
   errorMessage,
   onDownloadReceipt,
   onRetry,
+  settlementSyncAvailable = false,
+  settlementSyncState = "idle",
+  settlementSyncMessage,
+  onSyncSettlement,
 }: ExecutionTransparencyDialogProps) {
   const chronologicalEvents = useMemo(
     () =>
@@ -279,6 +288,7 @@ export function ExecutionTransparencyDialog({
                   <DetailRow label="Output asset" value={snapshot.assetOut} />
                   <DetailRow label="Amount locked" value={snapshot.amountLocked} />
                   <DetailRow label="Amount filled" value={snapshot.amountFilled} />
+                  <DetailRow label="Amount remaining" value={snapshot.amountRemaining} />
                   <DetailRow label="Amount refunded" value={snapshot.amountRefunded} />
                   <DetailRow label="Fee" value={snapshot.fee} />
                   <DetailRow label="Slippage" value={snapshot.slippage} />
@@ -417,10 +427,39 @@ export function ExecutionTransparencyDialog({
         </div>
 
         <DialogFooter className="shrink-0 flex-col gap-3 border-t border-white/10 bg-black px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-7">
-          <p className="max-w-[36ch] text-[11px] leading-relaxed text-zinc-500">
-            Closing this dialog does not cancel an order or swap. Check the stage evidence before taking action.
-          </p>
+          <div className="max-w-[42ch] space-y-1">
+            <p className="text-[11px] leading-relaxed text-zinc-500">
+              Closing this dialog does not cancel an order or swap. Check the stage evidence before taking action.
+            </p>
+            {settlementSyncAvailable && (
+              <>
+                <p className="text-[10px] leading-relaxed text-zinc-500">
+                  Signing authorizes a read-only Ethereum verification and database update. It will not send a transaction.
+                </p>
+                {settlementSyncMessage && (
+                  <p role={settlementSyncState === "error" ? "alert" : "status"} className="text-[10px] leading-relaxed text-zinc-300">
+                    {settlementSyncMessage}
+                  </p>
+                )}
+              </>
+            )}
+          </div>
           <div className="flex w-full shrink-0 gap-2 sm:w-auto">
+            {settlementSyncAvailable && (
+              <button
+                type="button"
+                onClick={onSyncSettlement}
+                disabled={settlementSyncState === "signing" || settlementSyncState === "syncing"}
+                data-testid="button-sync-ethereum-settlement"
+                className="inline-flex min-h-10 flex-1 items-center justify-center gap-2 rounded-lg border border-amber-400/35 bg-amber-400/10 px-3 text-xs font-semibold text-amber-200 transition-colors hover:bg-amber-400/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300 disabled:cursor-wait disabled:opacity-50 sm:flex-none"
+              >
+                {settlementSyncState === "signing" || settlementSyncState === "syncing"
+                  ? <LoaderCircle aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />
+                  : <ShieldCheck aria-hidden="true" className="h-3.5 w-3.5" />}
+                {settlementSyncState === "signing" ? "Sign sync request" :
+                  settlementSyncState === "syncing" ? "Verifying receipt…" : "Sync confirmed settlement"}
+              </button>
+            )}
             {loadState === "error" && (
               <button
                 type="button"

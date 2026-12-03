@@ -59,10 +59,12 @@ function mockClient(event = "OrderCancelled", changes = {}) {
 
 test("MOCK: exact buy/sell snapshot amounts never relabel base quantity as quote spend", () => {
   const buy = evidence.exactExecutionAmounts({
-    symbol: "A8/ETH", side: "buy", quantity: "374.08", total: "0.000001818577280471", filledQuantity: "0.000000000000000001",
+    symbol: "A8/ETH", side: "buy", quantity: "374.08", total: "0.000001818577280471",
+    filledQuantity: "0.000000000000000001", remainingQuantity: "0.07591459",
   });
   assert.equal(buy.amountIn, "0.000001818577280471 ETH");
   assert.equal(buy.amountFilled, "0.000000000000000001 A8");
+  assert.equal(buy.amountRemaining, "0.07591459 A8");
   const sell = evidence.exactExecutionAmounts({ symbol: "A8/ETH", side: "sell", quantity: "374.08", total: null, filledQuantity: "0" });
   assert.equal(sell.amountIn, "374.08 A8");
 });
@@ -165,9 +167,14 @@ function routeHarness() {
     "../lib/walletRequestAuth.js": { verifyWalletRequestProof: async () => { throw new Error("unauthorized"); } },
     "../lib/lePriceCache.js": {}, "../lib/changenow.js": {}, "../lib/stealthex.js": {},
     "../lib/simpleswap.js": {}, "../lib/changelly.js": {}, "../lib/swapzone.js": {},
-    "../lib/evmOrderbookEscrow.js": {},
+    "../lib/evmOrderbookEscrow.js": {
+      getDeployedOrderbookEscrowConfig: async () => ({ available: true, chainId: 1, address: contract }),
+      publicClient: () => ({}),
+    },
     "../lib/tokenRegistry.js": {},
     "../lib/tradeExecutionEvidence.js": evidence,
+    "../lib/walletAuth.js": { verifyWalletMessageSignature() { throw new Error("unexpected signature verification"); } },
+    "../lib/evmSettlementRecovery.js": { reconcileSettlementProof: async () => false },
   } };
 }
 
@@ -239,6 +246,98 @@ test("MOCK: signed read sessions are restricted to their original wallet and sub
   assert.equal(code, 404);
 });
 
+test("MOCK: settlement sync requires an order-bound chain-1 signature and preserves exact proof links", async () => {
+  const h = routeHarness();
+  const row = {
+    id: "order-one", walletAddress: owner, symbol: "A8/ETH", side: "sell", type: "limit",
+    status: "settlement_pending", quantity: "375.07591459", filledQuantity: "0",
+    remainingQuantity: "375.07591459", total: null, fee: "0", feeAsset: "ETH",
+    fundingRef, chainId: 1, networkType: "evm", txid: lockHash, matchedOrderId: "counter-order",
+  };
+  h.dependencies["@workspace/db"].db = {
+    select() { return { from() { return { where() { return { limit: async () => [row] }; } }; } }; },
+  };
+  h.dependencies["@workspace/db/schema"].ordersTable = {};
+  h.dependencies["../lib/walletRequestAuth.js"] = { verifyWalletRequestProof: async () => {} };
+  const verifiedMessages = [];
+  const walletSignature = `0x${"ab".repeat(65)}`;
+  h.dependencies["../lib/walletAuth.js"] = {
+    verifyWalletMessageSignature(wallet, message, signature) {
+      if (signature !== walletSignature) throw new Error("bad signature");
+      verifiedMessages.push({ wallet, message });
+    },
+  };
+  const reconciledHashes = [];
+  h.dependencies["../lib/evmSettlementRecovery.js"] = {
+    async reconcileSettlementProof(hash) {
+      reconciledHashes.push(hash);
+      row.status = "open";
+      row.quantity = "375.07591459";
+      row.filledQuantity = "375";
+      row.remainingQuantity = "0.07591459";
+      return true;
+    },
+  };
+  h.dependencies["../lib/tokenRegistry.js"] = { getTokenInfo: () => null };
+  const route = await load("../src/routes/tradeExecution.ts", h.dependencies);
+  const response = { statusCode: 200, status(code) { this.statusCode = code; return this; }, setHeader() {}, json(value) { this.body = value; } };
+  await h.routes.get("POST /trade-execution/:subjectType/:subjectId/session")({
+    params: { subjectType: "order", subjectId: row.id },
+    body: { walletAddress: owner },
+    header: name => name === "x-wallet-auth-challenge" ? "read-challenge" :
+      name === "x-wallet-auth-signature" ? "read-signature" : null,
+    log: { warn() {} },
+  }, response);
+  assert.equal(response.statusCode, 200);
+  const accessToken = response.body.accessToken;
+  const request = {
+    params: { subjectType: "order", subjectId: row.id },
+    header: name => name === "authorization" ? `Bearer ${accessToken}` : null,
+    log: { warn() {} },
+  };
+  await h.routes.get("POST /trade-execution/:subjectType/:subjectId/settlement-sync/challenge")(request, response);
+  assert.equal(response.statusCode, 200, JSON.stringify(response.body));
+  const challenge = response.body;
+  assert.equal(challenge.chainId, 1);
+  assert.equal(challenge.orderId, row.id);
+  assert.match(challenge.message, /Order ID: order-one/);
+  assert.match(challenge.message, /Matched order ID: counter-order/);
+  assert.match(challenge.message, new RegExp(`Transaction hash: ${lockHash}`));
+  assert.match(challenge.message, /Chain ID: 1/);
+  assert.match(challenge.message, /No transaction will be sent/);
+  await h.routes.get("POST /trade-execution/:subjectType/:subjectId/settlement-sync")({
+    ...request,
+    body: { chainId: 1, nonce: challenge.nonce, signature: `0x${"cd".repeat(65)}` },
+  }, response);
+  assert.equal(response.statusCode, 401);
+  assert.deepEqual(reconciledHashes, []);
+
+  response.statusCode = 200;
+  await h.routes.get("POST /trade-execution/:subjectType/:subjectId/settlement-sync/challenge")(request, response);
+  assert.equal(response.statusCode, 200, JSON.stringify(response.body));
+  const validChallenge = response.body;
+  await h.routes.get("POST /trade-execution/:subjectType/:subjectId/settlement-sync")({
+    ...request,
+    body: { chainId: 1, nonce: validChallenge.nonce, signature: walletSignature },
+  }, response);
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body.order.status, "open");
+  assert.equal(response.body.order.filledQuantity, "375");
+  assert.equal(response.body.order.remainingQuantity, "0.07591459");
+  assert.equal(response.body.order.matchedOrderIdPreserved, true);
+  assert.equal(response.body.transactionProofPreserved, true);
+  assert.equal(row.txid, lockHash);
+  assert.equal(row.matchedOrderId, "counter-order");
+  assert.deepEqual(reconciledHashes, [lockHash]);
+  assert.equal(verifiedMessages.length, 1);
+  await h.routes.get("POST /trade-execution/:subjectType/:subjectId/settlement-sync")({
+    ...request,
+    body: { chainId: 1, nonce: validChallenge.nonce, signature: walletSignature },
+  }, response);
+  assert.equal(response.statusCode, 401);
+  assert.deepEqual(reconciledHashes, [lockHash]);
+});
+
 test("MOCK: durable wallet challenges are single-use and bound to the execution path", async () => {
   const challenges = new Map();
   const auth = await load("../src/lib/walletRequestAuth.ts", {
@@ -284,6 +383,10 @@ test("source contract: new scope is explicitly allowed, receipt uses an allowlis
   assert.match(route, /events: rows\.map\(safeEvent\)/);
   assert.doesNotMatch(route, /signedTx:|secret:|privateKey:|redeemScript:/);
   assert.match(tracker, /Authorization: `Bearer \$\{accessToken\}`/);
+  assert.match(tracker, /signMessageAsync\(\{ message: challenge\.message \}\)/);
+  assert.match(tracker, /settlement-sync\/challenge/);
+  assert.match(tracker, /onSettlementReconciled\?\.\(\)/);
+  assert.match(tracker, /No transaction will be sent/);
   assert.doesNotMatch(tracker, /localStorage.*accessToken|accessToken.*localStorage/);
 });
 

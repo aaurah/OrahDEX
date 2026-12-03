@@ -1,53 +1,7 @@
-import { useQuery } from "@tanstack/react-query";
-
-interface ReadinessResponse {
-  symbol: string;
-  pairIdentity: {
-    state: "verified" | "unresolved" | "not_listed";
-    canonicalNetwork: { family: "evm"; chainId: 1; name: "Ethereum" } | null;
-    assets: Array<{ symbol: string; address: string | null; decimals: number }>;
-    reason: string;
-  };
-  routes: {
-    ethereumWalletOrderbook: {
-      available: boolean;
-      walletCompatible: boolean;
-      reason: string;
-      canPlaceLimit: boolean;
-      immediateLiquidity: boolean;
-      immediateLiquidityNote: string;
-      feeBps: number | null;
-      assets: Array<{ symbol: string; address: string | null; decimals: number }>;
-    };
-    walletToWalletOrderbook: {
-      available: boolean;
-      route: string | null;
-      chainId: number | null;
-      feeBps: number | null;
-      reason: string;
-    };
-    orderbook: {
-      state: "unavailable" | "empty" | "resting_orders";
-      eligibleOrderCount: number;
-      note: string;
-    };
-    providerSwap: {
-      state: string;
-      available: boolean;
-      orderbookLiquidity: boolean;
-      reason: string;
-    };
-    crossChainOrderbook: { available: boolean; reason: string };
-    onchainAmm: { available: boolean; reason: string };
-    internalLedgerAmm: { available: boolean; reason: string };
-    virtualAmmSimulation: { simulationAvailable: boolean; liveTradingAvailable: boolean; simulationOnly: boolean; reason: string };
-    externalVenueDepth: { available: boolean; executable: boolean; reason: string };
-  };
-  networkCoverage: {
-    evm: Array<{ chainId: number; name: string; orderbook: string; reason: string }>;
-    nonEvm: Array<{ id: string; name: string; orderbook: string; reason: string }>;
-  };
-}
+import {
+  getEthereumOrderbookBlockerMessage,
+  useTradingReadiness,
+} from "@/hooks/useTradingReadiness";
 
 interface TradingRouteReadinessProps {
   apiBase: string;
@@ -66,23 +20,7 @@ export function TradingRouteReadiness({
   walletChainId,
   compact = false,
 }: TradingRouteReadinessProps) {
-  const query = useQuery({
-    queryKey: ["trading-route-readiness", symbol, walletChainId ?? null],
-    queryFn: async (): Promise<ReadinessResponse> => {
-      const params = new URLSearchParams({ symbol });
-      if (walletChainId != null) params.set("walletChainId", String(walletChainId));
-      const response = await fetch(
-        `${apiBase.replace(/\/$/, "")}/trading/readiness?${params.toString()}`,
-        { cache: "no-store" },
-      );
-      if (!response.ok) throw new Error("Route readiness could not be verified.");
-      return response.json();
-    },
-    enabled: Boolean(symbol),
-    staleTime: 30_000,
-    refetchInterval: 60_000,
-    retry: 1,
-  });
+  const query = useTradingReadiness(apiBase, symbol, walletChainId, Boolean(symbol), 60_000);
 
   const boxClass = compact
     ? "rounded-lg border border-border bg-background/70 px-2.5 py-2 text-[10px]"
@@ -104,7 +42,7 @@ export function TradingRouteReadiness({
     );
   }
 
-  const { ethereumWalletOrderbook, walletToWalletOrderbook, orderbook, providerSwap, crossChainOrderbook } = query.data.routes;
+  const { ethereumWalletOrderbook, walletToWalletOrderbook, orderbook } = query.data.routes;
   const networkName = walletNetwork === "evm" && walletChainId != null
     ? query.data.networkCoverage.evm.find(network => network.chainId === walletChainId)?.name ?? `EVM chain ${walletChainId}`
     : walletNetwork === "bsv-test"
@@ -114,18 +52,22 @@ export function TradingRouteReadiness({
   const connectedWalletOnOtherNetwork = walletNetwork
     ? walletNetwork !== "evm" || (walletChainId != null && walletChainId !== 1)
     : walletChainId != null && walletChainId !== 1;
-  const currentWalletStatus = walletToWalletOrderbook.available
-    ? "Wallet-to-wallet escrow is available for this pair on Ethereum mainnet."
-    : ethereumWalletOrderbook.available && connectedWalletOnOtherNetwork
-      ? `This pair has an Ethereum route, but the connected wallet is on ${networkName}. OrahDEX will not switch it.`
-      : ethereumWalletOrderbook.available
-        ? "Ethereum escrow is available for this pair; connect and verify a wallet on Ethereum mainnet."
-        : "No verified wallet-to-wallet orderbook route is available for this pair.";
+  const readinessBlocker = walletNetwork === "evm"
+    ? getEthereumOrderbookBlockerMessage(query.data, walletChainId, query.isError)
+    : null;
+  const currentWalletStatus = readinessBlocker ??
+    (walletToWalletOrderbook.available
+      ? "Wallet-to-wallet escrow is available for this pair on Ethereum mainnet."
+      : ethereumWalletOrderbook.available && connectedWalletOnOtherNetwork
+        ? `This pair has an Ethereum route, but the connected wallet is on ${networkName}. OrahDEX will not switch it.`
+        : ethereumWalletOrderbook.available
+          ? "Ethereum escrow is available for this pair; connect and verify a wallet on Ethereum mainnet."
+          : "No verified wallet-to-wallet orderbook route is available for this pair.");
   const accountLabel = walletAddress
     ? `${walletAddress.slice(0, 8)}…${walletAddress.slice(-6)}`
     : "No wallet connected";
   const bookStatus = orderbook.state === "empty"
-    ? "No eligible customer limit orders are in the book; this is not reported as provider liquidity."
+    ? "No eligible customer limit orders are currently visible in this book."
     : orderbook.state === "resting_orders"
       ? `${orderbook.eligibleOrderCount} eligible open customer order${orderbook.eligibleOrderCount === 1 ? "" : "s"} found. A fill still depends on price and size.`
       : "Orderbook data could not be verified.";
@@ -153,16 +95,11 @@ export function TradingRouteReadiness({
       <p className="mt-1 text-muted-foreground">{bookStatus}</p>
       {compact ? (
         <p className="mt-1 text-muted-foreground">
-          Provider swaps need a separate live quote; cross-chain orderbook and AMM routes are not enabled.
+          Trade uses customer orders and verified wallet escrow only.
         </p>
       ) : (
         <div className="mt-1 space-y-1 text-muted-foreground">
-          <p>Provider swap: {providerSwap.reason}</p>
-          <p>Cross-chain orderbook: {crossChainOrderbook.reason}</p>
-          <p>On-chain AMM: {query.data.routes.onchainAmm.reason}</p>
-          <p>Ledger AMM: {query.data.routes.internalLedgerAmm.reason}</p>
-          <p>Virtual AMM: {query.data.routes.virtualAmmSimulation.reason}</p>
-          <p>External venue depth: {query.data.routes.externalVenueDepth.reason}</p>
+          <p>Trade execution uses customer orders and verified wallet escrow only.</p>
         </div>
       )}
       {ethereumWalletOrderbook.available && ethereumWalletOrderbook.assets.length > 0 && (
