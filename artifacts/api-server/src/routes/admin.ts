@@ -38,7 +38,10 @@ import {
   logTopics,
 } from "../lib/evmWebhook.js";
 import { getAllChains, saveCustomChain, removeCustomChain } from "../lib/chainRegistry.js";
-import { getEvmOrderbookRelayerPreflight } from "../lib/evmOrderbookEscrow.js";
+import {
+  getEvmOrderbookLockReadinessDiagnostic,
+  getEvmOrderbookRelayerPreflight,
+} from "../lib/evmOrderbookEscrow.js";
 import {
   DEFAULT_EXCHANGE_CONTRACT_REGISTRY,
   sanitizeExchangeContractRecord,
@@ -4272,6 +4275,18 @@ router.get("/security-vault/evm-orderbook-relayer-preflight", async (_req, res) 
     res.json(await getEvmOrderbookRelayerPreflight());
   } catch {
     res.status(503).json({ error: "Relayer preflight is temporarily unavailable." });
+  }
+});
+
+router.get("/security-vault/evm-orderbook-readiness", requireAdminToken, async (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  try {
+    res.json(await getEvmOrderbookLockReadinessDiagnostic());
+  } catch {
+    res.status(503).json({
+      error: "Orderbook readiness diagnostics are temporarily unavailable.",
+      transactionSent: false,
+    });
   }
 });
 

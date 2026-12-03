@@ -24,6 +24,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { getTokenInfo, isNativeAsset } from "./tokenRegistry.js";
 import { BoundedMap } from "./boundedMap.js";
 import { serializedSettlementSubmission } from "./evmSettlementSubmission.js";
+import { hasOrderbookRelayerGasReserve } from "./evmOrderbookDiagnostics.js";
 
 const CHAIN_ID = 1;
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000" as Address;
@@ -815,6 +816,83 @@ export async function getEvmOrderbookRelayerPreflight() {
     sameAddress: active.address && staged.address
       ? active.address.toLowerCase() === staged.address.toLowerCase()
       : null,
+    transactionSent: false as const,
+  };
+}
+
+/**
+ * Admin-only callers can inspect safe readiness flags without receiving key
+ * material, public addresses, exact balances, or gas prices. Relayer-key
+ * inspection remains production-only, matching the existing preflight policy.
+ */
+export async function getEvmOrderbookLockReadinessDiagnostic() {
+  const matcherEnabled = process.env.EVM_ORDERBOOK_MATCHING_ENABLED === "true";
+  const escrowEnabled = process.env.EVM_ORDERBOOK_ESCROW_ENABLED === "true";
+  const escrowAddressConfigured = getEscrowAddress() !== null;
+  const deploymentBlockConfigured = getDeploymentBlock() !== null;
+  const [mainnetRpcVerified, deployedEscrow] = await Promise.all([
+    verifyEthereumMainnetRpc(),
+    getDeployedOrderbookEscrowConfig(),
+  ]);
+
+  let relayer: {
+    status:
+      | "skipped_matcher_disabled"
+      | "skipped_escrow_unverified"
+      | "not_checked_in_non_production"
+      | "checked";
+    configured: boolean | null;
+    keyValid: boolean | null;
+    balanceReadable: boolean | null;
+    gasPriceReadable: boolean | null;
+    balanceMeetsMinimumGas: boolean | null;
+  } = {
+    status: !matcherEnabled
+      ? "skipped_matcher_disabled"
+      : process.env.NODE_ENV !== "production"
+        ? "not_checked_in_non_production"
+        : "skipped_escrow_unverified",
+    configured: null,
+    keyValid: null,
+    balanceReadable: null,
+    gasPriceReadable: null,
+    balanceMeetsMinimumGas: null,
+  };
+
+  if (matcherEnabled && process.env.NODE_ENV === "production" && deployedEscrow.available) {
+    const client = publicClient();
+    const [active, gasPriceResult] = await Promise.all([
+      inspectRelayerKey(
+        process.env.EVM_ORDERBOOK_RELAYER_KEY ?? process.env.EVM_WALLET_SECRET,
+        client,
+      ),
+      client.getGasPrice().then(
+        gasPrice => ({ readable: true as const, value: gasPrice }),
+        () => ({ readable: false as const, value: null }),
+      ),
+    ]);
+    relayer = {
+      status: "checked",
+      configured: active.configured,
+      keyValid: active.valid,
+      balanceReadable: active.balanceAvailable,
+      gasPriceReadable: gasPriceResult.readable,
+      balanceMeetsMinimumGas: hasOrderbookRelayerGasReserve(
+        active.balanceWei,
+        gasPriceResult.value,
+      ),
+    };
+  }
+
+  return {
+    checkedAt: new Date().toISOString(),
+    matcherEnabled,
+    escrowEnabled,
+    mainnetRpcVerified,
+    escrowAddressConfigured,
+    deploymentBlockConfigured,
+    escrowInterfaceVerified: deployedEscrow.available,
+    relayer,
     transactionSent: false as const,
   };
 }

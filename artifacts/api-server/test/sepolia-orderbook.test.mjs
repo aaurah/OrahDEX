@@ -132,6 +132,9 @@ function createScannerHarness({ failAtRequest, logChunks = new Map() } = {}) {
       if (moduleName === "./evmSettlementSubmission.js") {
         return { serializedSettlementSubmission: (submit) => submit() };
       }
+      if (moduleName === "./evmOrderbookDiagnostics.js") {
+        return { hasOrderbookRelayerGasReserve: () => null };
+      }
       throw new Error(`Unexpected scanner dependency: ${moduleName}`);
     },
     process: {
