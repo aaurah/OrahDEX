@@ -1996,7 +1996,11 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     }
   }
 
-  const pairNetwork = usePairNetworkSync(symbol, { enabled: !isFutures });
+  const ethereumOrderbookPair =
+    !isFutures &&
+    supportsEthereumWalletOrderbookAsset(base) &&
+    supportsEthereumWalletOrderbookAsset(quote);
+  const pairNetwork = usePairNetworkSync(symbol, { enabled: ethereumOrderbookPair });
 
   return (
     <div className="flex flex-col bg-background overflow-x-hidden" style={{ height: "100%" }}>

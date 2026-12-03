@@ -489,6 +489,7 @@ export function ExchangePage() {
   const [fromCoin, setFromCoin] = useState<Coin | null>(null);
   const [toCoin, setToCoin] = useState<Coin | null>(null);
   const pairNetwork = usePairNetworkSync(`${fromCoin?.symbol ?? ""}/${toCoin?.symbol ?? ""}`, {
+    enabled: fromCoin?.chainRef?.startsWith("eip155:") === true,
     mode: "source",
     sourceAsset: fromCoin ? { id: fromCoin.canonicalId, chainRef: fromCoin.chainRef } : null,
   });

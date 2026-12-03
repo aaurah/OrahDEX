@@ -159,6 +159,10 @@ test("desktop, mobile and WebView use the same guarded flow without changing aut
   assert.match(form, /!networkBlocked &&/);
   assert.match(mobile, /if \(pairNetwork.blocked\)/);
   assert.match(mobile, /enabled: !isFutures/);
+  assert.match(mobile, /const ethereumOrderbookPair =[\s\S]*supportsEthereumWalletOrderbookAsset\(base\)[\s\S]*supportsEthereumWalletOrderbookAsset\(quote\)/);
+  assert.match(mobile, /usePairNetworkSync\(symbol, \{ enabled: ethereumOrderbookPair \}\)/);
+  assert.match(desktop, /const ethereumOrderbookPair =[\s\S]*supportsEthereumWalletOrderbookAsset\(base\)[\s\S]*supportsEthereumWalletOrderbookAsset\(quote\)/);
+  assert.match(desktop, /usePairNetworkSync\(symbol, \{ enabled: ethereumOrderbookPair \}\)/);
   assert.ok((mobile.match(/disabled=\{[^\n]*pairNetwork.blocked/g) ?? []).length >= 3);
   assert.match(hook, /getAppKitWagmiConfig/);
   assert.match(hook, /document.visibilityState/);
@@ -176,6 +180,7 @@ test("desktop, mobile and WebView use the same guarded flow without changing aut
   assert.ok(injectedChainHandler.indexOf('p === "reown"') < injectedChainHandler.indexOf("parseInt(chainHex, 16)"));
   assert.match(exchange, /canonicalId: asset.id/);
   assert.match(exchange, /mode: "source"/);
+  assert.match(exchange, /enabled: fromCoin\?\.chainRef\?\.startsWith\("eip155:"\) === true/);
   assert.match(exchange, /<PairNetworkStatus state=\{pairNetwork\}/);
   assert.doesNotMatch(hook, /console\.|wallet_addEthereumChain|signMessage|sendTransaction|seedPhrase|privateKey/);
   assert.match(escrow, /allowChainSwitch: false/);

@@ -304,8 +304,11 @@ export function SpotTrading() {
   // Handle both dash-separated (/trade/BTC-USDT) and URL-encoded slash (/trade/BTC%2FUSDT)
   const decodedRaw = decodeURIComponent(rawSymbol);
   const symbol = decodedRaw.includes('/') ? decodedRaw : decodedRaw.replace(/-/g, '/');
-  const pairNetwork = usePairNetworkSync(symbol);
   const [base = '', quote = ''] = symbol.split('/');
+  const ethereumOrderbookPair =
+    supportsEthereumWalletOrderbookAsset(base) &&
+    supportsEthereumWalletOrderbookAsset(quote);
+  const pairNetwork = usePairNetworkSync(symbol, { enabled: ethereumOrderbookPair });
   const isEvmWallet = network === "evm" || address?.startsWith("0x") === true;
   const evmOrderbookConfigQuery = useQuery({
     queryKey: ["evm-orderbook-settlement-config", walletChainId],
@@ -326,8 +329,7 @@ export function SpotTrading() {
     isEvmWallet &&
     !!address &&
     (walletChainId ?? 1) === 1 &&
-    supportsEthereumWalletOrderbookAsset(base) &&
-    supportsEthereumWalletOrderbookAsset(quote) &&
+    ethereumOrderbookPair &&
     evmOrderbookConfigQuery.data?.available === true &&
     evmOrderbookConfigQuery.data?.chainId === 1 &&
     isVerifiedPairSupported(evmOrderbookConfigQuery.data.supportedPairs, `${base}/${quote}`);
