@@ -69,7 +69,7 @@ test("CI workflows pin pnpm and require the committed lockfile", async () => {
     assert.ok(source.includes("version: 10.26.1"), path + " must pin pnpm");
     assert.ok(source.includes("pnpm install --frozen-lockfile"), path + " must use frozen lockfile");
     assert.ok(!source.includes("--no-frozen-lockfile"), path + " must not bypass lockfile");
-    assert.ok(!source.includes("npm install"), path + " must not mix package managers");
+    assert.ok(!source.includes("\n        run: npm install"), path + " must not mix package managers");
   }
 });
 
