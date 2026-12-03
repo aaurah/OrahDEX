@@ -43,6 +43,7 @@ import { CoinInfoSheet } from "@/components/mobile/CoinInfoSheet";
 import { CHAIN_TOKEN_ADDRESSES, TOKEN_DECIMALS } from "@/lib/onChainLiquidity";
 import { withWalletRequestTimeout } from "@/lib/walletRequestTimeout.mjs";
 import { TradingRouteReadiness } from "@/components/trading/TradingRouteReadiness";
+import { TradeExecutionTracker, type TradeExecutionSubjectType } from "@/components/trading/TradeExecutionTracker";
 import {
   decimalToUnits,
   floorOrderQuantity,
@@ -708,6 +709,11 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     quantity: number;
     price: number;
   } | null>(_bootLockFlow?.order ?? null);
+  const [trackedExecution, setTrackedExecution] = useState<{
+    subjectType: TradeExecutionSubjectType;
+    id: string;
+    walletAddress: string;
+  } | null>(null);
   const [escrowTx, setEscrowTx] = useState<{ txHash: string; explorerUrl: string } | null>(_bootLockFlow?.tx ?? null);
   const { escrowAvailable, status: escrowStatus, lockOrder, cancelOrder: cancelOrderOnChain, isLoading: escrowLoading, errorMsg: escrowErrorMsg, txResult: escrowTxResult, reset: resetEscrow } = useEscrow();
   // Lock-funds confirmation dialog (opens when user taps "Lock funds on X")
@@ -840,6 +846,13 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
         quantity: Number(ordQtyDisplay) || 0,
         price:    Number(ordPriceDisplay) || 0,
       });
+      if (tradeId) {
+        setTrackedExecution({
+          subjectType: "order",
+          id: String(tradeId),
+          walletAddress: String(data?.walletAddress ?? address ?? ""),
+        });
+      }
       setAmount("");
 
       // ── Auto-open the lock-funds confirmation popup the moment the order
@@ -2379,6 +2392,18 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                         >
                           {cancellingId === String(o.id) ? "…" : hasPendingEvmOrderbookCancellation(String(o.id), getOrderWalletAddress(o)) ? "Retry sync" : "Cancel"}
                         </button>
+                        <button
+                          type="button"
+                          data-testid={`button-track-mobile-order-${String(o.id)}`}
+                          onClick={() => setTrackedExecution({
+                            subjectType: "order",
+                            id: String(o.id),
+                            walletAddress: getOrderWalletAddress(o) || "",
+                          })}
+                          className="text-[10px] font-semibold text-emerald-400 underline"
+                        >
+                          Track execution
+                        </button>
                         {String(o.fundingRef ?? "").startsWith("evm-order:1:") && (
                           <button
                             onClick={() => void syncCompletedCancellation(o)}
@@ -2474,6 +2499,18 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                               {cancellingId === String(o.id) ? "Checking Ethereum…" : "Check escrow and refund"}
                             </button>
                           )}
+                        <button
+                          type="button"
+                          data-testid={`button-track-mobile-history-${String(o.id)}`}
+                          onClick={() => setTrackedExecution({
+                            subjectType: "order",
+                            id: String(o.id),
+                            walletAddress: getOrderWalletAddress(o) || "",
+                          })}
+                          className="mt-2 text-[10px] font-semibold text-emerald-400 underline"
+                        >
+                          View execution evidence
+                        </button>
                       </div>
                     ))}
                   </>
@@ -3626,6 +3663,15 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
           }
           return result;
         }}
+      />
+      <TradeExecutionTracker
+        open={!!trackedExecution}
+        onOpenChange={(open) => { if (!open) setTrackedExecution(null); }}
+        subjectType={trackedExecution?.subjectType ?? "order"}
+        subjectId={trackedExecution?.id ?? ""}
+        walletAddress={trackedExecution?.walletAddress ?? ""}
+        walletProvider={provider}
+        walletNetwork={network}
       />
 
     </div>

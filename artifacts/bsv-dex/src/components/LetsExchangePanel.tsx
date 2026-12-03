@@ -2269,7 +2269,10 @@ export function LetsExchangePanel({
   initialTo?: string;
   walletAddress?: string | null;
   onConnectWallet?: () => void;
-  onExchangeCreated?: (fill: { price: number; side: "buy" | "sell" }) => void;
+  onExchangeCreated?: (
+    fill: { price: number; side: "buy" | "sell" },
+    execution?: { id: string; walletAddress: string; provider: string },
+  ) => void;
   forceVenue?: string;
 } = {}) {
   const [coins,    setCoins]    = useState<LeCoin[]>([]);
@@ -2386,7 +2389,12 @@ export function LetsExchangePanel({
       // Notify parent so the OrderBook can flash on swap confirmation
       if (estimate && fromCoin && toCoin) {
         const rateNum = parseFloat(estimate.amount) / parseFloat(sendAmount || "1");
-        onExchangeCreated?.({ price: isFinite(rateNum) ? rateNum : 0, side: "buy" });
+        onExchangeCreated?.(
+          { price: isFinite(rateNum) ? rateNum : 0, side: "buy" },
+          newOrder.transaction_id && newOrder.best_venue === "letsexchange"
+            ? { id: newOrder.transaction_id, walletAddress: newOrder.withdrawal, provider: newOrder.best_venue }
+            : undefined,
+        );
       }
     } catch { setCreateError("Network error — please try again"); }
     setCreating(false);

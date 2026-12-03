@@ -25,6 +25,7 @@ import {
   ArrowLeftRight, Lock,
 } from "lucide-react";
 import { lockEthUniversal, lockErc20Universal, escrowAddress } from "@/lib/escrow";
+import { TradeExecutionTracker, type TradeExecutionSubjectType } from "@/components/trading/TradeExecutionTracker";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -301,7 +302,7 @@ type PanelStep = "configure" | "funding" | "locking" | "tracking";
 
 export function CrossChainSwapPanel({ open, onOpenChange }: Props) {
   // Pull `chainId` (not `walletChainId`) from the store — the store field is chainId.
-  const { address, internalBsvAddress, provider, chainId: walletChainId } = useWalletStore();
+  const { address, internalBsvAddress, provider, network, chainId: walletChainId } = useWalletStore();
   const { prices } = useWalletPrices();
   const { signMessageAsync } = useSignMessage();
   const isOrahWallet = provider === "orah-wallet";
@@ -339,6 +340,11 @@ export function CrossChainSwapPanel({ open, onOpenChange }: Props) {
 
   // EVM→BSV swap
   const [evmSwapId,     setEvmSwapId]     = useState<string | null>(null);
+  const [trackedExecution, setTrackedExecution] = useState<{
+    subjectType: TradeExecutionSubjectType;
+    id: string;
+    walletAddress: string;
+  } | null>(null);
   const [lockingEvm,    setLockingEvm]    = useState(false);
   const [lockErr,       setLockErr]       = useState<string | null>(null);
   const [localLockHash, setLocalLockHash] = useState<string | null>(null);
@@ -354,6 +360,7 @@ export function CrossChainSwapPanel({ open, onOpenChange }: Props) {
     setActionMsg(null);
     setFundingData(null);
     setEvmSwapId(null);
+    setTrackedExecution(null);
     setLockingEvm(false);
     setLockErr(null);
     setLocalLockHash(null);
@@ -1282,6 +1289,30 @@ export function CrossChainSwapPanel({ open, onOpenChange }: Props) {
               <Loader2 size={14} className="animate-spin" /> Loading…
             </div>
           )}
+          {(intentId || evmSwapId) && (
+            <button
+              type="button"
+              data-testid="button-open-cross-chain-execution"
+              onClick={() => {
+                const id = intentId ?? evmSwapId;
+                const subjectType: TradeExecutionSubjectType = intentId ? "bsv_intent" : "evm_to_bsv_swap";
+                const owner = intentId ? (address ?? destAddr.trim()) : (address ?? "");
+                if (id && owner) setTrackedExecution({ subjectType, id, walletAddress: owner });
+              }}
+              className="w-full rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/15"
+            >
+              View execution evidence
+            </button>
+          )}
+          <TradeExecutionTracker
+            open={!!trackedExecution}
+            onOpenChange={(isOpen) => { if (!isOpen) setTrackedExecution(null); }}
+            subjectType={trackedExecution?.subjectType ?? "bsv_intent"}
+            subjectId={trackedExecution?.id ?? ""}
+            walletAddress={trackedExecution?.walletAddress ?? ""}
+            walletProvider={provider}
+            walletNetwork={network}
+          />
         </div>
       </DialogContent>
     </Dialog>

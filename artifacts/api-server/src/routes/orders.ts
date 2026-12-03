@@ -51,6 +51,7 @@ import {
 import { invalidateMarketOrderCaches } from "./markets.js";
 import orderRetryRouter from "./orderRetry.js";
 import { ownSettlementOrders, retainSettlementProof } from "../lib/evmSettlementRecovery.js";
+import { appendTradeExecutionEvent, orderStatusEvent } from "./tradeExecution.js";
 
 const router: IRouter = Router();
 router.use(orderRetryRouter);
@@ -936,6 +937,16 @@ router.post("/orders", async (req, res) => {
     await db.update(ordersTable)
       .set({ status: "pending", updatedAt: new Date() })
       .where(and(eq(ordersTable.id, id), eq(ordersTable.status, "open")));
+    try {
+      await appendTradeExecutionEvent({
+        subjectType: "order",
+        subjectId: id,
+        ownerAddress: body.walletAddress,
+        event: orderStatusEvent("pending", "0", quantityText),
+      });
+    } catch (eventError) {
+      req.log.error({ err: eventError, orderId: id }, "Order execution event could not be persisted");
+    }
 
 
     /* Push order-placed notification to the user */
@@ -1960,6 +1971,39 @@ router.post("/orders", async (req, res) => {
 
     // Return the created order (re-read for updated status if matched)
     const [created] = await db.select().from(ordersTable).where(eq(ordersTable.id, id));
+    if (created) {
+      try {
+        await appendTradeExecutionEvent({
+          subjectType: "order",
+          subjectId: id,
+          ownerAddress: created.walletAddress,
+          event: orderStatusEvent(
+            created.status,
+            String(created.filledQuantity),
+            String(created.remainingQuantity),
+          ),
+        });
+        if (settlementTxid && /^(0x[0-9a-fA-F]{64}|[0-9a-fA-F]{64})$/.test(settlementTxid)) {
+          const chainId = lastEvmHtlcSession?.chainId ?? created.chainId ?? null;
+          await appendTradeExecutionEvent({
+            subjectType: "order",
+            subjectId: id,
+            ownerAddress: created.walletAddress,
+            event: {
+              stage: "settlement_broadcast",
+              status: "pending",
+              title: "Settlement transaction broadcast",
+              detail: "A transaction hash is recorded. This does not confirm finality or wallet balance refresh.",
+              source: "backend",
+              chainId,
+              txHash: settlementTxid,
+            },
+          });
+        }
+      } catch (eventError) {
+        req.log.error({ err: eventError, orderId: id }, "Final order execution event could not be persisted");
+      }
+    }
     invalidateMarketOrderCaches(symbol);
 
     // Derive quoteSymbol from the order symbol so the client never has to
@@ -2076,6 +2120,25 @@ router.post("/orders/:orderId/reconcile-evm-cancellation", async (req, res) => {
       });
       return;
     }
+
+    const refundAsset = String(order.side) === "buy"
+      ? String(order.symbol).split("/")[1] ?? "quote asset"
+      : String(order.symbol).split("/")[0] ?? "base asset";
+    await appendTradeExecutionEvent({
+      subjectType: "order",
+      subjectId: order.id,
+      ownerAddress: order.walletAddress,
+      event: {
+        stage: "refund_confirmed",
+        status: "verified",
+        title: "Ethereum escrow cancellation and refund verified",
+        detail: `Confirmed refund amount: ${formatUnits(cancellation.refundAmount, 18)} ${refundAsset}. The internal balance was not credited by this reconciliation.`,
+        source: "chain_receipt",
+        chainId: 1,
+        txHash: cancellation.txHash,
+        explorerUrl: `${EVM_CHAINS[1].blockExplorer}/tx/${cancellation.txHash}`,
+      },
+    });
 
     const { rows } = await pool.query<Record<string, unknown>>(
       `UPDATE orders
@@ -2206,6 +2269,21 @@ router.delete("/orders/:orderId", async (req, res) => {
         return;
       }
       const row = rows[0]!;
+      await appendTradeExecutionEvent({
+        subjectType: "order",
+        subjectId: String(row.id),
+        ownerAddress: String(row.wallet_address),
+        event: {
+          stage: "refund_confirmed",
+          status: "verified",
+          title: "Ethereum escrow cancellation receipt verified",
+          detail: "The signed cancellation transaction and escrow event were verified before the order state changed.",
+          source: "chain_receipt",
+          chainId: escrowFunding.chainId,
+          txHash: cancelTxHash,
+          explorerUrl: `${EVM_CHAINS[escrowFunding.chainId].blockExplorer}/tx/${cancelTxHash}`,
+        },
+      });
       invalidateMarketOrderCaches(String(row.symbol ?? existingOrder.symbol));
       res.json({
         id: String(row.id ?? ""),
@@ -2365,6 +2443,20 @@ router.delete("/orders/:orderId", async (req, res) => {
 
     // Return a serialized response from the raw DB row
     invalidateMarketOrderCaches(String(orderRow!.symbol ?? ""));
+    try {
+      await appendTradeExecutionEvent({
+        subjectType: "order",
+        subjectId: String(orderRow!.id),
+        ownerAddress: String(orderRow!.wallet_address),
+        event: orderStatusEvent(
+          String(orderRow!.status ?? "cancelled"),
+          String(orderRow!.filled_quantity ?? "0"),
+          String(orderRow!.remaining_quantity ?? "0"),
+        ),
+      });
+    } catch (eventError) {
+      req.log.error({ err: eventError, orderId: req.params.orderId }, "Cancellation event could not be persisted");
+    }
     res.json({
       id:                String(orderRow!.id ?? ""),
       walletAddress:     String(orderRow!.wallet_address ?? ""),

@@ -366,7 +366,7 @@ export function OrderForm({
   symbol: string;
   currentPrice?: number;
   externalFill?: OrderFormFill | null;
-  onOrderPlaced?: () => void;
+  onOrderPlaced?: (execution?: { id: string; subjectType: "order" | "provider_swap" }) => void;
   onTradeFlash?: (fill: { price: number; side: "buy" | "sell" }) => void;
   externalSwapMode?: boolean;
   externalSwapRate?: number;
@@ -794,7 +794,10 @@ export function OrderForm({
         useWalletStore.getState().triggerBalanceRefresh();
         // Flash the order book at the fill price
         onTradeFlash?.({ price: avgFillPrice, side: side as "buy" | "sell" });
-        setTimeout(() => onOrderPlaced?.(), 500);
+        setTimeout(() => {
+          const orderId = typeof data?.id === "string" ? data.id : "";
+          onOrderPlaced?.(orderId ? { id: orderId, subjectType: "order" } : undefined);
+        }, 500);
       },
       onError: (err: any) => {
         setEscrowStage("");
@@ -963,7 +966,7 @@ export function OrderForm({
           description: `Send ${fromAmount.toFixed(8)} ${fromCoin} to the deposit address shown below.`,
         });
         onTradeFlash?.({ price: effectiveRate, side: side as "buy" | "sell" });
-        onOrderPlaced?.();
+        onOrderPlaced?.({ id: result.swapId, subjectType: "provider_swap" });
       }
       return;
     }
