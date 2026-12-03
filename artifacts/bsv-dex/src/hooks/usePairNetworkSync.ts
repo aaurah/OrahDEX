@@ -2,14 +2,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useWalletStore } from "@/store/useWalletStore";
 import { API_BASE } from "@/lib/api";
-import { pairNetworkAttemptKey, parseProviderChainId, resolvePairNetwork, resolveSourceNetwork, verifyWalletSession } from "@/lib/pairNetwork";
+import { isDisconnectedPairNetworkSession, pairNetworkAttemptKey, parseProviderChainId, resolvePairNetwork, resolveSourceNetwork, verifyWalletSession } from "@/lib/pairNetwork";
 
 export function useNetworkSensitiveState<T>(initial: T) {
   const [value, setValue] = useState(initial);
   return [value, setValue] as const;
 }
 
-type Stage = "checking" | "manual" | "deferred" | "verified" | "error";
+type Stage = "checking" | "manual" | "deferred" | "verified" | "error" | "disconnected";
 type Eip1193EventProvider = {
   on?: (event: string, handler: (value: unknown) => void) => void;
   removeListener?: (event: string, handler: (value: unknown) => void) => void;
@@ -35,6 +35,7 @@ export function usePairNetworkSync(symbol: string, options: {
 } = {}): PairNetworkState {
   const { address, provider, network, chainId } = useWalletStore();
   const queryClient = useQueryClient();
+  const pairSymbol = symbol.trim().toUpperCase();
   const visible = options.enabled !== false && provider === "reown" && network === "evm" && !!address;
   const settlementMode = options.mode !== "source";
   const metadata = useQuery({
@@ -64,6 +65,7 @@ export function usePairNetworkSync(symbol: string, options: {
   const [foreground, setForeground] = useState(() => document.visibilityState === "visible");
   const attempted = useRef("");
   const mounted = useRef(true);
+  const lastReownSession = useRef<{ pairSymbol: string; walletAddress: string; key: string } | null>(null);
   const current = useRef({ key, visible });
   current.current = { key, visible };
   useEffect(() => {
@@ -72,6 +74,10 @@ export function usePairNetworkSync(symbol: string, options: {
     document.addEventListener("visibilitychange", update);
     return () => { mounted.current = false; document.removeEventListener("visibilitychange", update); };
   }, []);
+
+  useEffect(() => {
+    if (visible && address) lastReownSession.current = { pairSymbol, walletAddress: address, key };
+  }, [visible, address, pairSymbol, key]);
 
   useEffect(() => {
     if (!visible) return;
@@ -206,11 +212,35 @@ export function usePairNetworkSync(symbol: string, options: {
     setRetryCount(count => count + 1);
     if (settlementMode && metadata.isError) void metadata.refetch();
   }, [metadata.isError, metadata.refetch, settlementMode]);
-  const pairSymbol = symbol.trim().toUpperCase();
-  if (!visible) return {
-    visible, blocked: false, stage: "manual", pairSymbol, walletAddress: "",
-    requiredNetworkName: "", connectedNetworkName: "", networkName: "", message: "", retry,
-  };
+  if (!visible) {
+    const previous = lastReownSession.current;
+    const disconnected = isDisconnectedPairNetworkSession({
+      enabled: options.enabled !== false,
+      pairSymbol,
+      previous,
+      walletAddress: address,
+      provider,
+    });
+    if (disconnected && previous) {
+      const sameAttempt = result.key === previous.key;
+      return {
+        visible: true,
+        blocked: true,
+        stage: "disconnected",
+        pairSymbol,
+        walletAddress: previous.walletAddress,
+        requiredNetworkName: sameAttempt ? result.requiredNetworkName : "",
+        connectedNetworkName: sameAttempt ? result.connectedNetworkName : "",
+        networkName: sameAttempt ? result.requiredNetworkName : "",
+        message: "The Reown wallet disconnected while checking this pair. Reconnect the wallet to verify its network; trading remains blocked.",
+        retry,
+      };
+    }
+    return {
+      visible, blocked: false, stage: "manual", pairSymbol, walletAddress: "",
+      requiredNetworkName: "", connectedNetworkName: "", networkName: "", message: "", retry,
+    };
+  }
   if (settlementMode && metadata.isError) return {
     visible, blocked: true, stage: "error", pairSymbol, walletAddress: address ?? "",
     requiredNetworkName: "", connectedNetworkName: "", networkName: "",

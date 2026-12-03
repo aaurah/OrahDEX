@@ -9,7 +9,7 @@ const exports = {};
 vm.runInNewContext(ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, { exports, Error });
-const { resolvePairNetwork, resolveSourceNetwork, pairNetworkAttemptKey, parseProviderChainId, isVerifiedPairSupported, verifyWalletSession, createWalletOperationGuard } = exports;
+const { resolvePairNetwork, resolveSourceNetwork, pairNetworkAttemptKey, isDisconnectedPairNetworkSession, parseProviderChainId, isVerifiedPairSupported, verifyWalletSession, createWalletOperationGuard } = exports;
 
 const address = `0x${"a".repeat(40)}`;
 const other = `0x${"b".repeat(40)}`;
@@ -32,6 +32,21 @@ test("verified EVM routes require an explicit exact supported-pair entry", () =>
   assert.equal(isVerifiedPairSupported([" A8/ETH "], "a8/eth"), true);
   for (const pairs of [undefined, null, {}, [], ["A8/BNB"], ["A8/ETH-PERP"], [1, "A8/BNB"]]) {
     assert.equal(isVerifiedPairSupported(pairs, "A8/ETH"), false);
+  }
+});
+
+test("a disconnected Reown session keeps its pair status visible and blocked", () => {
+  const previous = { pairSymbol: "A8/ETH", walletAddress: address };
+  assert.equal(isDisconnectedPairNetworkSession({
+    enabled: true, pairSymbol: "A8/ETH", previous, walletAddress: null, provider: null,
+  }), true);
+  for (const current of [
+    { enabled: false, pairSymbol: "A8/ETH", walletAddress: null, provider: null },
+    { enabled: true, pairSymbol: "BTC/ETH", walletAddress: null, provider: null },
+    { enabled: true, pairSymbol: "A8/ETH", walletAddress: other, provider: "reown" },
+    { enabled: true, pairSymbol: "A8/ETH", walletAddress: other, provider: "metamask" },
+  ]) {
+    assert.equal(isDisconnectedPairNetworkSession({ ...current, previous }), false);
   }
 });
 
@@ -158,6 +173,8 @@ test("desktop, mobile and WebView use the same guarded flow without changing aut
   assert.match(hook, /eth_chainId/);
   assert.match(hook, /wallet.provider === "reown" && wallet.network === "evm"/);
   assert.match(hook, /verifyWalletSession/);
+  assert.match(hook, /stage: "disconnected"/);
+  assert.match(hook, /isDisconnectedPairNetworkSession/);
   assert.doesNotMatch(hook, /switchChain\(config/);
   assert.doesNotMatch(hook, /saveReownChain/);
   const injectedChainHandler = app.match(/const onChainChanged = async \(chainHex: string\) => \{([\s\S]*?)\n    \};/)?.[1] ?? "";
@@ -171,6 +188,7 @@ test("desktop, mobile and WebView use the same guarded flow without changing aut
   assert.match(banner, /state\.pairSymbol/);
   assert.match(banner, /state\.walletAddress/);
   assert.match(banner, /state\.connectedNetworkName/);
+  assert.match(banner, /Wallet disconnected/);
   assert.match(banner, /Check wallet session/);
   assert.match(banner, /role="status"/);
   assert.match(banner, /aria-live="polite"/);
