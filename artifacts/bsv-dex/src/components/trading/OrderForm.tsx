@@ -523,6 +523,8 @@ export function OrderForm({
         chainId?: number;
         address?: string;
         supportedPairs?: string[];
+        backend?: string;
+        reason?: string;
       };
     },
     enabled: shouldUseEthereumOrderbookEscrow,
@@ -1464,7 +1466,9 @@ export function OrderForm({
         )}
         {walletOrderbookUnavailable && (
           <div className="rounded-lg border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-[11px] text-amber-300" role="status">
-            Ethereum wallet escrow is currently unavailable. Do not send funds to an exchange account; use a wallet-to-wallet swap or try again when escrow is available.
+            {evmOrderbookConfigQuery.data?.backend === "cloudflare-orderbook"
+              ? evmOrderbookConfigQuery.data.reason ?? "Cloudflare escrow verification is incomplete. Wallet funds cannot be reserved here yet."
+              : "Ethereum wallet escrow is currently unavailable. Do not send funds to an exchange account; use a wallet-to-wallet swap or try again when escrow is available."}
           </div>
         )}
         {externalWalletOrderbookUnavailable &&

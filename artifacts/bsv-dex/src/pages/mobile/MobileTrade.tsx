@@ -2698,7 +2698,9 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                 <span className="text-primary/80 font-medium">
                   {walletOrderbookAvailable
                     ? "Ethereum limit orders lock wallet funds until filled or canceled. Without a matching customer order, yours may remain open."
-                    : "Wallet-funded order-book trading is unavailable on this network. Use an enabled wallet-escrow market or a wallet-to-wallet swap."}
+                    : walletChainId === 1 && evmOrderbookConfig?.backend === "cloudflare-orderbook"
+                      ? evmOrderbookConfig.reason
+                      : "Wallet-funded order-book trading is unavailable on this network. Use an enabled wallet-escrow market or a wallet-to-wallet swap."}
                 </span>
               </div>
             )}
@@ -3215,7 +3217,9 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   className="flex items-center gap-1.5 text-[10px] text-amber-400/80 leading-tight px-0.5"
                   role="status"
                 >
-                  Wallet-funded order-book settlement is not verified for this wallet and pair. This order form is disabled. Use the separate Swap route only if it supports this exact pair.
+                  {walletChainId === 1 && evmOrderbookConfig?.backend === "cloudflare-orderbook"
+                    ? `${evmOrderbookConfig.reason ?? "Cloudflare escrow verification is incomplete."} Wallet balances remain view-only; Min/Max cannot reserve funds until this backend is verified.`
+                    : "Wallet-funded order-book settlement is not verified for this wallet and pair. This order form is disabled. Use the separate Swap route only if it supports this exact pair."}
                 </div>
               )}
               {bnbChainBalanceFailed && (
