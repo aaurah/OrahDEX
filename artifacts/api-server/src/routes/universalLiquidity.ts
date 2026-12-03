@@ -16,9 +16,9 @@ const quoteLimiter = rateLimit({
   message: { error: "Too many quote requests. Please wait before requesting more provider quotes." },
 });
 
-router.get("/universal-liquidity/providers", async (_req, res) => {
+router.get("/universal-liquidity/providers", (_req, res) => {
   res.json({
-    providers: await getUniversalProviderRegistry(),
+    providers: getUniversalProviderRegistry(),
     executionStatus: "disabled",
   });
 });

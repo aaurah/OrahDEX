@@ -159,10 +159,9 @@ test("trading screens do not recommend exchange-account top-ups", async () => {
   ]);
 
   assert.doesNotMatch(mobile, /Deposit funds to your OrahDEX trading balance|deposit on-chain|deposit to trade on the order book/i);
-  assert.doesNotMatch(mobile, /fundingSheetOpen|setFundingSheetOpen/);
-  assert.match(mobile, /href=\{coinWalletHref\}/);
+  assert.match(mobile, /label: "Receive"/);
   assert.match(mobile, /Exchange-account top-ups are disabled/);
-  assert.match(desktop, /Exchange deposits are not supported/);
+  assert.match(desktop, /Do not send funds to an exchange account/);
 });
 
 test("funding verifier fails closed for unverifiable external EVM funding", async () => {

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { toFunctionSelector } from "viem";
 import vm from "node:vm";
 import ts from "typescript";
 
@@ -33,10 +32,9 @@ const recoveredOrder = {
   expiresAt: Math.floor(Date.now() / 1000) + 3600,
 };
 
-function createScannerHarness({ failAtRequest, logChunks = new Map(), missingReceiptHashes = [] } = {}) {
+function createScannerHarness({ failAtRequest, logChunks = new Map() } = {}) {
   const requests = [];
   const decodedEvents = new Map();
-  class TestTransactionReceiptNotFoundError extends Error {}
   const orderEvent = {
     orderId: orderKey,
     maker: walletAddress,
@@ -51,13 +49,8 @@ function createScannerHarness({ failAtRequest, logChunks = new Map(), missingRec
   const eventLog = { address: escrowAddress, data: "0xopened", topics: [] };
   decodedEvents.set(eventLog.data, orderEvent);
   const rpcClient = {
-    async getChainId() { return 1; },
     async getBytecode() {
-      return `0x${[
-        "openOrder(bytes32,uint8,address,address,uint256,uint256,uint256,uint64)",
-        "settle(bytes32,bytes32,bytes32,uint256,uint256)",
-        "cancel(bytes32)",
-      ].map(signature => toFunctionSelector(signature).slice(2)).join("")}`;
+      return "0x1234";
     },
     async readContract({ functionName }) {
       if (functionName === "feeBps") return 25n;
@@ -87,9 +80,6 @@ function createScannerHarness({ failAtRequest, logChunks = new Map(), missingRec
       return logChunks.get(fromBlock) ?? [];
     },
     async getTransactionReceipt({ hash }) {
-      if (missingReceiptHashes.includes(hash)) {
-        throw new TestTransactionReceiptNotFoundError("receipt not found");
-      }
       return {
         status: "success",
         blockNumber: 120n,
@@ -122,8 +112,7 @@ function createScannerHarness({ failAtRequest, logChunks = new Map(), missingRec
     parseUnits: () => 1n,
     stringToHex: (value) => value,
     toBytes: () => new Uint8Array(),
-    toFunctionSelector,
-      TransactionReceiptNotFoundError: TestTransactionReceiptNotFoundError,
+    TransactionReceiptNotFoundError: class TransactionReceiptNotFoundError extends Error {},
   };
   const context = vm.createContext({
     exports: {},
@@ -133,9 +122,6 @@ function createScannerHarness({ failAtRequest, logChunks = new Map(), missingRec
       if (moduleName === "viem/accounts") return { privateKeyToAccount: () => ({}) };
       if (moduleName === "./tokenRegistry.js") return { getTokenInfo: () => null, isNativeAsset: () => false };
       if (moduleName === "./boundedMap.js") return { BoundedMap: TestBoundedMap };
-      if (moduleName === "./evmSettlementSubmission.js") {
-        return { serializedSettlementSubmission: (submit) => submit() };
-      }
       throw new Error(`Unexpected scanner dependency: ${moduleName}`);
     },
     process: {
@@ -173,7 +159,6 @@ function createDatabase(shared) {
           query.fundingRef = fundingCondition?.value;
           return query;
         },
-        orderBy: () => query,
         limit: async () => {
           if (query.recoveryRows) {
             return [...shared.orders.values()]
@@ -266,7 +251,6 @@ function createRouteProcess(shared) {
     },
   };
   const scans = shared.scans;
-  shared.scanCalls ??= [];
   const context = vm.createContext({
     router,
     db,
@@ -276,12 +260,10 @@ function createRouteProcess(shared) {
     EVM_ORDERBOOK_RECOVERY_CURSOR_RETENTION_MS: 90 * 24 * 60 * 60 * 1000,
     ordersTable,
     and: (...conditions) => conditions,
-    desc: (column) => ({ sortColumn: column }),
     eq: (column, value) => ({ column, value }),
     sql: (strings, ...values) => ({ sql: strings.join("?"), values }),
-    findActiveEvmOrderbookOrders: async (_wallet, hashes, startBlock, knownOrderKeys = [], scanRecentLogs = true) => {
+    findActiveEvmOrderbookOrders: async (_wallet, _hashes, startBlock, knownOrderKeys = []) => {
       scans.push(startBlock === undefined ? null : startBlock.toString());
-      shared.scanCalls.push({ hashes, scanRecentLogs });
       if (shared.failNextScan) {
         shared.failNextScan = false;
         throw new Error("simulated temporary Ethereum RPC failure");
@@ -291,8 +273,6 @@ function createRouteProcess(shared) {
         orders,
         scannedThroughBlock: shared.scanThroughBlock ?? (startBlock === undefined ? 110n : 120n),
         orphanedOrderKeys: knownOrderKeys.filter((orderKey) => shared.orphanedOrderKeys?.includes(orderKey)),
-        unavailableLockTxHashes: shared.unavailableLockTxHashes ?? [],
-        escrowAvailable: shared.escrowAvailable ?? true,
       };
     },
     ethereumSymbolForAddress: (address) => address === recoveredOrder.baseToken ? "ETH" : "USDT",
@@ -305,7 +285,7 @@ function createRouteProcess(shared) {
   return recoveryHandler;
 }
 
-async function postRecovery(handler, extraBody = {}) {
+async function postRecovery(handler) {
   const response = {
     statusCode: 200,
     status(code) {
@@ -318,7 +298,7 @@ async function postRecovery(handler, extraBody = {}) {
     },
   };
   await handler({
-    body: { walletAddress, ...extraBody },
+    body: { walletAddress },
     log: { info() {}, warn() {}, error() {} },
   }, response);
   return response;
@@ -356,52 +336,6 @@ test("Ethereum recovery rejects a failed later log chunk so the cursor can be re
     [[100n, 109n], [110n, 119n]],
     "a failed chunk must stop the scan before it can claim the latest block",
   );
-});
-
-test("Ethereum recovery can inspect one supplied lock receipt without scanning log ranges", async () => {
-  const scanner = createScannerHarness();
-
-  const result = await scanner.findOrders(walletAddress, [lockTxHash], undefined, [], false);
-
-  assert.equal(scanner.requests.length, 0, "targeted recovery must not start a broad block scan");
-  assert.equal(result.orders.length, 1, "a confirmed active order from the supplied receipt should be recovered");
-  assert.equal(result.orders[0].lockTxHash, lockTxHash);
-  assert.equal(result.scannedThroughBlock, null, "targeted recovery must not advance the broad-scan cursor");
-  assert.equal(result.unavailableLockTxHashes.length, 0);
-});
-
-test("Ethereum recovery reports when the configured RPC cannot see a supplied lock receipt", async () => {
-  const scanner = createScannerHarness({ missingReceiptHashes: [lockTxHash] });
-
-  const result = await scanner.findOrders(walletAddress, [lockTxHash], undefined, [], false);
-
-  assert.equal(scanner.requests.length, 0);
-  assert.equal(result.orders.length, 0);
-  assert.equal(Array.from(result.unavailableLockTxHashes).join(","), lockTxHash);
-});
-
-test("targeted recovery passes only the supplied hash and skips broad scans", async () => {
-  const shared = { settings: new Map(), orders: new Map(), scans: [] };
-  const response = await postRecovery(createRouteProcess(shared), { lockTxHash });
-
-  assert.equal(response.statusCode, 200);
-  assert.equal(shared.scanCalls.length, 1);
-  assert.equal(Array.from(shared.scanCalls[0].hashes).join(","), lockTxHash);
-  assert.equal(shared.scanCalls[0].scanRecentLogs, false);
-});
-
-test("targeted recovery does not report no orders when the Ethereum RPC cannot see the hash", async () => {
-  const shared = {
-    settings: new Map(),
-    orders: new Map(),
-    scans: [],
-    unavailableLockTxHashes: [lockTxHash],
-  };
-  const response = await postRecovery(createRouteProcess(shared), { lockTxHash });
-
-  assert.equal(response.statusCode, 503);
-  assert.equal(response.body.code, "EVM_RECOVERY_TX_NOT_VISIBLE");
-  assert.equal(shared.orders.size, 0);
 });
 
 test("EVM recovery resumes from a saved block after route recreation and safely replays orders", async () => {

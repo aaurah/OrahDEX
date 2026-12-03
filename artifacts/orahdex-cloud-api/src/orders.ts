@@ -193,89 +193,48 @@ export interface OrderbookConfig {
   supportedPairs: string[];
   address?: string;
   feeBps?: number;
-  backend: "cloudflare-orderbook";
-  reason?: string;
-  blockers: Array<{ code: string; message: string }>;
 }
 
 export async function getOrderbookConfig(env: OrderbookEnv): Promise<OrderbookConfig> {
-  const unavailable = (blockers: OrderbookConfig["blockers"]): OrderbookConfig => ({
-    chainId: CHAIN_ID,
-    available: false,
-    supportedPairs: [],
-    backend: "cloudflare-orderbook",
-    reason: `Cloudflare Ethereum escrow is unavailable. ${blockers.map(item => item.message).join(" ")}`,
-    blockers,
-  });
-  const blockers: OrderbookConfig["blockers"] = [];
-  if (env.EVM_ORDERBOOK_ESCROW_ENABLED !== "true") {
-    blockers.push({ code: "escrow_disabled", message: "Wallet escrow is not enabled on this backend." });
-  }
-  if (env.EVM_ORDERBOOK_MATCHING_ENABLED !== "true") {
-    blockers.push({ code: "matching_disabled", message: "Order matching is not enabled on this backend." });
-  }
-  if (env.EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED !== "true") {
-    blockers.push({ code: "mainnet_not_approved", message: "Ethereum mainnet settlement has not been approved." });
-  }
+  const unavailable: OrderbookConfig = { chainId: CHAIN_ID, available: false, supportedPairs: [] };
+  if (
+    env.EVM_ORDERBOOK_ESCROW_ENABLED !== "true" ||
+    env.EVM_ORDERBOOK_MATCHING_ENABLED !== "true" ||
+    env.EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED !== "true"
+  ) return unavailable;
+
   const escrow = env.EVM_ORDERBOOK_ESCROW_ETH?.trim() ?? "";
   const deployBlock = env.EVM_ORDERBOOK_ESCROW_ETH_DEPLOY_BLOCK?.trim() ?? "";
-  if (!isAddress(escrow)) {
-    blockers.push({ code: "escrow_not_configured", message: "The escrow contract address is missing or invalid." });
-  }
-  if (!/^\d{1,12}$/.test(deployBlock)) {
-    blockers.push({ code: "deployment_block_not_configured", message: "The escrow deployment block is missing or invalid." });
-  }
-  let relayer: ReturnType<typeof getRelayer> | undefined;
-  try {
-    relayer = getRelayer(env);
-  } catch {
-    blockers.push({ code: "relayer_not_configured", message: "The settlement relayer is missing or invalid." });
-  }
-  // Do not probe RPC or change any chain/database state until static setup
-  // is complete. Never return raw RPC errors, URLs or credential values.
-  if (blockers.length || !relayer) return unavailable(blockers);
+  if (!isAddress(escrow) || !/^\d{1,12}$/.test(deployBlock)) return unavailable;
 
   try {
     const client = publicClient(env);
-    if (await client.getChainId() !== CHAIN_ID) {
-      return unavailable([{ code: "rpc_wrong_chain", message: "The RPC is not connected to Ethereum mainnet (chain 1)." }]);
-    }
-    const [code, feeBps, gasPrice] = await Promise.all([
+    const [code, feeBps, relayer, gasPrice] = await Promise.all([
       client.getBytecode({ address: escrow as Address }),
       client.readContract({
         address: escrow as Address,
         abi: ORDERBOOK_ESCROW_ABI,
         functionName: "feeBps",
       }),
+      Promise.resolve(getRelayer(env)),
       client.getGasPrice(),
     ]);
-    if (!code || code === "0x") {
-      return unavailable([{ code: "escrow_code_missing", message: "No contract code was found at the configured escrow address." }]);
-    }
-    if (feeBps > 200n) {
-      return unavailable([{ code: "escrow_fee_unsupported", message: "The escrow fee exceeds the supported limit." }]);
-    }
+    if (!code || code === "0x" || feeBps > 200n) return unavailable;
     const balance = await client.getBalance({ address: relayer.address });
-    if (balance < gasPrice * 2_000_000n) {
-      return unavailable([{ code: "relayer_gas_insufficient", message: "The settlement relayer has insufficient gas reserve." }]);
-    }
+    if (balance < gasPrice * 2_000_000n) return unavailable;
     const unresolved = await env.DB.prepare(
       "SELECT COUNT(*) AS count FROM evm_settlements WHERE status = 'needs_review'",
     ).first<{ count: number }>();
-    if ((unresolved?.count ?? 0) > 0) {
-      return unavailable([{ code: "settlements_need_review", message: "An unresolved settlement requires operator review." }]);
-    }
+    if ((unresolved?.count ?? 0) > 0) return unavailable;
     return {
       chainId: CHAIN_ID,
       address: escrow,
       feeBps: Number(feeBps),
       available: true,
       supportedPairs: [SYMBOL],
-      backend: "cloudflare-orderbook",
-      blockers: [],
     };
   } catch {
-    return unavailable([{ code: "verification_failed", message: "RPC, escrow or database verification could not be completed. Trading remains disabled." }]);
+    return unavailable;
   }
 }
 
@@ -1051,12 +1010,7 @@ async function orderBook(env: OrderbookEnv): Promise<Response> {
     .sort((a, b) => (toUnits(a.price) < toUnits(b.price) ? -1 : toUnits(a.price) > toUnits(b.price) ? 1 : 0));
   const bids = bidLevels.map((row) => [Number(row.price), Number(formatUnits(row.quantity, 18))]);
   const asks = askLevels.map((row) => [Number(row.price), Number(formatUnits(row.quantity, 18))]);
-  const bidsExact = bidLevels.map((row) => [row.price, formatUnits(row.quantity, 18)]);
-  const asksExact = askLevels.map((row) => [row.price, formatUnits(row.quantity, 18)]);
-  return json({
-    symbol: SYMBOL, bids, asks, bidsExact, asksExact,
-    provider: "cloudflare-native-orderbook", timestamp: Date.now(),
-  });
+  return json({ symbol: SYMBOL, bids, asks, timestamp: Date.now() });
 }
 
 async function recentTrades(env: OrderbookEnv): Promise<Response> {
@@ -1069,9 +1023,6 @@ async function recentTrades(env: OrderbookEnv): Promise<Response> {
     price: Number(row.price),
     quantity: Number(row.quantity),
     quoteAmount: Number(row.quote_amount),
-    priceExact: String(row.price),
-    quantityExact: String(row.quantity),
-    quoteAmountExact: String(row.quote_amount),
     buyerAddress: row.buyer_address,
     sellerAddress: row.seller_address,
     txHash: row.tx_hash,

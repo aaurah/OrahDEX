@@ -1,9 +1,9 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useExternalSwap } from "@/hooks/useExternalSwap";
+import { ExternalSwapStatus } from "@/components/trading/ExternalSwapStatus";
 import { useAccount, useSignMessage } from "wagmi";
 import { useWalletStore } from "@/store/useWalletStore";
-import { useNetworkSensitiveState } from "@/hooks/usePairNetworkSync";
-import { isVerifiedPairSupported } from "@/lib/pairNetwork";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { usePlaceOrder } from "@workspace/api-client-react";
@@ -12,8 +12,8 @@ import { useNotificationStore } from "@/store/useNotificationStore";
 import { cn, formatPrice } from "@/lib/utils";
 import { getEvmBalanceTokensForSymbols, useEvmBalances } from "@/hooks/useEvmBalances";
 import { useTradeWalletBalances } from "@/hooks/useTradeWalletBalances";
-import { useOrderbookMax } from "@/hooks/useOrderbookMax";
 import { getNativeSymbol } from "@/lib/chainConfig";
+import { useQuote, KEEPER_TIER_COLORS } from "@/hooks/useQuote";
 import { precheck, TradeTimer, reportTradeMetrics, getBadge, type PrecheckResult } from "@/lib/tradeEngine";
 import { MIN_QUICK_FILL_QTY } from "@/lib/tradeConstants";
 import { SettlementExplorer } from "@/components/trading/SettlementExplorer";
@@ -23,7 +23,7 @@ import { type TradeErrorCode } from "@/lib/tradeErrors";
 import {
   Wallet, Shield, Zap, ArrowRightLeft, CheckCircle2,
   ExternalLink, Loader2, PenLine, Settings2, AlertTriangle,
-  Lock, ShieldCheck, RefreshCw,
+  Lock, ShieldCheck, RefreshCw, Crown, TrendingDown, Flame,
   XCircle, Info, Route, Timer, Smartphone, QrCode, Sparkles,
 } from "lucide-react";
 import { QRCodeCanvas } from "qrcode.react";
@@ -41,6 +41,7 @@ import {
   decimalToUnits,
   floorOrderQuantity,
   limitBuyQuoteUnits,
+  maxBuyBaseUnits,
   normalizeOrderPrice,
   percentOfUnits,
   unitsToDecimal,
@@ -360,25 +361,29 @@ export interface OrderFormFill {
 // ── Main OrderForm ─────────────────────────────────────────────────────────────
 export function OrderForm({
   symbol, currentPrice = 0, externalFill, onOrderPlaced, onTradeFlash,
-  networkBlocked = false,
+  externalSwapMode = false, externalSwapRate = 0, externalSwapProvider = null,
 }: {
   symbol: string;
-  networkBlocked?: boolean;
   currentPrice?: number;
   externalFill?: OrderFormFill | null;
-  onOrderPlaced?: (execution?: { id: string; subjectType: "order" }) => void;
+  onOrderPlaced?: (execution?: { id: string; subjectType: "order" | "provider_swap" }) => void;
   onTradeFlash?: (fill: { price: number; side: "buy" | "sell" }) => void;
+  externalSwapMode?: boolean;
+  externalSwapRate?: number;
+  externalSwapProvider?: string | null;
 }) {
   const { address, network, balance, chainId: walletChainId, provider, internalEvmAddress, internalBsvAddress, internalBchAddress, internalBtcAddress, internalSolAddress } = useWalletStore();
   const { toast } = useToast();
   const { addNotification } = useNotificationStore();
   const isEvm = !address || network === "evm" || address.startsWith("0x");
 
+  // External swap state — used when externalSwapMode=true and user places a market order
+  const externalSwap = useExternalSwap();
   const isOrahWallet = provider === "orah-wallet";
 
   // Wallet signing for external EVM wallets — used to authorise on-chain order placement.
   const { signMessageAsync } = useSignMessage();
-  const [signingOrder, setSigningOrder] = useNetworkSensitiveState(false);
+  const [signingOrder, setSigningOrder] = useState(false);
 
   const chainId = walletChainId ?? 1;
   const nativeSymbol = (network === "bsv" || network === "bsv-test") ? "BSV"
@@ -440,7 +445,7 @@ export function OrderForm({
   const [stopPrice, setStopPrice] = useState<string>("");
   const [amount, setAmount]   = useState<string>("");
   const [autoBorrow, setAutoBorrow] = useState(false);
-  const [escrowStage, setEscrowStage] = useNetworkSensitiveState("");
+  const [escrowStage, setEscrowStage] = useState("");
   const [submittedOrderbookTx, setSubmittedOrderbookTx] = useState<PendingOrderbookTx | null>(null);
   const submittedOrderbookTxRef = useRef<PendingOrderbookTx | null>(null);
 
@@ -464,7 +469,6 @@ export function OrderForm({
   // on mobile).  The "confirmed" ref lets the second invocation of handleSubmit
   // skip straight to the API call.
   const [showConfirm, setShowConfirm] = useState(false);
-  const [escrowConsentChecked, setEscrowConsentChecked] = useState(false);
   const confirmRef = useRef(false);
   const formRef    = useRef<HTMLFormElement | null>(null);
 
@@ -508,7 +512,7 @@ export function OrderForm({
     supportsEthereumWalletOrderbookAsset(base) &&
     supportsEthereumWalletOrderbookAsset(quote);
   const shouldUseEthereumOrderbookEscrow =
-    !!address && isEvm && ethereumOrderbookPair;
+    !!address && isEvm && !externalSwapMode && ethereumOrderbookPair;
   const evmOrderbookConfigQuery = useQuery({
     queryKey: ["evm-orderbook-settlement-config", walletChainId],
     queryFn: async () => {
@@ -519,9 +523,6 @@ export function OrderForm({
         chainId?: number;
         address?: string;
         supportedPairs?: string[];
-        backend?: string;
-        reason?: string;
-        feeBps?: number;
       };
     },
     enabled: shouldUseEthereumOrderbookEscrow,
@@ -542,16 +543,15 @@ export function OrderForm({
     evmOrderbookConfigQuery.data?.available === true &&
     evmOrderbookConfigQuery.data?.chainId === 1 &&
     !!evmOrderbookConfigQuery.data?.address &&
-    isVerifiedPairSupported(evmOrderbookConfigQuery.data.supportedPairs, `${base}/${quote}`);
+    (!Array.isArray(evmOrderbookConfigQuery.data.supportedPairs) ||
+      evmOrderbookConfigQuery.data.supportedPairs.includes(`${base}/${quote}`.toUpperCase()));
   const walletOrderbookUnavailable =
     shouldUseEthereumOrderbookEscrow &&
     walletChainId === 1 &&
     !walletOrderbookConfigPending &&
     !walletOrderbookAvailable;
-  const usesApiBalance = !walletOrderbookAvailable;
-  const externalWalletOrderbookUnavailable =
-    !!address &&
-    ((isEvm && !walletOrderbookAvailable) || (!isEvm && !isOrahWallet));
+  const usesApiBalance =
+    !(externalSwapMode && type === "market") && !walletOrderbookAvailable;
 
   useEffect(() => {
     if (walletOrderbookAvailable && type !== "limit") setType("limit");
@@ -640,13 +640,6 @@ export function OrderForm({
     ? (() => { try { return normalizeOrderPrice(price, side); } catch { return ""; } })()
     : "";
   const exactPriceRaw = exactPriceText ? decimalToUnits(exactPriceText, 18, "reject") : 0n;
-  const walletMax = useOrderbookMax({
-    enabled: walletOrderbookAvailable, address, chainId: walletChainId,
-    escrowAddress: evmOrderbookConfigQuery.data?.address,
-    side, base, quote, price: exactPriceText, priceRaw: exactPriceRaw,
-    baseRaw: exactBaseBalanceRaw, quoteRaw: exactQuoteBalanceRaw,
-    feeBps: evmOrderbookConfigQuery.data?.feeBps,
-  });
   const formatAmountInput = (value: number) => {
     if (!Number.isFinite(value) || value <= 0) return "";
     // Keep precision for low-priced assets while flooring so quick-fill never
@@ -826,8 +819,8 @@ export function OrderForm({
             ? "No matching sellers found. Place a limit order to set your price instead."
             : isInsufficient
             ? (isEvm
-              ? "Not enough on-chain balance for this order. Receive more funds into your wallet or reduce the amount."
-              : "Insufficient spendable balance for this route. Exchange deposits are not supported; use a verified wallet-funded route.")
+              ? "Not enough on-chain balance. Add funds to your wallet or use Bridge to swap."
+              : "Insufficient balance. Deposit funds to your exchange balance to start trading.")
             : `Could not place order${serverMsg ? `: ${serverMsg}` : ""}. Please try again.`,
           variant: "destructive",
         });
@@ -854,21 +847,26 @@ export function OrderForm({
 
   const total = parseFloat(price || "0") * parseFloat(amount || "0");
 
+  // ── Live quote from Sovereign Routing API ────────────────────────────────
+  // tokenIn/tokenOut depend on side: buying ETH with USDT → tokenIn=USDT, tokenOut=ETH
+  const quoteTokenIn  = side === "buy"  ? quote : base;
+  const quoteTokenOut = side === "buy"  ? base  : quote;
+  const quoteAmount   = side === "buy"
+    ? (type !== "market" && price && amount ? (parseFloat(price) * parseFloat(amount)).toFixed(8) : amount)
+    : amount;
+
+  const { quote: liveQuote, loading: quoteLoading } = useQuote({
+    tokenIn:       quoteTokenIn,
+    tokenOut:      quoteTokenOut,
+    amount:        quoteAmount,
+    chainId:       chainId,
+    keeperAddress: isEvm ? address : undefined,
+    enabled:       !!amount && parseFloat(amount) > 0,
+  });
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (networkBlocked) {
-      toast({ title: "Wallet session does not match this pair", description: "Use the wallet session already connected to the pair's verified network. OrahDEX did not change your network.", variant: "destructive" });
-      return;
-    }
     if (!address || !amount || parseFloat(amount) <= 0) return;
-    if (externalWalletOrderbookUnavailable) {
-      toast({
-        title: "Wallet order-book route unavailable",
-        description: "This wallet and pair do not have verified order-book escrow settlement. Order placement is disabled.",
-        variant: "destructive",
-      });
-      return;
-    }
     let orderAmountText = amount;
     let orderLimitPriceText = price;
     if (walletOrderbookAvailable) {
@@ -927,6 +925,49 @@ export function OrderForm({
         description: "A wallet transaction was submitted. Check its status and your orders before trying again.",
         variant: "destructive",
       });
+      return;
+    }
+
+    // ── External swap intercept (market orders on zero-liquidity pairs) ────────
+    if (externalSwapMode && type === "market") {
+      const effectiveRate = externalSwapRate > 0 ? externalSwapRate : currentPrice;
+      const fromCoin  = side === "buy" ? quote : base;
+      const toCoin    = side === "buy" ? base  : quote;
+      const fromAmount = side === "buy"
+        ? parseFloat(amount) * effectiveRate
+        : parseFloat(amount);
+
+      if (fromAmount <= 0 || !isFinite(fromAmount)) {
+        toast({ title: "Invalid amount", description: "Enter a valid amount to swap.", variant: "destructive" });
+        return;
+      }
+
+      // Output address: prefer the manual receive field, then the connected wallet address.
+      const outputAddr = (receiveAddress || (isEvm ? address : null) || address)?.trim() ?? "";
+      if (!outputAddr) {
+        toast({
+          title: "Receive address required",
+          description: `Enter your ${toCoin} receive address in the field above.`,
+          variant: "destructive",
+        });
+        return;
+      }
+
+      const result = await externalSwap.execute({
+        fromCoin, toCoin, amount: fromAmount,
+        walletAddress: address!,
+        outputAddress: outputAddr,
+        symbol, side: side as "buy" | "sell",
+      });
+
+      if (result) {
+        toast({
+          title: "Swap created ⚡",
+          description: `Send ${fromAmount.toFixed(8)} ${fromCoin} to the deposit address shown below.`,
+        });
+        onTradeFlash?.({ price: effectiveRate, side: side as "buy" | "sell" });
+        onOrderPlaced?.({ id: result.swapId, subjectType: "provider_swap" });
+      }
       return;
     }
 
@@ -1004,7 +1045,6 @@ export function OrderForm({
     // Limit and stop orders don't execute on-chain immediately — they sit in the
     // order book. Limit and stop orders show a confirmation modal first.
     if (type !== "market" && !confirmRef.current) {
-      setEscrowConsentChecked(false);
       setShowConfirm(true);
       return; // Wait for user to confirm in the modal
     }
@@ -1286,10 +1326,8 @@ export function OrderForm({
   const stopValid  = type !== "stop" || (!!stopPrice && parseFloat(stopPrice) > 0);
   const canSubmit  =
     !isPending &&
-    !networkBlocked &&
     !walletOrderbookNetworkPending &&
     !walletOrderbookConfigPending &&
-    !externalWalletOrderbookUnavailable &&
     !submittedOrderbookTx &&
     !!amount &&
     parseFloat(amount) > 0 &&
@@ -1408,27 +1446,12 @@ export function OrderForm({
         )}
         {walletOrderbookWrongChain && (
           <div className="rounded-lg border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-[11px] text-amber-300" role="status">
-            Wallet-funded order-book trading for this pair is verified on Ethereum mainnet only. Use a wallet session already connected to Ethereum; OrahDEX will not switch your network.
+            Wallet-funded order-book trading for this pair is verified on Ethereum mainnet only. Switch to Ethereum or use a wallet-to-wallet swap.
           </div>
         )}
         {walletOrderbookUnavailable && (
           <div className="rounded-lg border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-[11px] text-amber-300" role="status">
-            {evmOrderbookConfigQuery.data?.backend === "cloudflare-orderbook"
-              ? evmOrderbookConfigQuery.data.reason ?? "Cloudflare escrow verification is incomplete. Wallet funds cannot be reserved here yet."
-              : "Ethereum wallet escrow is currently unavailable. Do not send funds to an exchange account. Order placement will remain disabled until escrow is available."}
-          </div>
-        )}
-        {externalWalletOrderbookUnavailable &&
-          !walletOrderbookWrongChain &&
-          !walletOrderbookUnavailable &&
-          !walletOrderbookNetworkPending &&
-          !walletOrderbookConfigPending && (
-          <div
-            data-testid="status-wallet-orderbook-unavailable"
-            className="rounded-lg border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-[11px] text-amber-300"
-            role="status"
-          >
-            Wallet-funded order-book settlement is not verified for this wallet and pair. This order form is disabled.
+            Ethereum wallet escrow is currently unavailable. Do not send funds to an exchange account; use a wallet-to-wallet swap or try again when escrow is available.
           </div>
         )}
         {submittedOrderbookTx && (
@@ -1528,16 +1551,20 @@ export function OrderForm({
               {availableAmt <= 0
                 ? "Wallet funds are shown for reference, but this order-book route cannot spend them directly."
                 : `Your wallet holds ${walletAvailable.toLocaleString("en-US", { maximumFractionDigits: 8 })} ${availableSym}, but this order-book route cannot spend those funds directly.`}{" "}
-              This order-book route cannot spend these funds directly.
+              Use Swap or a supported wallet-escrow market.
             </span>
           </div>
         )}
 
-        {/* Low balance hint */}
+        {/* Low balance hint + ThirdWeb Universal Bridge */}
         {availableAmt <= 0 && walletAvailable <= 0 && (
           <div className="flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs -mt-0.5 bg-amber-500/8 border border-amber-500/20">
             <span className="text-amber-400/80">
-              No {availableSym} is available to this order. Receive it into your connected wallet or trading balance before placing an order.
+              No {availableSym} in {usesApiBalance ? "trading balance" : "wallet"} — bridge into your connected wallet, or{" "}
+              <a href="/swap" className="text-cyan-400 underline underline-offset-2 font-semibold hover:text-cyan-300">
+                swap
+              </a>
+              {" "}for more.
             </span>
           </div>
         )}
@@ -1697,21 +1724,19 @@ export function OrderForm({
                 key={String(opt)}
                 type="button"
                 data-testid={`order-amount-${String(opt).toLowerCase()}`}
-                disabled={externalWalletOrderbookUnavailable || availableAmt <= 0 || (walletOrderbookAvailable && !walletMax.ready)}
                 className={cn(
                   "flex-1 py-1.5 text-xs font-semibold border rounded-md transition-all",
                   opt === "MAX"
                     ? "bg-primary/10 border-primary/30 text-primary hover:bg-primary/20"
-                    : "bg-secondary hover:bg-secondary/80 border-border text-muted-foreground hover:text-foreground",
-                  (externalWalletOrderbookUnavailable || availableAmt <= 0) && "opacity-50 cursor-not-allowed"
+                    : "bg-secondary hover:bg-secondary/80 border-border text-muted-foreground hover:text-foreground"
                 )}
                 onClick={() => {
                   if (walletOrderbookAvailable) {
-                    if (!walletMax.ready) {
-                      toast({ title: "Network fee estimate unavailable", description: walletMax.error ?? "Wait for a live fee estimate before using MAX." });
-                      return;
-                    }
-                    const maxBaseRaw = walletMax.maxBaseRaw;
+                    const maxBaseRaw = side === "sell"
+                      ? exactBaseBalanceRaw
+                      : exactPriceRaw > 0n
+                        ? maxBuyBaseUnits(exactQuoteBalanceRaw, exactPriceRaw)
+                        : 0n;
                     let selectedRaw = maxBaseRaw;
                     if (opt === "MIN") {
                       const minRaw = decimalToUnits(String(MIN_QUICK_FILL_QTY), 18, "floor");
@@ -1754,15 +1779,6 @@ export function OrderForm({
               </button>
             ))}
           </div>
-
-          {walletOrderbookAvailable && walletMax.nativeSpend && (
-            <p role="status" className="text-[10px] text-amber-300">
-              {walletMax.pending ? "Checking network fees before MAX…"
-                : walletMax.error ?? (walletMax.ready
-                  ? `MAX keeps ${unitsToDecimal(walletMax.reserve, 18)} ETH for network fees${side === "buy" ? ", plus a trading-fee allowance" : "; the trading fee comes from proceeds"}. Final network fees can change.`
-                  : "MAX needs a verified network and fee estimate.")}
-            </p>
-          )}
 
           {/* ── EVM Sub-wallet (BSV users buying EVM assets) ─────────── */}
           {showEvmWalletInfo && (
@@ -1923,6 +1939,113 @@ export function OrderForm({
             </div>
           )}
 
+          {/* ── Live Quote Panel (Sovereign Routing API) ─────────────── */}
+          {!!amount && parseFloat(amount) > 0 && (
+            <div className={cn(
+              "rounded-xl border px-3 py-2.5 space-y-1.5 transition-all",
+              liveQuote
+                ? "bg-secondary/40 border-border"
+                : "bg-secondary/20 border-border/40"
+            )}>
+              {/* Expected output */}
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-muted-foreground">
+                  {side === "buy" ? "You receive" : "You get"}
+                </span>
+                <span className="font-mono font-semibold text-foreground flex items-center gap-1">
+                  {quoteLoading
+                    ? <Loader2 className="w-3 h-3 animate-spin text-muted-foreground/50" />
+                    : liveQuote
+                      ? <>{liveQuote.expectedOut.toFixed(6)} {quoteTokenOut}</>
+                      : side === "buy"
+                        ? <>{parseFloat(amount || "0").toFixed(6)} {base}</>
+                        : <>≈ {formatPrice(type === "limit" && price
+                            ? parseFloat(price) * parseFloat(amount || "0")
+                            : parseFloat(amount || "0") * currentPrice)} {quote}</>
+                  }
+                </span>
+              </div>
+
+              {/* Min received with slippage */}
+              {liveQuote && (
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-muted-foreground">Min received</span>
+                  <span className="font-mono text-foreground/80">
+                    {liveQuote.minOut.toFixed(6)} {quoteTokenOut}
+                  </span>
+                </div>
+              )}
+
+              {/* Price impact */}
+              {liveQuote && (
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-muted-foreground flex items-center gap-1">
+                    <TrendingDown className="w-3 h-3" />
+                    Price impact
+                  </span>
+                  <span className={cn(
+                    "font-mono font-semibold",
+                    liveQuote.priceImpactPct < 0.5 ? "text-green-400"
+                    : liveQuote.priceImpactPct < 2 ? "text-amber-400"
+                    : "text-red-400"
+                  )}>
+                    {liveQuote.priceImpactPct < 0.01
+                      ? "< 0.01%"
+                      : `${liveQuote.priceImpactPct.toFixed(2)}%`}
+                  </span>
+                </div>
+              )}
+
+              {/* Fee */}
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-muted-foreground">Fee</span>
+                <span className="font-mono text-foreground/80">
+                  {liveQuote
+                    ? `${(liveQuote.feeBps / 100).toFixed(2)}% · ~$${liveQuote.feeUsd.toFixed(4)}`
+                    : "0.30%"
+                  }
+                </span>
+              </div>
+
+              {/* Route */}
+              <div className="flex items-center justify-between text-xs pt-0.5">
+                <span className="text-muted-foreground">Route</span>
+                <span className="font-semibold text-green-400 text-[10px] flex items-center gap-1">
+                  <Zap className="w-3 h-3" />
+                  {liveQuote ? "AMM → BSV Settlement" : "AMM → BSV Settlement"}
+                </span>
+              </div>
+
+              {/* Keeper Tier badge */}
+              {liveQuote && liveQuote.keeper.tier > 0 && (
+                <div className="flex items-center justify-between text-xs pt-1 border-t border-border/40">
+                  <span className="text-muted-foreground flex items-center gap-1">
+                    <Crown className="w-3 h-3" />
+                    Keeper discount
+                  </span>
+                  <span
+                    className="font-bold text-[10px] px-1.5 py-0.5 rounded-md border"
+                    style={{
+                      color: KEEPER_TIER_COLORS[liveQuote.keeper.tier],
+                      borderColor: `${KEEPER_TIER_COLORS[liveQuote.keeper.tier]}40`,
+                      background: `${KEEPER_TIER_COLORS[liveQuote.keeper.tier]}15`,
+                    }}
+                  >
+                    {liveQuote.keeper.tierName} · -{liveQuote.keeper.discountPct}% fee
+                  </span>
+                </div>
+              )}
+
+              {/* MEV warning for large orders */}
+              {liveQuote && liveQuote.mevRisk === "high" && (
+                <div className="flex items-center gap-1.5 text-[10px] text-amber-400 pt-0.5">
+                  <Flame className="w-3 h-3 shrink-0" />
+                  High MEV risk — consider smaller trades or upgrading Keeper tier
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Total (limit orders, when no amount typed yet) */}
           {type === "limit" && !amount && (
             <div className="flex items-center bg-secondary/30 border border-transparent rounded-xl px-3 py-2.5">
@@ -2010,7 +2133,45 @@ export function OrderForm({
             </p>
           )}
 
+          {/* Fee info & Keeper tier */}
+          <div className="flex items-center justify-between px-1 text-[10px] text-muted-foreground">
+            {liveQuote ? (
+              <span>
+                Fee:{" "}
+                <span className="text-foreground font-mono font-bold">
+                  {(liveQuote.feeBps / 100).toFixed(2)}%
+                </span>
+                {" "}· {liveQuote.keeper.tierName}
+              </span>
+            ) : (
+              <span>Fee: <span className="text-foreground font-mono">0.30%</span> standard</span>
+            )}
+            {liveQuote && liveQuote.keeper.tier > 0 ? (
+              <span
+                className="font-bold flex items-center gap-0.5"
+                style={{ color: KEEPER_TIER_COLORS[liveQuote.keeper.tier] }}
+              >
+                <Crown className="w-2.5 h-2.5" />
+                {liveQuote.keeper.discountPct}% off
+              </span>
+            ) : (
+              <span className="text-primary font-medium cursor-pointer hover:underline" title="Volume-based Keeper tiers unlock fee discounts: Guardian 0.25%, Elder 0.20%, Archon 0.15%">
+                Keeper discounts ↗
+              </span>
+            )}
+          </div>
+
         </form>
+
+        {/* External swap status — shown when externalSwapMode is active */}
+        {externalSwapMode && externalSwap.status !== "idle" && (
+          <ExternalSwapStatus
+            status={externalSwap.status}
+            swap={externalSwap.swap}
+            error={externalSwap.error}
+            onReset={externalSwap.reset}
+          />
+        )}
 
         {/* Assets panel */}
         <div className="mt-1 border-t border-border pt-3 space-y-1.5">
@@ -2098,7 +2259,7 @@ export function OrderForm({
                   <span className="font-mono font-semibold">{total.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {quote}</span>
                 </div>
                 <div className="flex justify-between text-xs text-muted-foreground/70">
-                  <span>Est. Fee (0.10%)</span>
+                  <span>Est. Fee ({liveQuote ? `${(liveQuote.feeBps / 100).toFixed(2)}%` : "0.10%"})</span>
                   <span className="font-mono">{fee.toLocaleString("en-US", { minimumFractionDigits: 4, maximumFractionDigits: 6 })} {quote}</span>
                 </div>
                 <div className="border-t border-border/50 pt-2 flex justify-between text-xs">
@@ -2113,21 +2274,6 @@ export function OrderForm({
                 </div>
               </div>
 
-              {walletOrderbookAvailable && (
-                <label className="mb-4 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs leading-relaxed text-amber-100">
-                  <input
-                    type="checkbox"
-                    data-testid="desktop-escrow-consent"
-                    checked={escrowConsentChecked}
-                    onChange={(event) => setEscrowConsentChecked(event.target.checked)}
-                    className="mt-0.5 accent-amber-500"
-                  />
-                  <span>
-                    I approve locking {locked.toLocaleString("en-US", { maximumFractionDigits: 6 })} {isBuy ? quote : base} in Ethereum escrow until it fills or I cancel. Network gas is separate and will be shown by my wallet.
-                  </span>
-                </label>
-              )}
-
               {/* Insufficient balance warning */}
               {availableAmt > 0 && locked > availableAmt + 1e-9 && (
                 <div className="mb-4 p-2.5 rounded-lg bg-sell/10 border border-sell/30 text-xs text-sell">
@@ -2139,20 +2285,16 @@ export function OrderForm({
               <div className="flex gap-3">
                 <button
                   type="button"
-                  onClick={() => {
-                    setShowConfirm(false);
-                    setEscrowConsentChecked(false);
-                  }}
+                  onClick={() => setShowConfirm(false)}
                   className="flex-1 py-3 rounded-xl bg-secondary border border-border text-sm font-semibold text-muted-foreground hover:text-foreground transition-colors"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
-                  disabled={(availableAmt > 0 && locked > availableAmt + 1e-9) || isPending || networkBlocked || (walletOrderbookAvailable && !escrowConsentChecked)}
+                  disabled={(availableAmt > 0 && locked > availableAmt + 1e-9) || isPending}
                   onClick={() => {
                     setShowConfirm(false);
-                    setEscrowConsentChecked(false);
                     confirmRef.current = true;
                     // Re-submit via the form ref (triggers handleSubmit with confirmRef=true)
                     if (formRef.current) {
@@ -2169,7 +2311,7 @@ export function OrderForm({
                       : "bg-sell shadow-lg shadow-sell/20 hover:shadow-sell/40 disabled:opacity-60"
                   )}
                 >
-                  {isPending ? <><Loader2 className="w-4 h-4 animate-spin" /> Placing…</> : walletOrderbookAvailable ? "Approve escrow & continue" : `Confirm ${side === "buy" ? "Buy" : "Sell"}`}
+                  {isPending ? <><Loader2 className="w-4 h-4 animate-spin" /> Placing…</> : `Confirm ${side === "buy" ? "Buy" : "Sell"}`}
                 </button>
               </div>
             </div>

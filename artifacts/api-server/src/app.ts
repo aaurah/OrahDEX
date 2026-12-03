@@ -1,5 +1,4 @@
 import express, { type Express, type Request, type Response, type NextFunction } from "express";
-import { ANDROID_ASSET_LINKS_PATH, createAndroidAssetLinksHandler } from "./lib/androidAssetLinks";
 import cors from "cors";
 import helmet from "helmet";
 import compression from "compression";
@@ -647,10 +646,6 @@ startApiKeyCounterFlusher();
 {
   const __serverDir = path.dirname(fileURLToPath(import.meta.url));
   const frontendDist = path.resolve(__serverDir, "../../bsv-dex/dist/public");
-  app.get(
-    ANDROID_ASSET_LINKS_PATH,
-    createAndroidAssetLinksHandler(path.join(frontendDist, ".well-known", "assetlinks.json")),
-  );
   if (fs.existsSync(frontendDist)) {
     logger.info({ frontendDist }, "Serving static frontend");
     app.use(express.static(frontendDist, {
