@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
+import { EvmOrderbookRolloutTracker } from "./EvmOrderbookRolloutTracker";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -672,6 +673,8 @@ export function AdminIntegrations() {
           Failed to save settings. Check the API server is running and try again.
         </div>
       )}
+
+      <EvmOrderbookRolloutTracker />
 
       {/* ── 1. Wallet Connect (Reown) ── */}
       <Section
