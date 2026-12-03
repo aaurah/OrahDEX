@@ -168,11 +168,12 @@ test("MOCK: signing guards remain active until their original operations explici
 
 test("desktop, mobile and WebView use the same guarded flow without changing authentication", async () => {
   const read = path => readFile(new URL(`../src/${path}`, import.meta.url), "utf8");
-  const [hook, desktop, form, mobile, banner, exchange] = await Promise.all([
+  const [hook, desktop, form, mobile, banner, exchange, app] = await Promise.all([
     read("hooks/usePairNetworkSync.ts"), read("pages/Spot.tsx"),
     read("components/trading/OrderForm.tsx"), read("pages/mobile/MobileTrade.tsx"),
     read("components/trading/PairNetworkStatus.tsx"),
     read("pages/Exchange.tsx"),
+    read("App.tsx"),
   ]);
   assert.equal((desktop.match(/networkBlocked=\{pairNetwork.blocked\}/g) ?? []).length, 2);
   assert.match(form, /if \(networkBlocked\)/);
@@ -186,6 +187,9 @@ test("desktop, mobile and WebView use the same guarded flow without changing aut
   assert.match(hook, /chainChanged/);
   assert.match(hook, /eth_chainId/);
   assert.match(hook, /wallet.provider === "reown" && wallet.network === "evm"/);
+  const injectedChainHandler = app.match(/const onChainChanged = async \(chainHex: string\) => \{([\s\S]*?)\n    \};/)?.[1] ?? "";
+  assert.match(injectedChainHandler, /p === "orah-wallet" \|\| p === "reown"/);
+  assert.ok(injectedChainHandler.indexOf('p === "reown"') < injectedChainHandler.indexOf("parseInt(chainHex, 16)"));
   assert.match(exchange, /canonicalId: asset.id/);
   assert.match(exchange, /mode: "source"/);
   assert.match(exchange, /<PairNetworkStatus state=\{pairNetwork\}/);
