@@ -4290,6 +4290,182 @@ router.get("/security-vault/evm-orderbook-readiness", requireAdminToken, async (
   }
 });
 
+const EVM_ORDERBOOK_ROLLOUT_SETTING_PREFIX = "admin_evm_orderbook_rollout::";
+const EVM_ORDERBOOK_ROLLOUT_GATES = [
+  {
+    id: "preview_diagnostic",
+    label: "Check preview diagnostics",
+    description: "Review matcher, escrow, Mainnet RPC, and escrow-interface checks. Preview signer checks remain skipped.",
+    prerequisite: null,
+  },
+  {
+    id: "diagnostic_published",
+    label: "Publish the diagnostic",
+    description: "Publish the read-only diagnostic endpoint. This does not enable order matching.",
+    prerequisite: "preview_diagnostic",
+  },
+  {
+    id: "production_preflight",
+    label: "Pass production preflight",
+    description: "Confirm production relayer, Mainnet RPC, escrow, and minimum gas-reserve checks before activation.",
+    prerequisite: "diagnostic_published",
+  },
+  {
+    id: "matcher_activation",
+    label: "Approve and activate matching",
+    description: "Requires separate approval to enable the production matcher flag. This tracker never changes that flag.",
+    prerequisite: "production_preflight",
+  },
+  {
+    id: "a8_route_ready",
+    label: "Verify the A8/ETH route",
+    description: "Confirm A8/ETH is eligible and available in the published route-readiness response.",
+    prerequisite: "matcher_activation",
+  },
+  {
+    id: "first_order_lifecycle",
+    label: "Verify the first order lifecycle",
+    description: "After separate approval, verify a small mainnet order through fill or cancellation and confirmed refund/recovery.",
+    prerequisite: "a8_route_ready",
+  },
+  {
+    id: "expand_pairs",
+    label: "Review additional pairs",
+    description: "Only after A8/ETH lifecycle checks pass; verify every pair's assets, settlement, refund, and liquidity separately.",
+    prerequisite: "first_order_lifecycle",
+  },
+] as const;
+type EvmOrderbookRolloutGateId = typeof EVM_ORDERBOOK_ROLLOUT_GATES[number]["id"];
+type EvmOrderbookRolloutStatus = "not_started" | "verified" | "blocked";
+
+function parseEvmOrderbookRolloutStatus(value: string | undefined): EvmOrderbookRolloutStatus {
+  if (!value) return "not_started";
+  try {
+    const parsed = JSON.parse(value);
+    return parsed?.status === "verified" || parsed?.status === "blocked"
+      ? parsed.status
+      : "not_started";
+  } catch {
+    return "not_started";
+  }
+}
+
+function isEvmOrderbookRolloutDescendant(
+  candidateId: EvmOrderbookRolloutGateId,
+  ancestorId: EvmOrderbookRolloutGateId,
+): boolean {
+  let prerequisite = EVM_ORDERBOOK_ROLLOUT_GATES.find(gate => gate.id === candidateId)?.prerequisite;
+  while (prerequisite) {
+    if (prerequisite === ancestorId) return true;
+    prerequisite = EVM_ORDERBOOK_ROLLOUT_GATES.find(gate => gate.id === prerequisite)?.prerequisite ?? null;
+  }
+  return false;
+}
+
+router.get("/security-vault/evm-orderbook-rollout", requireAdminToken, async (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  try {
+    const settingKeys = EVM_ORDERBOOK_ROLLOUT_GATES.map(
+      gate => `${EVM_ORDERBOOK_ROLLOUT_SETTING_PREFIX}${gate.id}`,
+    );
+    const rows = await db.select().from(platformSettingsTable)
+      .where(inArray(platformSettingsTable.key, settingKeys));
+    const rowByKey = new Map(rows.map(row => [row.key, row]));
+    const statusById = new Map<EvmOrderbookRolloutGateId, EvmOrderbookRolloutStatus>();
+    for (const gate of EVM_ORDERBOOK_ROLLOUT_GATES) {
+      const row = rowByKey.get(`${EVM_ORDERBOOK_ROLLOUT_SETTING_PREFIX}${gate.id}`);
+      statusById.set(gate.id, parseEvmOrderbookRolloutStatus(row?.value));
+    }
+    res.json({
+      environment: process.env.NODE_ENV === "production" ? "production" : "preview",
+      gates: EVM_ORDERBOOK_ROLLOUT_GATES.map(gate => {
+        const row = rowByKey.get(`${EVM_ORDERBOOK_ROLLOUT_SETTING_PREFIX}${gate.id}`);
+        return {
+          ...gate,
+          status: statusById.get(gate.id) ?? "not_started",
+          updatedAt: row?.updatedAt?.toISOString() ?? null,
+          canVerify: gate.prerequisite == null || statusById.get(gate.prerequisite) === "verified",
+          canReset: !EVM_ORDERBOOK_ROLLOUT_GATES.some(item =>
+            isEvmOrderbookRolloutDescendant(item.id, gate.id) &&
+            statusById.get(item.id) === "verified",
+          ),
+        };
+      }),
+      trackerOnly: true,
+      changesTradingSettings: false,
+    });
+  } catch {
+    res.status(500).json({ error: "Could not load the rollout tracker." });
+  }
+});
+
+router.put("/security-vault/evm-orderbook-rollout/gates/:gateId", requireAdminToken, async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  const gate = EVM_ORDERBOOK_ROLLOUT_GATES.find(
+    item => item.id === req.params.gateId,
+  );
+  if (!gate) {
+    res.status(404).json({ error: "Unknown rollout gate." });
+    return;
+  }
+
+  const status = req.body?.status;
+  if (status !== "not_started" && status !== "verified" && status !== "blocked") {
+    res.status(400).json({ error: "Status must be not_started, verified, or blocked." });
+    return;
+  }
+
+  try {
+    const settingKeys = EVM_ORDERBOOK_ROLLOUT_GATES.map(
+      item => `${EVM_ORDERBOOK_ROLLOUT_SETTING_PREFIX}${item.id}`,
+    );
+    const rows = await db.select().from(platformSettingsTable)
+      .where(inArray(platformSettingsTable.key, settingKeys));
+    const rowByKey = new Map(rows.map(row => [row.key, row]));
+    const statusById = new Map<EvmOrderbookRolloutGateId, EvmOrderbookRolloutStatus>();
+    for (const item of EVM_ORDERBOOK_ROLLOUT_GATES) {
+      const row = rowByKey.get(`${EVM_ORDERBOOK_ROLLOUT_SETTING_PREFIX}${item.id}`);
+      statusById.set(item.id, parseEvmOrderbookRolloutStatus(row?.value));
+    }
+
+    if (status === "verified" && gate.prerequisite && statusById.get(gate.prerequisite) !== "verified") {
+      const prerequisiteLabel = EVM_ORDERBOOK_ROLLOUT_GATES.find(
+        item => item.id === gate.prerequisite,
+      )?.label;
+      res.status(409).json({
+        error: `Verify "${prerequisiteLabel}" before marking this gate verified.`,
+      });
+      return;
+    }
+    if (status !== "verified") {
+      const verifiedDescendant = EVM_ORDERBOOK_ROLLOUT_GATES.find(
+        item => isEvmOrderbookRolloutDescendant(item.id, gate.id) &&
+          statusById.get(item.id) === "verified",
+      );
+      if (verifiedDescendant) {
+        res.status(409).json({
+          error: `Reset "${verifiedDescendant.label}" first to keep the rollout sequence accurate.`,
+        });
+        return;
+      }
+    }
+
+    const settingKey = `${EVM_ORDERBOOK_ROLLOUT_SETTING_PREFIX}${gate.id}`;
+    const updatedAt = new Date();
+    const value = JSON.stringify({ status });
+    await db.insert(platformSettingsTable)
+      .values({ key: settingKey, value, updatedAt })
+      .onConflictDoUpdate({
+        target: platformSettingsTable.key,
+        set: { value, updatedAt },
+      });
+
+    res.json({ gate: { ...gate, status, updatedAt: updatedAt.toISOString() } });
+  } catch {
+    res.status(500).json({ error: "Could not update the rollout tracker." });
+  }
+});
+
 router.get(["/evm/filter-fn", "/quicknode/filter-fn"], (req, res) => {
   const extra = ((req.query["contracts"] as string) ?? "")
     .split(",")
