@@ -45,7 +45,6 @@ import { TradeExecutionTracker, type TradeExecutionSubjectType } from "@/compone
 import { ExecutionHistoryButtons } from "@/components/trading/ExecutionHistoryButtons";
 import { usePairNetworkSync } from "@/hooks/usePairNetworkSync";
 import { isVerifiedPairSupported } from "@/lib/pairNetwork";
-import { PairNetworkStatus } from "@/components/trading/PairNetworkStatus";
 
 type BottomTab = "open" | "history" | "trades" | "liquidity";
 // Markets-style category tabs — same structure as the Markets page
@@ -751,7 +750,6 @@ export function SpotTrading() {
   return (
     <>
     <div className="flex flex-col h-[calc(100vh-5.75rem)] bg-background overflow-hidden">
-      <PairNetworkStatus state={pairNetwork} />
       {/* Ticker Header */}
       <div className="flex items-center gap-6 px-4 py-3 border-b border-border bg-card shrink-0">
         {/* Pair selector trigger + dropdown */}

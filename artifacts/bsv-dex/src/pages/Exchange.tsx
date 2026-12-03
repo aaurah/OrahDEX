@@ -22,8 +22,6 @@ import { useWalletStore } from "@/store/useWalletStore";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { useSEO } from "@/hooks/useSEO";
 import { ProviderQuoteDepth } from "@/components/trading/ProviderQuoteDepth";
-import { usePairNetworkSync } from "@/hooks/usePairNetworkSync";
-import { PairNetworkStatus } from "@/components/trading/PairNetworkStatus";
 
 // ─── Types ─────────────────────────────────────────────────────────────────
 
@@ -488,10 +486,6 @@ export function ExchangePage() {
   // ── Selected pair — initialise from URL param
   const [fromCoin, setFromCoin] = useState<Coin | null>(null);
   const [toCoin, setToCoin] = useState<Coin | null>(null);
-  const pairNetwork = usePairNetworkSync(`${fromCoin?.symbol ?? ""}/${toCoin?.symbol ?? ""}`, {
-    mode: "source",
-    sourceAsset: fromCoin ? { id: fromCoin.canonicalId, chainRef: fromCoin.chainRef } : null,
-  });
 
   useEffect(() => {
     if (!coins.length) return;
@@ -563,7 +557,6 @@ export function ExchangePage() {
 
   return (
     <div className="min-h-screen bg-background">
-      <PairNetworkStatus state={pairNetwork} />
       <div className="max-w-[1400px] mx-auto px-4 py-4">
         <header className="mb-4">
           <a href="/markets" className="mb-2 inline-block text-xs text-muted-foreground hover:text-foreground">
