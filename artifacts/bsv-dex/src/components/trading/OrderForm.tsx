@@ -883,7 +883,7 @@ export function OrderForm({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (networkBlocked) {
-      toast({ title: "Verify the pair network first", description: "Complete or retry the Reown network check before placing an order.", variant: "destructive" });
+      toast({ title: "Wallet session does not match this pair", description: "Use the wallet session already connected to the pair's verified network. OrahDEX did not change your network.", variant: "destructive" });
       return;
     }
     if (!address || !amount || parseFloat(amount) <= 0) return;
@@ -1476,7 +1476,7 @@ export function OrderForm({
         )}
         {walletOrderbookWrongChain && (
           <div className="rounded-lg border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-[11px] text-amber-300" role="status">
-            Wallet-funded order-book trading for this pair is verified on Ethereum mainnet only. Switch to Ethereum or use a wallet-to-wallet swap.
+            Wallet-funded order-book trading for this pair is verified on Ethereum mainnet only. Use a wallet session already connected to Ethereum; OrahDEX will not switch your network. A wallet-to-wallet swap is a separate route.
           </div>
         )}
         {walletOrderbookUnavailable && (

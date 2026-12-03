@@ -348,7 +348,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   const isFutures = rawSymbol.toUpperCase().includes("PERP");
   const chartSymbol = isFutures ? symbol.replace(/-PERP$/i, "") : symbol;
 
-  const { address, balance: walletBalance, chainId: walletChainId, network, provider, internalEvmAddress, internalBsvAddress, internalBchAddress, internalBtcAddress, internalSolAddress, internalXrpAddress, internalLtcAddress, internalDogeAddress, switchChain } = useWalletStore();
+  const { address, balance: walletBalance, chainId: walletChainId, network, provider, internalEvmAddress, internalBsvAddress, internalBchAddress, internalBtcAddress, internalSolAddress, internalXrpAddress, internalLtcAddress, internalDogeAddress } = useWalletStore();
   const { balances: linkedWalletBalances, loading: linkedWalletBalancesLoading } =
     useTradeWalletBalances([base, quote]);
   const { signMessageAsync } = useSignMessage();
@@ -1996,10 +1996,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     }
   }
 
-  const pairNetwork = usePairNetworkSync(symbol, {
-    enabled: !isFutures,
-    busy: isSubmitting || lockDialogOpen || !!syncingCancellationId,
-  });
+  const pairNetwork = usePairNetworkSync(symbol, { enabled: !isFutures });
 
   return (
     <div className="flex flex-col bg-background overflow-x-hidden" style={{ height: "100%" }}>
@@ -3388,45 +3385,12 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   </div>
                 )}
 
-                {/* Wrong chain — offer one-tap switch to Ethereum mainnet (where escrow is deployed) */}
+                {/* A missing escrow route must not trigger a wallet network change. */}
                 {!orderResult.matched && orderResult.tradeId && !escrowTx && isEvm && !escrowAvailable && (
-                  <div className="pt-1.5 border-t border-blue-500/20 space-y-1.5">
+                  <div className="pt-1.5 border-t border-blue-500/20">
                     <p className="text-[11px] text-amber-300/80">
-                      On-chain locking isn't available on {chainLabel(walletChainId)}. Switch to
-                      Ethereum mainnet (or Sepolia testnet) to lock these funds on-chain.
+                      On-chain locking isn't available on {chainLabel(walletChainId)} for this order. OrahDEX did not change your network; use an already-connected wallet session only when its exact settlement route is verified.
                     </p>
-                    <button
-                      onClick={async () => {
-                        if (provider === "orah-wallet") {
-                          switchChain(1);
-                        } else {
-                          const eth = (window as any).ethereum;
-                          if (eth) {
-                            try {
-                              await eth.request({
-                                method: "wallet_switchEthereumChain",
-                                params: [{ chainId: "0x1" }],
-                              });
-                              switchChain(1);
-                            } catch (e) {
-                              toast({
-                                title: "Switch failed",
-                                description: "Open your wallet and switch to Ethereum, then try again.",
-                                variant: "destructive",
-                              });
-                            }
-                          }
-                        }
-                      }}
-                      className={cn(
-                        "flex items-center gap-1.5 text-[11px] font-bold px-3 py-1.5 rounded-lg transition-all",
-                        "bg-amber-600/20 text-amber-300 border border-amber-500/30",
-                        "hover:bg-amber-600/30 active:opacity-70",
-                      )}
-                    >
-                      <Link2 size={11} />
-                      Switch to Ethereum to lock
-                    </button>
                   </div>
                 )}
 

@@ -1,32 +1,15 @@
-import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
-import { useIsMutating, useQuery, useQueryClient } from "@tanstack/react-query";
-import { create } from "zustand";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useWalletStore } from "@/store/useWalletStore";
 import { API_BASE } from "@/lib/api";
-import { createPairNetworkQueue, createWalletOperationGuard, pairNetworkAttemptKey, parseProviderChainId, resolvePairNetwork, resolveSourceNetwork, verifyPairNetwork } from "@/lib/pairNetwork";
+import { pairNetworkAttemptKey, parseProviderChainId, resolvePairNetwork, resolveSourceNetwork, verifyWalletSession } from "@/lib/pairNetwork";
 
-const queue = createPairNetworkQueue();
-const activity = create<{ operations: number; switching: boolean }>(() => ({ operations: 0, switching: false }));
-const operations = createWalletOperationGuard(count => activity.setState({ operations: count }));
-
-/**
- * A signing lease survives component unmount until the original async finally
- * clears it. Leaving a page must not permit another network prompt mid-signature.
- */
 export function useNetworkSensitiveState<T>(initial: T) {
   const [value, setValue] = useState(initial);
-  const current = useRef(value);
-  const lease = useRef(Symbol("trade-wallet-operation"));
-  const update = useCallback((next: SetStateAction<T>) => {
-    const resolved = typeof next === "function" ? (next as (previous: T) => T)(current.current) : next;
-    current.current = resolved;
-    operations.update(lease.current, Boolean(resolved));
-    setValue(resolved);
-  }, []);
-  return [value, update] as const;
+  return [value, setValue] as const;
 }
 
-type Stage = "checking" | "manual" | "deferred" | "switching" | "verified" | "error";
+type Stage = "checking" | "manual" | "deferred" | "verified" | "error";
 type Eip1193EventProvider = {
   on?: (event: string, handler: (value: unknown) => void) => void;
   removeListener?: (event: string, handler: (value: unknown) => void) => void;
@@ -36,6 +19,10 @@ export interface PairNetworkState {
   visible: boolean;
   blocked: boolean;
   stage: Stage;
+  pairSymbol: string;
+  walletAddress: string;
+  requiredNetworkName: string;
+  connectedNetworkName: string;
   networkName: string;
   message: string;
   retry: () => void;
@@ -43,13 +30,10 @@ export interface PairNetworkState {
 
 export function usePairNetworkSync(symbol: string, options: {
   enabled?: boolean;
-  busy?: boolean;
   mode?: "source";
   sourceAsset?: { id?: string; chainRef?: string } | null;
 } = {}): PairNetworkState {
-  const { address, provider, network, chainId, pendingTxs } = useWalletStore();
-  const { operations, switching } = activity();
-  const mutations = useIsMutating();
+  const { address, provider, network, chainId } = useWalletStore();
   const queryClient = useQueryClient();
   const visible = options.enabled !== false && provider === "reown" && network === "evm" && !!address;
   const settlementMode = options.mode !== "source";
@@ -68,16 +52,20 @@ export function usePairNetworkSync(symbol: string, options: {
   const target = settlementMode ? resolvePairNetwork(symbol, metadata.data) : resolveSourceNetwork(options.sourceAsset);
   const key = `${options.mode ?? "orderbook"}:${address?.toLowerCase()}:${symbol.toUpperCase()}:${target?.chainId}:${target?.identity}`;
   const requestKey = pairNetworkAttemptKey(key, chainId);
-  const [result, setResult] = useState({ key: "", stage: "checking" as Stage, message: "", name: "" });
+  const [result, setResult] = useState({
+    key: "",
+    stage: "checking" as Stage,
+    message: "",
+    requiredNetworkName: "",
+    connectedNetworkName: "",
+  });
   const [observedChainId, setObservedChainId] = useState<number | null>(chainId);
   const [retryCount, setRetryCount] = useState(0);
   const [foreground, setForeground] = useState(() => document.visibilityState === "visible");
   const attempted = useRef("");
   const mounted = useRef(true);
-  const current = useRef({ key, visible, blocked: false });
-  const busy = !!options.busy || operations > 0 || mutations > 0 ||
-    pendingTxs.some(transaction => transaction.status === "pending");
-  current.current = { key, visible, blocked: busy };
+  const current = useRef({ key, visible });
+  current.current = { key, visible };
   useEffect(() => {
     mounted.current = true;
     const update = () => setForeground(document.visibilityState === "visible");
@@ -129,7 +117,7 @@ export function usePairNetworkSync(symbol: string, options: {
 
   useEffect(() => {
     if (!visible || !target || (settlementMode && (metadata.isError || metadata.isFetching)) || !foreground) return;
-    if (busy || switching || queue.busy || attempted.current === requestKey) return;
+    if (attempted.current === requestKey) return;
     attempted.current = requestKey;
     const selectedAddress = address!;
     const selectedTarget = target;
@@ -139,18 +127,22 @@ export function usePairNetworkSync(symbol: string, options: {
         wallet.address?.toLowerCase() === selectedAddress.toLowerCase() &&
         wallet.provider === "reown" && wallet.network === "evm";
     };
-    setResult({ key, stage: "switching", message: "Checking the connected wallet; approve a network change if requested.", name: "" });
-    activity.setState({ switching: true });
-    void queue.run(async () => {
-      const [{ getAccount, switchChain }, { getAppKitWagmiConfig, saveReownChain }] = await Promise.all([
+    setResult({
+      key,
+      stage: "checking",
+      message: "Checking the selected wallet session without requesting a network change.",
+      requiredNetworkName: "",
+      connectedNetworkName: "",
+    });
+    void (async () => {
+      const [{ getAccount }, { getAppKitWagmiConfig }] = await Promise.all([
         import("wagmi/actions"), import("@/lib/reown-appkit"),
       ]);
       const config = getAppKitWagmiConfig();
       const chain = config.chains.find(chain => chain.id === selectedTarget.chainId);
-      if (!chain) throw new Error("This pair's network is not supported by the connected Reown configuration.");
-      const verifiedChain = await verifyPairNetwork({
+      const chainName = chain?.name ?? `chain ${selectedTarget.chainId}`;
+      const verifiedChain = await verifyWalletSession({
         address: selectedAddress,
-        chainId: selectedTarget.chainId,
         connection: () => {
           const account = getAccount(config);
           return { address: account.address, isConnected: account.isConnected, connectorId: account.connector?.uid };
@@ -163,69 +155,103 @@ export function usePairNetworkSync(symbol: string, options: {
           }
           return active as { request(args: { method: string }): Promise<unknown> };
         },
-        switchChain: targetChain => switchChain(config, { chainId: targetChain }),
-        blocked: () => current.current.blocked || queryClient.isMutating() > 0 || activity.getState().operations > 0 ||
-          useWalletStore.getState().pendingTxs.some(transaction => transaction.status === "pending"),
         current: isCurrent,
       });
       if (!isCurrent()) return;
       const wallet = useWalletStore.getState();
       if (wallet.address?.toLowerCase() !== selectedAddress.toLowerCase() || wallet.provider !== "reown") return;
       setObservedChainId(verifiedChain);
-      if (wallet.chainId !== selectedTarget.chainId) {
-        wallet.switchChain(selectedTarget.chainId);
+      if (wallet.chainId !== verifiedChain) {
+        // Synchronize the app's display state to the live wallet; this does not
+        // issue a provider request or change the wallet's network.
+        wallet.switchChain(verifiedChain);
         void queryClient.invalidateQueries({
           predicate: query => query.queryKey.some(part => typeof part === "string" && /balance/i.test(part)),
         });
       }
-      saveReownChain(selectedTarget.chainId);
+      const connectedNetworkName = config.chains.find(item => item.id === verifiedChain)?.name ?? `chain ${verifiedChain}`;
+      if (verifiedChain !== selectedTarget.chainId) {
+        setResult({
+          key,
+          stage: "manual",
+          requiredNetworkName: chainName,
+          connectedNetworkName,
+          message: `This pair requires ${chainName}, but the connected wallet session is on ${connectedNetworkName}. OrahDEX did not request a network change. Select a wallet session already on the required network; trading remains blocked.`,
+        });
+        return;
+      }
       setResult({
-        key, stage: "verified", name: chain.name,
+        key,
+        stage: "verified",
+        requiredNetworkName: chainName,
+        connectedNetworkName,
         message: settlementMode
-          ? "Wallet network verified. Switching networks does not move or bridge funds."
-          : "Source wallet network verified. The destination network is unchanged. No assets were moved.",
+          ? `The connected wallet session is verified for ${symbol.toUpperCase()} on ${chainName}. OrahDEX did not request a network change.`
+          : `The connected wallet session is verified on ${chainName}. The destination network remains separate; OrahDEX did not request a network change.`,
       });
-    }).catch(() => {
+    })().catch(() => {
       // Provider error bodies can contain session details; never log or display them.
       if (isCurrent()) setResult({
-        key, stage: "error", name: "",
-        message: "Network change was declined or could not be verified. Check the selected Reown account and retry when ready. Trading remains blocked.",
+        key,
+        stage: "error",
+        message: "The selected wallet account and network could not be verified. Reconnect the intended wallet session and check again. Trading remains blocked.",
+        requiredNetworkName: "",
+        connectedNetworkName: "",
       });
-    }).finally(() => activity.setState({ switching: false }));
-  }, [visible, key, requestKey, address, target?.chainId, metadata.isError, metadata.isFetching, busy, switching, foreground, retryCount, queryClient]);
+    });
+  }, [visible, key, requestKey, address, target?.chainId, metadata.isError, metadata.isFetching, foreground, retryCount, queryClient, symbol]);
 
   const retry = useCallback(() => {
-    if (queue.busy || activity.getState().switching) return;
     attempted.current = "";
     setRetryCount(count => count + 1);
     if (settlementMode && metadata.isError) void metadata.refetch();
   }, [metadata.isError, metadata.refetch, settlementMode]);
-  if (!visible) return { visible, blocked: false, stage: "manual", networkName: "", message: "", retry };
+  const pairSymbol = symbol.trim().toUpperCase();
+  if (!visible) return {
+    visible, blocked: false, stage: "manual", pairSymbol, walletAddress: "",
+    requiredNetworkName: "", connectedNetworkName: "", networkName: "", message: "", retry,
+  };
   if (settlementMode && metadata.isError) return {
-    visible, blocked: true, stage: "error", networkName: "",
+    visible, blocked: true, stage: "error", pairSymbol, walletAddress: address ?? "",
+    requiredNetworkName: "", connectedNetworkName: "", networkName: "",
     message: "Pair network metadata could not be checked. Retry before trading.", retry,
   };
   if (settlementMode && metadata.isPending) return {
-    visible, blocked: true, stage: "checking", networkName: "", message: "Checking the pair's verified network…", retry,
+    visible, blocked: true, stage: "checking", pairSymbol, walletAddress: address ?? "",
+    requiredNetworkName: "", connectedNetworkName: "", networkName: "",
+    message: "Checking the pair's verified network…", retry,
   };
   if (!target) return {
-    visible, blocked: switching, stage: switching ? "switching" : "manual", networkName: "",
+    visible, blocked: false, stage: "manual", pairSymbol, walletAddress: address ?? "",
+    requiredNetworkName: "", connectedNetworkName: "", networkName: "",
     message: settlementMode
       ? "No verified EVM escrow route is registered for this pair. No network switch was made; other chain and provider routes remain separate."
-      : "Select a canonical EVM source asset for network switching. Other chains need their own wallet connection; the destination network is not changed.",
+      : "Select a canonical EVM source asset. Other chains need their own wallet connection; OrahDEX will not change the active network.",
     retry,
   };
   const selectedResult = result.key === key;
   const verified = selectedResult && result.stage === "verified" &&
     observedChainId === target.chainId && chainId === target.chainId;
-  const stage = verified ? "verified" : selectedResult && result.stage === "error" ? "error"
-    : busy || !foreground ? "deferred" : selectedResult && result.stage === "switching" && switching ? "switching" : "checking";
+  const stage = verified ? "verified"
+    : selectedResult && result.stage === "manual" ? "manual"
+      : selectedResult && result.stage === "error" ? "error"
+        : !foreground ? "deferred" : "checking";
+  const requiredNetworkName = selectedResult ? result.requiredNetworkName : "";
+  const connectedNetworkName = selectedResult ? result.connectedNetworkName : "";
   return {
-    visible, blocked: !verified || switching, stage, networkName: selectedResult ? result.name : "",
-    message: verified ? result.message : stage === "error" ? result.message
-      : stage === "deferred" ? "Network selection paused until the pending wallet operation finishes and this page is active."
-      : switching ? "Waiting for the wallet network request. No duplicate request will be sent."
-      : "The wallet must match the pair's verified network before trading. Switch network to continue.",
+    visible,
+    blocked: !verified,
+    stage,
+    pairSymbol,
+    walletAddress: address ?? "",
+    requiredNetworkName,
+    connectedNetworkName,
+    networkName: requiredNetworkName,
+    message: verified || stage === "manual" || stage === "error"
+      ? result.message
+      : stage === "deferred"
+        ? "Wallet verification will resume when this page is active."
+        : "Checking the selected wallet session; no network change will be requested.",
     retry,
   };
 }

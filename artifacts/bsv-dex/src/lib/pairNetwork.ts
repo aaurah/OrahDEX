@@ -58,14 +58,11 @@ interface Provider {
   request(args: { method: string }): Promise<unknown>;
 }
 
-/** No raw-provider fallback, chain additions, signing, retries or transactions. */
-export async function verifyPairNetwork(args: {
+/** Verify the selected account and report its live chain without changing it. */
+export async function verifyWalletSession(args: {
   address: string;
-  chainId: number;
   connection: () => Connection;
   provider: () => Promise<Provider>;
-  switchChain: (chainId: number) => Promise<unknown>;
-  blocked: () => boolean;
   current: () => boolean;
 }): Promise<number> {
   const initial = args.connection();
@@ -74,48 +71,24 @@ export async function verifyPairNetwork(args: {
     if (!args.current()) throw new Error("Pair selection changed. No further network request was made.");
     if (!account.isConnected || !initial.connectorId || account.connectorId !== initial.connectorId ||
         account.address?.toLowerCase() !== args.address.toLowerCase()) {
-      throw new Error("Reconnect the selected Reown account before switching networks.");
+      throw new Error("Reconnect the selected wallet account before checking its network.");
     }
   };
-  const inspect = async () => {
-    assertCurrent();
-    const provider = await args.provider();
-    const chain = await provider.request({ method: "eth_chainId" });
-    const accounts = await provider.request({ method: "eth_accounts" });
-    assertCurrent();
-    if (typeof chain !== "string" || !/^0x[0-9a-f]+$/i.test(chain) ||
-        !Array.isArray(accounts) ||
-        !accounts.some(account => typeof account === "string" && account.toLowerCase() === args.address.toLowerCase())) {
-      throw new Error("The wallet account or network could not be verified.");
-    }
-    return BigInt(chain);
-  };
-  if (!Number.isSafeInteger(args.chainId) || args.chainId <= 0) throw new Error("Unsupported pair network.");
-  const before = await inspect();
-  if (before !== BigInt(args.chainId)) {
-    if (args.blocked()) throw new Error("Finish the pending wallet operation before switching networks.");
-    assertCurrent();
-    await args.switchChain(args.chainId);
+  if (!/^0x[0-9a-fA-F]{40}$/.test(args.address)) throw new Error("Invalid selected wallet account.");
+  assertCurrent();
+  const provider = await args.provider();
+  const [chain, accounts] = await Promise.all([
+    provider.request({ method: "eth_chainId" }),
+    provider.request({ method: "eth_accounts" }),
+  ]);
+  assertCurrent();
+  const chainId = parseProviderChainId(chain);
+  if (!chainId ||
+      !Array.isArray(accounts) ||
+      !accounts.some(account => typeof account === "string" && account.toLowerCase() === args.address.toLowerCase())) {
+    throw new Error("The wallet account or network could not be verified.");
   }
-  const after = await inspect();
-  if (after !== BigInt(args.chainId)) {
-    throw new Error("The wallet has not confirmed the pair's network. Trading remains blocked.");
-  }
-  return Number(after);
-}
-
-/** Serialize network prompts across desktop/mobile mounts; never retry a pending request. */
-export function createPairNetworkQueue() {
-  let busy = false;
-  return {
-    get busy() { return busy; },
-    async run<T>(request: () => Promise<T>): Promise<T> {
-      if (busy) throw new Error("Another wallet network request is still pending.");
-      busy = true;
-      try { return await request(); }
-      finally { busy = false; }
-    },
-  };
+  return chainId;
 }
 
 /** Only the originating operation can release its signing guard. */
