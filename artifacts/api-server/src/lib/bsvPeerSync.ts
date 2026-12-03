@@ -1,5 +1,5 @@
 /**
- * bsvPeerSync.ts — OrahDEX
+ * bsvPeerSync.ts - OrahDEX
  *
  * Downloads BSV block headers directly from BSV P2P network seeds using the
  * Bitcoin SV P2P protocol (port 8333, message framing identical to Bitcoin).
@@ -7,11 +7,11 @@
  * BSV mainnet magic: 0xe3, 0xe1, 0xf3, 0xe8  (from bitcoin-sv/chainparams.cpp)
  *
  * Handshake:
- *   us → version
- *   peer → version + verack
- *   us → verack
- *   us → getheaders  (with our chain tip as locator)
- *   peer → headers   (up to 2000 raw 80-byte headers)
+ *   us -> version
+ *   peer -> version + verack
+ *   us -> verack
+ *   us -> getheaders  (with our chain tip as locator)
+ *   peer -> headers   (up to 2000 raw 80-byte headers)
  *
  * On failure (DNS error, connection refused, timeout) returns null so
  * callers can fall back to the WhatsOnChain REST API.
@@ -22,7 +22,7 @@ import dns        from "node:dns/promises";
 import { randomBytes, createHash } from "node:crypto";
 import { logger } from "./logger.js";
 
-// ── Constants ─────────────────────────────────────────────────────────────────
+// --- Constants ---
 
 const MAGIC          = Buffer.from([0xe3, 0xe1, 0xf3, 0xe8]);
 const PORT           = 8333;
@@ -37,7 +37,7 @@ const SEEDS = [
   "seed.satoshisvision.network",
 ];
 
-// ── Protocol helpers ──────────────────────────────────────────────────────────
+// --- Protocol helpers ---
 
 function sha256d(data: Buffer): Buffer {
   const h1 = createHash("sha256").update(data).digest();
@@ -119,7 +119,7 @@ function makeGetHeadersPayload(locatorHash: string | null): Buffer {
   return buf;
 }
 
-// ── Message stream (handles fragmented TCP delivery) ─────────────────────────
+// --- Message stream (handles fragmented TCP delivery) ---
 
 class MsgStream {
   private buf: Buffer = Buffer.alloc(0);
@@ -149,7 +149,7 @@ class MsgStream {
   }
 }
 
-// ── Parse a headers payload ───────────────────────────────────────────────────
+// --- Parse a headers payload ---
 
 function parseHeadersPayload(payload: Buffer): Buffer[] {
   if (payload.length < 1) return [];
@@ -163,7 +163,7 @@ function parseHeadersPayload(payload: Buffer): Buffer[] {
   return hdrs;
 }
 
-// ── Single-peer attempt ───────────────────────────────────────────────────────
+// --- Single-peer attempt ---
 
 async function tryPeer(ip: string, locator: string | null): Promise<Buffer[]> {
   return new Promise((resolve, reject) => {
@@ -217,7 +217,7 @@ async function tryPeer(ip: string, locator: string | null): Promise<Buffer[]> {
   });
 }
 
-// ── Public API ────────────────────────────────────────────────────────────────
+// --- Public API ---
 
 /**
  * Attempt to download block headers from BSV P2P network seeds.
@@ -255,6 +255,6 @@ export async function fetchHeadersFromPeers(
     }
   }
 
-  logger.info("BSV P2P: all seeds unreachable — WoC fallback will be used");
+  logger.info("BSV P2P: all seeds unreachable - WoC fallback will be used");
   return null;
 }
