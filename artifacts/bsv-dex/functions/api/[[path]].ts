@@ -16,9 +16,16 @@ export const onRequest = async (
   const isPublicMarketRoute =
     incoming.pathname === "/api/markets" ||
     incoming.pathname.startsWith("/api/markets/");
+  // Native depth and fills must come from the backend that owns the orders,
+  // never from the separate PostgreSQL venue. Other market reads stay live.
+  const isCloudflareNativeMarketRead =
+    /^\/api\/markets\/A8(?:%2f|\/)ETH\/(?:orderbook|trades)$/i.test(incoming.pathname);
   const isCloudflareHealthRoute =
     incoming.pathname === "/api/cloudflare/health";
   const isAppHealthRoute = incoming.pathname === "/api/health";
+  // Wallet valuations are public reads, not ledger credits or trading funds.
+  // Keep the separate order API and its escrow readiness checks unchanged.
+  const isWalletPricesRoute = incoming.pathname === "/api/prices-full";
   const isExchangePairCountRoute =
     incoming.pathname === "/api/letsexchange/pairs/count";
   const isBsvStatusRoute = incoming.pathname === "/api/bsv-status";
@@ -43,6 +50,7 @@ export const onRequest = async (
   const allowed =
     isCloudflareHealthRoute ||
     isAppHealthRoute ||
+    isWalletPricesRoute ||
     isBsvStatusRoute ||
     isPublicMarketRoute ||
     isExchangePairCountRoute ||
@@ -97,7 +105,8 @@ export const onRequest = async (
   }
 
   const usesCloudflareWorker =
-    isOrderRoute || isCloudflareHealthRoute || isSimpleSwapCatalogRoute;
+    isOrderRoute || isCloudflareHealthRoute || isSimpleSwapCatalogRoute ||
+    isCloudflareNativeMarketRead;
   const upstreamPath = isCloudflareHealthRoute
     ? "/api/health"
     : incoming.pathname;

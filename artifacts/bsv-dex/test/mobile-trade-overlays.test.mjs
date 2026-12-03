@@ -35,3 +35,19 @@ test("mobile trade sheets dim the page without leaving a blur layer behind", () 
   const backdrop = marketSelector.match(/\/\* Backdrop \*\/([\s\S]*?)\/\* Slide-in drawer \*\//)?.[1] ?? "";
   assert.doesNotMatch(backdrop, /backdrop-blur/);
 });
+
+test("the balance row cannot open the removed funding panel behind the trade popup", () => {
+  assert.doesNotMatch(mobileTrade, /fundingSheetOpen|setFundingSheetOpen|FUNDING METHOD SHEET/);
+  assert.match(mobileTrade, /data-testid="trade-amount-min"/);
+  assert.match(mobileTrade, /data-testid="trade-amount-max"/);
+  assert.match(mobileTrade, /href={coinWalletHref}/, "direct wallet navigation remains available outside the removed panel");
+});
+
+test("desktop trade errors do not request deposits to an exchange balance", async () => {
+  const desktop = await readFile(
+    new URL("../src/components/trading/OrderForm.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(desktop, /Deposit funds to your exchange balance/);
+  assert.match(desktop, /Exchange deposits are not supported; use a verified wallet-funded route/);
+});

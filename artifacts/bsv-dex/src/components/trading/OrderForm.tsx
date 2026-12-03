@@ -4,6 +4,8 @@ import { useExternalSwap } from "@/hooks/useExternalSwap";
 import { ExternalSwapStatus } from "@/components/trading/ExternalSwapStatus";
 import { useAccount, useSignMessage } from "wagmi";
 import { useWalletStore } from "@/store/useWalletStore";
+import { useNetworkSensitiveState } from "@/hooks/usePairNetworkSync";
+import { isVerifiedPairSupported } from "@/lib/pairNetwork";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { usePlaceOrder } from "@workspace/api-client-react";
@@ -12,6 +14,7 @@ import { useNotificationStore } from "@/store/useNotificationStore";
 import { cn, formatPrice } from "@/lib/utils";
 import { getEvmBalanceTokensForSymbols, useEvmBalances } from "@/hooks/useEvmBalances";
 import { useTradeWalletBalances } from "@/hooks/useTradeWalletBalances";
+import { useOrderbookMax } from "@/hooks/useOrderbookMax";
 import { getNativeSymbol } from "@/lib/chainConfig";
 import { useQuote, KEEPER_TIER_COLORS } from "@/hooks/useQuote";
 import { precheck, TradeTimer, reportTradeMetrics, getBadge, type PrecheckResult } from "@/lib/tradeEngine";
@@ -41,7 +44,6 @@ import {
   decimalToUnits,
   floorOrderQuantity,
   limitBuyQuoteUnits,
-  maxBuyBaseUnits,
   normalizeOrderPrice,
   percentOfUnits,
   unitsToDecimal,
@@ -361,9 +363,10 @@ export interface OrderFormFill {
 // ── Main OrderForm ─────────────────────────────────────────────────────────────
 export function OrderForm({
   symbol, currentPrice = 0, externalFill, onOrderPlaced, onTradeFlash,
-  externalSwapMode = false, externalSwapRate = 0, externalSwapProvider = null,
+  externalSwapMode = false, externalSwapRate = 0, externalSwapProvider = null, networkBlocked = false,
 }: {
   symbol: string;
+  networkBlocked?: boolean;
   currentPrice?: number;
   externalFill?: OrderFormFill | null;
   onOrderPlaced?: (execution?: { id: string; subjectType: "order" | "provider_swap" }) => void;
@@ -383,7 +386,7 @@ export function OrderForm({
 
   // Wallet signing for external EVM wallets — used to authorise on-chain order placement.
   const { signMessageAsync } = useSignMessage();
-  const [signingOrder, setSigningOrder] = useState(false);
+  const [signingOrder, setSigningOrder] = useNetworkSensitiveState(false);
 
   const chainId = walletChainId ?? 1;
   const nativeSymbol = (network === "bsv" || network === "bsv-test") ? "BSV"
@@ -445,7 +448,7 @@ export function OrderForm({
   const [stopPrice, setStopPrice] = useState<string>("");
   const [amount, setAmount]   = useState<string>("");
   const [autoBorrow, setAutoBorrow] = useState(false);
-  const [escrowStage, setEscrowStage] = useState("");
+  const [escrowStage, setEscrowStage] = useNetworkSensitiveState("");
   const [submittedOrderbookTx, setSubmittedOrderbookTx] = useState<PendingOrderbookTx | null>(null);
   const submittedOrderbookTxRef = useRef<PendingOrderbookTx | null>(null);
 
@@ -523,6 +526,9 @@ export function OrderForm({
         chainId?: number;
         address?: string;
         supportedPairs?: string[];
+        backend?: string;
+        reason?: string;
+        feeBps?: number;
       };
     },
     enabled: shouldUseEthereumOrderbookEscrow,
@@ -543,8 +549,7 @@ export function OrderForm({
     evmOrderbookConfigQuery.data?.available === true &&
     evmOrderbookConfigQuery.data?.chainId === 1 &&
     !!evmOrderbookConfigQuery.data?.address &&
-    (!Array.isArray(evmOrderbookConfigQuery.data.supportedPairs) ||
-      evmOrderbookConfigQuery.data.supportedPairs.includes(`${base}/${quote}`.toUpperCase()));
+    isVerifiedPairSupported(evmOrderbookConfigQuery.data.supportedPairs, `${base}/${quote}`);
   const walletOrderbookUnavailable =
     shouldUseEthereumOrderbookEscrow &&
     walletChainId === 1 &&
@@ -552,6 +557,10 @@ export function OrderForm({
     !walletOrderbookAvailable;
   const usesApiBalance =
     !(externalSwapMode && type === "market") && !walletOrderbookAvailable;
+  const externalWalletOrderbookUnavailable =
+    !!address &&
+    !externalSwapMode &&
+    ((isEvm && !walletOrderbookAvailable) || (!isEvm && !isOrahWallet));
 
   useEffect(() => {
     if (walletOrderbookAvailable && type !== "limit") setType("limit");
@@ -640,6 +649,13 @@ export function OrderForm({
     ? (() => { try { return normalizeOrderPrice(price, side); } catch { return ""; } })()
     : "";
   const exactPriceRaw = exactPriceText ? decimalToUnits(exactPriceText, 18, "reject") : 0n;
+  const walletMax = useOrderbookMax({
+    enabled: walletOrderbookAvailable, address, chainId: walletChainId,
+    escrowAddress: evmOrderbookConfigQuery.data?.address,
+    side, base, quote, price: exactPriceText, priceRaw: exactPriceRaw,
+    baseRaw: exactBaseBalanceRaw, quoteRaw: exactQuoteBalanceRaw,
+    feeBps: evmOrderbookConfigQuery.data?.feeBps,
+  });
   const formatAmountInput = (value: number) => {
     if (!Number.isFinite(value) || value <= 0) return "";
     // Keep precision for low-priced assets while flooring so quick-fill never
@@ -820,7 +836,7 @@ export function OrderForm({
             : isInsufficient
             ? (isEvm
               ? "Not enough on-chain balance. Add funds to your wallet or use Bridge to swap."
-              : "Insufficient balance. Deposit funds to your exchange balance to start trading.")
+              : "Insufficient spendable balance for this route. Exchange deposits are not supported; use a verified wallet-funded route.")
             : `Could not place order${serverMsg ? `: ${serverMsg}` : ""}. Please try again.`,
           variant: "destructive",
         });
@@ -866,7 +882,19 @@ export function OrderForm({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (networkBlocked) {
+      toast({ title: "Wallet session does not match this pair", description: "Use the wallet session already connected to the pair's verified network. OrahDEX did not change your network.", variant: "destructive" });
+      return;
+    }
     if (!address || !amount || parseFloat(amount) <= 0) return;
+    if (externalWalletOrderbookUnavailable) {
+      toast({
+        title: "Wallet order-book route unavailable",
+        description: "This wallet and pair do not have verified escrow settlement. Use the separate Swap route only if it supports this exact pair.",
+        variant: "destructive",
+      });
+      return;
+    }
     let orderAmountText = amount;
     let orderLimitPriceText = price;
     if (walletOrderbookAvailable) {
@@ -1326,8 +1354,10 @@ export function OrderForm({
   const stopValid  = type !== "stop" || (!!stopPrice && parseFloat(stopPrice) > 0);
   const canSubmit  =
     !isPending &&
+    !networkBlocked &&
     !walletOrderbookNetworkPending &&
     !walletOrderbookConfigPending &&
+    !externalWalletOrderbookUnavailable &&
     !submittedOrderbookTx &&
     !!amount &&
     parseFloat(amount) > 0 &&
@@ -1446,12 +1476,27 @@ export function OrderForm({
         )}
         {walletOrderbookWrongChain && (
           <div className="rounded-lg border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-[11px] text-amber-300" role="status">
-            Wallet-funded order-book trading for this pair is verified on Ethereum mainnet only. Switch to Ethereum or use a wallet-to-wallet swap.
+            Wallet-funded order-book trading for this pair is verified on Ethereum mainnet only. Use a wallet session already connected to Ethereum; OrahDEX will not switch your network. A wallet-to-wallet swap is a separate route.
           </div>
         )}
         {walletOrderbookUnavailable && (
           <div className="rounded-lg border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-[11px] text-amber-300" role="status">
-            Ethereum wallet escrow is currently unavailable. Do not send funds to an exchange account; use a wallet-to-wallet swap or try again when escrow is available.
+            {evmOrderbookConfigQuery.data?.backend === "cloudflare-orderbook"
+              ? evmOrderbookConfigQuery.data.reason ?? "Cloudflare escrow verification is incomplete. Wallet funds cannot be reserved here yet."
+              : "Ethereum wallet escrow is currently unavailable. Do not send funds to an exchange account; use a wallet-to-wallet swap or try again when escrow is available."}
+          </div>
+        )}
+        {externalWalletOrderbookUnavailable &&
+          !walletOrderbookWrongChain &&
+          !walletOrderbookUnavailable &&
+          !walletOrderbookNetworkPending &&
+          !walletOrderbookConfigPending && (
+          <div
+            data-testid="status-wallet-orderbook-unavailable"
+            className="rounded-lg border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-[11px] text-amber-300"
+            role="status"
+          >
+            Wallet-funded order-book settlement is not verified for this wallet and pair. This order form is disabled. Use the separate Swap route only if it supports this exact pair.
           </div>
         )}
         {submittedOrderbookTx && (
@@ -1724,19 +1769,21 @@ export function OrderForm({
                 key={String(opt)}
                 type="button"
                 data-testid={`order-amount-${String(opt).toLowerCase()}`}
+                disabled={externalWalletOrderbookUnavailable || availableAmt <= 0 || (walletOrderbookAvailable && !walletMax.ready)}
                 className={cn(
                   "flex-1 py-1.5 text-xs font-semibold border rounded-md transition-all",
                   opt === "MAX"
                     ? "bg-primary/10 border-primary/30 text-primary hover:bg-primary/20"
-                    : "bg-secondary hover:bg-secondary/80 border-border text-muted-foreground hover:text-foreground"
+                    : "bg-secondary hover:bg-secondary/80 border-border text-muted-foreground hover:text-foreground",
+                  (externalWalletOrderbookUnavailable || availableAmt <= 0) && "opacity-50 cursor-not-allowed"
                 )}
                 onClick={() => {
                   if (walletOrderbookAvailable) {
-                    const maxBaseRaw = side === "sell"
-                      ? exactBaseBalanceRaw
-                      : exactPriceRaw > 0n
-                        ? maxBuyBaseUnits(exactQuoteBalanceRaw, exactPriceRaw)
-                        : 0n;
+                    if (!walletMax.ready) {
+                      toast({ title: "Network fee estimate unavailable", description: walletMax.error ?? "Wait for a live fee estimate before using MAX." });
+                      return;
+                    }
+                    const maxBaseRaw = walletMax.maxBaseRaw;
                     let selectedRaw = maxBaseRaw;
                     if (opt === "MIN") {
                       const minRaw = decimalToUnits(String(MIN_QUICK_FILL_QTY), 18, "floor");
@@ -1779,6 +1826,15 @@ export function OrderForm({
               </button>
             ))}
           </div>
+
+          {walletOrderbookAvailable && walletMax.nativeSpend && (
+            <p role="status" className="text-[10px] text-amber-300">
+              {walletMax.pending ? "Checking network fees before MAX…"
+                : walletMax.error ?? (walletMax.ready
+                  ? `MAX keeps ${unitsToDecimal(walletMax.reserve, 18)} ETH for network fees${side === "buy" ? ", plus a trading-fee allowance" : "; the trading fee comes from proceeds"}. Final network fees can change.`
+                  : "MAX needs a verified network and fee estimate.")}
+            </p>
+          )}
 
           {/* ── EVM Sub-wallet (BSV users buying EVM assets) ─────────── */}
           {showEvmWalletInfo && (
@@ -2292,7 +2348,7 @@ export function OrderForm({
                 </button>
                 <button
                   type="button"
-                  disabled={(availableAmt > 0 && locked > availableAmt + 1e-9) || isPending}
+                  disabled={(availableAmt > 0 && locked > availableAmt + 1e-9) || isPending || networkBlocked}
                   onClick={() => {
                     setShowConfirm(false);
                     confirmRef.current = true;

@@ -1,0 +1,11 @@
+{
+  "build": {
+    "android-apk": {
+      "distribution": "internal",
+      "developmentClient": false,
+      "android": {
+        "buildType": "apk"
+      }
+    }
+  }
+}

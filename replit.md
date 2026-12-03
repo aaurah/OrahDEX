@@ -72,16 +72,17 @@ lib/
 - **Alert bus** (`lib/alertBus.ts`): in-memory ring buffer (500 events) + DB persistence for critical/high alerts. `emit(severity, category, message)` with 5-min dedup. Categories: rpc/le/stripe/db/webhook/reconciler/admin/order/price/system. Hydrated from DB on startup. Exposed via `/api/admin/alerts` and `/api/admin/alerts/summary`.
 - **Subsystem probe** (`lib/subsystemProbe.ts`): active external health probes — 8 EVM RPC chains, LetsExchange API, Stripe API, BSV/WoC, DB latency, price engine freshness, webhook HMAC config, LE pairs count. Used by `/api/admin/diagnostics` and `/api/admin/diagnostics/rpc`.
 - **Webhook registered before express.json()**: Raw body buffer is required for HMAC-SHA256 signature verification (`x-webhook-signature` or `x-qn-signature` headers both accepted).
-- **HTLC + Escrow share one contract address** on ETH mainnet: `0xeE234cEb85697b64800E696699b7841e00413B4f`.
+- **Keep settlement contracts distinct**: the generic `OrahDEXEscrow`, SHA-256 HTLC, and `OrahDEXOrderbookEscrow` have different interfaces and security roles. The generic escrow address in `artifacts/orahdex-contracts/deployments/*.json` is not an orderbook escrow.
 - **Order funding refs**: `evm-sig:` or `evm-balance:` prefix → skip internal ledger settlement; `bothEvmExternal` path emits `settlement_pending` instead.
 - **Stripe webhook** also registered before express.json() (separate route at `/api/stripe/webhook`).
 
 ## Product
 
-- Spot + perpetuals trading across 36,000+ markets (10 EVM chains + BSV/BTC/SOL/TRON)
-- EVM HTLC atomic swaps (seller + buyer lock → relayer reveals both)
-- OrahDEXEscrow for open-order collateral locking
-- BSV HTLC cross-chain settlement
+- Market discovery spans EVM and non-EVM assets, but wallet-funded orderbook trading is available only on a verified, enabled settlement route. Provider swaps remain a separate route.
+- EVM HTLC swaps are chain-specific; a contract address in a manifest does not by itself enable settlement.
+- `OrahDEXOrderbookEscrow` is the same-chain orderbook contract. Ethereum mainnet is recorded at `0x50ca6cebad36bddc73752ad4f0ab6401a1625ed9` with a 10 bps immutable fee recipient of `0x67C7f23eE49B6417661748F23F743C0B274039e2`. Other EVM orderbook chains remain disabled until a wallet-signed deployment and on-chain verification.
+- The generic `OrahDEXEscrow` is separate from orderbook escrow. Existing deployments record relayer `0x5A391a3A2d6d885C412FE24be624126694de08dA`; do not claim those contracts are wallet-owned or enable them as orderbook routes.
+- BSV and other non-EVM settlement paths must be verified independently; provider quotes do not count as wallet-to-wallet escrow.
 - CopyVault ERC4626-style copy trading
 - AMM liquidity pools (OrahPair/Factory/Router on Sepolia)
 - Native HD wallet (BIP39/44: EVM, BTC, BSV, SOL, XRP, LTC, DOGE) — passkey-encrypted, named on import
@@ -122,7 +123,9 @@ lib/
 
 ## Pointers
 
-- OrahDEX HTLC/Escrow contract: `0xeE234cEb85697b64800E696699b7841e00413B4f` (ETH mainnet)
-- Sepolia Escrow: `0x4deb6023abD9E1C640aDa35201be8ff591d21cF2`
+- Ethereum mainnet orderbook escrow: `0x50ca6cebad36bddc73752ad4f0ab6401a1625ed9`
+- Legacy generic EVM escrow (not orderbook): `0xeE234cEb85697b64800E696699b7841e00413B4f`
+- Sepolia generic escrow (not orderbook): `0x4deb6023abD9E1C640aDa35201be8ff591d21cF2`
+- Admin `/contracts` registry is the place to store public contract addresses and verification evidence. Never store private keys, seed phrases, or API credentials there.
 - WhatsOnChain BSV API: `https://api.whatsonchain.com/v1/bsv/main`
 - EVM webhook docs: register `POST /api/webhooks/evm` with your provider; set `EVM_WEBHOOK_SECRET` to the shared HMAC secret
