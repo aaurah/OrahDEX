@@ -44,6 +44,7 @@ import { CHAIN_TOKEN_ADDRESSES, TOKEN_DECIMALS } from "@/lib/onChainLiquidity";
 import { withWalletRequestTimeout } from "@/lib/walletRequestTimeout.mjs";
 import { TradingRouteReadiness } from "@/components/trading/TradingRouteReadiness";
 import { TradeExecutionTracker, type TradeExecutionSubjectType } from "@/components/trading/TradeExecutionTracker";
+import { ExecutionHistoryButtons } from "@/components/trading/ExecutionHistoryButtons";
 import {
   decimalToUnits,
   floorOrderQuantity,
@@ -2303,6 +2304,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
         {bottomTab === "orders" && (
           <div className="pb-2">
             <WalletOrdersSummary data={orderPages} symbol={symbol} />
+            <ExecutionHistoryButtons walletAddress={address} onOpen={setTrackedExecution} />
             {!address ? (
               <div className="flex flex-col items-center justify-center py-10 gap-3 px-6 text-center">
                 <div className="w-12 h-12 rounded-2xl bg-primary/10 flex items-center justify-center">

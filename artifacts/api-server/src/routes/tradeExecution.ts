@@ -1,6 +1,6 @@
 import { Router, type Request } from "express";
 import crypto from "node:crypto";
-import { and, asc, eq, gt } from "drizzle-orm";
+import { and, asc, desc, eq, gt } from "drizzle-orm";
 import { db, pool } from "@workspace/db";
 import {
   bsvIntentSessionsTable,
@@ -19,6 +19,9 @@ import { getSXExchange } from "../lib/stealthex.js";
 import { getSsExchange } from "../lib/simpleswap.js";
 import { getChangellyExchange } from "../lib/changelly.js";
 import { getSzTransactionStatus } from "../lib/swapzone.js";
+import { getDeployedOrderbookEscrowConfig, publicClient } from "../lib/evmOrderbookEscrow.js";
+import { exactExecutionAmounts, inspectOrderReceipt, parseExecutionFunding, validExecutionId } from "../lib/tradeExecutionEvidence.js";
+import { getTokenInfo } from "../lib/tokenRegistry.js";
 
 const router = Router();
 const EVENT_RESOURCE = "trade-execution-events" as const;
@@ -96,25 +99,38 @@ export async function appendTradeExecutionEvent(params: {
   event: EventDraft;
 }): Promise<void> {
   const { subjectType, subjectId, ownerAddress, event } = params;
-  const idempotencyKey = stableEventKey(subjectType, subjectId, event);
-  await db.insert(tradeExecutionEventsTable).values({
-    subjectType,
-    subjectId,
-    ownerAddress,
-    idempotencyKey,
-    stage: event.stage,
-    status: event.status,
-    title: event.title,
-    detail: event.detail ?? null,
-    source: event.source,
-    chainId: event.chainId ?? null,
-    txHash: event.txHash ?? null,
-    explorerUrl: event.explorerUrl ?? null,
-    confirmations: event.confirmations ?? null,
-    requiredConfirmations: event.requiredConfirmations ?? null,
-    provider: event.provider ?? null,
-    occurredAt: event.occurredAt ?? new Date(),
-  }).onConflictDoNothing({ target: tradeExecutionEventsTable.idempotencyKey });
+  const fingerprint = stableEventKey(subjectType, subjectId, event);
+  const connection = await pool.connect();
+  try {
+    await connection.query("BEGIN");
+    await connection.query("SET LOCAL lock_timeout = '2s'");
+    // Serialize append/dedup per subject. Comparing the most recent observation
+    // permits A→B→A (including reorg then restoration) without duplicate polls.
+    await connection.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`${subjectType}/${subjectId}`]);
+    const previous = await connection.query<{ sequence: number; idempotency_key: string }>(
+      `SELECT sequence,idempotency_key FROM trade_execution_events
+       WHERE subject_type=$1 AND subject_id=$2 AND source=$3
+         AND COALESCE(tx_hash,'')=$4 ORDER BY sequence DESC LIMIT 1`,
+      [subjectType, subjectId, event.source, event.txHash ?? ""],
+    );
+    const last = previous.rows[0];
+    if (!last || !last.idempotency_key.startsWith(`${fingerprint}:`)) {
+      await connection.query(
+        `INSERT INTO trade_execution_events
+         (subject_type,subject_id,owner_address,idempotency_key,stage,status,title,detail,source,
+          chain_id,tx_hash,explorer_url,confirmations,required_confirmations,provider,occurred_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+        [subjectType,subjectId,ownerAddress,`${fingerprint}:${last?.sequence ?? 0}`,event.stage,event.status,
+          event.title,event.detail ?? null,event.source,event.chainId ?? null,event.txHash ?? null,
+          event.explorerUrl ?? null,event.confirmations ?? null,event.requiredConfirmations ?? null,
+          event.provider ?? null,event.occurredAt ?? new Date()],
+      );
+    }
+    await connection.query("COMMIT");
+  } catch (error) {
+    await connection.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally { connection.release(); }
 }
 
 export function orderStatusEvent(status: string, filledQuantity: string, remainingQuantity: string): EventDraft {
@@ -256,16 +272,20 @@ async function resolveSubject(subjectType: SubjectType, subjectId: string): Prom
         symbol: row.symbol,
         side: row.side === "buy" || row.side === "sell" ? row.side : null,
         orderType: row.type === "market" || row.type === "limit" ? row.type : null,
-        amountIn: `${row.quantity} ${row.side === "sell" ? base : quote}`,
-        amountFilled: `${row.filledQuantity} ${base}`,
+        ...exactExecutionAmounts({
+          symbol: row.symbol, side: row.side, quantity: String(row.quantity),
+          total: row.total == null ? null : String(row.total), filledQuantity: String(row.filledQuantity),
+        }),
         amountOut: null,
         assetIn: row.side === "sell" ? base : quote,
         assetOut: row.side === "sell" ? quote : base,
         chainId: row.chainId,
-        fee: `${row.fee} ${row.feeAsset}`,
-        quoteExpiresAt: row.expiry && Number.isFinite(Number(row.expiry))
-          ? new Date(Number(row.expiry) * 1000).toISOString()
+        fee: `${row.fee} ${row.feeAsset} (backend record)`,
+        escrowAddress: parseExecutionFunding(row.fundingRef)?.address ?? null,
+        tokenAddress: parseExecutionFunding(row.fundingRef)
+          ? getTokenInfo(1, row.side === "sell" ? base : quote)?.address ?? null
           : null,
+        quoteExpiresAt: null,
         custodyRoute: row.fundingRef?.startsWith("evm-order:")
           ? "Wallet-funded escrow order"
           : row.fundingRef?.startsWith("evm-sig:")
@@ -284,8 +304,8 @@ async function resolveSubject(subjectType: SubjectType, subjectId: string): Prom
       const fundingHash = validTxHash(row.fundingTxid);
       currentEvents.push({
         stage: row.fundingConfirmed && row.confirmations >= 3 ? "escrow_funded" : "funding_broadcast",
-        status: row.fundingConfirmed && row.confirmations >= 3 ? "verified" : "pending",
-        title: row.fundingConfirmed && row.confirmations >= 3 ? "BSV escrow funding confirmed" : "BSV funding transaction reported",
+        status: "pending",
+        title: row.fundingConfirmed && row.confirmations >= 3 ? "BSV watcher reports funding confirmations" : "BSV funding transaction reported",
         detail: row.fundingConfirmed && row.confirmations >= 3
           ? "The BSV watcher reports the funding transaction reached its confirmation threshold."
           : "A funding transaction is recorded, but the configured confirmation threshold has not been reached.",
@@ -301,8 +321,8 @@ async function resolveSubject(subjectType: SubjectType, subjectId: string): Prom
       const claimed = row.status === "CLAIMED";
       currentEvents.push({
         stage: claimed ? "settled" : "claim_broadcast",
-        status: claimed ? "verified" : "pending",
-        title: claimed ? "HTLC claim recorded as confirmed" : "HTLC claim transaction reported",
+        status: "pending",
+        title: claimed ? "Backend reports HTLC claim confirmation" : "HTLC claim transaction reported",
         detail: claimed ? "The backend records the claim as confirmed." : "The claim transaction is not yet recorded as confirmed.",
         source: "backend",
         txHash: claimHash,
@@ -314,8 +334,8 @@ async function resolveSubject(subjectType: SubjectType, subjectId: string): Prom
       const refunded = row.status === "REFUNDED";
       currentEvents.push({
         stage: refunded ? "refund_confirmed" : "refund_broadcast",
-        status: refunded ? "verified" : "pending",
-        title: refunded ? "HTLC refund recorded as confirmed" : "HTLC refund transaction reported",
+        status: "pending",
+        title: refunded ? "Backend reports HTLC refund confirmation" : "HTLC refund transaction reported",
         detail: refunded ? "The backend records the refund as confirmed." : "The refund transaction is not yet recorded as confirmed.",
         source: "backend",
         txHash: refundHash,
@@ -341,13 +361,14 @@ async function resolveSubject(subjectType: SubjectType, subjectId: string): Prom
         kind: "bsv_intent",
         status: row.status,
         amountIn: `${formatIntegerUnits(row.amountInSat, 8)} BSV`,
-        amountOut: `${row.minAmountOut} ${row.tokenOut}`,
-        amountLocked: row.fundingConfirmed ? `${formatIntegerUnits(row.amountInSat, 8)} BSV` : null,
-        amountRefunded: row.status === "REFUNDED" ? `${formatIntegerUnits(row.amountInSat, 8)} BSV` : null,
+        amountOut: null,
+        amountLocked: null,
+        amountRefunded: null,
         assetIn: "BSV",
         assetOut: row.tokenOut,
         escrowAddress: row.htlcAddress,
         custodyRoute: "BSV HTLC; user-funded",
+        unsupportedReason: "BSV transaction identifiers and watcher reports are shown; this tracker cannot independently verify BSV claim/refund receipts or destination delivery.",
         quoteExpiresAt: row.expiresAt.toISOString(),
       },
       currentEvents,
@@ -596,12 +617,15 @@ function parseSubjectType(value: string): SubjectType | null {
 }
 
 function appendSnapshotEvents(view: SubjectView): Promise<void[]> {
-  return Promise.all(view.currentEvents.map(event => appendTradeExecutionEvent({
-    subjectType: view.subjectType,
-    subjectId: view.subjectId,
-    ownerAddress: view.ownerAddress,
-    event,
-  })));
+  return (async () => {
+    const result: void[] = [];
+    for (const event of view.currentEvents) {
+      result.push(await appendTradeExecutionEvent({
+        subjectType: view.subjectType, subjectId: view.subjectId, ownerAddress: view.ownerAddress, event,
+      }));
+    }
+    return result;
+  })();
 }
 
 router.post("/trade-execution/:subjectType/:subjectId/session", async (req, res) => {
@@ -610,7 +634,7 @@ router.post("/trade-execution/:subjectType/:subjectId/session", async (req, res)
   const walletAddress = typeof req.body?.walletAddress === "string" ? req.body.walletAddress.trim() : "";
   const challengeId = req.header("x-wallet-auth-challenge") ?? undefined;
   const signature = req.header("x-wallet-auth-signature") ?? undefined;
-  if (!subjectType || !subjectId || !walletAddress || !challengeId || !signature) {
+  if (!subjectType || !validExecutionId(subjectId) || !walletAddress || !challengeId || !signature) {
     res.status(400).json({ error: "Wallet address and signed wallet authorization headers are required." });
     return;
   }
@@ -643,7 +667,7 @@ router.post("/trade-execution/:subjectType/:subjectId/session", async (req, res)
 router.get("/trade-execution/:subjectType/:subjectId", async (req, res) => {
   const subjectType = parseSubjectType(req.params.subjectType);
   const subjectId = req.params.subjectId;
-  if (!subjectType || !subjectId) {
+  if (!subjectType || !validExecutionId(subjectId)) {
     res.status(400).json({ error: "Unsupported execution identifier." });
     return;
   }
@@ -692,6 +716,28 @@ router.get("/trade-execution/:subjectType/:subjectId", async (req, res) => {
       }
     }
     await appendSnapshotEvents(view);
+    if (subjectType === "order") {
+      const [order] = await db.select().from(ordersTable).where(eq(ordersTable.id, subjectId)).limit(1);
+      const funding = parseExecutionFunding(order?.fundingRef);
+      if (order && funding) {
+        const configuredEscrow = await getDeployedOrderbookEscrowConfig();
+        const hashes = [...new Set([funding.lockHash, order.txid].filter((hash): hash is string => !!hash))];
+        for (const txHash of hashes) {
+          const configured = configuredEscrow.available &&
+            configuredEscrow.address.toLowerCase() === funding.address.toLowerCase();
+          const evidence: EventDraft | null = configured
+            ? await inspectOrderReceipt({
+                client: publicClient(), fundingRef: order.fundingRef, ownerAddress: view.ownerAddress, txHash,
+              })
+            : {
+                stage: "escrow_verification_unavailable", status: "neutral", source: "chain_receipt", txHash,
+                title: "Escrow adapter is not verified",
+                detail: "The order's funding contract does not match a currently verified configured escrow. No settlement or refund is inferred.",
+              };
+          if (evidence) await appendTradeExecutionEvent({ subjectType, subjectId, ownerAddress: view.ownerAddress, event: evidence });
+        }
+      }
+    }
     const rows = await db.select().from(tradeExecutionEventsTable)
       .where(and(
         eq(tradeExecutionEventsTable.subjectType, subjectType),
@@ -719,7 +765,7 @@ router.get("/trade-execution/:subjectType/:subjectId/receipt", async (req, res) 
   const subjectType = parseSubjectType(req.params.subjectType);
   const subjectId = req.params.subjectId;
   const session = subjectType && subjectId ? sessionFor(req, subjectType, subjectId) : null;
-  if (!subjectType || !subjectId || !session) {
+  if (!subjectType || !validExecutionId(subjectId) || !session) {
     res.status(401).json({ error: "A valid wallet-authorized session is required." });
     return;
   }
@@ -736,14 +782,17 @@ router.get("/trade-execution/:subjectType/:subjectId/receipt", async (req, res) 
         eq(tradeExecutionEventsTable.subjectId, subjectId),
         eq(tradeExecutionEventsTable.ownerAddress, view.ownerAddress),
       ))
-      .orderBy(asc(tradeExecutionEventsTable.sequence))
-      .limit(500);
+      .orderBy(desc(tradeExecutionEventsTable.sequence))
+      .limit(501);
+    const eventsTruncated = rows.length > 500;
+    const receiptEvents = rows.slice(0, 500).reverse();
     const receipt = {
       format: "orahdex-execution-evidence-v1",
       generatedAt: new Date().toISOString(),
       snapshot: view.snapshot,
-      events: rows.map(safeEvent),
-      note: "Sanitized status evidence only. This receipt does not authorize, broadcast, or prove any transaction beyond the evidence listed.",
+      events: receiptEvents.map(safeEvent),
+      eventsTruncated,
+      note: "Sanitized status evidence only; at most the latest 500 events are included. This receipt does not authorize, broadcast, or prove any transaction beyond the evidence listed.",
     };
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("Content-Type", "application/json; charset=utf-8");
