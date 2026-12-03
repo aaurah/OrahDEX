@@ -820,7 +820,7 @@ export function OrderForm({
             : isInsufficient
             ? (isEvm
               ? "Not enough on-chain balance. Add funds to your wallet or use Bridge to swap."
-              : "Insufficient balance. Deposit funds to your exchange balance to start trading.")
+              : "Insufficient spendable balance for this route. Exchange deposits are not supported; use a verified wallet-funded route.")
             : `Could not place order${serverMsg ? `: ${serverMsg}` : ""}. Please try again.`,
           variant: "destructive",
         });
