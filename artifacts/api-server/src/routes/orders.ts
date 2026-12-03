@@ -2124,21 +2124,28 @@ router.post("/orders/:orderId/reconcile-evm-cancellation", async (req, res) => {
     const refundAsset = String(order.side) === "buy"
       ? String(order.symbol).split("/")[1] ?? "quote asset"
       : String(order.symbol).split("/")[0] ?? "base asset";
-    await appendTradeExecutionEvent({
-      subjectType: "order",
-      subjectId: order.id,
-      ownerAddress: order.walletAddress,
-      event: {
-        stage: "refund_confirmed",
-        status: "verified",
-        title: "Ethereum escrow cancellation and refund verified",
-        detail: `Confirmed refund amount: ${formatUnits(cancellation.refundAmount, 18)} ${refundAsset}. The internal balance was not credited by this reconciliation.`,
-        source: "chain_receipt",
-        chainId: 1,
-        txHash: cancellation.txHash,
-        explorerUrl: `${EVM_CHAINS[1].blockExplorer}/tx/${cancellation.txHash}`,
-      },
-    });
+    try {
+      await appendTradeExecutionEvent({
+        subjectType: "order",
+        subjectId: order.id,
+        ownerAddress: order.walletAddress,
+        event: {
+          stage: "refund_confirmed",
+          status: "verified",
+          title: "Ethereum escrow cancellation and refund verified",
+          detail: `Confirmed refund amount: ${formatUnits(cancellation.refundAmount, 18)} ${refundAsset}. The internal balance was not credited by this reconciliation.`,
+          source: "chain_receipt",
+          chainId: 1,
+          txHash: cancellation.txHash,
+          explorerUrl: `${EVM_CHAINS[1].blockExplorer}/tx/${cancellation.txHash}`,
+        },
+      });
+    } catch {
+      // A telemetry outage must never prevent an already verified refund from
+      // completing its existing idempotent database reconciliation.
+      res.setHeader("X-Execution-History", "unavailable");
+      req.log.warn({ orderId: order.id }, "Verified refund history could not be persisted");
+    }
 
     const { rows } = await pool.query<Record<string, unknown>>(
       `UPDATE orders
@@ -2269,21 +2276,26 @@ router.delete("/orders/:orderId", async (req, res) => {
         return;
       }
       const row = rows[0]!;
-      await appendTradeExecutionEvent({
-        subjectType: "order",
-        subjectId: String(row.id),
-        ownerAddress: String(row.wallet_address),
-        event: {
-          stage: "refund_confirmed",
-          status: "verified",
-          title: "Ethereum escrow cancellation receipt verified",
-          detail: "The signed cancellation transaction and escrow event were verified before the order state changed.",
-          source: "chain_receipt",
-          chainId: escrowFunding.chainId,
-          txHash: cancelTxHash,
-          explorerUrl: `${EVM_CHAINS[escrowFunding.chainId].blockExplorer}/tx/${cancelTxHash}`,
-        },
-      });
+      try {
+        await appendTradeExecutionEvent({
+          subjectType: "order",
+          subjectId: String(row.id),
+          ownerAddress: String(row.wallet_address),
+          event: {
+            stage: "refund_confirmed",
+            status: "verified",
+            title: "Ethereum escrow cancellation receipt verified",
+            detail: "The signed cancellation transaction and escrow event were verified before the order state changed.",
+            source: "chain_receipt",
+            chainId: escrowFunding.chainId,
+            txHash: cancelTxHash,
+            explorerUrl: `${EVM_CHAINS[escrowFunding.chainId].blockExplorer}/tx/${cancelTxHash}`,
+          },
+        });
+      } catch {
+        res.setHeader("X-Execution-History", "unavailable");
+        req.log.warn({ orderId: String(row.id) }, "Verified cancellation history could not be persisted");
+      }
       invalidateMarketOrderCaches(String(row.symbol ?? existingOrder.symbol));
       res.json({
         id: String(row.id ?? ""),

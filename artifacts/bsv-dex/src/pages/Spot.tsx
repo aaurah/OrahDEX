@@ -31,7 +31,7 @@ import { SettlementPendingNotice, isPendingEvmOrder } from "@/components/Settlem
 import { useWalletOrderPages } from "@/hooks/useWalletOrderPages";
 import { WalletOrdersSummary } from "@/components/WalletOrdersSummary";
 import { isActiveOrder } from "@/lib/walletOrderPages";
-import { ExternalLink, CheckCircle2, Search, ChevronDown, X, TrendingUp, BarChart3, Zap, ArrowUpDown, ArrowLeftRight, BookOpen, RefreshCw } from "lucide-react";
+import { ExternalLink, CheckCircle2, Search, ChevronDown, X, TrendingUp, BarChart3, Zap, ArrowUpDown, ArrowLeftRight, BookOpen, RefreshCw, Droplets } from "lucide-react";
 import { ContractAddressBadge } from "@/components/ContractAddressBadge";
 import { useWalletPrices } from "@/hooks/useWalletPrices";
 import { VENUE_LABELS, VENUE_COLORS } from "@/lib/venues";
@@ -42,6 +42,7 @@ import { useBaseTokenPrices } from "@/hooks/useBaseTokenPrices";
 import { useZoraCoins } from "@/hooks/useZoraCoins";
 import { buildOrderActionMessage, signWalletMessage } from "@/lib/tradeAuth";
 import { TradeExecutionTracker, type TradeExecutionSubjectType } from "@/components/trading/TradeExecutionTracker";
+import { ExecutionHistoryButtons } from "@/components/trading/ExecutionHistoryButtons";
 
 type BottomTab = "open" | "history" | "trades" | "liquidity";
 // Markets-style category tabs — same structure as the Markets page
@@ -1153,6 +1154,9 @@ export function SpotTrading() {
             {/* Tab content */}
             <div className="flex-1 overflow-auto">
               {["open", "history", "trades"].includes(bottomTab) && <WalletOrdersSummary data={orderPages} symbol={symbol} />}
+              {["open", "history", "trades"].includes(bottomTab) && (
+                <ExecutionHistoryButtons walletAddress={address} onOpen={setTrackedExecution} />
+              )}
               {/* ── Open Orders ── */}
               {bottomTab === "open" && (() => {
                 const rows = openOrders;

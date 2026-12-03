@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { currentExecutionEvidence } from "@/lib/executionEventHistory";
 import {
   AlertCircle,
   ArrowDownLeft,
@@ -151,11 +152,7 @@ export function ExecutionTransparencyDialog({
 }: ExecutionTransparencyDialogProps) {
   const chronologicalEvents = useMemo(
     () =>
-      [...events].sort((a, b) => {
-        const timeDifference = new Date(a.occurredAt).getTime() - new Date(b.occurredAt).getTime();
-        if (Number.isFinite(timeDifference) && timeDifference !== 0) return timeDifference;
-        return a.sequence - b.sequence;
-      }),
+      currentExecutionEvidence(events),
     [events],
   );
   const executionLabel = getExecutionLabel(snapshot);
@@ -166,9 +163,9 @@ export function ExecutionTransparencyDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         data-testid="dialog-execution-transparency"
-        className="max-h-[min(88dvh,820px)] w-[calc(100%-24px)] max-w-[620px] gap-0 overflow-hidden rounded-2xl border border-white/15 bg-black p-0 text-zinc-100 shadow-[0_28px_100px_rgba(0,0,0,0.75)] sm:w-full"
+        className="flex max-h-[min(88dvh,820px)] w-[calc(100vw-24px)] max-w-[620px] flex-col gap-0 overflow-hidden rounded-2xl border border-white/15 bg-black p-0 text-zinc-100 shadow-[0_28px_100px_rgba(0,0,0,0.75)] sm:w-full"
       >
-        <DialogHeader className="border-b border-white/10 px-5 pb-5 pt-6 text-left sm:px-7 sm:pt-7">
+        <DialogHeader className="shrink-0 border-b border-white/10 px-5 pb-5 pt-6 text-left sm:px-7 sm:pt-7">
           <div className="mb-4 flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.22em] text-emerald-400">
             <ShieldCheck aria-hidden="true" className="h-4 w-4" />
             Execution evidence
@@ -189,7 +186,7 @@ export function ExecutionTransparencyDialog({
           </p>
         </DialogHeader>
 
-        <div className="scrollbar-none max-h-[calc(88dvh-190px)] overflow-y-auto px-5 py-5 sm:px-7">
+        <div className="scrollbar-none min-h-0 flex-1 overflow-y-auto px-5 py-5 sm:px-7">
           {loadState === "loading" && (
             <section aria-label="Loading execution evidence" data-testid="state-execution-loading">
               <div className="mb-5 flex items-center gap-3 rounded-xl border border-white/10 bg-white/[0.035] p-4">
@@ -291,6 +288,7 @@ export function ExecutionTransparencyDialog({
                   <DetailRow label="Provider" value={snapshot.provider} />
                   <DetailRow label="Custody route" value={snapshot.custodyRoute} />
                   <DetailRow label="Quote expires" value={snapshot.quoteExpiresAt} />
+                  <DetailRow label="Verification limits" value={snapshot.unsupportedReason} />
                 </dl>
               </section>
 
@@ -418,7 +416,7 @@ export function ExecutionTransparencyDialog({
           )}
         </div>
 
-        <DialogFooter className="flex-col gap-3 border-t border-white/10 bg-black px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-7">
+        <DialogFooter className="shrink-0 flex-col gap-3 border-t border-white/10 bg-black px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-7">
           <p className="max-w-[36ch] text-[11px] leading-relaxed text-zinc-500">
             Closing this dialog does not cancel an order or swap. Check the stage evidence before taking action.
           </p>

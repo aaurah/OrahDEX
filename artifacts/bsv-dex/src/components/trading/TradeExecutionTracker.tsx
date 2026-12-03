@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useToast } from "@/hooks/use-toast";
 import { API_BASE } from "@/lib/api";
 import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
+import { currentExecutionEvidence, mergeExecutionHistory } from "@/lib/executionEventHistory";
+import { rememberExecutionReference } from "@/lib/executionReferences";
 import {
   ExecutionTransparencyDialog,
   type ExecutionEventView,
@@ -77,6 +79,7 @@ export function TradeExecutionTracker({
     setErrorMessage(null);
     setAccessToken(null);
     cursorRef.current = 0;
+    rememberExecutionReference({ subjectType, id: subjectId, walletAddress });
 
     if (!walletAddress || !["evm", "bsv", "bsv-test", "sol"].includes(walletNetwork ?? "")) {
       setLoadState("unsupported");
@@ -133,8 +136,15 @@ export function TradeExecutionTracker({
     let active = true;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const controller = new AbortController();
+    let needsAuthorization = false;
+    let replayedEvents: ExecutionEventView[] = [];
+    const balanceRefreshStages = new Map<string, string>();
 
     async function poll() {
+      if (document.visibilityState === "hidden") {
+        if (active) timer = setTimeout(poll, 15_000);
+        return;
+      }
       try {
         let hasMore = true;
         while (active && hasMore) {
@@ -150,21 +160,36 @@ export function TradeExecutionTracker({
               cache: "no-store",
             },
           );
+          if (response.status === 401) needsAuthorization = true;
           const page = await readJson(response) as unknown as EventPage;
           if (!page.snapshot || !Array.isArray(page.events) || !Number.isSafeInteger(page.nextSequence)) {
             throw new Error("Execution response was incomplete.");
           }
           if (!active) return;
           setSnapshot(page.snapshot);
-          setEvents((current) => {
-            const bySequence = new Map(current.map((event) => [event.sequence, event]));
-            for (const event of page.events) bySequence.set(event.sequence, event);
-            return [...bySequence.values()].sort((a, b) => a.sequence - b.sequence);
-          });
+          replayedEvents = mergeExecutionHistory(replayedEvents, page.events);
+          setEvents((current) => mergeExecutionHistory(current, page.events));
+          if (page.hasMore && page.nextSequence <= cursorRef.current) {
+            throw new Error("Execution replay cursor did not advance.");
+          }
           cursorRef.current = Math.max(cursorRef.current, page.nextSequence);
           hasMore = page.hasMore;
         }
         if (active) {
+          const latestByHash = new Map<string, ExecutionEventView>();
+          for (const event of currentExecutionEvidence(replayedEvents)) {
+            if (event.source === "chain_receipt" && event.txHash) latestByHash.set(event.txHash, event);
+          }
+          for (const [hash, event] of latestByHash) {
+            if (balanceRefreshStages.get(hash) === event.stage) continue;
+            balanceRefreshStages.set(hash, event.stage);
+            if (event.status === "verified" &&
+                ["escrow_funded", "settlement_confirmed", "refund_confirmed"].includes(event.stage)) {
+              // Ask existing wallet hooks to read actual balances. This does
+              // not assert a verified balance-refreshed execution stage.
+              window.dispatchEvent(new Event("orahdex:evm-balances-refresh"));
+            }
+          }
           setLoadState("ready");
           setErrorMessage(null);
         }
@@ -175,7 +200,7 @@ export function TradeExecutionTracker({
           ? error.message
           : "Execution evidence could not be refreshed.");
       } finally {
-        if (active) timer = setTimeout(poll, 5_000);
+        if (active && !needsAuthorization) timer = setTimeout(poll, 15_000);
       }
     }
 
@@ -213,7 +238,7 @@ export function TradeExecutionTracker({
       anchor.download = filename;
       anchor.rel = "noopener";
       anchor.click();
-      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 0);
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 30_000);
     } catch (error) {
       toast({
         title: "Receipt unavailable",

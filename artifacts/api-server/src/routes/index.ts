@@ -839,7 +839,7 @@ router.post("/wallet-request/challenge", walletRequestChallengeLimiter, async (r
     const { walletAddress, resource, method, resourceId, context } = req.body ?? {};
     if (
       typeof walletAddress !== "string" ||
-      !["withdrawal-history", "notifications", "social-notifications", "personal-api-keys"].includes(resource)
+      !["withdrawal-history", "notifications", "social-notifications", "personal-api-keys", "trade-execution-events"].includes(resource)
     ) {
       res.status(400).json({ error: "walletAddress and a supported resource are required." });
       return;

@@ -44,8 +44,10 @@ function targetPath(resource: WalletRequestResource, wallet: string, resourceId?
         ? `/user/api-keys/${encodeURIComponent(resourceId)}`
         : "/user/api-keys";
     case "trade-execution-events":
-      if (!resourceId) throw new Error("Trade execution event access requires a subject.");
-      return `/trade-execution/${encodeURIComponent(resourceId)}`;
+      if (!resourceId || !/^(order|bsv_intent|evm_to_bsv_swap|provider_swap)\/[a-zA-Z0-9_-]{1,128}$/.test(resourceId)) {
+        throw new Error("A valid trade execution ID is required.");
+      }
+      return `/trade-execution/${resourceId}`;
   }
 }
 
