@@ -336,10 +336,6 @@ async function sendTxUniversal(params: {
     throw new Error("The selected wallet session is not on Ethereum mainnet. No network change was requested; select a wallet session already on Ethereum.");
   }
 
-  // Surface the last real provider error rather than the generic "No wallet found"
-  // so users (and developers) see the actual failure reason.
-  if (lastProviderError) throw lastProviderError;
-
   throw new Error(
     "No wallet found. Open MetaMask, connect via WalletConnect, or use the Orah Wallet.",
   );
