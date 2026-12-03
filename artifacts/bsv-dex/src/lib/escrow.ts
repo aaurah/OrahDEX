@@ -13,6 +13,7 @@ import {
   getAccount as wagmiGetAccount,
 } from "@wagmi/core";
 import { ESCROW_ADDRESSES, ESCROW_ABI, ORDERBOOK_ESCROW_ABI, ESCROW_CHAIN_ID } from "./escrowConfig";
+import { readOrderGasBudget } from "./orderGasBudget";
 import { CHAIN_TOKEN_ADDRESSES, TOKEN_DECIMALS } from "./onChainLiquidity";
 import { CHAIN_RPC_URLS, CHAIN_RPC_FALLBACKS, getWagmiConfig } from "./reown";
 import { getAppKitWagmiConfig } from "./reown-appkit";
@@ -636,6 +637,23 @@ async function sendOrderbookWalletTx(params: {
   onStage?: (stage: string) => void;
   onSubmitted?: (hash: `0x${string}`) => void;
 }): Promise<`0x${string}`> {
+  // Check actual transaction value plus live native gas before asking a wallet
+  // to sign. A MAX chosen before a fee increase must not spend the gas reserve.
+  params.onStage?.("Checking Ethereum network fees…");
+  let gasBudget: Awaited<ReturnType<typeof readOrderGasBudget>>;
+  try {
+    const publicClient = getPublicClient(params.chainId);
+    if (await publicClient.getChainId() !== params.chainId) throw new Error("RPC chain mismatch");
+    gasBudget = await readOrderGasBudget(publicClient, {
+      account: params.from as `0x${string}`,
+      to: params.to as `0x${string}`, data: params.data, value: params.value,
+    });
+  } catch {
+    throw new Error("Ethereum network fees could not be verified. No wallet transaction was requested; retry when fees are available.");
+  }
+  if ((params.value ?? 0n) + gasBudget.reserve > gasBudget.nativeBalance) {
+    throw new Error("Not enough ETH remains for network fees. For a new order, click MAX again. Token approvals, cancellations and refunds also require ETH in your own wallet.");
+  }
   let txHash: `0x${string}`;
   params.onStage?.("Preparing wallet transaction…");
   if (params.isOrahWallet) {
@@ -674,6 +692,38 @@ async function sendOrderbookWalletTx(params: {
   });
   if (receipt.status !== "success") throw new Error("Ethereum order escrow transaction reverted");
   return txHash;
+}
+
+export async function estimateNativeOrderbookMaxGas(params: {
+  from: string; escrowAddress: string; chainId: number;
+  side: "buy" | "sell"; base: string; quote: string; price: string;
+}) {
+  if (params.chainId !== 1 || !/^0x[0-9a-fA-F]{40}$/.test(params.escrowAddress)) {
+    throw new Error("A verified Ethereum escrow route is required for MAX");
+  }
+  const baseAsset = orderbookToken(params.base, params.chainId);
+  const quoteAsset = orderbookToken(params.quote, params.chainId);
+  const nativeSpend = params.side === "buy" ? quoteAsset.native : baseAsset.native;
+  if (!nativeSpend) throw new Error("Native gas reservation is separate from token quantities");
+  const price = amountAsUnits(params.price, 18);
+  const quoteAmount = (price + 10n ** 18n - 1n) / (10n ** 18n);
+  // A unique, one-base-unit read-only probe avoids estimating an already
+  // unaffordable full-balance transfer. It is never signed or broadcast.
+  const data = encodeFunctionData({
+    abi: ORDERBOOK_ESCROW_ABI, functionName: "openOrder",
+    args: [
+      keccak256(toBytes(crypto.randomUUID())), params.side === "buy" ? 0 : 1,
+      baseAsset.address, quoteAsset.address, 1n,
+      params.side === "buy" ? quoteAmount : 0n, price,
+      BigInt(Math.floor(Date.now() / 1000) + 3600),
+    ],
+  });
+  const publicClient = getPublicClient(params.chainId);
+  if (await publicClient.getChainId() !== params.chainId) throw new Error("RPC chain mismatch");
+  return readOrderGasBudget(publicClient, {
+    account: params.from as `0x${string}`, to: params.escrowAddress as `0x${string}`,
+    data, value: params.side === "buy" ? quoteAmount : 1n,
+  });
 }
 
 export async function lockOrderbookOrder(params: {

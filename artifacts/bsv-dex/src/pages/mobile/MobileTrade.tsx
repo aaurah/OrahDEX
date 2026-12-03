@@ -16,6 +16,7 @@ import { useWalletStore } from "@/store/useWalletStore";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { getEvmBalanceTokensForSymbols, useEvmBalances } from "@/hooks/useEvmBalances";
 import { useTradeWalletBalances } from "@/hooks/useTradeWalletBalances";
+import { useOrderbookMax } from "@/hooks/useOrderbookMax";
 import { useNotificationStore } from "@/store/useNotificationStore";
 import { useToast } from "@/hooks/use-toast";
 import { useWalletPrices } from "@/hooks/useWalletPrices";
@@ -49,7 +50,6 @@ import {
   decimalToUnits,
   floorOrderQuantity,
   limitBuyQuoteUnits,
-  maxBuyBaseUnits,
   normalizeOrderPrice,
   percentOfUnits,
   stepOrderPrice,
@@ -1456,11 +1456,13 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   const exactOrderPriceRaw = exactOrderPriceText
     ? decimalToUnits(exactOrderPriceText, 18, "reject")
     : 0n;
-  const exactMaxBaseRaw = side === "sell"
-    ? exactBaseBalanceRaw
-    : exactOrderPriceRaw > 0n
-      ? maxBuyBaseUnits(exactQuoteBalanceRaw, exactOrderPriceRaw)
-      : 0n;
+  const walletMax = useOrderbookMax({
+    enabled: walletOrderbookAvailable && showOrderForm,
+    address, chainId: walletChainId, escrowAddress: evmOrderbookConfig?.address,
+    side, base, quote, price: exactOrderPriceText, priceRaw: exactOrderPriceRaw,
+    baseRaw: exactBaseBalanceRaw, quoteRaw: exactQuoteBalanceRaw, feeBps: evmOrderbookConfig?.feeBps,
+  });
+  const exactMaxBaseRaw = walletMax.maxBaseRaw;
   const formatBalance = (value: number) => value > 0
     ? value.toLocaleString("en-US", { maximumFractionDigits: 8, useGrouping: false })
     : "0.0000";
@@ -2762,7 +2764,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                 {[25, 50, 75, 100].map(p => (
                   <button
                     key={p}
-                    disabled={balancesPending}
+                    disabled={balancesPending || (walletOrderbookAvailable && !walletMax.ready)}
                     onClick={() => {
                       if (balancesPending) return;
                       if (walletOrderbookAvailable) {
@@ -2790,6 +2792,16 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   className="h-full bg-primary rounded-full transition-all"
                   style={{
                     width: (() => {
+                      if (walletOrderbookAvailable) {
+                        if (exactMaxBaseRaw <= 0n) return "0%";
+                        try {
+                          const selected = decimalToUnits(amount || "0", 18, "floor");
+                          const bps = selected * 10_000n / exactMaxBaseRaw;
+                          // Only a bounded display percentage becomes a Number;
+                          // wallet balances and executable amounts remain integers.
+                          return `${Number(bps > 10_000n ? 10_000n : bps) / 100}%`;
+                        } catch { return "0%"; }
+                      }
                       const barMax = side === "sell"
                         ? (sellBalance > 0 ? sellBalance : grossSellBalance > 0 ? grossSellBalance : 1)
                         : (maxBuyNum  > 0 ? maxBuyNum   : grossBuyBalance  > 0 ? grossBuyBalance  : 1);
@@ -3047,7 +3059,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                     type="button"
                     data-testid="trade-amount-min"
                     onClick={handleFillMin}
-                    disabled={!address || available <= 0 || balancesPending}
+                    disabled={!address || available <= 0 || balancesPending || (walletOrderbookAvailable && !walletMax.ready)}
                     className="text-[10px] font-bold px-2 py-1 rounded border border-border text-muted-foreground hover:text-foreground hover:bg-secondary disabled:opacity-50"
                   >
                     MIN
@@ -3056,7 +3068,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                     type="button"
                     data-testid="trade-amount-max"
                     onClick={handleFillMax}
-                    disabled={!address || available <= 0 || balancesPending}
+                    disabled={!address || available <= 0 || balancesPending || (walletOrderbookAvailable && !walletMax.ready)}
                     className="text-[10px] font-bold px-2 py-1 rounded border border-primary/30 text-primary hover:bg-primary/10 disabled:opacity-50"
                   >
                     MAX
@@ -3073,6 +3085,14 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   </span>
                 </div>
               </div>
+              {walletOrderbookAvailable && walletMax.nativeSpend && (
+                <p role="status" className="text-[10px] text-amber-300">
+                  {walletMax.pending ? "Checking network fees before MAX…"
+                    : walletMax.error ?? (walletMax.ready
+                      ? `MAX keeps ${unitsToDecimal(walletMax.reserve, 18)} ETH for network fees${side === "buy" ? ", plus a trading-fee allowance" : "; the trading fee comes from proceeds"}. Final network fees can change.`
+                      : "MAX needs a verified network and fee estimate.")}
+                </p>
+              )}
               {/* Low balance hint — shown when no balance available on any source */}
               {address && available === 0 && !apiBalancesLoading && (!isEvm || !evmBalancesLoading) && !linkedWalletBalancesLoading && walletAvailable <= 0 && (
                 <div className="flex items-center gap-1.5 text-[10px] text-amber-400/80 leading-tight px-0.5">
@@ -3103,7 +3123,9 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
               <div className="flex items-center justify-between">
                 <span className="text-xs text-muted-foreground border-b border-dashed border-muted-foreground/40">Max {side === "buy" ? "Buy" : "Sell"}</span>
                 <span className="text-xs font-semibold text-foreground tabular-nums">
-                  {balancesPending ? "—" : side === "buy" ? maxBuy : maxSell}
+                  {balancesPending ? "—" : walletOrderbookAvailable
+                    ? walletMax.ready ? unitsToDecimal(exactMaxBaseRaw, 18) : "—"
+                    : side === "buy" ? maxBuy : maxSell}
                 </span>
               </div>
               <div className="flex items-center justify-between">
