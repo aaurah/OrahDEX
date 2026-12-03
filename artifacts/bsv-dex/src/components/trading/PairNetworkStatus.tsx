@@ -1,7 +1,7 @@
 import type { PairNetworkState } from "@/hooks/usePairNetworkSync";
 
 export function PairNetworkStatus({ state }: { state: PairNetworkState }) {
-  if (!state.visible) return null;
+  if (!state.visible || state.routeUnavailable) return null;
   const address = state.walletAddress
     ? `${state.walletAddress.slice(0, 6)}…${state.walletAddress.slice(-4)}`
     : "unavailable";
