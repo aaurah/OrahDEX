@@ -8,6 +8,12 @@ on:
     branches:
       - Main
   workflow_dispatch:
+    inputs:
+      confirm_production:
+        description: Confirm deployment of Main to the configured production Pages project
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -32,6 +38,9 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '24'
+
+      - name: Test production deployment gate
+        run: node --test scripts/cloudflare-deployment-gate.test.mjs
 
       - name: Install dependencies
         run: pnpm install --no-frozen-lockfile
@@ -66,7 +75,7 @@ jobs:
           retention-days: 7
 
       - name: Deploy Cloudflare Pages
-        if: github.event_name != 'pull_request'
+        if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/Main' && inputs.confirm_production == true }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
