@@ -1515,11 +1515,16 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   const exactOrderPriceRaw = exactOrderPriceText
     ? decimalToUnits(exactOrderPriceText, 18, "reject")
     : 0n;
+  const exactSellAmountRaw = side === "sell" && amount
+    ? (() => { try { return decimalToUnits(amount, 18, "reject"); } catch { return 0n; } })()
+    : 0n;
   const walletMax = useOrderbookMax({
     enabled: walletOrderbookAvailable && showOrderForm,
     address, chainId: walletChainId, escrowAddress: evmOrderbookConfig?.address,
     side, base, quote, price: exactOrderPriceText, priceRaw: exactOrderPriceRaw,
-    baseRaw: exactBaseBalanceRaw, quoteRaw: exactQuoteBalanceRaw, feeBps: evmOrderbookConfig?.feeBps,
+    baseRaw: exactBaseBalanceRaw, quoteRaw: exactQuoteBalanceRaw,
+    sellQuantityRaw: exactSellAmountRaw,
+    feeBps: evmOrderbookConfig?.feeBps,
   });
   const exactMaxBaseRaw = walletMax.maxBaseRaw;
   const formatBalance = (value: number) => value > 0
@@ -1628,6 +1633,14 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       setOrderError({
         message: `${walletOrderbookFailureMessage} No order was submitted.`,
         code: "WALLET_SETTLEMENT_UNAVAILABLE",
+      });
+      return;
+    }
+    if (walletOrderbookAvailable && side === "sell" && !walletMax.sellGasReady) {
+      setOrderError({
+        message: walletMax.sellGasError ??
+          "Checking ETH gas for token approval and escrow deposit. Sell stays disabled.",
+        code: "INSUFFICIENT_ETH_GAS",
       });
       return;
     }
@@ -2793,6 +2806,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
               </button>
               <div className="flex-1 flex items-center px-1">
                 <input
+                  data-testid="trade-amount-input"
                   className="flex-1 bg-transparent text-sm text-center outline-none tabular-nums"
                   placeholder={`Amount (${base})`}
                   value={amount}
@@ -2811,6 +2825,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                 {[25, 50, 75, 100].map(p => (
                   <button
                     key={p}
+                    data-testid={`trade-amount-percent-${p}`}
                     disabled={externalWalletOrderbookUnavailable || available <= 0 || balancesPending || (walletOrderbookAvailable && !walletMax.ready)}
                     onClick={() => {
                       if (externalWalletOrderbookUnavailable || available <= 0 || balancesPending) return;
@@ -3152,6 +3167,18 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                       : "MAX needs a verified network and fee estimate.")}
                 </p>
               )}
+              {walletOrderbookAvailable && side === "sell" && !isNativeBase &&
+                (walletMax.sellGasPending || walletMax.sellGasError) && (
+                  <p
+                    data-testid="status-erc20-sell-gas"
+                    role="status"
+                    className="text-[10px] text-amber-300"
+                  >
+                    {walletMax.sellGasPending
+                      ? "Checking ETH gas for token approval and escrow deposit. Sell stays disabled until verified."
+                      : walletMax.sellGasError}
+                  </p>
+                )}
               {/* Low balance hint — shown when no balance available on any source */}
               {address && available === 0 && !apiBalancesLoading && (!isEvm || !evmBalancesLoading) && !linkedWalletBalancesLoading && !bnbChainBalancePending && !a8EthereumBalancePending && !bnbChainBalanceFailed && !a8EthereumBalanceFailed && walletAvailable <= 0 && (
                 <div className="flex items-center gap-1.5 text-[10px] text-amber-400/80 leading-tight px-0.5">
@@ -3416,14 +3443,15 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
             ) : (
               <>
               <button
+                data-testid="mobile-order-submit"
                 onClick={handlePlaceOrder}
-                disabled={!amount || amtNum <= 0 || isSubmitting || externalWalletOrderbookUnavailable || pairNetwork.blocked}
+                disabled={!amount || amtNum <= 0 || isSubmitting || externalWalletOrderbookUnavailable || pairNetwork.blocked || (side === "sell" && !walletMax.sellGasReady)}
                 className={cn(
                   "w-full py-3.5 rounded-xl text-sm font-bold text-white transition-all active:opacity-80 flex items-center justify-center gap-2",
                   side === "sell"
                     ? "bg-red-600 shadow-lg shadow-red-500/20"
                     : "bg-green-600 shadow-lg shadow-green-500/20",
-                  (!amount || amtNum <= 0 || isSubmitting || externalWalletOrderbookUnavailable) && "opacity-50 cursor-not-allowed"
+                  (!amount || amtNum <= 0 || isSubmitting || externalWalletOrderbookUnavailable || (side === "sell" && !walletMax.sellGasReady)) && "opacity-50 cursor-not-allowed"
                 )}
               >
                 {isSubmitting ? (
@@ -3523,10 +3551,10 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   revealOrderForm();
                 }
               }}
-              disabled={isSubmitting || pairNetwork.blocked}
+              disabled={isSubmitting || pairNetwork.blocked || (side === "sell" && showOrderForm && amtNum > 0 && !walletMax.sellGasReady)}
               className={cn(
                 "flex-1 py-3 rounded-xl text-sm font-bold text-white transition-all active:opacity-80",
-                isSubmitting ? "opacity-50 cursor-not-allowed"
+                isSubmitting || (side === "sell" && showOrderForm && amtNum > 0 && !walletMax.sellGasReady) ? "opacity-50 cursor-not-allowed"
                   : side === "sell" && showOrderForm && amtNum > 0
                   ? "opacity-100 scale-[1.01]"
                   : "opacity-85"

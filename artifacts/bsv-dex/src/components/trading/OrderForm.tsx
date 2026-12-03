@@ -642,11 +642,15 @@ export function OrderForm({
     ? (() => { try { return normalizeOrderPrice(price, side); } catch { return ""; } })()
     : "";
   const exactPriceRaw = exactPriceText ? decimalToUnits(exactPriceText, 18, "reject") : 0n;
+  const sellAmountRaw = side === "sell" && amount
+    ? (() => { try { return decimalToUnits(amount, 18, "reject"); } catch { return 0n; } })()
+    : 0n;
   const walletMax = useOrderbookMax({
     enabled: walletOrderbookAvailable, address, chainId: walletChainId,
     escrowAddress: evmOrderbookConfigQuery.data?.address,
     side, base, quote, price: exactPriceText, priceRaw: exactPriceRaw,
     baseRaw: exactBaseBalanceRaw, quoteRaw: exactQuoteBalanceRaw,
+    sellQuantityRaw: sellAmountRaw,
     feeBps: evmOrderbookConfigQuery.data?.feeBps,
   });
   const formatAmountInput = (value: number) => {
@@ -863,6 +867,15 @@ export function OrderForm({
       toast({
         title: "Wallet order-book route unavailable",
         description: walletOrderbookFailureMessage,
+        variant: "destructive",
+      });
+      return;
+    }
+    if (side === "sell" && !walletMax.sellGasReady) {
+      toast({
+        title: "Ethereum gas preflight required",
+        description: walletMax.sellGasError ??
+          "Checking ETH gas for token approval and escrow deposit. Sell stays disabled.",
         variant: "destructive",
       });
       return;
@@ -1285,6 +1298,7 @@ export function OrderForm({
     !walletOrderbookConfigPending &&
     !externalWalletOrderbookUnavailable &&
     !submittedOrderbookTx &&
+    (side !== "sell" || walletMax.sellGasReady) &&
     !!amount &&
     parseFloat(amount) > 0 &&
     priceValid &&
@@ -1401,7 +1415,7 @@ export function OrderForm({
           </div>
         )}
         {walletOrderbookWrongChain && (
-          <div className="rounded-lg border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-[11px] text-amber-300" role="status">
+          <div data-testid="status-ethereum-wallet-wrong-chain" className="rounded-lg border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-[11px] text-amber-300" role="status">
             Switch wallet to Ethereum Mainnet (chain ID 1) to use this wallet-escrow market. OrahDEX will not switch your network.
           </div>
         )}
@@ -1411,7 +1425,7 @@ export function OrderForm({
           </div>
         )}
         {walletOrderbookUnavailable && (
-          <div className="rounded-lg border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-[11px] text-amber-300" role="status">
+          <div data-testid="status-wallet-orderbook-unavailable" className="rounded-lg border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-[11px] text-amber-300" role="status">
             {walletOrderbookFailureMessage}
           </div>
         )}
@@ -1697,6 +1711,14 @@ export function OrderForm({
                   : "MAX needs a verified network and fee estimate.")}
             </p>
           )}
+          {walletOrderbookAvailable && side === "sell" && !isNativeBase &&
+            (walletMax.sellGasPending || walletMax.sellGasError) && (
+              <p data-testid="status-erc20-sell-gas" role="status" className="text-[10px] text-amber-300">
+                {walletMax.sellGasPending
+                  ? "Checking ETH gas for token approval and escrow deposit. Sell stays disabled until verified."
+                  : walletMax.sellGasError}
+              </p>
+            )}
 
           {/* ── EVM Sub-wallet (BSV users buying EVM assets) ─────────── */}
           {showEvmWalletInfo && (

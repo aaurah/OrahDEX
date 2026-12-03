@@ -13,7 +13,7 @@ import {
   getAccount as wagmiGetAccount,
 } from "@wagmi/core";
 import { ESCROW_ADDRESSES, ESCROW_ABI, ORDERBOOK_ESCROW_ABI, ESCROW_CHAIN_ID } from "./escrowConfig";
-import { readOrderGasBudget } from "./orderGasBudget";
+import { readErc20SellGasBudget, readOrderGasBudget } from "./orderGasBudget";
 import { CHAIN_TOKEN_ADDRESSES, TOKEN_DECIMALS } from "./onChainLiquidity";
 import { CHAIN_RPC_URLS, CHAIN_RPC_FALLBACKS, getWagmiConfig } from "./reown";
 import { getAppKitWagmiConfig } from "./reown-appkit";
@@ -774,6 +774,85 @@ export async function estimateNativeOrderbookMaxGas(params: {
     account: params.from as `0x${string}`, to: params.escrowAddress as `0x${string}`,
     data, value: params.side === "buy" ? quoteAmount : 1n,
   });
+}
+
+/**
+ * Read-only ETH gas preflight for an ERC-20 sell. If allowance is short, the
+ * order's transferFrom cannot be simulated against current chain state, so use
+ * a conservative 150k lock estimate plus the live approval estimate and the
+ * existing doubled gas/fee safety margin. This function never asks a wallet to
+ * sign or send anything.
+ */
+export async function estimateErc20OrderbookSellGas(params: {
+  from: string;
+  escrowAddress: string;
+  chainId: number;
+  base: string;
+  quote: string;
+  quantityRaw: bigint;
+  priceRaw: bigint;
+}) {
+  if (
+    params.chainId !== 1 ||
+    !/^0x[0-9a-fA-F]{40}$/.test(params.from) ||
+    !/^0x[0-9a-fA-F]{40}$/.test(params.escrowAddress) ||
+    params.quantityRaw <= 0n ||
+    params.priceRaw <= 0n
+  ) {
+    throw new Error("A valid Ethereum Mainnet sell order is required for gas preflight.");
+  }
+
+  const baseAsset = orderbookToken(params.base, params.chainId);
+  const quoteAsset = orderbookToken(params.quote, params.chainId);
+  if (baseAsset.native || baseAsset.decimals !== 18 || quoteAsset.decimals !== 18) {
+    throw new Error("ERC-20 sell gas preflight requires a verified 18-decimal Ethereum pair.");
+  }
+
+  const from = params.from as `0x${string}`;
+  const escrow = params.escrowAddress as `0x${string}`;
+  const publicClient = getPublicClient(params.chainId);
+  if (await publicClient.getChainId() !== params.chainId) {
+    throw new Error("Ethereum RPC chain mismatch; sell gas could not be verified.");
+  }
+
+  const openOrderData = encodeFunctionData({
+    abi: ORDERBOOK_ESCROW_ABI,
+    functionName: "openOrder",
+    args: [
+      keccak256(toBytes(crypto.randomUUID())),
+      1,
+      baseAsset.address,
+      quoteAsset.address,
+      params.quantityRaw,
+      0n,
+      params.priceRaw,
+      BigInt(Math.floor(Date.now() / 1000) + 3600),
+    ],
+  });
+  return readErc20SellGasBudget({
+    readAllowance: () => publicClient.readContract({
+      address: baseAsset.address,
+      abi: erc20Abi,
+      functionName: "allowance",
+      args: [from, escrow],
+    }),
+    estimateApprovalGas: () => publicClient.estimateGas({
+      account: from,
+      to: baseAsset.address,
+      data: buildApproveCalldata(escrow, params.quantityRaw),
+    }),
+    estimateLockGas: () => publicClient.estimateGas({
+      account: from,
+      to: escrow,
+      data: openOrderData,
+    }),
+    estimateFeesPerGas: () => publicClient.estimateFeesPerGas(),
+    getGasPrice: () => publicClient.getGasPrice(),
+    getNativeBalance: () => publicClient.getBalance({
+      address: from,
+      blockTag: "pending",
+    }),
+  }, params.quantityRaw);
 }
 
 export async function lockOrderbookOrder(params: {
