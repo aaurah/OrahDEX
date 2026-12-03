@@ -1471,7 +1471,9 @@ export function SpotTrading() {
             <TradingRouteReadiness
               apiBase={API_BASE}
               symbol={symbol}
-              walletChainId={walletChainId}
+              walletAddress={address}
+              walletNetwork={network}
+              walletChainId={network === "evm" ? walletChainId : null}
               compact
             />
           </div>
@@ -1507,8 +1509,8 @@ export function SpotTrading() {
               ) : (
                 <>
                   <BookOpen className="w-3 h-3 shrink-0" />
-                  <span className="font-semibold">No liquidity yet</span>
-                  <span className="text-muted-foreground ml-auto">place first order</span>
+                  <span className="font-semibold">No verified wallet escrow</span>
+                  <span className="text-muted-foreground ml-auto">P2P route unavailable</span>
                 </>
               )}
             </div>

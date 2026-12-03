@@ -14,6 +14,7 @@ import { getActiveEthereumOrderbookPairs } from "../lib/ethereumOrderbookMarkets
 import {
   classifyOrderbookObservation,
   evaluateEthereumOrderbookReadiness,
+  resolvePairNetworkIdentity,
 } from "../lib/tradingReadinessPolicy.js";
 
 const router = Router();
@@ -25,9 +26,29 @@ const NON_EVM_NETWORKS = [
     reason: "External BSV orders do not yet pass a spendable UTXO into the wallet-order route, and the matcher does not settle that UTXO atomically.",
   },
   {
+    id: "bsv-test",
+    name: "Bitcoin SV Testnet",
+    reason: "No testnet wallet-orderbook escrow and complete order lifecycle is enabled.",
+  },
+  {
     id: "btc",
     name: "Bitcoin",
     reason: "No verified Bitcoin wallet-funding, order escrow, settlement, and refund adapter is wired to this order book.",
+  },
+  {
+    id: "bch",
+    name: "Bitcoin Cash",
+    reason: "No verified Bitcoin Cash wallet-funding, order escrow, settlement, and refund adapter is wired to this order book.",
+  },
+  {
+    id: "ltc",
+    name: "Litecoin",
+    reason: "No verified Litecoin wallet-funding, order escrow, settlement, and refund adapter is wired to this order book.",
+  },
+  {
+    id: "doge",
+    name: "Dogecoin",
+    reason: "No verified Dogecoin wallet-funding, order escrow, settlement, and refund adapter is wired to this order book.",
   },
   {
     id: "sol",
@@ -43,6 +64,56 @@ const NON_EVM_NETWORKS = [
     id: "xrp",
     name: "XRP Ledger",
     reason: "No verified XRP Ledger wallet-funding, order escrow, settlement, and refund adapter is wired to this order book.",
+  },
+  {
+    id: "ton",
+    name: "TON",
+    reason: "No verified TON wallet-funding, order escrow, settlement, and refund adapter is wired to this order book.",
+  },
+  {
+    id: "near",
+    name: "NEAR",
+    reason: "No verified NEAR wallet-funding, order escrow, settlement, and refund adapter is wired to this order book.",
+  },
+  {
+    id: "sui",
+    name: "Sui",
+    reason: "No verified Sui wallet-funding, order escrow, settlement, and refund adapter is wired to this order book.",
+  },
+  {
+    id: "apt",
+    name: "Aptos",
+    reason: "No verified Aptos wallet-funding, order escrow, settlement, and refund adapter is wired to this order book.",
+  },
+  {
+    id: "ada",
+    name: "Cardano",
+    reason: "No verified Cardano wallet-funding, order escrow, settlement, and refund adapter is wired to this order book.",
+  },
+  {
+    id: "xlm",
+    name: "Stellar",
+    reason: "No verified Stellar wallet-funding, order escrow, settlement, and refund adapter is wired to this order book.",
+  },
+  {
+    id: "atom",
+    name: "Cosmos",
+    reason: "No verified Cosmos wallet-funding, order escrow, settlement, and refund adapter is wired to this order book.",
+  },
+  {
+    id: "dot",
+    name: "Polkadot",
+    reason: "No verified Polkadot wallet-funding, order escrow, settlement, and refund adapter is wired to this order book.",
+  },
+  {
+    id: "algo",
+    name: "Algorand",
+    reason: "No verified Algorand wallet-funding, order escrow, settlement, and refund adapter is wired to this order book.",
+  },
+  {
+    id: "xmr",
+    name: "Monero",
+    reason: "No verified Monero wallet-funding, order escrow, settlement, and refund adapter is wired to this order book.",
   },
 ] as const;
 
@@ -154,6 +225,15 @@ router.get("/trading/readiness", async (req, res) => {
           getVerifiedEthereumOrderbookAsset(quote),
         ])
       : [];
+    const pairIdentity = resolvePairNetworkIdentity({
+      marketExists: Boolean(market),
+      expectedAssets: [base, quote],
+      verifiedEthereumAssets: ethereumAssets,
+    });
+    const canPlaceEthereumLimit =
+      ethereumOrderbook.available &&
+      ethereumOrderbook.walletCompatible &&
+      walletChainId === 1;
 
     const evmNetworks = Object.values(EVM_CHAINS)
       .sort((left, right) => left.chainId - right.chainId)
@@ -184,17 +264,27 @@ router.get("/trading/readiness", async (req, res) => {
             lastPrice: market.lastPrice,
           }
         : { listingActive: false, type: null, lastPrice: null },
+      pairIdentity,
       routes: {
         ethereumWalletOrderbook: {
           ...ethereumOrderbook,
           chainId: 1,
           feeBps: ethereumOrderbook.available ? deployedEscrow.feeBps : null,
           assets: ethereumAssets.filter(Boolean),
-          canPlaceLimit: ethereumOrderbook.available,
+          canPlaceLimit: canPlaceEthereumLimit,
           immediateLiquidity: escrowOrderCount > 0,
           immediateLiquidityNote: escrowOrderCount > 0
             ? "Verified Ethereum escrow orders are resting; execution still depends on price crossing and order size."
             : "No Ethereum escrow-backed customer orders are resting. A limit order can wait, but an immediate fill is not available from this route.",
+        },
+        walletToWalletOrderbook: {
+          available: canPlaceEthereumLimit,
+          route: canPlaceEthereumLimit ? "ethereum-mainnet-orderbook" : null,
+          chainId: canPlaceEthereumLimit ? 1 : null,
+          feeBps: ethereumOrderbook.available ? deployedEscrow.feeBps : null,
+          reason: pairIdentity.state !== "verified"
+            ? pairIdentity.reason
+            : ethereumOrderbook.reason,
         },
         orderbook: {
           state: bookObservation,

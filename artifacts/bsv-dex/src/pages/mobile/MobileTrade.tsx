@@ -2718,6 +2718,8 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
             <TradingRouteReadiness
               apiBase={`${BASE}/api`}
               symbol={symbol}
+              walletAddress={address}
+              walletNetwork={network}
               walletChainId={isEvm ? walletChainId : null}
               compact
             />

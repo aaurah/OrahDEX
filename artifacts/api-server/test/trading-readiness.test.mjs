@@ -112,6 +112,16 @@ test("mock-only cross-chain EVM route is denied even when other evidence passes"
   assert.match(result.reason, /same verified chain|Ethereum mainnet/i);
 });
 
+test("unknown wallet chain cannot be described as ready to place", () => {
+  const result = policy.evaluateEthereumOrderbookReadiness({
+    ...fullyVerifiedSameChainEvidence,
+    walletChainId: null,
+  });
+  assert.equal(result.available, true);
+  assert.equal(result.walletCompatible, false);
+  assert.match(result.reason, /connect and verify a wallet on Ethereum mainnet/i);
+});
+
 test("mock-only matcher accepts a same-chain EVM counter-order and rejects cross-chain orders", () => {
   const candidate = {
     walletAddress: "0x1111111111111111111111111111111111111111",
@@ -142,6 +152,35 @@ test("mock-only disabled checks fail closed and report a specific reason", () =>
   assert.match(result.reason, /canonical Ethereum token contracts/i);
 });
 
+test("pair identity is verified only from exact live Ethereum asset identities", () => {
+  const verified = policy.resolvePairNetworkIdentity({
+    marketExists: true,
+    expectedAssets: ["A8", "ETH"],
+    verifiedEthereumAssets: [
+      { symbol: "A8", address: "0x1111111111111111111111111111111111111111", decimals: 18 },
+      { symbol: "ETH", address: null, decimals: 18 },
+    ],
+  });
+  assert.equal(verified.state, "verified");
+  assert.deepEqual(verified.canonicalNetwork, { family: "evm", chainId: 1, name: "Ethereum" });
+
+  const ambiguous = policy.resolvePairNetworkIdentity({
+    marketExists: true,
+    expectedAssets: ["BSV", "USDT"],
+    verifiedEthereumAssets: [],
+  });
+  assert.equal(ambiguous.state, "unresolved");
+  assert.equal(ambiguous.canonicalNetwork, null);
+  assert.match(ambiguous.reason, /ticker alone does not identify a network/i);
+
+  const missing = policy.resolvePairNetworkIdentity({
+    marketExists: false,
+    expectedAssets: ["UNKNOWN", "USDT"],
+    verifiedEthereumAssets: [],
+  });
+  assert.equal(missing.state, "not_listed");
+});
+
 test("successful empty orderbook query differs from an ingestion failure", () => {
   assert.equal(policy.classifyOrderbookObservation({ querySucceeded: true, eligibleOrderCount: 0 }), "empty");
   assert.equal(policy.classifyOrderbookObservation({ querySucceeded: false, eligibleOrderCount: 0 }), "unavailable");
@@ -160,6 +199,13 @@ test("readiness route never upgrades provider quotes or configured HTLC addresse
   assert.match(readinessRoute, /liveTradingAvailable: false/);
   assert.match(readinessRoute, /simulationOnly: true/);
   assert.match(readinessRoute, /executable: false/);
+  assert.match(readinessRoute, /walletToWalletOrderbook/);
+  assert.match(readinessRoute, /canPlaceLimit: canPlaceEthereumLimit/);
+  assert.match(readinessRoute, /pairIdentity,/);
+  assert.match(readinessRoute, /ethereumOrderbook\.available &&\s*ethereumOrderbook\.walletCompatible/);
+  for (const networkId of ["bsv", "btc", "bch", "ltc", "doge", "sol", "tron", "xrp", "ton", "near", "sui", "apt", "ada", "xlm", "atom", "dot", "algo", "xmr"]) {
+    assert.match(readinessRoute, new RegExp(`id: "${networkId}"`));
+  }
 });
 
 test("visible orderbook remains sourced only from verified open orders", () => {
@@ -204,4 +250,10 @@ test("desktop and mobile trade screens display route readiness", () => {
   assert.match(spotPage, /<TradingRouteReadiness/);
   assert.match(mobileTrade, /<TradingRouteReadiness/);
   assert.match(mobileTrade, /Wallet-funded order-book trading is unavailable on this network/);
+  assert.match(policySource, /A ticker alone does not identify a network/);
+  assert.match(mobileTrade, /walletAddress=\{address\}/);
+  assert.match(spotPage, /walletAddress=\{address\}/);
+  assert.match(spotPage, /walletChainId=\{network === "evm" \? walletChainId : null\}/);
+  assert.match(spotPage, /No verified wallet escrow/);
+  assert.doesNotMatch(spotPage, /place first order/);
 });
