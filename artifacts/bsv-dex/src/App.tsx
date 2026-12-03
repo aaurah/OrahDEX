@@ -349,7 +349,10 @@ function Router() {
 
     const onChainChanged = async (chainHex: string) => {
       const { address: addr, provider: p } = useWalletStore.getState();
-      if (!addr) return;
+      // This listener belongs to window.ethereum. Reown/WalletConnect has its
+      // own connector-scoped chain listener in usePairNetworkSync; an unrelated
+      // injected wallet must not overwrite that selected session's chain.
+      if (!addr || p === "orah-wallet" || p === "reown") return;
       const chainId = parseInt(chainHex, 16);
       useWalletStore.getState().setBalance(null);
       useWalletStore.getState().connect({ address: addr, provider: p ?? "metamask", network: "evm", chainId });
