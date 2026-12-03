@@ -14,7 +14,7 @@ const marketSelector = await readFile(
 test("closing the mobile order form also dismisses its order-type sheet", () => {
   assert.match(
     mobileTrade,
-    /const closeOrderForm = useCallback\(\(\) => \{\s*if \(isSubmitting\) return;\s*setOrderTypeOpen\(false\);\s*setShowOrderForm\(false\);/,
+    /const closeOrderForm = useCallback\(\(\) => \{\s*if \(isSubmitting\) return;\s*setOrderTypeOpen\(false\);\s*setShowEvmEscrowConsent\(false\);\s*setEvmEscrowConsentChecked\(false\);\s*setShowOrderForm\(false\);/,
   );
   assert.match(mobileTrade, /onClick={closeOrderForm}/);
   assert.match(mobileTrade, /\{showOrderForm && orderTypeOpen && createPortal\(/);
@@ -34,6 +34,27 @@ test("mobile trade sheets dim the page without leaving a blur layer behind", () 
   assert.match(mobileTrade, /data-testid="order-type-overlay"[\s\S]*?bg-black\/60(?!.*backdrop-blur)/);
   const backdrop = marketSelector.match(/\/\* Backdrop \*\/([\s\S]*?)\/\* Slide-in drawer \*\//)?.[1] ?? "";
   assert.doesNotMatch(backdrop, /backdrop-blur/);
+});
+
+test("wallet-funded mobile orders require consent before any wallet signature", () => {
+  const consentGate = mobileTrade.indexOf("if (walletOrderbookAvailable && !escrowConsentAccepted)");
+  const signaturePrompt = mobileTrade.indexOf('setSubmissionStage("Waiting for wallet signature…")');
+  assert.ok(consentGate >= 0 && consentGate < signaturePrompt, "consent must be collected before the wallet signing request");
+  assert.match(mobileTrade, /data-testid="evm-escrow-consent-overlay"/);
+  assert.match(mobileTrade, /data-testid="checkbox-evm-escrow-consent"/);
+  assert.match(mobileTrade, /disabled={!evmEscrowConsentChecked}/);
+  assert.match(mobileTrade, /void handlePlaceOrder\(true\)/);
+  assert.match(mobileTrade, /Ethereum network gas is separate and will be shown by your wallet/);
+});
+
+test("desktop wallet-funded orders require explicit escrow consent", async () => {
+  const desktop = await readFile(
+    new URL("../src/components/trading/OrderForm.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(desktop, /data-testid="desktop-escrow-consent"/);
+  assert.match(desktop, /walletOrderbookAvailable && !escrowConsentChecked/);
+  assert.match(desktop, /I approve locking .* in Ethereum escrow until it fills or I cancel/);
 });
 
 test("the balance row cannot open the removed funding panel behind the trade popup", () => {

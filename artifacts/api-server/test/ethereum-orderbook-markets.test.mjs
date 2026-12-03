@@ -51,9 +51,10 @@ test("desktop and mobile order forms respect the server's supported-pair list", 
   assert.match(mobileTrade, /Without a matching customer order, yours may remain open/);
 });
 
-test("A8/ETH bridge market exposes escrow orderbook on desktop and mobile", () => {
+test("A8/ETH trade page stays on order-book trading on desktop and mobile", () => {
   assert.match(spotPage, /walletEscrowPairAvailable/);
-  assert.match(spotPage, /setTradeMode\(isBridgePair && !walletEscrowPairAvailable \? "swap" : "order"\)/);
-  assert.match(spotPage, /const bridgeRate\s+=\s+walletEscrowPairAvailable \? null/);
+  assert.doesNotMatch(spotPage, /setTradeMode|tradeMode|LetsExchangePanel|CrossChainSwapPanel|externalSwapMode/);
+  assert.match(spotPage, /<OrderForm/);
   assert.match(mobileTrade, /isVerifiedPairSupported\(evmOrderbookConfig\?\.supportedPairs, `\$\{base\}\/\$\{quote\}`\)/);
+  assert.doesNotMatch(mobileTrade, /CrossChainSwapPanel|\/api\/letsexchange\/estimate|OrahBridge/);
 });

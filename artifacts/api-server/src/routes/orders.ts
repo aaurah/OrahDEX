@@ -2622,11 +2622,12 @@ router.post("/orders/recover-evm", async (req, res) => {
       ))
       .orderBy(desc(ordersTable.updatedAt))
       .limit(50);
-    const knownLockTxHashes = [...new Set([
-      ...(lockTxHash ? [lockTxHash] : []),
-      ...suspectRows.map(row => String(row.fundingRef ?? "").split(":")[4] ?? "")
-        .filter(hash => /^0x[0-9a-fA-F]{64}$/.test(hash)),
-    ])];
+    const knownLockTxHashes = lockTxHash
+      ? [lockTxHash]
+      : [...new Set(
+          suspectRows.map(row => String(row.fundingRef ?? "").split(":")[4] ?? "")
+            .filter(hash => /^0x[0-9a-fA-F]{64}$/.test(hash)),
+        )];
     try {
       await pool.query(
         `DELETE FROM platform_settings
@@ -2643,7 +2644,24 @@ router.post("/orders/recover-evm", async (req, res) => {
       knownLockTxHashes,
       scanStartBlock,
       knownOrderKeys,
+      !lockTxHash,
     );
+    if (recoveryScan.escrowAvailable === false) {
+      res.status(503).json({
+        error: "Ethereum escrow is not currently available to verify order history. No order was changed.",
+        code: "EVM_RECOVERY_ESCROW_UNAVAILABLE",
+      });
+      return;
+    }
+    if (lockTxHash && recoveryScan.unavailableLockTxHashes?.some(
+      hash => hash.toLowerCase() === lockTxHash.toLowerCase(),
+    )) {
+      res.status(503).json({
+        error: "The configured Ethereum RPC cannot find that transaction yet. This does not mean there are no orders; retry after the RPC catches up.",
+        code: "EVM_RECOVERY_TX_NOT_VISIBLE",
+      });
+      return;
+    }
     const chainOrders = recoveryScan.orders;
     let restoredCount = 0;
 
