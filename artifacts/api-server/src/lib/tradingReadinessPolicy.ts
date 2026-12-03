@@ -19,6 +19,63 @@ export interface EthereumOrderbookDecision {
   checks: Record<string, boolean>;
 }
 
+export interface PairAssetIdentity {
+  symbol: string;
+  address: string | null;
+  decimals: number;
+}
+
+export interface PairNetworkIdentity {
+  state: "verified" | "unresolved" | "not_listed";
+  canonicalNetwork: { family: "evm"; chainId: 1; name: "Ethereum" } | null;
+  assets: PairAssetIdentity[];
+  reason: string;
+}
+
+export function resolvePairNetworkIdentity(input: {
+  marketExists: boolean;
+  expectedAssets: [string, string];
+  verifiedEthereumAssets: Array<PairAssetIdentity | null>;
+}): PairNetworkIdentity {
+  if (!input.marketExists) {
+    return {
+      state: "not_listed",
+      canonicalNetwork: null,
+      assets: [],
+      reason: "This pair is not present in the market listing. No wallet-to-wallet route is enabled.",
+    };
+  }
+
+  const assets = input.verifiedEthereumAssets;
+  const assetsMatchPair =
+    assets.length === 2 &&
+    assets.every((asset, index) => {
+      if (!asset) return false;
+      const addressIdentityValid = asset.address === null
+        ? asset.symbol.toUpperCase() === "ETH"
+        : /^0x[0-9a-fA-F]{40}$/.test(asset.address) && !/^0x0{40}$/i.test(asset.address);
+      return asset.symbol.toUpperCase() === input.expectedAssets[index]?.toUpperCase() &&
+        asset.decimals === 18 &&
+        addressIdentityValid;
+    });
+
+  if (assetsMatchPair) {
+    return {
+      state: "verified",
+      canonicalNetwork: { family: "evm", chainId: 1, name: "Ethereum" },
+      assets: assets as PairAssetIdentity[],
+      reason: "Both pair assets have verified Ethereum identities.",
+    };
+  }
+
+  return {
+    state: "unresolved",
+    canonicalNetwork: null,
+    assets: [],
+    reason: "This pair remains listed, but its canonical chain and token identities are not verified for wallet-to-wallet orderbook settlement. A ticker alone does not identify a network.",
+  };
+}
+
 export function evaluateEthereumOrderbookReadiness(
   evidence: EthereumOrderbookEvidence,
 ): EthereumOrderbookDecision {
@@ -36,13 +93,13 @@ export function evaluateEthereumOrderbookReadiness(
 
   const failedCheck = Object.entries(checks).find(([, passed]) => !passed)?.[0];
   const available = !failedCheck;
-  const walletCompatible =
-    available &&
-    (evidence.walletChainId == null || evidence.walletChainId === 1);
+  const walletCompatible = available && evidence.walletChainId === 1;
 
   const reason = !available
     ? readinessReason(failedCheck!)
-    : evidence.walletChainId != null && evidence.walletChainId !== 1
+    : evidence.walletChainId == null
+      ? "Connect and verify a wallet on Ethereum mainnet before placing this order."
+      : evidence.walletChainId !== 1
       ? "This wallet is on another chain. Ethereum escrow orders require both traders on Ethereum mainnet."
       : "Ethereum wallet-funded limit orders are available for this verified pair. A resting order is not a guaranteed immediate fill.";
 

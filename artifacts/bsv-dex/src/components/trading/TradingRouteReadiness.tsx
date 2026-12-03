@@ -2,6 +2,12 @@ import { useQuery } from "@tanstack/react-query";
 
 interface ReadinessResponse {
   symbol: string;
+  pairIdentity: {
+    state: "verified" | "unresolved" | "not_listed";
+    canonicalNetwork: { family: "evm"; chainId: 1; name: "Ethereum" } | null;
+    assets: Array<{ symbol: string; address: string | null; decimals: number }>;
+    reason: string;
+  };
   routes: {
     ethereumWalletOrderbook: {
       available: boolean;
@@ -12,6 +18,13 @@ interface ReadinessResponse {
       immediateLiquidityNote: string;
       feeBps: number | null;
       assets: Array<{ symbol: string; address: string | null; decimals: number }>;
+    };
+    walletToWalletOrderbook: {
+      available: boolean;
+      route: string | null;
+      chainId: number | null;
+      feeBps: number | null;
+      reason: string;
     };
     orderbook: {
       state: "unavailable" | "empty" | "resting_orders";
@@ -39,6 +52,8 @@ interface ReadinessResponse {
 interface TradingRouteReadinessProps {
   apiBase: string;
   symbol: string;
+  walletAddress?: string | null;
+  walletNetwork?: string | null;
   walletChainId?: number | null;
   compact?: boolean;
 }
@@ -46,6 +61,8 @@ interface TradingRouteReadinessProps {
 export function TradingRouteReadiness({
   apiBase,
   symbol,
+  walletAddress,
+  walletNetwork,
   walletChainId,
   compact = false,
 }: TradingRouteReadinessProps) {
@@ -87,12 +104,26 @@ export function TradingRouteReadiness({
     );
   }
 
-  const { ethereumWalletOrderbook, orderbook, providerSwap, crossChainOrderbook } = query.data.routes;
-  const currentWalletStatus = ethereumWalletOrderbook.available
-    ? ethereumWalletOrderbook.walletCompatible
-      ? "Ethereum wallet escrow is available for this pair."
-      : "This pair is enabled only on Ethereum mainnet; the connected wallet is on another chain."
-    : ethereumWalletOrderbook.reason;
+  const { ethereumWalletOrderbook, walletToWalletOrderbook, orderbook, providerSwap, crossChainOrderbook } = query.data.routes;
+  const networkName = walletNetwork === "evm" && walletChainId != null
+    ? query.data.networkCoverage.evm.find(network => network.chainId === walletChainId)?.name ?? `EVM chain ${walletChainId}`
+    : walletNetwork === "bsv-test"
+      ? "Bitcoin SV Testnet"
+      : query.data.networkCoverage.nonEvm.find(network => network.id === walletNetwork)?.name
+        ?? (walletNetwork ? walletNetwork.toUpperCase() : "not connected");
+  const connectedWalletOnOtherNetwork = walletNetwork
+    ? walletNetwork !== "evm" || (walletChainId != null && walletChainId !== 1)
+    : walletChainId != null && walletChainId !== 1;
+  const currentWalletStatus = walletToWalletOrderbook.available
+    ? "Wallet-to-wallet escrow is available for this pair on Ethereum mainnet."
+    : ethereumWalletOrderbook.available && connectedWalletOnOtherNetwork
+      ? `This pair has an Ethereum route, but the connected wallet is on ${networkName}. OrahDEX will not switch it.`
+      : ethereumWalletOrderbook.available
+        ? "Ethereum escrow is available for this pair; connect and verify a wallet on Ethereum mainnet."
+        : "No verified wallet-to-wallet orderbook route is available for this pair.";
+  const accountLabel = walletAddress
+    ? `${walletAddress.slice(0, 8)}…${walletAddress.slice(-6)}`
+    : "No wallet connected";
   const bookStatus = orderbook.state === "empty"
     ? "No eligible customer limit orders are in the book; this is not reported as provider liquidity."
     : orderbook.state === "resting_orders"
@@ -102,6 +133,23 @@ export function TradingRouteReadiness({
   return (
     <section className={boxClass} aria-label={`Trading route readiness for ${symbol}`}>
       <p className="font-semibold text-foreground">{currentWalletStatus}</p>
+      <p className="mt-1 text-muted-foreground">
+        Pair identity: {query.data.pairIdentity.state === "verified"
+          ? `verified on ${query.data.pairIdentity.canonicalNetwork?.name} (chain ${query.data.pairIdentity.canonicalNetwork?.chainId})`
+          : query.data.pairIdentity.state === "not_listed"
+            ? "not found in the market listing"
+            : "unverified; pair remains listed"}
+      </p>
+      <p className="mt-1 text-muted-foreground">
+        Source wallet: {accountLabel} · {networkName}
+      </p>
+      {query.data.pairIdentity.state !== "verified" && (
+        <p className="mt-1 text-amber-200">{query.data.pairIdentity.reason}</p>
+      )}
+      {!walletToWalletOrderbook.available &&
+        query.data.pairIdentity.state === "verified" && (
+          <p className="mt-1 text-amber-200">{walletToWalletOrderbook.reason}</p>
+        )}
       <p className="mt-1 text-muted-foreground">{bookStatus}</p>
       {compact ? (
         <p className="mt-1 text-muted-foreground">
@@ -120,7 +168,10 @@ export function TradingRouteReadiness({
       {ethereumWalletOrderbook.available && ethereumWalletOrderbook.assets.length > 0 && (
         <div className="mt-2 space-y-1 border-t border-border/70 pt-2 text-muted-foreground">
           <p>
-            Ethereum fee: {ethereumWalletOrderbook.feeBps ?? "—"} bps
+            Ethereum fee: {ethereumWalletOrderbook.feeBps ?? "—"} bps of settled quote; network gas is separate.
+          </p>
+          <p>
+            Funds are locked from the source wallet in escrow until filled or canceled. Unfilled escrow is refunded to the maker; fees apply to settled fills.
           </p>
           {ethereumWalletOrderbook.assets.map(asset => (
             <p key={`${asset.symbol}-${asset.address ?? "native"}`} className="break-all">
