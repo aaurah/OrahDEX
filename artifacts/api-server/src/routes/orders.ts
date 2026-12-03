@@ -2714,7 +2714,13 @@ router.post("/orders/recover-evm", async (req, res) => {
       };
 
       const [existing] = await db
-        .select({ id: ordersTable.id })
+        .select({
+          id: ordersTable.id,
+          status: ordersTable.status,
+          txid: ordersTable.txid,
+          signedTx: ordersTable.signedTx,
+          matchedOrderId: ordersTable.matchedOrderId,
+        })
         .from(ordersTable)
         .where(and(
           sql`lower(${ordersTable.walletAddress}) = ${walletKey}`,
@@ -2723,6 +2729,21 @@ router.post("/orders/recover-evm", async (req, res) => {
         .limit(1);
 
       if (existing) {
+        const existingStatus = String(existing.status ?? "");
+        const existingTxid = typeof existing.txid === "string" ? existing.txid : "";
+        const hasExistingExecutionProof = Boolean(
+          existingTxid || existing.signedTx || existing.matchedOrderId,
+        );
+        const settlementMayBeInFlight = ["pending", "processing", "settlement_pending"]
+          .includes(existingStatus);
+
+        // Do not let an order-book rescan turn an uncertain settlement back
+        // into an open order or erase its submitted transaction/link. The
+        // settlement worker owns receipt reconciliation for these rows.
+        if (settlementMayBeInFlight || hasExistingExecutionProof) {
+          continue;
+        }
+
         await db.update(ordersTable)
           .set(recoveredFields)
           .where(eq(ordersTable.id, existing.id));

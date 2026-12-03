@@ -180,7 +180,13 @@ function createDatabase(shared) {
               .map(({ id }) => ({ id }));
           }
           const row = [...shared.orders.values()].find((order) => order.fundingRef === query.fundingRef);
-          return row ? [{ id: row.id }] : [];
+          return row ? [{
+            id: row.id,
+            status: row.status,
+            txid: row.txid ?? null,
+            signedTx: row.signedTx ?? null,
+            matchedOrderId: row.matchedOrderId ?? null,
+          }] : [];
         },
         then(resolve, reject) {
           return query.limit().then(resolve, reject);
@@ -379,6 +385,72 @@ test("EVM recovery resumes from a saved block after route recreation and safely 
   assert.deepEqual(shared.scans, [null, null, "47"]);
   assert.equal(shared.settings.get(`evm_orderbook_recovery_cursor:${walletAddress}`), "120");
   assert.equal(shared.orders.size, 1);
+});
+
+test("Ethereum recovery preserves a pending settlement proof for the settlement worker", async () => {
+  const settlementTxHash = `0x${"a".repeat(64)}`;
+  const fundingRef = `evm-order:1:${escrowAddress}:${orderKey}:${lockTxHash}`;
+  const pendingOrder = {
+    id: "persisted-seller-order",
+    fundingRef,
+    walletAddress,
+    status: "processing",
+    txid: settlementTxHash,
+    signedTx: "0xretained-signed-proof",
+    matchedOrderId: "persisted-buyer-order",
+    quantity: "1",
+    filledQuantity: "0.25",
+    remainingQuantity: "0.75",
+  };
+  const shared = {
+    settings: new Map(),
+    orders: new Map([[pendingOrder.id, pendingOrder]]),
+    scans: [],
+    scanThroughBlock: 110n,
+  };
+
+  const response = await postRecovery(createRouteProcess(shared));
+
+  assert.equal(response.statusCode, 200);
+  assert.equal(pendingOrder.status, "processing");
+  assert.equal(pendingOrder.txid, settlementTxHash);
+  assert.equal(pendingOrder.signedTx, "0xretained-signed-proof");
+  assert.equal(pendingOrder.matchedOrderId, "persisted-buyer-order");
+  assert.equal(pendingOrder.filledQuantity, "0.25");
+  assert.equal(pendingOrder.remainingQuantity, "0.75");
+});
+
+test("Ethereum recovery does not overwrite proof metadata on an already reconciled partial order", async () => {
+  const settlementTxHash = `0x${"c".repeat(64)}`;
+  const fundingRef = `evm-order:1:${escrowAddress}:${orderKey}:${lockTxHash}`;
+  const partialOrder = {
+    id: "persisted-partial-order",
+    fundingRef,
+    walletAddress,
+    status: "open",
+    txid: settlementTxHash,
+    signedTx: "0xretained-signed-proof",
+    matchedOrderId: "persisted-counter-order",
+    quantity: "1",
+    filledQuantity: "0.4",
+    remainingQuantity: "0.6",
+  };
+  const shared = {
+    settings: new Map(),
+    orders: new Map([[partialOrder.id, partialOrder]]),
+    scans: [],
+    scanThroughBlock: 110n,
+  };
+
+  const response = await postRecovery(createRouteProcess(shared));
+
+  assert.equal(response.statusCode, 200);
+  assert.equal(partialOrder.status, "open");
+  assert.equal(partialOrder.txid, settlementTxHash);
+  assert.equal(partialOrder.signedTx, "0xretained-signed-proof");
+  assert.equal(partialOrder.matchedOrderId, "persisted-counter-order");
+  assert.equal(partialOrder.filledQuantity, "0.4");
+  assert.equal(partialOrder.remainingQuantity, "0.6");
 });
 
 test("EVM recovery retries the same block after an Ethereum RPC failure", async () => {
