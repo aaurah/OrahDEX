@@ -106,3 +106,25 @@ test("query strings cannot select a different upstream origin", async () => {
   });
   await run(request("/api/prices-full?url=https://fixture.invalid"));
 });
+
+test("A8/ETH native depth and fills use the same backend as orders, not the separate Replit orderbook", async () => {
+  const run = proxy(async url => {
+    assert.equal(new URL(url).origin, worker);
+    return Response.json({ fixture: "Cloudflare native orders only", bids: [], asks: [] });
+  });
+  for (const pair of ["A8%2FETH", "A8/ETH", "a8%2feth"]) {
+    for (const resource of ["orderbook", "trades"]) {
+      assert.equal((await run(request(`/api/markets/${pair}/${resource}`))).status, 200);
+    }
+  }
+});
+
+test("unrelated books and public tickers remain on the live read API", async () => {
+  const run = proxy(async url => {
+    assert.equal(new URL(url).origin, live);
+    return Response.json({ fixture: true });
+  });
+  for (const path of ["/api/markets/A8%2FETH", "/api/markets/BTC%2FUSDT/orderbook", "/api/markets/A8%2FBNB/trades"]) {
+    await run(request(path));
+  }
+});

@@ -3,6 +3,7 @@ import test from "node:test";
 import { privateKeyToAccount } from "viem/accounts";
 import {
   handleOrderRequest,
+  getOrderbookConfig,
   orderMessage,
   toUnits,
   verifySignature,
@@ -78,11 +79,14 @@ test("Cloudflare trading config fails closed without explicit staging flags", as
   );
   assert.ok(response);
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), {
-    chainId: 1,
-    available: false,
-    supportedPairs: [],
-  });
+  const config = await response.json() as Awaited<ReturnType<typeof getOrderbookConfig>>;
+  assert.equal(config.available, false);
+  assert.deepEqual(config.supportedPairs, []);
+  assert.equal(config.backend, "cloudflare-orderbook");
+  assert.deepEqual(config.blockers.map(item => item.code), [
+    "escrow_disabled", "matching_disabled", "mainnet_not_approved",
+    "escrow_not_configured", "deployment_block_not_configured", "relayer_not_configured",
+  ]);
 });
 
 test("mainnet settlement requires a separate explicit approval flag", async () => {
@@ -96,11 +100,9 @@ test("mainnet settlement requires a separate explicit approval flag", async () =
   );
   assert.ok(response);
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), {
-    chainId: 1,
-    available: false,
-    supportedPairs: [],
-  });
+  const config = await response.json() as Awaited<ReturnType<typeof getOrderbookConfig>>;
+  assert.equal(config.available, false);
+  assert.ok(config.blockers.some(item => item.code === "mainnet_not_approved"));
 });
 
 test("order creation is unavailable while Cloudflare trading is disabled", async () => {
