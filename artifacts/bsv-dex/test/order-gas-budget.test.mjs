@@ -34,6 +34,60 @@ test("MOCK: network budget uses live integer gas/fee inputs and pending native b
   assert.deepEqual(client.calls, ["estimateGas", "estimateFeesPerGas", "getBalance"]);
 });
 
+test("MOCK: ERC-20 sell preflight budgets approval plus lock from live fee and balance reads", async () => {
+  const calls = [];
+  const budget = await gas.readErc20SellGasBudget({
+    readAllowance: async () => { calls.push("allowance"); return 5n; },
+    estimateApprovalGas: async () => { calls.push("approveGas"); return 55_000n; },
+    estimateLockGas: async () => { calls.push("lockGas"); return 130_000n; },
+    estimateFeesPerGas: async () => { calls.push("fees"); return { maxFeePerGas: 3_000_000_000n }; },
+    getGasPrice: async () => { calls.push("gasPrice"); return 2_000_000_000n; },
+    getNativeBalance: async () => { calls.push("nativeBalance"); return 10n ** 18n; },
+  }, 10n);
+  assert.equal(budget.allowance, 5n);
+  assert.equal(budget.requiredAllowance, 10n);
+  assert.equal(budget.approvalRequired, true);
+  assert.equal(budget.approvalGasUnits, 55_000n);
+  assert.equal(budget.lockGasUnits, 150_000n);
+  assert.equal(budget.gasUnits, 205_000n);
+  assert.equal(budget.gasLimit, 2n * 205_000n + 2n * 21_000n);
+  assert.equal(budget.reserve, budget.gasLimit * 3_000_000_000n * 2n);
+  assert.equal(budget.nativeBalance, 10n ** 18n);
+  assert.deepEqual(calls, ["allowance", "approveGas", "fees", "nativeBalance"]);
+});
+
+test("MOCK: sufficient allowance estimates only the escrow lock and legacy gas price fallback", async () => {
+  const calls = [];
+  const budget = await gas.readErc20SellGasBudget({
+    readAllowance: async () => { calls.push("allowance"); return 20n; },
+    estimateApprovalGas: async () => { calls.push("approveGas"); return 55_000n; },
+    estimateLockGas: async () => { calls.push("lockGas"); return 130_000n; },
+    estimateFeesPerGas: async () => { calls.push("fees"); return {}; },
+    getGasPrice: async () => { calls.push("gasPrice"); return 2_000_000_000n; },
+    getNativeBalance: async () => { calls.push("nativeBalance"); return 1n; },
+  }, 10n);
+  assert.equal(budget.approvalRequired, false);
+  assert.equal(budget.approvalGasUnits, 0n);
+  assert.equal(budget.lockGasUnits, 130_000n);
+  assert.equal(budget.maxFeePerGas, 2_000_000_000n);
+  assert.ok(budget.nativeBalance < budget.reserve);
+  assert.deepEqual(calls, ["allowance", "lockGas", "fees", "nativeBalance", "gasPrice"]);
+});
+
+test("MOCK: ERC-20 sell preflight fails closed on missing gas estimates", async () => {
+  await assert.rejects(
+    () => gas.readErc20SellGasBudget({
+      readAllowance: async () => 0n,
+      estimateApprovalGas: async () => 0n,
+      estimateLockGas: async () => 0n,
+      estimateFeesPerGas: async () => ({}),
+      getGasPrice: async () => 0n,
+      getNativeBalance: async () => 1n,
+    }, 10n),
+    /positive approval and escrow gas estimate/,
+  );
+});
+
 test("MAX reserves network fees and trading-fee capacity without 18-decimal overflow", () => {
   const balance = math.decimalToUnits("0.00124312", 18);
   const price = math.decimalToUnits("0.000001818577280471", 18);

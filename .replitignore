@@ -13,3 +13,5 @@ secure-recovery/
 /generated-artifacts/
 /.local/recovery/native-sdk55/
 /artifacts/bsv-dex/src/generated-contract-artifacts/
+/artifacts/bsv-dex/test-results/
+/artifacts/bsv-dex/playwright-report/
