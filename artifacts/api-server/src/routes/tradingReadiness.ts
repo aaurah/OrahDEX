@@ -161,6 +161,13 @@ router.get("/trading/readiness", async (req, res) => {
       getActiveEthereumOrderbookPairs(),
       verifyEthereumMainnetRpc(),
     ]);
+    const matcherEnabled = process.env.EVM_ORDERBOOK_MATCHING_ENABLED === "true";
+    const escrowEnabled = process.env.EVM_ORDERBOOK_ESCROW_ENABLED === "true";
+    const relayerGasReady =
+      matcherEnabled &&
+      escrowEnabled &&
+      deployedEscrow.available &&
+      escrowConfig.available;
     const activePricedPair = Boolean(
       market &&
       market.status === "active" &&
@@ -257,6 +264,13 @@ router.get("/trading/readiness", async (req, res) => {
     res.json({
       symbol,
       checkedAt: new Date().toISOString(),
+      activation: {
+        matcherEnabled,
+        escrowEnabled,
+        relayerGasReady,
+        mainnetRpcVerified: ethereumRpcVerified,
+        escrowInterfaceVerified: deployedEscrow.available,
+      },
       market: market
         ? {
             listingActive: activePricedPair,

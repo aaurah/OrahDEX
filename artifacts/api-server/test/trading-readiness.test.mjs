@@ -234,6 +234,20 @@ test("visible orderbook remains sourced only from verified open orders", () => {
   assert.match(readinessRoute, /verified-open-orders-only/);
 });
 
+test("public Ethereum readiness reports only safe activation booleans", () => {
+  assert.match(readinessRoute, /activation:\s*\{/);
+  for (const field of [
+    "matcherEnabled",
+    "escrowEnabled",
+    "relayerGasReady",
+    "mainnetRpcVerified",
+    "escrowInterfaceVerified",
+  ]) {
+    assert.match(readinessRoute, new RegExp(`${field}\\s*[:,]`));
+  }
+  assert.doesNotMatch(readinessRoute, /privateKey|signerAddress|relayerBalance/);
+});
+
 test("Ethereum pair eligibility checks live chain identity, token code, and decimals", () => {
   assert.match(escrowRoute, /verifyEthereumMainnetRpc/);
   assert.match(escrowRoute, /getBytecode\(\{ address \}\)/);
@@ -249,11 +263,11 @@ test("Ethereum pair eligibility checks live chain identity, token code, and deci
 test("desktop and mobile trade screens display route readiness", () => {
   assert.match(spotPage, /<TradingRouteReadiness/);
   assert.match(mobileTrade, /<TradingRouteReadiness/);
-  assert.match(mobileTrade, /Wallet-funded order-book trading is unavailable on this network/);
+  assert.match(mobileTrade, /No verified wallet-orderbook escrow settlement and refund\/recovery path/);
   assert.match(policySource, /A ticker alone does not identify a network/);
   assert.match(mobileTrade, /walletAddress=\{address\}/);
   assert.match(spotPage, /walletAddress=\{address\}/);
   assert.match(spotPage, /walletChainId=\{network === "evm" \? walletChainId : null\}/);
-  assert.match(spotPage, /No verified wallet escrow/);
+  assert.match(spotPage, /Trade uses only actual customer orders on verified settlement routes/);
   assert.doesNotMatch(spotPage, /place first order/);
 });

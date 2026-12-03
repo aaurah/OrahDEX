@@ -33,6 +33,7 @@ export function executionOwnerMatches(left: string, right: string): boolean {
 /** All amount values remain strings, including the fee/quantity boundary. */
 export function exactExecutionAmounts(order: {
   symbol: string; side: string; quantity: string; total: string | null; filledQuantity: string;
+  remainingQuantity?: string | null;
 }) {
   const [base = "", quote = ""] = order.symbol.split("/");
   return {
@@ -40,6 +41,7 @@ export function exactExecutionAmounts(order: {
       ? `${order.quantity} ${base}`
       : order.total == null ? null : `${order.total} ${quote}`,
     amountFilled: `${order.filledQuantity} ${base}`,
+    amountRemaining: order.remainingQuantity == null ? null : `${order.remainingQuantity} ${base}`,
     assetIn: order.side === "sell" ? base : quote,
     assetOut: order.side === "sell" ? quote : base,
   };

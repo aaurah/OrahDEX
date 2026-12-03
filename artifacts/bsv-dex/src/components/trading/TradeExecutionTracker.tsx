@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useToast } from "@/hooks/use-toast";
+import { useAccount, useSignMessage } from "wagmi";
 import { API_BASE } from "@/lib/api";
 import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
 import { currentExecutionEvidence, mergeExecutionHistory } from "@/lib/executionEventHistory";
@@ -24,6 +25,7 @@ interface Props {
   walletAddress: string;
   walletProvider?: string | null;
   walletNetwork?: string | null;
+  onSettlementReconciled?(): void;
 }
 
 type EventPage = {
@@ -56,14 +58,20 @@ export function TradeExecutionTracker({
   walletAddress,
   walletProvider,
   walletNetwork,
+  onSettlementReconciled,
 }: Props) {
   const { toast } = useToast();
+  const { address: connectedAddress } = useAccount();
+  const { signMessageAsync } = useSignMessage();
   const [loadState, setLoadState] = useState<"loading" | "ready" | "error" | "unsupported">("loading");
   const [snapshot, setSnapshot] = useState<ExecutionSnapshotView | null>(null);
   const [events, setEvents] = useState<ExecutionEventView[]>([]);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [retryKey, setRetryKey] = useState(0);
+  const [settlementSyncState, setSettlementSyncState] = useState<"idle" | "signing" | "syncing" | "success" | "error">("idle");
+  const [settlementSyncMessage, setSettlementSyncMessage] = useState<string | null>(null);
+  const [settlementRefreshKey, setSettlementRefreshKey] = useState(0);
   const cursorRef = useRef(0);
 
   useEffect(() => {
@@ -77,6 +85,8 @@ export function TradeExecutionTracker({
     setSnapshot(null);
     setEvents([]);
     setErrorMessage(null);
+    setSettlementSyncState("idle");
+    setSettlementSyncMessage(null);
     setAccessToken(null);
     cursorRef.current = 0;
     rememberExecutionReference({ subjectType, id: subjectId, walletAddress });
@@ -210,7 +220,67 @@ export function TradeExecutionTracker({
       controller.abort();
       if (timer) clearTimeout(timer);
     };
-  }, [open, accessToken, subjectType, subjectId]);
+  }, [open, accessToken, subjectType, subjectId, settlementRefreshKey]);
+
+  const syncSettlement = useCallback(async () => {
+    if (!accessToken || !snapshot || subjectType !== "order") return;
+    if (walletNetwork !== "evm" || !connectedAddress ||
+        connectedAddress.toLowerCase() !== walletAddress.toLowerCase()) {
+      setSettlementSyncState("error");
+      setSettlementSyncMessage("Connect the seller wallet used for this order before signing.");
+      return;
+    }
+    setSettlementSyncState("signing");
+    setSettlementSyncMessage("Review the wallet message: it authorizes record sync only and does not send a transaction.");
+    try {
+      const basePath = `${API_BASE}/trade-execution/${encodeURIComponent(subjectType)}/${encodeURIComponent(subjectId)}`;
+      const headers = { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" };
+      const challenge = await readJson(await fetch(`${basePath}/settlement-sync/challenge`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ chainId: 1 }),
+        cache: "no-store",
+      }));
+      if (challenge.chainId !== 1 || challenge.orderId !== subjectId ||
+          typeof challenge.nonce !== "string" || typeof challenge.message !== "string") {
+        throw new Error("The server returned an invalid Ethereum settlement challenge.");
+      }
+      const signature = await signMessageAsync({ message: challenge.message });
+      setSettlementSyncState("syncing");
+      setSettlementSyncMessage("Checking the confirmed Ethereum receipt and escrow remainder. No transaction will be sent.");
+      const syncResponse = await fetch(`${basePath}/settlement-sync`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ chainId: 1, nonce: challenge.nonce, signature }),
+        cache: "no-store",
+      });
+      const result = await syncResponse.json().catch(() => ({})) as Record<string, unknown>;
+      if ((!syncResponse.ok && result.reconciled !== true) || result.reconciled !== true) {
+        const message = typeof result.error === "string" ? result.error : "The server did not confirm an order update.";
+        throw new Error(message);
+      }
+      if (result.order != null && typeof result.order !== "object") {
+        throw new Error("The server did not confirm an order update.");
+      }
+      const updatedOrder = result.order as Record<string, unknown> | undefined;
+      setSettlementSyncState("success");
+      setSettlementSyncMessage(updatedOrder
+        ? `Order updated: ${String(updatedOrder.status)}; ${String(updatedOrder.remainingQuantity)} remains active.`
+        : "Order updated. Refresh the order list to load the latest quantities.");
+      setSettlementRefreshKey((value) => value + 1);
+      onSettlementReconciled?.();
+      toast({
+        title: "Ethereum settlement synced",
+        description: "Confirmed receipt state was recorded. No wallet transaction was sent.",
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Settlement could not be verified.";
+      setSettlementSyncState("error");
+      setSettlementSyncMessage(message);
+      toast({ title: "Settlement not synced", description: message, variant: "destructive" });
+    }
+  }, [accessToken, snapshot, subjectType, subjectId, walletNetwork, connectedAddress, walletAddress,
+    signMessageAsync, onSettlementReconciled, toast]);
 
   const downloadReceipt = useCallback(async () => {
     if (!accessToken) return;
@@ -258,6 +328,16 @@ export function TradeExecutionTracker({
       errorMessage={errorMessage}
       onDownloadReceipt={() => void downloadReceipt()}
       onRetry={() => setRetryKey((value) => value + 1)}
+      settlementSyncAvailable={!!snapshot &&
+        subjectType === "order" &&
+        walletNetwork === "evm" &&
+        snapshot.kind === "order" &&
+        snapshot.chainId === 1 &&
+        snapshot.custodyRoute === "Wallet-funded escrow order" &&
+        ["processing", "settlement_pending"].includes(snapshot.status)}
+      settlementSyncState={settlementSyncState}
+      settlementSyncMessage={settlementSyncMessage}
+      onSyncSettlement={() => void syncSettlement()}
     />
   );
 }

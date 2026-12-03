@@ -177,6 +177,26 @@ test("a restarted process recovers confirmed fills exactly once without broadcas
   assert.ok(!h.setup.calls.some(c => c[0] === "broadcast"));
 });
 
+test("a confirmed settlement clears settlement_pending and preserves both proof links", async () => {
+  const h = harness();
+  await h.recovery.retainSettlementProof("buy", "sell", txHash);
+  const before = h.setup.rows.map(row => ({ id: row.id, txid: row.txid, matched_order_id: row.matched_order_id }));
+  h.setup.rows.forEach(row => { row.status = "settlement_pending"; });
+  assert.equal(await h.recovery.reconcileSettlementProof(txHash), true);
+  assert.equal(h.setup.rows.find(row => row.id === "buy").status, "filled");
+  const seller = h.setup.rows.find(row => row.id === "sell");
+  assert.equal(seller.status, "open");
+  assert.equal(seller.filled_quantity, "374.08");
+  assert.equal(seller.remaining_quantity, "0.00020941");
+  for (const proof of before) {
+    const row = h.setup.rows.find(current => current.id === proof.id);
+    assert.equal(row.txid, proof.txid);
+    assert.equal(row.matched_order_id, proof.matched_order_id);
+  }
+  assert.equal(h.setup.trades.size, 1);
+  assert.ok(!h.setup.calls.some(c => c[0] === "broadcast"));
+});
+
 test("unconfirmed receipts and mismatched events never reopen or fill orders", async () => {
   for (const option of ["unconfirmed", "badKey", "backward", "inactive"]) {
     const h = harness(); await h.recovery.retainSettlementProof("buy", "sell", txHash);

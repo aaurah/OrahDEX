@@ -38,5 +38,5 @@ test("unsupported external wallet routes disable desktop and mobile quick-fill a
 
   assert.match(mobileTrade, /externalWalletOrderbookUnavailable/);
   assert.match(mobileTrade, /available <= 0 \|\| balancesPending \|\| externalWalletOrderbookUnavailable/);
-  assert.match(mobileTrade, /aboveLeMax \|\| externalWalletOrderbookUnavailable/);
+  assert.match(mobileTrade, /available <= 0 \|\| balancesPending \|\| externalWalletOrderbookUnavailable/);
 });

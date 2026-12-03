@@ -13,6 +13,7 @@ import { BoundedMap } from "../lib/boundedMap.js";
 import {
   verifyWalletRequestProof,
 } from "../lib/walletRequestAuth.js";
+import { verifyWalletMessageSignature } from "../lib/walletAuth.js";
 import { leRequest } from "../lib/lePriceCache.js";
 import { getCNExchange } from "../lib/changenow.js";
 import { getSXExchange } from "../lib/stealthex.js";
@@ -20,14 +21,26 @@ import { getSsExchange } from "../lib/simpleswap.js";
 import { getChangellyExchange } from "../lib/changelly.js";
 import { getSzTransactionStatus } from "../lib/swapzone.js";
 import { getDeployedOrderbookEscrowConfig, publicClient } from "../lib/evmOrderbookEscrow.js";
-import { exactExecutionAmounts, inspectOrderReceipt, parseExecutionFunding, validExecutionId } from "../lib/tradeExecutionEvidence.js";
+import { reconcileSettlementProof } from "../lib/evmSettlementRecovery.js";
+import {
+  exactExecutionAmounts,
+  executionOwnerMatches,
+  inspectOrderReceipt,
+  parseExecutionFunding,
+  validExecutionId,
+} from "../lib/tradeExecutionEvidence.js";
 import { getTokenInfo } from "../lib/tokenRegistry.js";
 
 const router = Router();
 const EVENT_RESOURCE = "trade-execution-events" as const;
 const SESSION_TTL_MS = 15 * 60_000;
+const SETTLEMENT_SYNC_CHALLENGE_TTL_MS = 5 * 60_000;
 const MAX_EVENTS_PER_PAGE = 100;
 const sessions = new BoundedMap<string, { subjectType: SubjectType; subjectId: string; ownerAddress: string; expiresAt: number }>(10_000);
+const settlementSyncChallenges = new BoundedMap<string, {
+  subjectId: string; ownerAddress: string; txHash: `0x${string}`; matchedOrderId: string;
+  message: string; expiresAt: number;
+}>(10_000);
 const providerStatusCache = new Map<string, { checkedAt: number; status: ProviderStatus | null }>();
 
 type SubjectType = "order" | "bsv_intent" | "evm_to_bsv_swap" | "provider_swap";
@@ -275,6 +288,7 @@ async function resolveSubject(subjectType: SubjectType, subjectId: string): Prom
         ...exactExecutionAmounts({
           symbol: row.symbol, side: row.side, quantity: String(row.quantity),
           total: row.total == null ? null : String(row.total), filledQuantity: String(row.filledQuantity),
+          remainingQuantity: String(row.remainingQuantity),
         }),
         amountOut: null,
         assetIn: row.side === "sell" ? base : quote,
@@ -610,6 +624,36 @@ function sessionFor(req: Request, subjectType: SubjectType, subjectId: string) {
   return session;
 }
 
+function settlementSyncOrderEligible(row: typeof ordersTable.$inferSelect, ownerAddress: string): boolean {
+  return executionOwnerMatches(row.walletAddress, ownerAddress) &&
+    row.chainId === 1 &&
+    row.networkType === "evm" &&
+    ["processing", "settlement_pending"].includes(row.status) &&
+    /^0x[0-9a-fA-F]{64}$/.test(row.txid ?? "") &&
+    !!row.matchedOrderId &&
+    row.matchedOrderId !== row.id &&
+    !!parseExecutionFunding(row.fundingRef) &&
+    row.side !== null &&
+    row.symbol.includes("/");
+}
+
+function settlementSyncAuthMessage(params: {
+  walletAddress: string; orderId: string; matchedOrderId: string; txHash: string; nonce: string; expiresAt: number;
+}): string {
+  return [
+    "OrahDEX Ethereum settlement record sync",
+    `Wallet: ${params.walletAddress}`,
+    "Action: reconcile-confirmed-settlement",
+    `Order ID: ${params.orderId}`,
+    `Matched order ID: ${params.matchedOrderId}`,
+    `Transaction hash: ${params.txHash}`,
+    "Chain ID: 1",
+    `Nonce: ${params.nonce}`,
+    `Expires at: ${new Date(params.expiresAt).toISOString()}`,
+    "This signature authorizes database reconciliation only. No transaction will be sent.",
+  ].join("\n");
+}
+
 function parseSubjectType(value: string): SubjectType | null {
   return value === "order" || value === "bsv_intent" || value === "evm_to_bsv_swap" || value === "provider_swap"
     ? value
@@ -662,6 +706,165 @@ router.post("/trade-execution/:subjectType/:subjectId/session", async (req, res)
     req.log.warn({ error: error instanceof Error ? error.message : "unknown" }, "Trade execution access denied");
     res.status(401).json({ error: "Wallet authorization failed or expired." });
   }
+});
+
+router.post("/trade-execution/:subjectType/:subjectId/settlement-sync/challenge", async (req, res) => {
+  const subjectType = parseSubjectType(req.params.subjectType);
+  const subjectId = req.params.subjectId;
+  if (subjectType !== "order" || !validExecutionId(subjectId)) {
+    res.status(400).json({ error: "Settlement sync is available only for a valid order identifier." });
+    return;
+  }
+  const session = sessionFor(req, "order", subjectId);
+  if (!session) {
+    res.status(401).json({ error: "A valid wallet-authorized session is required." });
+    return;
+  }
+  try {
+    const [row] = await db.select().from(ordersTable).where(eq(ordersTable.id, subjectId)).limit(1);
+    if (!row || !settlementSyncOrderEligible(row, session.ownerAddress)) {
+      res.status(409).json({ error: "This wallet has no eligible pending Ethereum escrow settlement for this order." });
+      return;
+    }
+    const funding = parseExecutionFunding(row.fundingRef);
+    if (!funding) {
+      res.status(409).json({ error: "This order does not have a supported Ethereum escrow reference." });
+      return;
+    }
+    const config = await getDeployedOrderbookEscrowConfig();
+    if (!config.available || config.chainId !== 1 ||
+        config.address.toLowerCase() !== funding.address.toLowerCase()) {
+      res.status(503).json({ error: "The Ethereum escrow cannot be verified right now; the order was not changed." });
+      return;
+    }
+
+    const nonce = crypto.randomBytes(32).toString("hex");
+    const expiresAt = Date.now() + SETTLEMENT_SYNC_CHALLENGE_TTL_MS;
+    const message = settlementSyncAuthMessage({
+      walletAddress: row.walletAddress,
+      orderId: row.id,
+      matchedOrderId: row.matchedOrderId!,
+      txHash: row.txid!,
+      nonce,
+      expiresAt,
+    });
+    settlementSyncChallenges.set(nonce, {
+      subjectId: row.id,
+      ownerAddress: row.walletAddress,
+      txHash: row.txid as `0x${string}`,
+      matchedOrderId: row.matchedOrderId!,
+      message,
+      expiresAt,
+    });
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      orderId: row.id,
+      chainId: 1,
+      nonce,
+      message,
+      expiresAt: new Date(expiresAt).toISOString(),
+    });
+  } catch (error) {
+    req.log.warn({ orderId: subjectId, error: error instanceof Error ? error.message : "unknown" },
+      "Ethereum settlement sync challenge failed");
+    res.status(503).json({ error: "Settlement verification is unavailable; the order was not changed." });
+  }
+});
+
+router.post("/trade-execution/:subjectType/:subjectId/settlement-sync", async (req, res) => {
+  const subjectType = parseSubjectType(req.params.subjectType);
+  const subjectId = req.params.subjectId;
+  if (subjectType !== "order" || !validExecutionId(subjectId)) {
+    res.status(400).json({ error: "Settlement sync is available only for a valid order identifier." });
+    return;
+  }
+  const session = sessionFor(req, "order", subjectId);
+  if (!session) {
+    res.status(401).json({ error: "A valid wallet-authorized session is required." });
+    return;
+  }
+  const nonce = typeof req.body?.nonce === "string" ? req.body.nonce : "";
+  const signature = typeof req.body?.signature === "string" ? req.body.signature : "";
+  if (req.body?.chainId !== 1 || !/^[0-9a-f]{64}$/i.test(nonce) || !/^0x[0-9a-fA-F]+$/.test(signature)) {
+    res.status(400).json({ error: "A chain-1 challenge nonce and wallet signature are required." });
+    return;
+  }
+  const challenge = settlementSyncChallenges.get(nonce);
+  if (challenge) settlementSyncChallenges.delete(nonce);
+  if (!challenge || challenge.expiresAt <= Date.now() ||
+      challenge.subjectId !== subjectId ||
+      !executionOwnerMatches(challenge.ownerAddress, session.ownerAddress)) {
+    res.status(401).json({ error: "The settlement sync challenge is missing, expired, or belongs to another order." });
+    return;
+  }
+  try {
+    verifyWalletMessageSignature(challenge.ownerAddress, challenge.message, signature);
+  } catch {
+    res.status(401).json({ error: "The wallet signature did not authorize this settlement sync." });
+    return;
+  }
+
+  try {
+    const [row] = await db.select().from(ordersTable).where(eq(ordersTable.id, subjectId)).limit(1);
+    if (!row || !settlementSyncOrderEligible(row, challenge.ownerAddress) ||
+        row.txid?.toLowerCase() !== challenge.txHash.toLowerCase() ||
+        row.matchedOrderId !== challenge.matchedOrderId) {
+      res.status(409).json({ error: "The order changed after the challenge; no settlement data was updated." });
+      return;
+    }
+    const funding = parseExecutionFunding(row.fundingRef);
+    const config = await getDeployedOrderbookEscrowConfig();
+    if (!funding || !config.available || config.chainId !== 1 ||
+        config.address.toLowerCase() !== funding.address.toLowerCase()) {
+      res.status(503).json({ error: "The Ethereum escrow cannot be verified right now; the order was not changed." });
+      return;
+    }
+
+    const reconciled = await reconcileSettlementProof(challenge.txHash);
+    if (!reconciled) {
+      res.status(409).json({ error: "The settlement is not yet confirmed or no longer owns this order. The record was not changed." });
+      return;
+    }
+  } catch (error) {
+    req.log.warn({ orderId: subjectId, txHash: challenge.txHash,
+      error: error instanceof Error ? error.message : "unknown" },
+    "Ethereum settlement sync failed");
+    res.status(409).json({ error: "Settlement could not be reconciled; existing order and proof links were left unchanged." });
+    return;
+  }
+
+  let updated: typeof ordersTable.$inferSelect | undefined;
+  try {
+    [updated] = await db.select().from(ordersTable).where(eq(ordersTable.id, subjectId)).limit(1);
+  } catch (error) {
+    req.log.error({ orderId: subjectId, txHash: challenge.txHash,
+      error: error instanceof Error ? error.message : "unknown" },
+    "Ethereum settlement updated but response reload failed");
+    res.status(503).json({ reconciled: true, orderId: subjectId,
+      error: "Settlement was reconciled. Refresh the order list to load the updated quantities." });
+    return;
+  }
+  if (!updated || !executionOwnerMatches(updated.walletAddress, challenge.ownerAddress)) {
+    res.status(404).json({ reconciled: true, orderId: subjectId,
+      error: "Settlement was reconciled, but the updated order could not be loaded for this wallet." });
+    return;
+  }
+  res.setHeader("Cache-Control", "no-store");
+  res.json({
+    reconciled: true,
+    orderId: updated.id,
+    chainId: 1,
+    txHash: challenge.txHash,
+    order: {
+      status: updated.status,
+      quantity: String(updated.quantity),
+      filledQuantity: String(updated.filledQuantity),
+      remainingQuantity: String(updated.remainingQuantity),
+      matchedOrderIdPreserved: updated.matchedOrderId === challenge.matchedOrderId,
+    },
+    transactionProofPreserved: updated.txid?.toLowerCase() === challenge.txHash.toLowerCase(),
+    message: "The confirmed Ethereum escrow state was reconciled to this order record. No wallet transaction was sent.",
+  });
 });
 
 router.get("/trade-execution/:subjectType/:subjectId", async (req, res) => {
