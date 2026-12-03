@@ -1638,7 +1638,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   }
 
   async function handlePlaceOrder() {
-    if (pairNetwork.blocked && !pairNetwork.routeUnavailable) {
+    if (walletSessionBlocksOrder) {
       setOrderError({ message: "Complete or retry the Reown pair-network check before trading.", code: "PAIR_NETWORK_UNVERIFIED" });
       return;
     }
@@ -2001,6 +2001,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     supportsEthereumWalletOrderbookAsset(base) &&
     supportsEthereumWalletOrderbookAsset(quote);
   const pairNetwork = usePairNetworkSync(symbol, { enabled: ethereumOrderbookPair });
+  const walletSessionBlocksOrder = pairNetwork.blocked && !pairNetwork.routeUnavailable;
 
   return (
     <div className="flex flex-col bg-background overflow-x-hidden" style={{ height: "100%" }}>
@@ -2693,6 +2694,44 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                     <X size={18} />
                   </button>
                 </div>
+                <div className="mt-3 grid grid-cols-2 gap-1 rounded-xl bg-secondary/60 p-1">
+                  <button
+                    type="button"
+                    data-testid="order-sheet-side-buy"
+                    aria-pressed={side === "buy"}
+                    disabled={isSubmitting}
+                    onClick={() => {
+                      if (side === "buy") return;
+                      setSide("buy");
+                      setAmount("");
+                      setOrderError(null);
+                    }}
+                    className={cn(
+                      "rounded-lg py-2 text-xs font-bold transition-colors disabled:opacity-50",
+                      side === "buy" ? "bg-green-600/20 text-green-300" : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    Buy {base}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="order-sheet-side-sell"
+                    aria-pressed={side === "sell"}
+                    disabled={isSubmitting}
+                    onClick={() => {
+                      if (side === "sell") return;
+                      setSide("sell");
+                      setAmount("");
+                      setOrderError(null);
+                    }}
+                    className={cn(
+                      "rounded-lg py-2 text-xs font-bold transition-colors disabled:opacity-50",
+                      side === "sell" ? "bg-red-600/20 text-red-300" : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    Sell {base}
+                  </button>
+                </div>
               </div>
               <div
                 ref={orderFormRef}
@@ -2707,15 +2746,11 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
             {(<>
 
             {/* Non-custodial mode disclosure */}
-            {isSelfCustodyEvm && (
+            {isSelfCustodyEvm && walletOrderbookAvailable && (
               <div className="flex items-center gap-2 px-2.5 py-2 rounded-xl text-[11px] bg-primary/8 border border-primary/20">
                 <ShieldCheck size={12} className="text-primary shrink-0" />
                 <span className="text-primary/80 font-medium">
-                  {walletOrderbookAvailable
-                    ? "Ethereum limit orders lock wallet funds until filled or canceled. Without a matching customer order, yours may remain open."
-                    : walletChainId === 1 && evmOrderbookConfig?.backend === "cloudflare-orderbook"
-                      ? evmOrderbookConfig.reason
-                      : "Wallet-funded order-book trading is unavailable on this network. Use an enabled wallet-escrow market or a wallet-to-wallet swap."}
+                  Ethereum limit orders lock wallet funds until filled or canceled. Without a matching customer order, yours may remain open.
                 </span>
               </div>
             )}
@@ -3229,7 +3264,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   </span>
                 </div>
               )}
-              {!walletAvailableLoading && usesApiBalance && walletAvailable > 0 && (
+              {!walletAvailableLoading && usesApiBalance && walletAvailable > 0 && !externalWalletOrderbookUnavailable && (
                 <div className="flex items-center gap-1.5 text-[10px] text-amber-400/80 leading-tight px-0.5">
                   <span>
                     {walletAvailableOnEthereum
@@ -3250,9 +3285,9 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   className="flex items-center gap-1.5 text-[10px] text-amber-400/80 leading-tight px-0.5"
                   role="status"
                 >
-                  {walletChainId === 1 && evmOrderbookConfig?.backend === "cloudflare-orderbook"
-                    ? `${evmOrderbookConfig.reason ?? "Cloudflare escrow verification is incomplete."} Wallet balances remain view-only; Min/Max cannot reserve funds until this backend is verified.`
-                    : "Wallet-funded order-book settlement is not verified for this wallet and pair. This order form is disabled. Use the separate Swap route only if it supports this exact pair."}
+                  {isEvm
+                    ? "Wallet balance is view-only here. MIN/MAX and order submission stay disabled until Ethereum escrow readiness passes."
+                    : "Wallet-funded order-book settlement is not verified for this wallet and pair. This form stays disabled until a supported route is available."}
                 </div>
               )}
               {bnbChainBalanceFailed && (
@@ -3585,7 +3620,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   revealOrderForm();
                 }
               }}
-              disabled={isSubmitting || pairNetwork.blocked}
+              disabled={isSubmitting || walletSessionBlocksOrder || (showOrderForm && amtNum > 0 && (externalWalletOrderbookUnavailable || pairNetwork.blocked))}
               className={cn(
                 "flex-1 py-3 rounded-xl text-sm font-bold text-white transition-all active:opacity-80",
                 isSubmitting ? "opacity-50 cursor-not-allowed"
@@ -3614,7 +3649,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   revealOrderForm();
                 }
               }}
-              disabled={isSubmitting || pairNetwork.blocked}
+              disabled={isSubmitting || walletSessionBlocksOrder || (showOrderForm && amtNum > 0 && (externalWalletOrderbookUnavailable || pairNetwork.blocked))}
               className={cn(
                 "flex-1 py-3 rounded-xl text-sm font-bold text-white transition-all active:opacity-80",
                 isSubmitting ? "opacity-50 cursor-not-allowed"
