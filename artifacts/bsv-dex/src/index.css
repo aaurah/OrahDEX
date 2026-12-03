@@ -168,6 +168,10 @@ input[type=number] { -moz-appearance: textfield; }
 .no-scrollbar::-webkit-scrollbar { display: none; }
 .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
 .pt-safe-top { padding-top: max(env(safe-area-inset-top, 0px), 16px); }
+.mobile-app-shell { padding-top: 0; }
+@media (display-mode: standalone), (display-mode: fullscreen) {
+  .mobile-app-shell { padding-top: env(safe-area-inset-top, 0px); }
+}
 
 /* BSV Settlement Ticker */
 @keyframes bsv-ticker {
