@@ -910,7 +910,9 @@ const ORDER_NONCE_SWEEP = 5 * 60 * 1_000;
 
 setInterval(() => {
   const now = Date.now();
-  for (const [addr, entries] of consumedOrderNonces.entries()) {
+  // BoundedMap.set moves existing keys to the end. Updating a live iterator
+  // would revisit retained entries forever and freeze every API endpoint.
+  for (const [addr, entries] of Array.from(consumedOrderNonces.entries())) {
     const alive = entries.filter(e => e.expiresAt > now);
     if (alive.length === 0) {
       consumedOrderNonces.delete(addr);
