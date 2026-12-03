@@ -41,9 +41,18 @@ test("diagnostic does not inspect relayer keys outside production", () => {
   const diagnosticStart = escrowSource.indexOf("export async function getEvmOrderbookLockReadinessDiagnostic");
   const diagnosticEnd = escrowSource.indexOf("export async function settleEvmOrderFill", diagnosticStart);
   const diagnostic = escrowSource.slice(diagnosticStart, diagnosticEnd);
-  assert.match(diagnostic, /process\.env\.NODE_ENV === "production"/);
+  assert.match(diagnostic, /if \(process\.env\.NODE_ENV === "production"\)/);
   assert.match(diagnostic, /not_checked_in_non_production/);
   assert.match(diagnostic, /balanceMeetsMinimumGas/);
   assert.doesNotMatch(diagnostic, /privateKey|balanceWei:|balanceEth:|gasPriceWei:/);
   assert.match(diagnostic, /transactionSent: false as const/);
+});
+
+test("production relayer diagnostics run independently of the matcher flag", () => {
+  const diagnosticStart = escrowSource.indexOf("export async function getEvmOrderbookLockReadinessDiagnostic");
+  const diagnosticEnd = escrowSource.indexOf("export async function settleEvmOrderFill", diagnosticStart);
+  const diagnostic = escrowSource.slice(diagnosticStart, diagnosticEnd);
+  assert.match(diagnostic, /const matcherEnabled = process\.env\.EVM_ORDERBOOK_MATCHING_ENABLED === "true"/);
+  assert.match(diagnostic, /if \(process\.env\.NODE_ENV === "production"\)[\s\S]*inspectRelayerKey/);
+  assert.doesNotMatch(diagnostic, /matcherEnabled && process\.env\.NODE_ENV === "production"/);
 });
