@@ -13,6 +13,19 @@ test("non-mutating security checks follow Main rather than a retired development
   }
 });
 
+test("Codacy excludes generated contract artifacts and binary images", async () => {
+  const config = await readFile(new URL("../.codacy.yml", import.meta.url), "utf8");
+  for (const path of [
+    "artifacts/orahdex-contracts/artifacts-hardhat/**",
+    "screenshots/**",
+    "**/*.png",
+    "**/*.jpg",
+    "**/*.jpeg",
+  ]) {
+    assert.ok(config.includes(path), `missing Codacy exclusion: ${path}`);
+  }
+});
+
 test("Frogbot cannot automatically create repair branches", async () => {
   const source = await read("frogbot-scan-and-fix");
   assert.match(source, /workflow_dispatch:/);
