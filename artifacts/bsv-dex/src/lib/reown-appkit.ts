@@ -72,6 +72,9 @@ export const wagmiAdapter  = new WagmiAdapter({ projectId, networks: [...evmNetw
 export const solanaAdapter  = new SolanaAdapter();
 export const bitcoinAdapter = new BitcoinAdapter();
 
+const isOrahDexAndroidApp =
+  typeof window !== "undefined" && "OrahNativeNotifications" in window;
+
 const appKit = createAppKit({
   adapters: [wagmiAdapter, solanaAdapter, bitcoinAdapter],
   projectId,
@@ -84,6 +87,9 @@ const appKit = createAppKit({
     icons: typeof window !== "undefined"
       ? [`${window.location.origin}${import.meta.env.BASE_URL}icon-512.png`]
       : ["https://orahdex.io/icon-512.png"],
+    // Only advertise a native return URL inside the signed OrahDEX Android WebView.
+    // Normal browser sessions keep browser-based WalletConnect redirect behavior.
+    redirect: isOrahDexAndroidApp ? { native: "orahdex://" } : undefined,
   },
   features: {
     analytics:     false,
@@ -191,9 +197,6 @@ function applyTokenOverrides(
   const set = (k: string, v: string) => r.style.setProperty(k, v);
 
   if (theme === "amoled") {
-    // ── html.amoled ──────────────────────────────────────────────────────────
-    // Keep wallet modals aligned with the true-black app surfaces and brighter
-    // green highlights used by the AMOLED palette.
     const bg      = hslToHex(0,   0,  0);
     const card    = hslToHex(0,   0,  2);
     const popover = hslToHex(0,   0,  4);
@@ -224,10 +227,6 @@ function applyTokenOverrides(
     set("--apkt-tokens-core-borderAccentPrimary",     accent);
 
   } else if (effective === "light") {
-    // ── html.light ───────────────────────────────────────────────────────────
-    // background 210 20% 98%   card/popover 0  0% 100%   secondary 210 16% 93%
-    // border     210 16% 86%   foreground  216 20% 10%   muted-fg  215 16% 40%
-    // primary    142 71% 42%
     const bg      = hslToHex(210, 20, 98);
     const card    = "#ffffff";
     const surface = hslToHex(210, 16, 93);
@@ -257,10 +256,6 @@ function applyTokenOverrides(
     set("--apkt-tokens-core-borderAccentPrimary",     accent);
 
   } else {
-    // ── :root (dark) ─────────────────────────────────────────────────────────
-    // background  216 20%  5%   card     216 15%  9%   popover   216 15% 12%
-    // secondary   216 15% 16%   border   216 15% 16%   foreground 210 20% 90%
-    // muted-fg    215 16% 55%   primary  142 71% 58%
     const bg      = hslToHex(216, 20,  5);
     const card    = hslToHex(216, 15,  9);
     const popover = hslToHex(216, 15, 12);
@@ -315,13 +310,10 @@ export function syncReownTheme(theme: "dark" | "light" | "amoled" | "system"): v
     });
   } catch { /* AppKit not ready */ }
 
-  // Apply immediately, then again after AppKit's async style flush
   applyTokenOverrides(theme, effective);
   setTimeout(() => applyTokenOverrides(theme, effective), 80);
 }
 
-// Apply theme overrides immediately at module-load time so the very first
-// open of the modal already reflects the stored OrahDEX theme.
 if (typeof window !== "undefined") {
   const _eff: "dark" | "light" =
     _storedTheme === "light" ? "light"
@@ -331,20 +323,11 @@ if (typeof window !== "undefined") {
   applyTokenOverrides(_storedTheme, _eff);
 }
 
-// ── Auto-sync: mirror OrahDEX theme changes into AppKit in real time ────────
-// Uses a Zustand store subscription so the sync works regardless of which
-// layout (desktop / mobile / any page) renders the theme switcher. No React
-// useEffect needed — this subscription is active for the lifetime of the module.
 if (typeof window !== "undefined") {
   useThemeStore.subscribe((state) => syncReownTheme(state.theme));
 }
 
-/**
- * Returns true when the connected account came from an email or social login
- * (i.e. Reown's embedded/smart-account wallet, not an external signer).
- * connectorType values in AppKit 1.x: "EMAIL" | "SOCIAL" | "WALLET_CONNECT" |
- * "INJECTED" | "COINBASE_SDK" | "EIP6963" | "ANNOUNCED"
- */
+/** Returns true when the connected account came from an email or social login. */
 export function isReownSocialOrEmail(): boolean {
   try {
     const state = (appKit as any).getState?.() ?? {};
@@ -362,7 +345,6 @@ export function subscribeReownAccount(
     return appKit.subscribeAccount((acc: any) => {
       if (acc?.isConnected && acc?.address) {
         if (_suppressNextConnect) return;
-        // acc.chainId may be a number (1) or a CAIP-2 string ("eip155:11155111").
         let chainId: number;
         if (typeof acc.chainId === "number") {
           chainId = acc.chainId;
@@ -371,8 +353,6 @@ export function subscribeReownAccount(
         } else {
           chainId = 1;
         }
-        // Detect social/email via the acc object itself (most reliable) or
-        // fall back to reading appKit state.
         const ct: string = ((acc as any).connectorType ?? "").toUpperCase();
         const isSocialOrEmail = ct === "EMAIL" || ct === "SOCIAL" || isReownSocialOrEmail();
         cb(acc.address as string, chainId, isSocialOrEmail);
@@ -386,20 +366,12 @@ export function subscribeReownAccount(
   }
 }
 
-/**
- * Returns the wagmi config managed by the AppKit WagmiAdapter.
- * This is the config that tracks the active WalletConnect / Reown session
- * and is DIFFERENT from the minimal wagmiConfig exported by reown.ts.
- */
 export function getAppKitWagmiConfig() {
   return wagmiAdapter.wagmiConfig;
 }
 
 export async function openReownModal(namespace?: "eip155" | "solana" | "bip122"): Promise<boolean> {
   _suppressNextConnect = false;
-  // Sync theme right before opening — guarantees the modal always opens in the
-  // current OrahDEX theme even if the Zustand subscription hasn't fired yet
-  // (e.g. the module just loaded for the first time after a theme change).
   try { syncReownTheme(readStoredOrahTheme()); } catch {}
   try {
     await appKit.open({ view: "Connect", ...(namespace ? { namespace } : {}) });
