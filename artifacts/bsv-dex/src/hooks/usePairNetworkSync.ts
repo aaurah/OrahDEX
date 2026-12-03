@@ -3,7 +3,7 @@ import { useIsMutating, useQuery, useQueryClient } from "@tanstack/react-query";
 import { create } from "zustand";
 import { useWalletStore } from "@/store/useWalletStore";
 import { API_BASE } from "@/lib/api";
-import { createPairNetworkQueue, createWalletOperationGuard, resolvePairNetwork, resolveSourceNetwork, verifyPairNetwork } from "@/lib/pairNetwork";
+import { createPairNetworkQueue, createWalletOperationGuard, pairNetworkAttemptKey, resolvePairNetwork, resolveSourceNetwork, verifyPairNetwork } from "@/lib/pairNetwork";
 
 const queue = createPairNetworkQueue();
 const activity = create<{ operations: number; switching: boolean }>(() => ({ operations: 0, switching: false }));
@@ -62,6 +62,7 @@ export function usePairNetworkSync(symbol: string, options: {
   });
   const target = settlementMode ? resolvePairNetwork(symbol, metadata.data) : resolveSourceNetwork(options.sourceAsset);
   const key = `${options.mode ?? "orderbook"}:${address?.toLowerCase()}:${symbol.toUpperCase()}:${target?.chainId}:${target?.identity}`;
+  const requestKey = pairNetworkAttemptKey(key, chainId);
   const [result, setResult] = useState({ key: "", stage: "checking" as Stage, message: "", name: "" });
   const [retryCount, setRetryCount] = useState(0);
   const [foreground, setForeground] = useState(() => document.visibilityState === "visible");
@@ -80,8 +81,8 @@ export function usePairNetworkSync(symbol: string, options: {
 
   useEffect(() => {
     if (!visible || !target || (settlementMode && (metadata.isError || metadata.isFetching)) || !foreground) return;
-    if (busy || switching || queue.busy || attempted.current === key) return;
-    attempted.current = key;
+    if (busy || switching || queue.busy || attempted.current === requestKey) return;
+    attempted.current = requestKey;
     const selectedAddress = address!;
     const selectedTarget = target;
     const isCurrent = () => {
@@ -142,7 +143,7 @@ export function usePairNetworkSync(symbol: string, options: {
         message: "Network change was declined or could not be verified. Check the selected Reown account and retry when ready. Trading remains blocked.",
       });
     }).finally(() => activity.setState({ switching: false }));
-  }, [visible, key, address, target?.chainId, metadata.isError, metadata.isFetching, busy, switching, foreground, retryCount, queryClient]);
+  }, [visible, key, requestKey, address, target?.chainId, metadata.isError, metadata.isFetching, busy, switching, foreground, retryCount, queryClient]);
 
   const retry = useCallback(() => {
     if (queue.busy || activity.getState().switching) return;

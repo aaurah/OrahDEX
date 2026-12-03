@@ -4,6 +4,11 @@ export interface PairNetworkTarget {
   identity: string;
 }
 
+/** A changed wallet network must trigger a fresh read-only verification. */
+export function pairNetworkAttemptKey(identity: string, observedChainId: number | null): string {
+  return `${identity}:observed-chain:${observedChainId ?? "unknown"}`;
+}
+
 export function resolvePairNetwork(symbol: string, metadata: unknown): PairNetworkTarget | null {
   if (!metadata || typeof metadata !== "object") return null;
   const value = metadata as Record<string, unknown>;

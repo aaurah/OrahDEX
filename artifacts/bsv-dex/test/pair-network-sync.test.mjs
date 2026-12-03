@@ -9,7 +9,7 @@ const exports = {};
 vm.runInNewContext(ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, { exports, Error });
-const { resolvePairNetwork, resolveSourceNetwork, verifyPairNetwork, createPairNetworkQueue, createWalletOperationGuard } = exports;
+const { resolvePairNetwork, resolveSourceNetwork, pairNetworkAttemptKey, verifyPairNetwork, createPairNetworkQueue, createWalletOperationGuard } = exports;
 
 const address = `0x${"a".repeat(40)}`;
 const other = `0x${"b".repeat(40)}`;
@@ -75,6 +75,14 @@ test("MOCK: a matching account switches once and verifies chain and accounts aft
   await verifyPairNetwork(mock.args);
   assert.deepEqual(mock.switches, [1]);
   assert.deepEqual(mock.methods, ["eth_chainId", "eth_accounts", "eth_chainId", "eth_accounts"]);
+});
+
+test("a manual wallet chain change re-verifies the current pair without guessing its network", () => {
+  const selection = "orderbook:account:a8/eth:1";
+  const onPolygon = pairNetworkAttemptKey(selection, 137);
+  const onEthereum = pairNetworkAttemptKey(selection, 1);
+  assert.notEqual(onPolygon, onEthereum);
+  assert.equal(pairNetworkAttemptKey(selection, 137), onPolygon);
 });
 
 test("MOCK: already-correct wallet is verified without a switch request", async () => {
