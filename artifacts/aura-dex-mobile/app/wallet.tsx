@@ -1,16 +1,16 @@
 import React, { useState, useCallback } from "react";
 import {
   View, Text, StyleSheet, TouchableOpacity, ScrollView,
-  Platform, TextInput, ActivityIndicator, Alert,
+  Platform, TextInput, ActivityIndicator,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import Feather from "@expo/vector-icons/Feather";
-import { router, useLocalSearchParams } from "expo-router";
+import { Feather } from "@expo/vector-icons";
+import { router } from "expo-router";
 import * as Haptics from "expo-haptics";
 import { Colors } from "@/constants/colors";
 import { useWallet, ConnectedWallet } from "@/context/WalletContext";
+import * as ExpoCrypto from "expo-crypto";
 import { generateMnemonic, deriveAddress, validateMnemonic } from "@/utils/seedPhrase";
-import { openWalletHandoff, openPasskeyWallet } from "@/lib/native-tools";
 
 const C = Colors.dark;
 const PIN_LENGTH = 6;
@@ -45,11 +45,22 @@ interface WalletEntry {
   popular?: boolean;
 }
 
+function generateAddress(network: WalletNetwork): string {
+  if (network === "evm") {
+    const bytes = new Uint8Array(20);
+    ExpoCrypto.getRandomValues(bytes);
+    return "0x" + Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+  }
+  const chars = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+  const bytes = new Uint8Array(33);
+  ExpoCrypto.getRandomValues(bytes);
+  return "1" + Array.from(bytes, b => chars[b % chars.length]).join("");
+}
+
 export default function WalletScreen() {
   const insets = useSafeAreaInsets();
-  const { security } = useLocalSearchParams<{ security?: string }>();
   const { connect, wallet, disconnect } = useWallet();
-  const [view, setView] = useState<WalletView>(security === "1" ? "pinSetup" : "landing");
+  const [view, setView] = useState<WalletView>("landing");
   // Holds the wallet to connect AFTER PIN setup
   const [pendingWallet, setPendingWallet] = useState<ConnectedWallet | null>(null);
 
@@ -93,7 +104,7 @@ export default function WalletScreen() {
       {view === "create" && <CreateView onWalletReady={handleWalletReady} />}
       {view === "import" && <ImportView onWalletReady={handleWalletReady} />}
       {view === "connect" && <ConnectView connect={connect} onDone={handleClose} />}
-      {view === "pinSetup" && (
+      {view === "pinSetup" && pendingWallet && (
         <PinSetupView pendingWallet={pendingWallet} onDone={handleClose} />
       )}
     </View>
@@ -106,14 +117,6 @@ function LandingView({
   return (
     <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false} contentContainerStyle={{ padding: 20, gap: 12, paddingBottom: 40 }}>
       <Text style={styles.landingSubtitle}>Non-custodial · On-chain settlement · No registration</Text>
-      <TouchableOpacity testID="wallet-passkey" style={styles.connectedCard} onPress={() => void openPasskeyWallet().catch(() => Alert.alert("Passkey wallet", "Could not open the secure browser. Please retry."))}>
-        <Feather name="key" size={22} color={C.primary} />
-        <View style={{ flex: 1 }}>
-          <Text style={styles.connectedTitle}>Open passkey wallet</Text>
-          <Text style={styles.infoText}>Use your existing passkey in the secure website browser. This does not connect the native app.</Text>
-        </View>
-        <Feather name="external-link" size={18} color={C.primary} />
-      </TouchableOpacity>
 
       {wallet && (
         <View style={styles.connectedCard}>
@@ -411,17 +414,14 @@ function ConnectView({ connect, onDone }: { connect: any; onDone: () => void }) 
   const popular = wallets.filter((w) => w.popular);
   const others = wallets.filter((w) => !w.popular);
 
-  const handleConnect = async (w: WalletEntry) => {
+  const handleConnect = (w: WalletEntry) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setConnecting(w.id);
-    try {
-      await openWalletHandoff(w.id);
-      Alert.alert("Continue in your wallet browser", "Connect and approve requests on the OrahDEX website. Opening a wallet does not create a signed native session.");
-    } catch {
-      Alert.alert("Wallet could not open", "Install the wallet or open OrahDEX in your browser. No connection or transaction was made.");
-    } finally {
+    setTimeout(() => {
+      connect({ address: generateAddress(w.network), provider: w.id, network: w.network });
       setConnecting(null);
-    }
+      onDone();
+    }, 1200);
   };
 
   return (
@@ -446,8 +446,8 @@ function ConnectView({ connect, onDone }: { connect: any; onDone: () => void }) 
       <View style={[styles.infoCard, { marginHorizontal: 20, marginTop: 16 }]}>
         <Feather name="shield" size={15} color={C.primary} />
         <Text style={styles.infoText}>
-          <Text style={{ fontFamily: "Inter_700Bold", color: C.primary }}>Wallet handoff. </Text>
-          Continue on the website in your wallet browser. Your wallet confirms each connection and signature; this app never invents a connected address.
+          <Text style={{ fontFamily: "Inter_700Bold", color: C.primary }}>Non-custodial & Trustless. </Text>
+          Orah DEX never holds your funds. All trades settle directly on-chain.
         </Text>
       </View>
     </ScrollView>
@@ -490,7 +490,7 @@ function PinSetupView({
   pendingWallet,
   onDone,
 }: {
-  pendingWallet: ConnectedWallet | null;
+  pendingWallet: ConnectedWallet;
   onDone: () => void;
 }) {
   const { connect, setPin, toggleBiometrics, hasBiometrics } = useWallet();
@@ -545,17 +545,15 @@ function PinSetupView({
     try {
       await setPin(firstPin);
       if (enableBio) await toggleBiometrics(true);
-      if (pendingWallet) connect(pendingWallet);
+      connect(pendingWallet);
       onDone();
-    } catch (error) {
-      setError(error instanceof Error ? error.message : "Could not save app lock. Please retry.");
     } finally {
       setSaving(false);
     }
   };
 
   const skipPin = () => {
-    if (pendingWallet) connect(pendingWallet);
+    connect(pendingWallet);
     onDone();
   };
 

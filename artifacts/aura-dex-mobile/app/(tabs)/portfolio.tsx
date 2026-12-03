@@ -10,7 +10,7 @@ import {
   RefreshControl,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import Feather from "@expo/vector-icons/Feather";
+import { Feather } from "@expo/vector-icons";
 import { router } from "expo-router";
 import { useWallet, ExchangeBalance, getCoinColor } from "@/context/WalletContext";
 import { WithdrawSheet } from "@/components/WithdrawSheet";
@@ -39,8 +39,6 @@ export default function PortfolioScreen() {
     totalValueUSD,
     totalPnlPercent,
     refreshBalance,
-    balanceError,
-    balanceUpdatedAt,
   } = useWallet();
   const [withdrawAsset, setWithdrawAsset] = useState<ExchangeBalance | null>(null);
   const [showWithdraw, setShowWithdraw] = useState(false);
@@ -84,10 +82,6 @@ export default function PortfolioScreen() {
 
   return (
     <View style={[styles.container, { backgroundColor: C.background }]}>
-      {balanceError && <Text accessibilityRole="alert" style={{ color: C.sell, padding: 16 }}>
-        {balanceUpdatedAt ? `Balance refresh failed. Snapshot: ${new Date(balanceUpdatedAt).toLocaleString()}. ` : "Balances are unavailable. "}
-        {balanceError}
-      </Text>}
       <View style={[styles.header, { paddingTop: Platform.OS === "web" ? 67 : insets.top + 12 }]}>
         <Text style={styles.logo}>Portfolio</Text>
         <View style={styles.walletPill}>

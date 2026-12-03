@@ -203,5 +203,5 @@ test("Ethereum pair eligibility checks live chain identity, token code, and deci
 test("desktop and mobile trade screens display route readiness", () => {
   assert.match(spotPage, /<TradingRouteReadiness/);
   assert.match(mobileTrade, /<TradingRouteReadiness/);
-  assert.match(mobileTrade, /Wallet balance is view-only here\. MIN\/MAX and order submission stay disabled until Ethereum escrow readiness passes\./);
+  assert.match(mobileTrade, /Wallet-funded order-book trading is unavailable on this network/);
 });

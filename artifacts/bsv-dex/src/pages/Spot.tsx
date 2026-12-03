@@ -12,10 +12,16 @@ import { chartFetchPlan, readChartPreferences, type ChartRange } from "@/lib/cha
 import { OrderBook } from "@/components/trading/OrderBook";
 import type { ExternalFlash } from "@/components/trading/OrderBook";
 import { OrderForm } from "@/components/trading/OrderForm";
+import { LetsExchangePanel } from "@/components/LetsExchangePanel";
+import { CrossChainSwapPanel } from "@/components/trading/CrossChainSwapPanel";
 import { TradingRouteReadiness } from "@/components/trading/TradingRouteReadiness";
+import { PriceCompareBar } from "@/components/trading/PriceCompareBar";
+import { useLetsExchangeCoins } from "@/hooks/useLetsExchangeCoins";
+import { usePairPrices } from "@/hooks/usePairPrices";
 import { ALL_SPOT_MOCK } from "@/lib/mock-data";
 import { formatPrice, formatPercent, cn, formatVolume, marketMatchesQuery } from "@/lib/utils";
 import { useWalletStore } from "@/store/useWalletStore";
+import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { useToast } from "@/hooks/use-toast";
 import { useEscrow } from "@/hooks/useEscrow";
 import { readEscrowDeposit } from "@/lib/escrow";
@@ -25,9 +31,10 @@ import { SettlementPendingNotice, isPendingEvmOrder } from "@/components/Settlem
 import { useWalletOrderPages } from "@/hooks/useWalletOrderPages";
 import { WalletOrdersSummary } from "@/components/WalletOrdersSummary";
 import { isActiveOrder } from "@/lib/walletOrderPages";
-import { ExternalLink, CheckCircle2, Search, ChevronDown, X, TrendingUp, BarChart3, BookOpen, RefreshCw, Droplets } from "lucide-react";
+import { ExternalLink, CheckCircle2, Search, ChevronDown, X, TrendingUp, BarChart3, Zap, ArrowUpDown, ArrowLeftRight, BookOpen, RefreshCw, Droplets } from "lucide-react";
 import { ContractAddressBadge } from "@/components/ContractAddressBadge";
 import { useWalletPrices } from "@/hooks/useWalletPrices";
+import { VENUE_LABELS, VENUE_COLORS } from "@/lib/venues";
 import { CHAIN_TOKEN_ADDRESSES, TOKEN_DECIMALS } from "@/lib/onChainLiquidity";
 import { API_BASE } from "@/lib/api";
 import { useBaseTokenList } from "@/hooks/useBaseTokenList";
@@ -36,15 +43,12 @@ import { useZoraCoins } from "@/hooks/useZoraCoins";
 import { buildOrderActionMessage, signWalletMessage } from "@/lib/tradeAuth";
 import { TradeExecutionTracker, type TradeExecutionSubjectType } from "@/components/trading/TradeExecutionTracker";
 import { ExecutionHistoryButtons } from "@/components/trading/ExecutionHistoryButtons";
-import { usePairNetworkSync } from "@/hooks/usePairNetworkSync";
-import { isVerifiedPairSupported } from "@/lib/pairNetwork";
-import { PairNetworkStatus } from "@/components/trading/PairNetworkStatus";
 
 type BottomTab = "open" | "history" | "trades" | "liquidity";
 // Markets-style category tabs — same structure as the Markets page
 type SideTab =
   | "all" | "usd" | "bsv" | "btc" | "eth" | "bnb"
-  | "base" | "zora" | "sol";
+  | "base" | "zora" | "sol" | "le";
 
 const SIDE_TABS: { id: SideTab; label: string; color: string }[] = [
   { id: "all",  label: "All",   color: "text-foreground"  },
@@ -56,6 +60,7 @@ const SIDE_TABS: { id: SideTab; label: string; color: string }[] = [
   { id: "base", label: "BASE",  color: "text-blue-400"    },
   { id: "zora", label: "ZORA",  color: "text-pink-400"    },
   { id: "sol",  label: "SOL",   color: "text-cyan-400"    },
+  { id: "le",   label: "LE",    color: "text-yellow-400"  },
 ];
 
 const STABLES = new Set(["USDT","USDC","DAI","TUSD","USDD","FDUSD","BUSD"]);
@@ -76,6 +81,7 @@ function matchSideTab(m: any, tab: SideTab): boolean {
     case "base": return String(m.network ?? "") === "base-network";
     case "zora": return String(m.network ?? "") === "zora-network";
     case "sol":  return m.quoteAsset === "SOL" || String(m.network ?? "").includes("sol");
+    case "le":   return (m as any).leSource === true || (m as any).type === "letsexchange";
     default:     return true; // "all"
   }
 }
@@ -205,6 +211,7 @@ export function SpotTrading() {
   const { symbol: rawSymbol = "BSV-USDT" } = useParams();
   const { address, provider, network, internalBsvAddress, internalEvmAddress, chainId: walletChainId } = useWalletStore();
   const { toast } = useToast();
+  const { open: openWalletModal } = useWalletModalStore();
   const { cancelOrder: cancelOrderOnChain, escrowAvailable } = useEscrow();
   // Alt address: Orah wallet users have both a BSV and an EVM address.
   // Orders placed on the BSV network are stored against the BSV address, and
@@ -234,7 +241,20 @@ export function SpotTrading() {
   const [dropSearch, setDropSearch] = useState("");
   const [dropChain, setDropChain] = useState<number | null>(null);
   const [cancelPairOnly, setCancelPairOnly] = useState(false);
+  // Track whether to highlight the LE panel (set when user clicks LE orderbook rows)
+  const [lePanelKey, setLePanelKey] = useState(0);
+  // Buy/Sell direction for cross-chain swap mode
+  const [swapSide, setSwapSide] = useState<"buy" | "sell">("buy");
+  const lePanelRef = useRef<HTMLDivElement>(null);
   const pairDropRef = useRef<HTMLDivElement>(null);
+
+  // ── Trade mode: "order" = internal DEX, "swap" = LetsExchange routing ─────
+  type TradeMode = "order" | "swap";
+  const [tradeMode, setTradeMode] = useState<TradeMode>("order");
+  const [tradeModeLockedByUser, setTradeModeLockedByUser] = useState(false);
+  const [atomicSwapOpen, setAtomicSwapOpen] = useState(false);
+
+
 
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
@@ -256,19 +276,32 @@ export function SpotTrading() {
     setOrderBookFill(fill as OrderFormFill);
   };
 
-  // Flash the OrderBook spread row when a trade is placed.
+  // Flash the OrderBook spread row when a trade is placed or LE swap confirmed
   const handleTradeFlash = useCallback((fill: { price: number; side: "buy" | "sell" }) => {
     setObFlash({ price: fill.price, side: fill.side, ts: Date.now() });
   }, []);
+
+  const handleLeExchangeCreated = useCallback((
+    _fill: { price: number; side: "buy" | "sell" },
+    execution?: { id: string; walletAddress: string; provider: string },
+  ) => {
+    toast({
+      title: "Provider swap order created",
+      description: "The provider is waiting for a deposit. This is not a native order-book fill.",
+    });
+    if (execution?.id && execution.walletAddress) {
+      setTrackedExecution({
+        subjectType: "provider_swap",
+        id: execution.id,
+        walletAddress: execution.walletAddress,
+      });
+    }
+  }, [toast]);
 
   // Handle both dash-separated (/trade/BTC-USDT) and URL-encoded slash (/trade/BTC%2FUSDT)
   const decodedRaw = decodeURIComponent(rawSymbol);
   const symbol = decodedRaw.includes('/') ? decodedRaw : decodedRaw.replace(/-/g, '/');
   const [base = '', quote = ''] = symbol.split('/');
-  const ethereumOrderbookPair =
-    supportsEthereumWalletOrderbookAsset(base) &&
-    supportsEthereumWalletOrderbookAsset(quote);
-  const pairNetwork = usePairNetworkSync(symbol, { enabled: ethereumOrderbookPair });
   const isEvmWallet = network === "evm" || address?.startsWith("0x") === true;
   const evmOrderbookConfigQuery = useQuery({
     queryKey: ["evm-orderbook-settlement-config", walletChainId],
@@ -289,10 +322,18 @@ export function SpotTrading() {
     isEvmWallet &&
     !!address &&
     (walletChainId ?? 1) === 1 &&
-    ethereumOrderbookPair &&
+    supportsEthereumWalletOrderbookAsset(base) &&
+    supportsEthereumWalletOrderbookAsset(quote) &&
     evmOrderbookConfigQuery.data?.available === true &&
     evmOrderbookConfigQuery.data?.chainId === 1 &&
-    isVerifiedPairSupported(evmOrderbookConfigQuery.data.supportedPairs, `${base}/${quote}`);
+    Array.isArray(evmOrderbookConfigQuery.data.supportedPairs) &&
+    evmOrderbookConfigQuery.data.supportedPairs.includes(`${base}/${quote}`.toUpperCase());
+
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("mode") === "swap") {
+      setTradeMode("swap");
+    }
+  }, [symbol]);
 
   const noStoreRequest = { cache: "no-store" as const };
   const { data: apiTicker }    = useGetTicker(encodeURIComponent(symbol), { request: noStoreRequest });
@@ -309,7 +350,10 @@ export function SpotTrading() {
   const refetchOrders = orderPages.refetch;
   const { data: apiMarkets } = useGetMarkets();
 
-  // Search the exchange market catalog on demand without loading provider swap catalogs.
+  // ── LetsExchange integration ──────────────────────────────────────────────
+  const { getCoin: getLECoin, isLECoin } = useLetsExchangeCoins();
+  // Search the complete venue catalog on demand instead of downloading every
+  // provider pair into browser memory.
   const catalogSearchQuery = pairDropOpen ? dropSearch : marketSearch;
   const {
     results: catalogSearchResults,
@@ -326,17 +370,43 @@ export function SpotTrading() {
   // All Zora coins from Zora Coins API (cached 90s)
   const { data: zoraRows } = useZoraCoins(true);
 
+  // Get primary LE coin entries for the current pair (null if not supported)
+  const fromLECoin = useMemo(() => getLECoin(base),  [getLECoin, base]);
+  const toLECoin   = useMemo(() => getLECoin(quote), [getLECoin, quote]);
+
+  // Live venue prices for the current pair (LE + SS in one call)
+  const { letsexchange: leVenuePrice, simpleswap: ssVenuePrice, bestVenue, loading: pricesLoading } = usePairPrices(
+    fromLECoin ? { symbol: fromLECoin.symbol, network: fromLECoin.network } : null,
+    toLECoin   ? { symbol: toLECoin.symbol,   network: toLECoin.network   } : null,
+  );
+
+  // Derive leRateData shape expected by OrderBook + swap nudge
+  const leRateData = leVenuePrice ? {
+    rate:       String(leVenuePrice.rate),
+    minAmount:  leVenuePrice.minAmount != null ? String(leVenuePrice.minAmount) : "0",
+    maxAmount:  leVenuePrice.maxAmount != null ? String(leVenuePrice.maxAmount) : "999999",
+    rateId:     null as string | null,
+    rateExpiry: null as number | null,
+    fromNetwork: fromLECoin?.network ?? fromLECoin?.symbol ?? "",
+    toNetwork:   toLECoin?.network   ?? toLECoin?.symbol   ?? "",
+  } : null;
+
   // Real price for catalog tokens (Base chain DexScreener / Zora Coins API / LE-SS rate)
   // Used when the API has no stored ticker for the pair.
-  // Catalog fallback prices come from token-market data, never swap quotes.
+  // Priority: DexScreener live price → Zora Coins API → LE exchange rate → SS exchange rate
   const catalogPrice = useMemo(() => {
     const dp = basePrices.get(base);
     if (dp && typeof dp.price === "number" && dp.price > 0) return { price: dp.price, chg: dp.chg };
     const zr = (zoraRows ?? []).find((z: any) => z.base === base);
     if (zr && typeof zr.price === "number" && zr.price > 0) return { price: zr.price, chg: zr.chg ?? 0 };
+    // LE/SS rate: "rate" = how many quote tokens you receive per 1 base token (= price in quote)
+    const leRate = Number(leVenuePrice?.rate);
+    if (leRate > 0) return { price: leRate, chg: 0 };
+    const ssRate = Number(ssVenuePrice?.rate);
+    if (ssRate > 0) return { price: ssRate, chg: 0 };
     return null;
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [base, basePrices, zoraRows]);
+  }, [base, basePrices, zoraRows, leVenuePrice, ssVenuePrice]);
 
   const _genTicker = { symbol, lastPrice: 0, priceChange: 0, priceChangePercent: 0,
     priceChangePercent24h: 0, highPrice: 0, lowPrice: 0, volume: 0, quoteVolume: 0 };
@@ -411,7 +481,39 @@ export function SpotTrading() {
     });
   }
   const rawOB = apiOrderBook as any;
+  // Bridge pairs normally route to provider swaps. A specifically enabled,
+  // verified wallet-escrow pair may also use the real order book.
+  const isBridgePair = rawOB?.isBridgePair === true;
   const hasRealOB = (rawOB?.bids?.length > 0 || rawOB?.asks?.length > 0);
+
+  // Auto-switch trade mode based on liquidity, unless the user manually picked.
+  // Only real bridge pairs (cross-chain) auto-route to the swap panel.
+  // Zero-liquidity spot pairs stay in "order" mode — external routing happens
+  // transparently in OrderForm when the user places a market order.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!tradeModeLockedByUser) {
+      setTradeMode(isBridgePair && !walletEscrowPairAvailable ? "swap" : "order");
+    }
+  }, [hasRealOB, isBridgePair, symbol, walletEscrowPairAvailable]); // reset on symbol change too
+
+  // When pair changes, unlock user preference so auto-routing kicks in fresh
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { setTradeModeLockedByUser(false); }, [symbol]);
+
+  // Unified bridge rate passed to OrderBook: LE wins, SS is fallback.
+  // This drives the virtual order book levels and the swap CTA.
+  const ssRateData = ssVenuePrice ? {
+    rate:      String(ssVenuePrice.rate),
+    minAmount: ssVenuePrice.minAmount != null ? String(ssVenuePrice.minAmount) : "0",
+    maxAmount: ssVenuePrice.maxAmount != null ? String(ssVenuePrice.maxAmount) : "999999",
+  } : null;
+  const bridgeRate     = walletEscrowPairAvailable ? null : (leRateData ?? ssRateData);
+  const bridgeProvider = walletEscrowPairAvailable ? null : leRateData ? "letsexchange" : ssVenuePrice ? "simpleswap" : null;
+
+  // Native book rows are only real customer orders. Provider quotes are shown
+  // in the separate Exchange comparison and never become resting depth.
+  const isExternalSwapMode = !hasRealOB && !isBridgePair && bridgeRate != null;
 
   const orderBook = (() => {
     if (!hasRealOB) return { bids: [], asks: [] };
@@ -526,7 +628,9 @@ export function SpotTrading() {
   const openOrders = allOrders.filter(isActiveOrder);
   const filledOrders = allOrders.filter(o => !isActiveOrder(o));
 
-  // Trade pair selector uses exchange markets, not provider swap catalogs.
+  // Market list for pair selector — base is the full mock catalogue (all chains/quotes)
+  // then API data replaces any matching pair with live data.
+  // Then server-provided LetsExchange pairs are merged in (API wins over LE).
   const allMarkets = useMemo(() => {
     const apiNorm = ((apiMarkets && (apiMarkets as any[]).length > 0) ? (apiMarkets as any[]) : [])
       .map(normalise)
@@ -544,12 +648,15 @@ export function SpotTrading() {
       deduped.set(m.symbol, { ...m, priceChangePercent24h: chg });
     });
 
-    // Merge exchange-market search results; provider-only swap pairs belong on /swap.
+    // Merge the current server-side venue search page. Full-catalog results are
+    // discoverable without retaining the entire database in the client.
     catalogSearchResults.forEach((p: any) => {
-      const source = String(p.type ?? p.source ?? "").toLowerCase();
-      if (["letsexchange", "simpleswap", "changenow", "stealthex"].includes(source)) return;
       if (!deduped.has(p.symbol)) {
-        deduped.set(p.symbol, normalise(p));
+        deduped.set(p.symbol, normalise({
+          ...p,
+          leSource: p.type === "letsexchange",
+          ssSource: p.type === "simpleswap",
+        }));
       }
     });
 
@@ -641,7 +748,6 @@ export function SpotTrading() {
   return (
     <>
     <div className="flex flex-col h-[calc(100vh-5.75rem)] bg-background overflow-hidden">
-      <PairNetworkStatus state={pairNetwork} />
       {/* Ticker Header */}
       <div className="flex items-center gap-6 px-4 py-3 border-b border-border bg-card shrink-0">
         {/* Pair selector trigger + dropdown */}
@@ -777,7 +883,7 @@ export function SpotTrading() {
                 <span className="w-20 text-right">Price</span>
                 <span className="w-14 text-right">24h %</span>
               </div>
-              {/* Exchange pairs only; container is scroll-bounded */}
+              {/* Pair list — all LE pairs rendered; container is scroll-bounded */}
               <div className="overflow-y-auto max-h-64 min-h-0">
                 {dropFiltered.length === 0 ? (
                   <div className="flex items-center justify-center h-16 text-xs text-muted-foreground">No pairs found</div>
@@ -786,6 +892,12 @@ export function SpotTrading() {
                     const urlSymbol = m.symbol.replace('/', '-');
                     const isActive = m.symbol === symbol;
                     const isUp = m.priceChangePercent24h >= 0;
+                    const isLEPair  = (m as any).leSource  === true || (m as any).type === "letsexchange";
+                    const isSsPair  = (m as any).ssSource  === true || (m as any).type === "simpleswap";
+                    const isBridge  = !isLEPair && !isSsPair
+                      ? false
+                      : new Set(["ETH","WETH","BNB","MATIC","POL","AVAX","SEI","WBTC","ARB","OP","MNT","LINK","UNI","DAI","USDC","USDT","CRO","ZK"]).has(m.baseAsset.toUpperCase());
+                    const isExternal = isLEPair || isSsPair;
                     return (
                       <Link
                         key={m.symbol}
@@ -801,16 +913,25 @@ export function SpotTrading() {
                           <div className="flex items-center gap-1 flex-wrap">
                             <span className="text-xs font-semibold text-foreground">{m.baseAsset}</span>
                             <span className="text-[10px] text-muted-foreground">/{m.quoteAsset}</span>
+                            {isLEPair && (
+                              <span className="text-[8px] px-1 py-px rounded bg-yellow-500/20 text-yellow-400 font-bold leading-none">⚡ LE</span>
+                            )}
+                            {isSsPair && (
+                              <span className="text-[8px] px-1 py-px rounded bg-blue-500/20 text-blue-400 font-bold leading-none">SS</span>
+                            )}
+                            {isBridge && (
+                              <span className="text-[8px] px-1 py-px rounded bg-purple-500/20 text-purple-400 font-bold leading-none">🌉</span>
+                            )}
                           </div>
                         </div>
                         <span className="w-20 text-right text-[11px] font-mono text-foreground tabular-nums">
-                          {formatPrice(m.lastPrice)}
+                          {isExternal && m.lastPrice === 0 ? "—" : formatPrice(m.lastPrice)}
                         </span>
                         <span className={cn(
                           "w-14 text-right text-[10px] font-bold tabular-nums",
                           isUp ? "text-buy" : "text-sell"
                         )}>
-                          {`${isUp ? "+" : ""}${m.priceChangePercent24h.toFixed(2)}%`}
+                          {isExternal && m.priceChangePercent24h === 0 ? "—" : `${isUp ? "+" : ""}${m.priceChangePercent24h.toFixed(2)}%`}
                         </span>
                       </Link>
                     );
@@ -861,12 +982,23 @@ export function SpotTrading() {
         <div className="ml-auto flex items-center gap-1.5 px-3 py-1.5 bg-green-500/10 border border-green-500/25 rounded-xl shrink-0">
           <span className="text-sm leading-none animate-pulse">⚡</span>
           <div className="hidden sm:block">
-            <p className="text-[10px] font-black text-green-400 uppercase tracking-wider leading-tight">Orderbook trading</p>
+            <p className="text-[10px] font-black text-green-400 uppercase tracking-wider leading-tight">{tradeMode === "swap" ? "Swap settlement" : "Orderbook settlement"}</p>
             <p className="text-[9px] text-green-300/60 leading-tight">See transaction network</p>
           </div>
           <span className="sm:hidden text-[10px] font-bold text-green-400">Route-specific</span>
         </div>
       </div>
+
+      {/* Price comparison bar — orderbook / LetsExchange / SimpleSwap */}
+      <PriceCompareBar
+        base={base}
+        quote={quote}
+        orderbookPrice={ticker.lastPrice}
+        lePrice={leVenuePrice ?? null}
+        ssPrice={ssVenuePrice ?? null}
+        bestVenue={bestVenue ?? null}
+        loading={pricesLoading}
+      />
 
       {/* Main Trading Area — Poloniex-style: Pairs | Chart | OrderBook+Form */}
       <div className="flex-1 flex overflow-hidden">
@@ -1260,7 +1392,7 @@ export function SpotTrading() {
                 );
               })()}
 
-              {/* Verified native book summary */}
+              {/* Verified native book summary; provider quotes stay separate */}
               {bottomTab === "liquidity" && (() => {
                 const bids = (orderBook as any).bids ?? [];
                 const asks = (orderBook as any).asks ?? [];
@@ -1274,7 +1406,7 @@ export function SpotTrading() {
                         Native customer order book · {symbol}
                       </p>
                       <p className="text-[10px] text-muted-foreground mt-1">
-                        Counts and best prices come from the current customer order-book response.
+                        Counts and best prices come from the current order-book response. Provider swap quotes are not counted as resting liquidity.
                       </p>
                     </div>
                     <div className="grid grid-cols-2 gap-3">
@@ -1295,9 +1427,21 @@ export function SpotTrading() {
                     </div>
                     {bids.length === 0 && asks.length === 0 && (
                       <p className="rounded-lg border border-border bg-background/50 p-3 text-xs text-muted-foreground">
-                        No eligible customer orders are currently reported for this pair.
+                        No eligible customer orders are currently reported for this pair. This is not provider liquidity.
                       </p>
                     )}
+                    <div className="rounded-xl border border-border p-3">
+                      <p className="text-xs font-medium">Provider quote route</p>
+                      <p className="mt-1 text-[10px] text-muted-foreground">
+                        Provider quotes are amount-specific observations. Select exact networks on Exchange to compare them; they do not become order-book orders.
+                      </p>
+                      <Link
+                        href={`/exchange/${encodeURIComponent(`${base}-${quote}`)}`}
+                        className="inline-flex mt-3 rounded-lg border border-primary/30 px-3 py-2 text-[11px] font-medium text-primary hover:bg-primary/5"
+                      >
+                        Open provider quote comparison
+                      </Link>
+                    </div>
                   </div>
                 );
               })()}
@@ -1327,8 +1471,9 @@ export function SpotTrading() {
               compact
             />
           </div>
-          {/* ── Trade route status ────────────────────────────────────────── */}
+          {/* ── Mode selector ─────────────────────────────────────────────── */}
           <div className="shrink-0 border-b border-border px-2 pt-2 pb-0">
+            {/* Route indicator */}
             <div className={cn(
               "flex items-center gap-1.5 px-2 py-1 rounded-lg mb-2 text-[10px]",
               walletEscrowPairAvailable
@@ -1349,6 +1494,12 @@ export function SpotTrading() {
                   <span className="font-semibold">Liquidity available</span>
                   <span className="text-muted-foreground ml-auto">DEX order book</span>
                 </>
+              ) : leRateData ? (
+                <>
+                  <Zap className="w-3 h-3 shrink-0" />
+                  <span className="font-semibold">Provider quote found</span>
+                  <span className="text-muted-foreground ml-auto text-[9px]">execution disabled</span>
+                </>
               ) : (
                 <>
                   <BookOpen className="w-3 h-3 shrink-0" />
@@ -1357,19 +1508,170 @@ export function SpotTrading() {
                 </>
               )}
             </div>
+            {/* Toggle tabs */}
+            <div className="flex rounded-lg overflow-hidden border border-border mb-2">
+              <button
+                disabled={isBridgePair && !walletEscrowPairAvailable}
+                onClick={() => { setTradeMode("order"); setTradeModeLockedByUser(true); }}
+                className={cn(
+                  "flex-1 flex items-center justify-center gap-1.5 py-1.5 text-[11px] font-semibold transition-all",
+                  tradeMode === "order"
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:text-foreground hover:bg-secondary/60",
+                  isBridgePair && !walletEscrowPairAvailable && "cursor-not-allowed opacity-40"
+                )}
+              >
+                <BookOpen className="w-3 h-3" />
+                Limit / Market
+              </button>
+              <button
+                onClick={() => { setTradeMode("swap"); setTradeModeLockedByUser(true); setLePanelKey(k => k + 1); }}
+                className={cn(
+                  "flex-1 flex items-center justify-center gap-1.5 py-1.5 text-[11px] font-semibold transition-all border-l border-border",
+                  tradeMode === "swap"
+                    ? "bg-yellow-500/20 text-yellow-400 border-yellow-500/30"
+                    : "text-muted-foreground hover:text-foreground hover:bg-secondary/60"
+                )}
+              >
+                <ArrowLeftRight className="w-3 h-3" />
+                Cross-chain Swap
+              </button>
+              <button
+                onClick={() => setAtomicSwapOpen(true)}
+                className={cn(
+                  "flex-1 flex items-center justify-center gap-1.5 py-1.5 text-[11px] font-semibold transition-all border-l border-border",
+                  "text-muted-foreground hover:text-violet-300 hover:bg-violet-500/10"
+                )}
+              >
+                <Zap className="w-3 h-3" />
+                BSV Atomic
+              </button>
+            </div>
           </div>
 
-          {/* ── Order-book trading ────────────────────────────────────────── */}
+          {/* ── Trade mode content ────────────────────────────────────────── */}
           <div className="flex-1 overflow-y-auto min-h-0">
+            {tradeMode === "order" ? (
+              <>
+                <OrderForm
+                  symbol={symbol}
+                  currentPrice={ticker.lastPrice}
+                  externalFill={orderBookFill}
+                  onOrderPlaced={(execution) => {
+                    void refetchOrders();
+                    void refetchTrades();
+                    void refetchOrderBook();
+                    if (execution?.id && address) {
+                      setTrackedExecution({
+                        subjectType: execution.subjectType,
+                        id: execution.id,
+                        walletAddress: address,
+                      });
+                    }
+                  }}
+                  onTradeFlash={handleTradeFlash}
+                  externalSwapMode={isExternalSwapMode}
+                  externalSwapRate={bridgeRate ? Number(bridgeRate.rate) : 0}
+                  externalSwapProvider={bridgeProvider}
+                />
+                {/* External routing badge — shows when LE/SS is active for this pair */}
+                {isExternalSwapMode && bridgeRate && (
+                  <div className="flex items-center gap-1.5 px-3 py-1.5 border-t border-yellow-500/20 bg-yellow-500/5">
+                    <Zap className="w-2.5 h-2.5 text-yellow-400 shrink-0" />
+                    <span className="text-[9px] text-yellow-400/80">
+                      Indicative provider quote only · execution is not enabled for this route.
+                    </span>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div ref={lePanelRef} className="flex flex-col h-full min-h-0">
+                {/* Buy / Sell direction tabs */}
+                <div className="shrink-0 flex border-b border-border">
+                  <button
+                    onClick={() => { setSwapSide("buy"); setLePanelKey(k => k + 1); }}
+                    className={cn(
+                      "flex-1 py-2 text-[11px] font-bold transition-all",
+                      swapSide === "buy"
+                        ? "bg-green-600/15 text-green-400 border-b-2 border-green-500"
+                        : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >Buy {base}</button>
+                  <button
+                    onClick={() => { setSwapSide("sell"); setLePanelKey(k => k + 1); }}
+                    className={cn(
+                      "flex-1 py-2 text-[11px] font-bold transition-all border-l border-border",
+                      swapSide === "sell"
+                        ? "bg-red-600/15 text-red-400 border-b-2 border-red-500"
+                        : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >Sell {base}</button>
+                </div>
+                <div className="flex-1 overflow-y-auto p-2">
+                  <LetsExchangePanel
+                    key={`${lePanelKey}-${swapSide}`}
+                    initialFrom={swapSide === "sell" ? base : quote}
+                    initialTo={swapSide === "sell" ? quote : base}
+                    walletAddress={address}
+                    onConnectWallet={openWalletModal}
+                    onExchangeCreated={handleLeExchangeCreated}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* MOBILE: Smart-routed Trade Panel */}
+        <div className="lg:hidden w-full shrink-0 border-t border-border bg-card">
+          {/* Mobile mode selector */}
+          <div className="flex border-b border-border">
+            <button
+              onClick={() => { setTradeMode("order"); setTradeModeLockedByUser(true); }}
+              className={cn(
+                "flex-1 flex items-center justify-center gap-1.5 py-2.5 text-[11px] font-semibold transition-all",
+                tradeMode === "order"
+                  ? "border-b-2 border-primary text-primary"
+                  : "text-muted-foreground"
+              )}
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              {hasRealOB ? "Trade" : "Provide Liquidity"}
+            </button>
+            <button
+              onClick={() => { setTradeMode("swap"); setTradeModeLockedByUser(true); setLePanelKey(k => k + 1); }}
+              className={cn(
+                "flex-1 flex items-center justify-center gap-1.5 py-2.5 text-[11px] font-semibold transition-all border-l border-border",
+                tradeMode === "swap"
+                  ? "border-b-2 border-yellow-400 text-yellow-400"
+                  : "text-muted-foreground"
+              )}
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5" />
+              {!hasRealOB ? "Swap (Recommended)" : "Cross-chain Swap"}
+            </button>
+          </div>
+
+          {/* Liquidity badge */}
+          {!walletEscrowPairAvailable && !hasRealOB && leRateData && (
+            <div className={cn(
+              "flex items-center gap-1.5 px-3 py-1.5 text-[10px]",
+              tradeMode === "swap"
+                ? "bg-yellow-500/10 text-yellow-400 border-b border-yellow-500/20"
+                : "bg-secondary/40 text-muted-foreground border-b border-border"
+            )}>
+              <Zap className="w-3 h-3 shrink-0" />
+              <span>Auto-routed: no DEX liquidity — swap recommended</span>
+            </div>
+          )}
+
+          {tradeMode === "order" ? (
             <OrderForm
               symbol={symbol}
-              networkBlocked={pairNetwork.blocked && !pairNetwork.routeUnavailable}
               currentPrice={ticker.lastPrice}
               externalFill={orderBookFill}
               onOrderPlaced={(execution) => {
                 void refetchOrders();
-                void refetchTrades();
-                void refetchOrderBook();
                 if (execution?.id && address) {
                   setTrackedExecution({
                     subjectType: execution.subjectType,
@@ -1379,34 +1681,51 @@ export function SpotTrading() {
                 }
               }}
               onTradeFlash={handleTradeFlash}
+              externalSwapMode={isExternalSwapMode}
+              externalSwapRate={bridgeRate ? Number(bridgeRate.rate) : 0}
+              externalSwapProvider={bridgeProvider}
             />
-          </div>
-        </div>
-
-        {/* MOBILE: Trade Panel */}
-        <div className="lg:hidden w-full shrink-0 border-t border-border bg-card">
-          <OrderForm
-            symbol={symbol}
-            networkBlocked={pairNetwork.blocked && !pairNetwork.routeUnavailable}
-            currentPrice={ticker.lastPrice}
-            externalFill={orderBookFill}
-            onOrderPlaced={(execution) => {
-              void refetchOrders();
-              if (execution?.id && address) {
-                setTrackedExecution({
-                  subjectType: execution.subjectType,
-                  id: execution.id,
-                  walletAddress: address,
-                });
-              }
-            }}
-            onTradeFlash={handleTradeFlash}
-          />
+          ) : (
+            <div className="flex flex-col">
+              {/* Buy / Sell direction tabs — mobile */}
+              <div className="flex border-b border-border">
+                <button
+                  onClick={() => { setSwapSide("buy"); setLePanelKey(k => k + 1); }}
+                  className={cn(
+                    "flex-1 py-2.5 text-xs font-bold transition-all",
+                    swapSide === "buy"
+                      ? "bg-green-600/15 text-green-400 border-b-2 border-green-500"
+                      : "text-muted-foreground"
+                  )}
+                >Buy {base}</button>
+                <button
+                  onClick={() => { setSwapSide("sell"); setLePanelKey(k => k + 1); }}
+                  className={cn(
+                    "flex-1 py-2.5 text-xs font-bold transition-all border-l border-border",
+                    swapSide === "sell"
+                      ? "bg-red-600/15 text-red-400 border-b-2 border-red-500"
+                      : "text-muted-foreground"
+                  )}
+                >Sell {base}</button>
+              </div>
+              <div className="p-3">
+                <LetsExchangePanel
+                  key={`${lePanelKey}-${swapSide}-m`}
+                  initialFrom={swapSide === "sell" ? base : quote}
+                  initialTo={swapSide === "sell" ? quote : base}
+                  walletAddress={address}
+                  onConnectWallet={openWalletModal}
+                  onExchangeCreated={handleLeExchangeCreated}
+                />
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
     </div>
 
+    <CrossChainSwapPanel open={atomicSwapOpen} onOpenChange={setAtomicSwapOpen} />
     <TradeExecutionTracker
       open={!!trackedExecution}
       onOpenChange={(open) => { if (!open) setTrackedExecution(null); }}

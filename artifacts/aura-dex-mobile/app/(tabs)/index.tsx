@@ -1,15 +1,13 @@
-import React, { useState, useCallback, useMemo, useEffect } from "react";
+import React, { useState, useCallback, useMemo } from "react";
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
   RefreshControl, TextInput, Platform, Pressable,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import Feather from "@expo/vector-icons/Feather";
+import { Feather } from "@expo/vector-icons";
 import { router } from "expo-router";
 import * as Haptics from "expo-haptics";
 import { useQuery } from "@tanstack/react-query";
-import AsyncStorage from "@react-native-async-storage/async-storage";
-import { queryClient } from "@/lib/query-client";
 import { Colors } from "@/constants/colors";
 import {
   CATEGORY_TABS, MARKETS_BY_CATEGORY, ALL_SPOT_MARKETS,
@@ -17,7 +15,7 @@ import {
 } from "@/utils/mockMarkets";
 
 const C = Colors.dark;
-const MARKET_CACHE = "orahdex.public-market-snapshot.v1";
+const BASE = `https://${process.env.EXPO_PUBLIC_DOMAIN}`;
 
 const COIN_COLORS: Record<string, string> = {
   BSV: "#EAB308", BTC: "#F97316", ETH: "#8B5CF6", SOL: "#06B6D4",
@@ -55,26 +53,16 @@ export default function MarketsScreen() {
   const [tab, setTab] = useState<CategoryTab>("usd");
   const [refreshing, setRefreshing] = useState(false);
 
-  const { data: apiMarkets, refetch, isError, dataUpdatedAt, isLoading } = useQuery<unknown[]>({
-    queryKey: ["/api/markets"],
+  const { data: apiMarkets, refetch } = useQuery({
+    queryKey: ["mobile-markets"],
+    queryFn: async () => {
+      const r = await fetch(`${BASE}/api/markets`);
+      return r.json();
+    },
+    retry: false,
   });
-  useEffect(() => {
-    void AsyncStorage.getItem(MARKET_CACHE).then(raw => {
-      if (!raw || queryClient.getQueryData(["/api/markets"])) return;
-      const cached = JSON.parse(raw);
-      if (Array.isArray(cached.markets) && cached.markets.length <= 500 && Number.isFinite(cached.time)
-          && cached.time <= Date.now() && Date.now() - cached.time < 24 * 60 * 60_000) {
-        queryClient.setQueryData(["/api/markets"], cached.markets, { updatedAt: cached.time });
-      }
-    }).catch(() => {});
-  }, []);
-  useEffect(() => {
-    if (Array.isArray(apiMarkets) && dataUpdatedAt) {
-      void AsyncStorage.setItem(MARKET_CACHE, JSON.stringify({ markets: apiMarkets.slice(0, 500), time: dataUpdatedAt })).catch(() => {});
-    }
-  }, [apiMarkets, dataUpdatedAt]);
 
-  // Only genuine API snapshots may provide prices; catalog fixtures are not liquidity.
+  // Build API price lookup (enriches any matching symbol in mock data)
   const apiPriceMap = useMemo<Map<string, MobileMarket>>(() => {
     const map = new Map<string, MobileMarket>();
     if (apiMarkets && Array.isArray(apiMarkets)) {
@@ -85,9 +73,9 @@ export default function MarketsScreen() {
           const [b, q] = sym.split("/");
           map.set(sym, {
             symbol: sym, base: b ?? "", quote: q ?? "USDT",
-            price: lp, change: parseFloat(m.priceChangePercent24h) || 0,
-            volume: String(m.volume24h ?? "—"), high: parseFloat(m.high24h) || lp,
-            low: parseFloat(m.low24h) || lp, type: "spot",
+            price: lp, change: parseFloat(m.priceChangePercent) || 0,
+            volume: m.volume24h ?? "—", high: parseFloat(m.highPrice) || lp * 1.02,
+            low: parseFloat(m.lowPrice) || lp * 0.98, type: "spot",
           });
         }
       });
@@ -96,7 +84,7 @@ export default function MarketsScreen() {
   }, [apiMarkets]);
 
   function enrich(list: MobileMarket[]): MobileMarket[] {
-    return list.flatMap(m => { const live = apiPriceMap.get(m.symbol); return live ? [live] : []; });
+    return list.map(m => apiPriceMap.get(m.symbol) ?? m);
   }
 
   const displayList = useMemo<MobileMarket[]>(() => {
@@ -107,8 +95,8 @@ export default function MarketsScreen() {
   }, [apiPriceMap, tab, search]);
 
   const topGainers = useMemo(() =>
-    [...apiPriceMap.values()].filter(m => m.quote === "USDT").sort((a, b) => b.change - a.change).slice(0, 4),
-  [apiPriceMap]);
+    [...ALL_SPOT_MARKETS].filter(m => m.quote === "USDT").sort((a, b) => b.change - a.change).slice(0, 4),
+  []);
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);
@@ -123,9 +111,6 @@ export default function MarketsScreen() {
 
   return (
     <View style={[styles.container, { backgroundColor: C.background }]}>
-      {(isError || isLoading) && <Text accessibilityRole="alert" style={{ color: C.textSecondary, paddingHorizontal: 20, paddingTop: 12 }}>
-        {isLoading ? "Loading market data…" : dataUpdatedAt ? `Refresh failed. Showing snapshot from ${new Date(dataUpdatedAt).toLocaleString()}.` : "Market data is unavailable. Pull down to retry."}
-      </Text>}
       {/* Header */}
       <View style={[styles.header, { paddingTop: Platform.OS === "web" ? 67 : insets.top + 12 }]}>
         <View>

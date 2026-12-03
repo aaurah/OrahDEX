@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "API_MAX_OLD_SPACE_MB=${API_MAX_OLD_SPACE_MB:-1024} bash watchdog.sh",
+    "dev": "bash watchdog.sh",
     "build": "node ./build.mjs",
     "start": "node run-supervised.mjs",
     "typecheck": "tsc -b --force ../../lib/db ../../lib/api-zod ../../lib/integrations-openai-ai-server && tsc -p tsconfig.json --noEmit",
@@ -40,7 +40,7 @@
     "pino-http": "^11.0.0",
     "qrcode": "^1.5.4",
     "viem": "^2.47.6",
-    "ws": "^8.23.0"
+    "ws": "^8.21.1"
   },
   "devDependencies": {
     "@types/cookie-parser": "^1.4.10",

@@ -20,19 +20,8 @@ jobs:
     name: Setup
     outputs:
       branch: ${{ steps.branch_name.outputs.current_branch }}
-      neon_configured: ${{ steps.configuration.outputs.configured }}
-    env:
-      NEON_PREVIEW_CONFIGURED: ${{ secrets.NEON_API_KEY != '' && vars.NEON_PROJECT_ID != '' }}
     runs-on: ubuntu-latest
     steps:
-      - name: Check optional database preview configuration
-        id: configuration
-        shell: bash
-        run: |
-          echo "configured=$NEON_PREVIEW_CONFIGURED" >> "$GITHUB_OUTPUT"
-          if [ "$NEON_PREVIEW_CONFIGURED" != "true" ]; then
-            echo "::notice::Neon preview credentials are not configured. No database preview, migration or cleanup will run."
-          fi
       - name: Get branch name
         id: branch_name
         uses: tj-actions/branch-names@v8
@@ -44,7 +33,6 @@ jobs:
       db_url_with_pooler: ${{ steps.create_neon_branch.outputs.db_url_with_pooler }}
     needs: setup
     if: |
-      needs.setup.outputs.neon_configured == 'true' &&
       github.event_name == 'pull_request' && (
       github.event.action == 'synchronize'
       || github.event.action == 'opened'
@@ -56,6 +44,8 @@ jobs:
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.9
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -94,7 +84,7 @@ jobs:
   delete_neon_branch:
     name: Delete Neon Branch
     needs: setup
-    if: needs.setup.outputs.neon_configured == 'true' && github.event_name == 'pull_request' && github.event.action == 'closed'
+    if: github.event_name == 'pull_request' && github.event.action == 'closed'
     runs-on: ubuntu-latest
     steps:
       - name: Delete Neon Branch

@@ -3,9 +3,9 @@ import { createPortal } from "react-dom";
 import { useLocation } from "wouter";
 import { CoinLogo } from "@/components/CoinLogo";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useSignMessage, useAccount, useBalance, useReadContract } from "wagmi";
-import { erc20Abi, formatUnits, keccak256, toBytes } from "viem";
-import { Bell, Star, Share2, AlignJustify, X, TrendingUp, CheckCircle2, AlertCircle, Info, Zap, Check, Wallet, Clock, ListOrdered, ChevronDown, ChevronRight, Plus, Minus, ShoppingCart, Link2, XCircle, ShieldCheck } from "lucide-react";
+import { useSignMessage, useAccount } from "wagmi";
+import { keccak256, toBytes } from "viem";
+import { Bell, Star, Share2, AlignJustify, X, TrendingUp, CheckCircle2, AlertCircle, Info, Zap, Check, Wallet, Clock, ListOrdered, ChevronDown, ChevronRight, Plus, Minus, ArrowLeftRight, Download, Users2, CreditCard, ShoppingCart, Link2, XCircle, ShieldCheck } from "lucide-react";
 import { Chart } from "@/components/trading/Chart";
 import { ChartTimeControls } from "@/components/trading/ChartTimeControls";
 import { chartFetchPlan, readChartPreferences, type ChartRange } from "@/lib/chartTimeframes";
@@ -13,23 +13,23 @@ import { MobileMarketSelector } from "@/components/mobile/MobileMarketSelector";
 import { ContractAddressBadge } from "@/components/ContractAddressBadge";
 import { cn } from "@/lib/utils";
 import { useWalletStore } from "@/store/useWalletStore";
-import { useNetworkSensitiveState, usePairNetworkSync } from "@/hooks/usePairNetworkSync";
-import { isVerifiedPairSupported } from "@/lib/pairNetwork";
-import { PairNetworkStatus } from "@/components/trading/PairNetworkStatus";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { getEvmBalanceTokensForSymbols, useEvmBalances } from "@/hooks/useEvmBalances";
 import { useTradeWalletBalances } from "@/hooks/useTradeWalletBalances";
-import { useOrderbookMax } from "@/hooks/useOrderbookMax";
 import { useNotificationStore } from "@/store/useNotificationStore";
 import { useToast } from "@/hooks/use-toast";
 import { useWalletPrices } from "@/hooks/useWalletPrices";
 import { useSettingsStore, convertFromUsd, getCurrencySymbol, FIAT_CURRENCIES } from "@/store/useSettingsStore";
 import { CHAIN_DISPLAY, ADDRESS_PLACEHOLDERS, getAssetNativeChain, walletCanReceive } from "@/lib/crossChain";
 import { MIN_QUICK_FILL_QTY } from "@/lib/tradeConstants";
+import { VENUE_LABELS, VENUE_COLORS } from "@/lib/venues";
 import { generateMockOrderBook, MOCK_TICKER } from "@/lib/mock-data";
 import { useEscrow } from "@/hooks/useEscrow";
+import { useLetsExchangePairs } from "@/hooks/useLetsExchangePairs";
+import { usePairPrices } from "@/hooks/usePairPrices";
 import { LockFundsDialog } from "@/components/trading/LockFundsDialog";
 import { HtlcLockRecovery } from "@/components/trading/HtlcLockRecovery";
+import { CrossChainSwapPanel } from "@/components/trading/CrossChainSwapPanel";
 import { hasEscrow, chainLabel, checkEscrowDeposit, readEscrowDeposit, resolveEscrowAsset, lockOrderbookOrder, cancelOrderbookOrder } from "@/lib/escrow";
 import { cancelEvmOrderbookOrder, hasPendingEvmOrderbookCancellation, reconcileEvmOrderbookCancellation, retryPendingEvmOrderbookCancellations } from "@/lib/orderbookCancellation";
 import { OrderRetryButton } from "@/components/OrderRetryButton";
@@ -49,6 +49,7 @@ import {
   decimalToUnits,
   floorOrderQuantity,
   limitBuyQuoteUnits,
+  maxBuyBaseUnits,
   normalizeOrderPrice,
   percentOfUnits,
   stepOrderPrice,
@@ -344,7 +345,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   const isFutures = rawSymbol.toUpperCase().includes("PERP");
   const chartSymbol = isFutures ? symbol.replace(/-PERP$/i, "") : symbol;
 
-  const { address, balance: walletBalance, chainId: walletChainId, network, provider, internalEvmAddress, internalBsvAddress, internalBchAddress, internalBtcAddress, internalSolAddress, internalXrpAddress, internalLtcAddress, internalDogeAddress } = useWalletStore();
+  const { address, balance: walletBalance, chainId: walletChainId, network, provider, internalEvmAddress, internalBsvAddress, internalBchAddress, internalBtcAddress, internalSolAddress, internalXrpAddress, internalLtcAddress, internalDogeAddress, switchChain } = useWalletStore();
   const { balances: linkedWalletBalances, loading: linkedWalletBalancesLoading } =
     useTradeWalletBalances([base, quote]);
   const { signMessageAsync } = useSignMessage();
@@ -353,67 +354,6 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   const isOrahWallet = provider === "orah-wallet";
   const isExternalEvm = isEvm && !isOrahWallet;
   const isSelfCustodyEvm = isEvm && !!address;
-  const needsBnbChainBalance = isEvm &&
-    (base.toUpperCase() === "BNB" || quote.toUpperCase() === "BNB") &&
-    (walletChainId ?? 1) !== 56;
-  const crossChainBalanceAddress = isExternalEvm
-    ? evmConnected && evmAccountAddress?.toLowerCase() === address?.toLowerCase()
-      ? evmAccountAddress
-      : undefined
-    : isEvm ? address ?? undefined : undefined;
-  const crossChainBalanceAccountMismatch =
-    (needsBnbChainBalance || (isEvm && base.toUpperCase() === "A8" && (walletChainId ?? 1) !== 1)) &&
-    isExternalEvm && !crossChainBalanceAddress;
-  const canReadBnbChainBalance = needsBnbChainBalance && !!crossChainBalanceAddress;
-  const {
-    data: bnbChainBalanceData,
-    isLoading: bnbChainBalanceLoading,
-    isError: bnbChainBalanceError,
-  } = useBalance({
-    address: crossChainBalanceAddress as `0x${string}` | undefined,
-    chainId: 56,
-    query: {
-      enabled: canReadBnbChainBalance,
-      staleTime: 30_000,
-      refetchInterval: 60_000,
-    },
-  });
-  const bnbChainBalanceFailed = needsBnbChainBalance &&
-    (crossChainBalanceAccountMismatch || (canReadBnbChainBalance && bnbChainBalanceError));
-  const bnbChainBalancePending = canReadBnbChainBalance && bnbChainBalanceLoading;
-  const bnbChainBalance = bnbChainBalanceData
-    ? Number.parseFloat(formatUnits(bnbChainBalanceData.value, bnbChainBalanceData.decimals)) || 0
-    : 0;
-  const needsA8EthereumBalance = isEvm &&
-    base.toUpperCase() === "A8" &&
-    (walletChainId ?? 1) !== 1;
-  const a8EthereumAddress = CHAIN_TOKEN_ADDRESSES[1]?.A8 as `0x${string}` | undefined;
-  const canReadA8EthereumBalance =
-    needsA8EthereumBalance && !!a8EthereumAddress && !!crossChainBalanceAddress;
-  const {
-    data: a8EthereumBalanceRaw,
-    isLoading: a8EthereumBalanceLoading,
-    isError: a8EthereumBalanceError,
-  } = useReadContract({
-    address: a8EthereumAddress,
-    abi: erc20Abi,
-    functionName: "balanceOf",
-    args: crossChainBalanceAddress
-      ? [crossChainBalanceAddress as `0x${string}`]
-      : undefined,
-    chainId: 1,
-    query: {
-      enabled: canReadA8EthereumBalance,
-      staleTime: 30_000,
-      refetchInterval: 60_000,
-    },
-  });
-  const a8EthereumBalanceFailed = needsA8EthereumBalance &&
-    (crossChainBalanceAccountMismatch || (canReadA8EthereumBalance && a8EthereumBalanceError));
-  const a8EthereumBalancePending = canReadA8EthereumBalance && a8EthereumBalanceLoading;
-  const a8EthereumBalance = a8EthereumBalanceRaw != null
-    ? Number.parseFloat(formatUnits(a8EthereumBalanceRaw, TOKEN_DECIMALS.A8 ?? 18)) || 0
-    : 0;
   // Default to chainId 1 (Ethereum mainnet) when wallet hasn't reported a chain yet,
   // matching Portfolio behavior — otherwise the balance fetch never starts and Trade
   // shows 0 even though the wallet holds funds.
@@ -440,11 +380,9 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     !isFutures &&
     supportsEthereumWalletOrderbookAsset(base) &&
     supportsEthereumWalletOrderbookAsset(quote) &&
-    isVerifiedPairSupported(evmOrderbookConfig?.supportedPairs, `${base}/${quote}`) &&
+    (!Array.isArray(evmOrderbookConfig?.supportedPairs) ||
+      evmOrderbookConfig.supportedPairs.includes(`${base}/${quote}`.toUpperCase())) &&
     evmOrderbookConfig?.available === true;
-  const externalWalletOrderbookUnavailable =
-    !!address &&
-    ((isEvm && !walletOrderbookAvailable) || (!isEvm && !isOrahWallet));
   const { open: openWallet } = useWalletModalStore();
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -573,7 +511,6 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     } finally { setSyncingCancellationId(null); }
   };
   const [recoveringEvmOrders, setRecoveringEvmOrders] = useState(false);
-  const [evmRecoveryTxHash, setEvmRecoveryTxHash] = useState("");
   const getOrderWalletAddress = (order: any) => (
     String(order?.walletAddress || order?.ownerWalletAddress || "")
   );
@@ -707,24 +644,12 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
 
   const handleRecoverEvmOrders = async () => {
     if (!address || recoveringEvmOrders) return;
-    const lockTxHash = evmRecoveryTxHash.trim();
-    if (lockTxHash && !/^0x[0-9a-fA-F]{64}$/.test(lockTxHash)) {
-      toast({
-        title: "Invalid Ethereum transaction hash",
-        description: "Paste the full 0x-prefixed transaction hash, or leave this field blank to scan.",
-        variant: "destructive",
-      });
-      return;
-    }
     setRecoveringEvmOrders(true);
     try {
       const response = await fetch(`${BASE}/api/orders/recover-evm`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          walletAddress: address,
-          ...(lockTxHash ? { lockTxHash } : {}),
-        }),
+        body: JSON.stringify({ walletAddress: address }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result?.error ?? "Could not scan Ethereum escrow orders.");
@@ -734,16 +659,10 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       ]);
       const count = Number(result?.count ?? 0);
       toast({
-        title: count > 0
-          ? "Active order restored"
-          : lockTxHash
-            ? "No active order found for that transaction"
-            : "No missing active orders",
+        title: count > 0 ? "Active order restored" : "No missing active orders",
         description: count > 0
           ? `${count} confirmed on-chain order${count === 1 ? " is" : "s are"} now listed in My Orders. Cancel there to request a wallet refund.`
-          : lockTxHash
-            ? "The transaction was visible, but it has no active escrow order to restore."
-            : "No confirmed active Ethereum orders were missing from My Orders.",
+          : "No confirmed active Ethereum orders were missing from My Orders.",
       });
     } catch (error: any) {
       toast({
@@ -760,7 +679,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   // useRef is synchronous (unlike useState) so it blocks double-taps that happen
   // within the same React render cycle before isPending propagates.
   const isSubmittingRef = useRef(false);
-  const [isSubmitting, setIsSubmitting] = useNetworkSensitiveState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [submissionStage, setSubmissionStage] = useState("");
   const walletSignAbortRef = useRef<(() => void) | null>(null);
   // Content fingerprint: same symbol+side+amount within 2 seconds = duplicate
@@ -1147,6 +1066,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     if (walletOrderbookAvailable && orderType !== "limit") setOrderType("limit");
   }, [walletOrderbookAvailable, orderType]);
   const [orderTypeOpen, setOrderTypeOpen] = useState(false);
+  const [fundingSheetOpen, setFundingSheetOpen] = useState(false);
   const [price, setPrice] = useState("");
   const [stopPrice, setStopPrice] = useState("");
   const [trailingRate, setTrailingRate] = useState("");
@@ -1164,24 +1084,10 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     setTrailingRate("");
   }, [rawSymbol]);
   const [showOrderForm, setShowOrderForm] = useState(false);
-  const [showEvmEscrowConsent, setShowEvmEscrowConsent] = useState(false);
-  const [evmEscrowConsentChecked, setEvmEscrowConsentChecked] = useState(false);
-  const [evmEscrowConsentDetails, setEvmEscrowConsentDetails] = useState<{
-    side: Side;
-    pair: string;
-    quantity: string;
-    price: string;
-    lockAmount: string;
-    lockAsset: string;
-    total: string;
-    fee: string;
-    escrowAddress: string;
-  } | null>(null);
+  const [atomicSwapOpen, setAtomicSwapOpen] = useState(false);
   const closeOrderForm = useCallback(() => {
     if (isSubmitting) return;
     setOrderTypeOpen(false);
-    setShowEvmEscrowConsent(false);
-    setEvmEscrowConsentChecked(false);
     setShowOrderForm(false);
   }, [isSubmitting]);
   const scrollBodyRef  = useRef<HTMLDivElement>(null);
@@ -1195,10 +1101,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     document.body.style.overflow = "hidden";
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      if (showEvmEscrowConsent) {
-        setShowEvmEscrowConsent(false);
-        setEvmEscrowConsentChecked(false);
-      } else if (orderTypeOpen) {
+      if (orderTypeOpen) {
         setOrderTypeOpen(false);
       } else if (!isSubmitting) {
         setShowOrderForm(false);
@@ -1209,7 +1112,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       document.body.style.overflow = previousOverflow;
       window.removeEventListener("keydown", closeOnEscape);
     };
-  }, [showOrderForm, isSubmitting, orderTypeOpen, showEvmEscrowConsent]);
+  }, [showOrderForm, isSubmitting, orderTypeOpen]);
   const [receiveAddress, setReceiveAddress] = useState("");
   const baseChain = getAssetNativeChain(base);
   const canReceiveBase = walletCanReceive(network, baseChain);
@@ -1254,6 +1157,23 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     queryFn: () => fetch(`${BASE}/api/markets/${encodedSymbol}/ticker`).then(r => r.json()),
     refetchInterval: 5000,
   });
+
+  const { pairs: rawLePairs } = useLetsExchangePairs({ all: true });
+  const lePair = useMemo(() => {
+    if (!Array.isArray(rawLePairs)) return null;
+    const key = symbol.toUpperCase();
+    return rawLePairs.find((p) => String(p.symbol).toUpperCase() === key) ?? null;
+  }, [rawLePairs, symbol]);
+
+  const lePairPrice = Number(lePair?.lastPrice ?? 0) || 0;
+  const lePairChange = Number(lePair?.priceChangePercent24h ?? 0) || 0;
+
+  // Live LE/SS rate for this pair — works for any of the 1.8M bridge pairs even with no stored price
+  const { letsexchange: leVenuePrice } = usePairPrices(
+    { symbol: base, network: base },
+    { symbol: quote, network: quote },
+  );
+  const liveBridgeRate = leVenuePrice?.rate ?? 0;
 
   const mobilePlan = chartFetchPlan(interval, chartRange);
   const mobileApiInterval = mobilePlan.interval;
@@ -1306,6 +1226,30 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     refetchInterval: 5000,
   });
 
+  // ── LetsExchange min/max for the current pair & direction ─────────────────
+  const { data: leMinData } = useQuery({
+    queryKey: ["le-min", base, quote, side],
+    queryFn: async () => {
+      const coin_from = side === "sell" ? base : quote;
+      const coin_to   = side === "sell" ? quote : base;
+      const r = await fetch(`${BASE}/api/letsexchange/estimate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          from:         coin_from,
+          to:           coin_to,
+          network_from: coin_from,
+          network_to:   coin_to,
+          amount:       1,
+        }),
+      });
+      if (!r.ok) return null;
+      return r.json();
+    },
+    staleTime: 60_000,
+    retry: false,
+  });
+
   const lastExecution = Array.isArray(recentTrades) ? recentTrades[0] : undefined;
   const executionRevision = lastExecution
     ? `${chartSymbol}:${lastExecution.id}:${lastExecution.quantity}:${lastExecution.timestamp}` : "";
@@ -1316,7 +1260,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     void queryClient.invalidateQueries({ queryKey: ["candles", chartSymbol] });
   }, [executionRevision, chartSymbol, queryClient, isFutures]);
 
-  const lastPrice = parseFloat(ticker?.lastPrice) || 0;
+  const lastPrice = parseFloat(ticker?.lastPrice) || lePairPrice || liveBridgeRate || 0;
 
   useEffect(() => {
     if (walletOrderbookAvailable && !price && lastPrice > 0) setPrice(String(lastPrice));
@@ -1341,7 +1285,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     }, 0);
 
   const tickerChange = Number(ticker?.priceChangePercent ?? ticker?.priceChangePercent24h);
-  const change = Number.isFinite(tickerChange) ? tickerChange : 0;
+  const change = Number.isFinite(tickerChange) ? tickerChange : lePairChange;
   const high24 = parseFloat(ticker?.highPrice) || 0;
   const low24  = parseFloat(ticker?.lowPrice)  || 0;
   const vol24  = parseFloat(ticker?.volume)    || 0;
@@ -1413,6 +1357,17 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   const total = totalNum > 0 ? fmt(totalNum) : "";
 
   // LE min/max converted to base-asset units
+  const leMinRaw: number = parseFloat(leMinData?.min_amount ?? 0) || 0;
+  const leMaxRaw: number = parseFloat(leMinData?.max_amount ?? 0) || 0;
+  // For SELL: LE min is already in base. For BUY: LE min is in quote → divide by price.
+  const leMinBase = side === "sell"
+    ? leMinRaw
+    : (leMinRaw > 0 && effectivePrice > 0 ? leMinRaw / effectivePrice : 0);
+  const leMaxBase = side === "sell"
+    ? leMaxRaw
+    : (leMaxRaw > 0 && effectivePrice > 0 ? leMaxRaw / effectivePrice : 0);
+  const belowLeMin = leMinBase > 0 && amtNum > 0 && amtNum < leMinBase;
+  const aboveLeMax = leMaxBase > 0 && amtNum > leMaxBase;
   const FEE_RATE = 0.001;
   const estFee  = amtNum > 0 && totalNum > 0 ? fmt(totalNum * FEE_RATE) + " " + quote : "--";
 
@@ -1460,16 +1415,10 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   // useEvmBalances always includes the native token in its results alongside ERC-20s.
   // Prefer the hook value so we never show the stale wallet-store ledger balance.
   // Fall back to walletBal only before the hook's first fetch (evmTokenBalances empty).
-  const walletBaseBalance = base.toUpperCase() === "A8" && needsA8EthereumBalance
-    ? a8EthereumBalance
-    : base.toUpperCase() === "BNB" && needsBnbChainBalance
-      ? bnbChainBalance
-      : linkedWalletBalances[base.toUpperCase()]
-        ?? (evmTokenBalances.length > 0 ? erc20BaseBalance : isNativeBase ? walletBal : 0);
-  const walletQuoteBalance = quote.toUpperCase() === "BNB" && needsBnbChainBalance
-    ? bnbChainBalance
-    : linkedWalletBalances[quote.toUpperCase()]
-      ?? (evmTokenBalances.length > 0 ? erc20QuoteBalance : isNativeQuote ? walletBal : 0);
+  const walletBaseBalance = linkedWalletBalances[base.toUpperCase()]
+    ?? (evmTokenBalances.length > 0 ? erc20BaseBalance : isNativeBase ? walletBal : 0);
+  const walletQuoteBalance = linkedWalletBalances[quote.toUpperCase()]
+    ?? (evmTokenBalances.length > 0 ? erc20QuoteBalance : isNativeQuote ? walletBal : 0);
   const exactBaseEntry = evmTokenBalances.find(t => t.symbol.toUpperCase() === base.toUpperCase());
   const exactQuoteEntry = evmTokenBalances.find(t => t.symbol.toUpperCase() === quote.toUpperCase());
   const exactBaseBalanceRaw = BigInt(exactBaseEntry?.rawAmount ?? "0");
@@ -1499,12 +1448,6 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   const available    = side === "sell" ? sellBalance : buyBalance;
   const availableSym = side === "sell" ? base        : quote;
   const walletAvailable = side === "sell" ? walletBaseBalance : walletQuoteBalance;
-  const walletAvailableOnBnbChain =
-    availableSym.toUpperCase() === "BNB" && needsBnbChainBalance && walletAvailable > 0;
-  const walletAvailableOnEthereum =
-    availableSym.toUpperCase() === "A8" && needsA8EthereumBalance && walletAvailable > 0;
-  const walletAvailableLoading = linkedWalletBalancesLoading ||
-    (isEvm && evmBalancesLoading) || bnbChainBalancePending || a8EthereumBalancePending;
   const exactOrderPriceText = walletOrderbookAvailable
     ? (() => {
         try { return normalizeOrderPrice(price || String(lastPrice), side); }
@@ -1514,13 +1457,11 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   const exactOrderPriceRaw = exactOrderPriceText
     ? decimalToUnits(exactOrderPriceText, 18, "reject")
     : 0n;
-  const walletMax = useOrderbookMax({
-    enabled: walletOrderbookAvailable && showOrderForm,
-    address, chainId: walletChainId, escrowAddress: evmOrderbookConfig?.address,
-    side, base, quote, price: exactOrderPriceText, priceRaw: exactOrderPriceRaw,
-    baseRaw: exactBaseBalanceRaw, quoteRaw: exactQuoteBalanceRaw, feeBps: evmOrderbookConfig?.feeBps,
-  });
-  const exactMaxBaseRaw = walletMax.maxBaseRaw;
+  const exactMaxBaseRaw = side === "sell"
+    ? exactBaseBalanceRaw
+    : exactOrderPriceRaw > 0n
+      ? maxBuyBaseUnits(exactQuoteBalanceRaw, exactOrderPriceRaw)
+      : 0n;
   const formatBalance = (value: number) => value > 0
     ? value.toLocaleString("en-US", { maximumFractionDigits: 8, useGrouping: false })
     : "0.0000";
@@ -1543,12 +1484,11 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   // BUY : fee is charged on the quote spend, so max base = balance / (price × (1 + fee))
   // SELL: fee is deducted from the quote received, so max base = full base balance (no adjustment)
   const handleFillMax = () => {
-    if (!address || externalWalletOrderbookUnavailable) return;
     if (walletOrderbookAvailable) {
       setAmount(exactMaxBaseRaw > 0n ? unitsToDecimal(exactMaxBaseRaw, 18) : "");
       return;
     }
-    if (available <= 0) return;
+    if (!address || available <= 0) return;
     if (side === "buy") {
       if (effectivePrice <= 0) return;
       const maxQty = buyBalance / (effectivePrice * (1 + FEE_RATE));
@@ -1558,14 +1498,13 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     }
   };
   const handleFillMin = () => {
-    if (!address || externalWalletOrderbookUnavailable) return;
     if (walletOrderbookAvailable) {
       const minRaw = decimalToUnits(String(MIN_QUICK_FILL_QTY), 18, "floor");
       const selectedRaw = exactMaxBaseRaw < minRaw ? exactMaxBaseRaw : minRaw;
       setAmount(selectedRaw > 0n ? unitsToDecimal(selectedRaw, 18) : "");
       return;
     }
-    if (available <= 0) return;
+    if (!address || available <= 0) return;
     if (side === "buy") {
       if (effectivePrice <= 0) return;
       const maxQty = buyBalance / (effectivePrice * (1 + FEE_RATE));
@@ -1617,23 +1556,10 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     setAmount(Math.max(0, cur + delta * step).toFixed(3));
   }
 
-  async function handlePlaceOrder(escrowConsentAccepted = false) {
-    if (walletSessionBlocksOrder) {
-      setOrderError({ message: "Complete or retry the Reown pair-network check before trading.", code: "PAIR_NETWORK_UNVERIFIED" });
-      return;
-    }
+  async function handlePlaceOrder() {
     if (!address || !amount || amtNum <= 0) return;
-    if (externalWalletOrderbookUnavailable) {
-      setOrderError({
-        message: "Wallet-funded order-book settlement is not verified for this wallet and pair. Order submission remains disabled.",
-        code: "WALLET_SETTLEMENT_UNAVAILABLE",
-      });
-      return;
-    }
     let orderAmountText = amount;
     let orderPriceText = price || String(lastPrice);
-    let walletEscrowLockAmount = "";
-    let walletEscrowTotal = "";
     if (walletOrderbookAvailable) {
       try {
         orderAmountText = floorOrderQuantity(amount);
@@ -1641,8 +1567,6 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
         const quantityRaw = decimalToUnits(orderAmountText, 18, "reject");
         const priceRaw = decimalToUnits(orderPriceText, 18, "reject");
         const quoteRequiredRaw = limitBuyQuoteUnits(quantityRaw, priceRaw);
-        walletEscrowTotal = unitsToDecimal(quoteRequiredRaw, 18);
-        walletEscrowLockAmount = side === "buy" ? walletEscrowTotal : orderAmountText;
         if (evmBalancesLoading) {
           toast({ title: "Checking wallet balance", description: "Wait for the confirmed Ethereum balance before placing this order." });
           return;
@@ -1675,20 +1599,17 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       }
     }
 
-    if (walletOrderbookAvailable && !escrowConsentAccepted) {
-      setEvmEscrowConsentDetails({
-        side,
-        pair: symbol,
-        quantity: orderAmountText,
-        price: orderPriceText,
-        lockAmount: walletEscrowLockAmount,
-        lockAsset: side === "buy" ? quote : base,
-        total: walletEscrowTotal,
-        fee: estFee,
-        escrowAddress: evmOrderbookConfig?.address ?? "",
+    // ── LetsExchange max guard ────────────────────────────────────────────────
+    // belowLeMin is intentionally not a hard block here — the multi-venue router
+    // may find a provider (SimpleSwap, ChangeNOW) that accepts the amount even
+    // when it is below LetsExchange's minimum.  The API will reject with a clear
+    // error if truly no venue can fill the order.
+    if (!walletOrderbookAvailable && aboveLeMax) {
+      toast({
+        title: "Amount too high",
+        description: `Maximum trade via exchange is ${leMaxBase < 1 ? leMaxBase.toFixed(4) : leMaxBase.toFixed(2)} ${base}`,
+        variant: "destructive",
       });
-      setEvmEscrowConsentChecked(false);
-      setShowEvmEscrowConsent(true);
       return;
     }
 
@@ -1725,7 +1646,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     }
 
     if (!walletOrderbookAvailable && side === "buy" && amtNum * effectivePrice * (orderType === "market" ? 1.005 : 1) > buyBalance + 1e-12) {
-      toast({ title: "Insufficient trading balance", description: `Not enough available ${quote} in this trading route.`, variant: "destructive" });
+      toast({ title: "Insufficient trading balance", description: `Not enough available ${quote}. Use Swap for wallet-held funds.`, variant: "destructive" });
       isSubmittingRef.current = false;
       setIsSubmitting(false);
       setSubmissionStage("");
@@ -1737,17 +1658,9 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     // Quick-fill values are floored to eight decimals, leaving only a tiny
     // floating-point tolerance rather than accepting a rounded-up amount.
     if (!walletOrderbookAvailable && side === "sell" && amtNum > sellBalance + 1e-9) {
-      const readOnlyBalanceNetwork = walletAvailableOnEthereum
-        ? " on Ethereum"
-        : walletAvailableOnBnbChain
-          ? " on BNB Chain"
-          : "";
-      const insufficientBalanceDescription = usesApiBalance && walletAvailable > 0
-        ? `This order can spend only your trading balance (${maxSell} ${base}). Your ${formatBalance(walletAvailable)} ${base}${readOnlyBalanceNetwork} is view-only for this orderbook route.`
-        : `Available ${usesApiBalance ? "trading" : "wallet"} balance is ${maxSell} ${base}, but this order asks for ${formatBalance(amtNum)} ${base}. Reduce the amount or choose MAX.`;
       toast({
         title:       "Insufficient balance",
-        description: insufficientBalanceDescription,
+        description: `Your wallet has ${maxSell} ${base}, but this order asks for ${formatBalance(amtNum)} ${base}. Reduce the amount or choose MAX.`,
         variant:     "destructive",
       });
       isSubmittingRef.current = false;
@@ -1983,16 +1896,8 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     }
   }
 
-  const ethereumOrderbookPair =
-    !isFutures &&
-    supportsEthereumWalletOrderbookAsset(base) &&
-    supportsEthereumWalletOrderbookAsset(quote);
-  const pairNetwork = usePairNetworkSync(symbol, { enabled: ethereumOrderbookPair });
-  const walletSessionBlocksOrder = pairNetwork.blocked && !pairNetwork.routeUnavailable;
-
   return (
     <div className="flex flex-col bg-background overflow-x-hidden" style={{ height: "100%" }}>
-      <PairNetworkStatus state={pairNetwork} />
 
       {/* ── HEADER ── */}
       <div className="shrink-0 flex items-center px-3 pt-3 pb-2 border-b border-border gap-2">
@@ -2621,21 +2526,8 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                 <div className="rounded-xl border border-border bg-card/60 p-3">
                   <div className="text-xs font-semibold">Missing an Ethereum order?</div>
                   <p className="mt-1 text-[10px] text-muted-foreground">
-                    Paste a lock transaction hash to check just that order, or leave it blank to scan. This only syncs the order list; it does not send a wallet transaction.
+                    Scan confirmed escrow orders that are missing from My Orders. This only syncs the order list; it does not send a wallet transaction.
                   </p>
-                  <input
-                    type="text"
-                    data-testid="input-evm-recovery-tx-hash"
-                    value={evmRecoveryTxHash}
-                    onChange={(event) => setEvmRecoveryTxHash(event.target.value)}
-                    placeholder="Ethereum lock transaction hash (optional)"
-                    autoCapitalize="off"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    maxLength={66}
-                    disabled={recoveringEvmOrders}
-                    className="mt-2 w-full rounded-lg border border-border bg-background px-3 py-2 text-xs font-mono text-foreground placeholder:text-muted-foreground disabled:opacity-50"
-                  />
                   <button
                     type="button"
                     onClick={handleRecoverEvmOrders}
@@ -2694,44 +2586,6 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                     <X size={18} />
                   </button>
                 </div>
-                <div className="mt-3 grid grid-cols-2 gap-1 rounded-xl bg-secondary/60 p-1">
-                  <button
-                    type="button"
-                    data-testid="order-sheet-side-buy"
-                    aria-pressed={side === "buy"}
-                    disabled={isSubmitting}
-                    onClick={() => {
-                      if (side === "buy") return;
-                      setSide("buy");
-                      setAmount("");
-                      setOrderError(null);
-                    }}
-                    className={cn(
-                      "rounded-lg py-2 text-xs font-bold transition-colors disabled:opacity-50",
-                      side === "buy" ? "bg-green-600/20 text-green-300" : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    Buy {base}
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="order-sheet-side-sell"
-                    aria-pressed={side === "sell"}
-                    disabled={isSubmitting}
-                    onClick={() => {
-                      if (side === "sell") return;
-                      setSide("sell");
-                      setAmount("");
-                      setOrderError(null);
-                    }}
-                    className={cn(
-                      "rounded-lg py-2 text-xs font-bold transition-colors disabled:opacity-50",
-                      side === "sell" ? "bg-red-600/20 text-red-300" : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    Sell {base}
-                  </button>
-                </div>
               </div>
               <div
                 ref={orderFormRef}
@@ -2746,11 +2600,13 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
             {(<>
 
             {/* Non-custodial mode disclosure */}
-            {isSelfCustodyEvm && walletOrderbookAvailable && (
+            {isSelfCustodyEvm && (
               <div className="flex items-center gap-2 px-2.5 py-2 rounded-xl text-[11px] bg-primary/8 border border-primary/20">
                 <ShieldCheck size={12} className="text-primary shrink-0" />
                 <span className="text-primary/80 font-medium">
-                  Ethereum limit orders lock wallet funds until filled or canceled. Without a matching customer order, yours may remain open.
+                  {walletOrderbookAvailable
+                    ? "Ethereum limit orders lock wallet funds until filled or canceled. Without a matching customer order, yours may remain open."
+                    : "Wallet-funded order-book trading is unavailable on this network. Use an enabled wallet-escrow market or a wallet-to-wallet swap."}
                 </span>
               </div>
             )}
@@ -2861,13 +2717,53 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
               </button>
             </div>
 
+            {/* LE min/max + winning venue hint */}
+            {leMinBase > 0 && (
+              <div className="flex items-center justify-between text-[10px] px-1 -mt-0.5">
+                <span className={cn("font-semibold", belowLeMin ? "text-red-400" : "text-muted-foreground/55")}>
+                  Min: {leMinBase < 0.0001
+                    ? leMinBase.toFixed(8)
+                    : leMinBase < 1
+                      ? leMinBase.toFixed(6)
+                      : leMinBase.toFixed(4)
+                  } {base}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {leMaxBase > 0 && (
+                    <span className={cn("font-semibold", aboveLeMax ? "text-red-400" : "text-muted-foreground/40")}>
+                      Max: {leMaxBase < 1 ? leMaxBase.toFixed(4) : leMaxBase.toFixed(2)} {base}
+                    </span>
+                  )}
+                  {leMinData?.best_venue && (
+                    <span className={cn(
+                      "px-1 py-0.5 rounded text-[9px] font-bold border",
+                      VENUE_COLORS[leMinData.best_venue] ?? "text-muted-foreground",
+                      leMinData.best_venue === "changenow"  ? "bg-sky-500/10 border-sky-500/25" :
+                      leMinData.best_venue === "simpleswap" ? "bg-emerald-500/10 border-emerald-500/25" :
+                      leMinData.best_venue === "stealthex"  ? "bg-orange-500/10 border-orange-500/25" :
+                      "bg-violet-500/10 border-violet-500/25"
+                    )}>
+                      {VENUE_LABELS[leMinData.best_venue] ?? leMinData.best_venue}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+            {(belowLeMin || aboveLeMax) && (
+              <p className="text-[10px] text-red-400 px-1 -mt-0.5">
+                {belowLeMin
+                  ? `Amount is below the minimum required for this trade`
+                  : `Amount exceeds the maximum allowed for this trade`}
+              </p>
+            )}
+
             {/* % quick-fill bar */}
             <div className="relative pt-1 pb-1">
               <div className="flex justify-between px-1 mb-1">
                 {[25, 50, 75, 100].map(p => (
                   <button
                     key={p}
-                    disabled={balancesPending || (walletOrderbookAvailable && !walletMax.ready)}
+                    disabled={balancesPending}
                     onClick={() => {
                       if (balancesPending) return;
                       if (walletOrderbookAvailable) {
@@ -2895,16 +2791,6 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   className="h-full bg-primary rounded-full transition-all"
                   style={{
                     width: (() => {
-                      if (walletOrderbookAvailable) {
-                        if (exactMaxBaseRaw <= 0n) return "0%";
-                        try {
-                          const selected = decimalToUnits(amount || "0", 18, "floor");
-                          const bps = selected * 10_000n / exactMaxBaseRaw;
-                          // Only a bounded display percentage becomes a Number;
-                          // wallet balances and executable amounts remain integers.
-                          return `${Number(bps > 10_000n ? 10_000n : bps) / 100}%`;
-                        } catch { return "0%"; }
-                      }
                       const barMax = side === "sell"
                         ? (sellBalance > 0 ? sellBalance : grossSellBalance > 0 ? grossSellBalance : 1)
                         : (maxBuyNum  > 0 ? maxBuyNum   : grossBuyBalance  > 0 ? grossBuyBalance  : 1);
@@ -3142,7 +3028,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                 <div className="text-[10px] leading-relaxed text-blue-300/90">
                   {walletOrderbookAvailable
                     ? <><span className="font-bold text-blue-300">Wallet-funded limit trading is enabled.</span> Required funds are locked in Ethereum escrow until filled or canceled.</>
-                    : <><span className="font-bold text-blue-300">Wallet funds stay yours.</span> This order-book route can spend only its available trading balance.</>}
+                    : <><span className="font-bold text-blue-300">Wallet funds stay yours.</span> This order-book route uses your trading balance; use Swap for wallet-held funds.</>}
                 </div>
               </div>
             )}
@@ -3162,10 +3048,8 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                     type="button"
                     data-testid="trade-amount-min"
                     onClick={handleFillMin}
-                    disabled={!address || available <= 0 || balancesPending || externalWalletOrderbookUnavailable || (walletOrderbookAvailable && !walletMax.ready)}
-                    aria-label="Fill minimum spendable trade amount"
-                    title={available <= 0 ? "Min is unavailable because this order route has no spendable trading balance." : "Fill the minimum spendable amount"}
-                    className="text-[10px] font-bold px-2 py-1 rounded border border-border text-muted-foreground hover:text-foreground hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-40 disabled:text-muted-foreground disabled:border-border"
+                    disabled={!address || available <= 0 || balancesPending}
+                    className="text-[10px] font-bold px-2 py-1 rounded border border-border text-muted-foreground hover:text-foreground hover:bg-secondary disabled:opacity-50"
                   >
                     MIN
                   </button>
@@ -3173,96 +3057,61 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                     type="button"
                     data-testid="trade-amount-max"
                     onClick={handleFillMax}
-                    disabled={!address || available <= 0 || balancesPending || externalWalletOrderbookUnavailable || (walletOrderbookAvailable && !walletMax.ready)}
-                    aria-label="Fill maximum spendable trade amount"
-                    title={available <= 0 ? "Max is unavailable because this order route has no spendable trading balance." : "Fill the maximum spendable amount"}
-                    className="text-[10px] font-bold px-2 py-1 rounded border border-primary/30 text-primary hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-40 disabled:text-muted-foreground disabled:border-border"
+                    disabled={!address || available <= 0 || balancesPending}
+                    className="text-[10px] font-bold px-2 py-1 rounded border border-primary/30 text-primary hover:bg-primary/10 disabled:opacity-50"
                   >
                     MAX
                   </button>
                   <span className="text-xs font-semibold tabular-nums text-primary flex items-center gap-1">
-                    {balancesPending || (available <= 0 && walletAvailableLoading)
+                    {balancesPending || (available <= 0 && (linkedWalletBalancesLoading || (isEvm && evmBalancesLoading)))
                       ? "—"
                       : formatBalance(available > 0 ? available : walletAvailable)}&nbsp;{availableSym}
-                    {(walletAvailableOnBnbChain || walletAvailableOnEthereum) && (
-                      <span
-                        data-testid="text-trade-wallet-balance-chain"
-                        className="text-[9px] font-bold px-1 py-0.5 rounded border border-yellow-500/30 bg-yellow-500/10 text-yellow-300 leading-none"
-                      >
-                        {walletAvailableOnBnbChain ? "BNB Chain" : "Ethereum"}
-                      </span>
-                    )}
                     {!isEvm && side === "sell" && isNativeBase && chainInfo?.l2Label && (
                       <span className="text-[9px] font-bold px-1 py-0.5 rounded border border-primary/30 bg-primary/10 text-primary leading-none">
                         {chainInfo.l2Label}
                       </span>
                     )}
                   </span>
+                  <button
+                    onClick={() => setFundingSheetOpen(true)}
+                    className="rounded-full border-2 border-primary text-primary shrink-0 inline-flex items-center justify-center active:bg-primary/20 transition-colors"
+                    style={{ width: 22, height: 22, minWidth: 22, minHeight: 22 }}
+                  >
+                    <Plus size={10} strokeWidth={3} />
+                  </button>
                 </div>
               </div>
-              {walletOrderbookAvailable && walletMax.nativeSpend && (
-                <p role="status" className="text-[10px] text-amber-300">
-                  {walletMax.pending ? "Checking network fees before MAX…"
-                    : walletMax.error ?? (walletMax.ready
-                      ? `MAX keeps ${unitsToDecimal(walletMax.reserve, 18)} ETH for network fees${side === "buy" ? ", plus a trading-fee allowance" : "; the trading fee comes from proceeds"}. Final network fees can change.`
-                      : "MAX needs a verified network and fee estimate.")}
-                </p>
-              )}
               {/* Low balance hint — shown when no balance available on any source */}
-              {address && available === 0 && !apiBalancesLoading && (!isEvm || !evmBalancesLoading) && !linkedWalletBalancesLoading && !bnbChainBalancePending && !a8EthereumBalancePending && !bnbChainBalanceFailed && !a8EthereumBalanceFailed && walletAvailable <= 0 && (
+              {address && available === 0 && !apiBalancesLoading && (!isEvm || !evmBalancesLoading) && !linkedWalletBalancesLoading && walletAvailable <= 0 && (
                 <div className="flex items-center gap-1.5 text-[10px] text-amber-400/80 leading-tight px-0.5">
                   <span>
-                    No {availableSym} in this trading route. Receive funds into your connected wallet or choose a market with available balance.
+                    No {availableSym} in {isEvm ? "trading balance or connected wallet" : "wallet"} —{" "}
+                    get it via{" "}
+                    <a
+                      href="/swap"
+                      className="text-cyan-400 underline underline-offset-2 font-semibold"
+                    >
+                      Bridge
+                    </a>
+                    {" "}or receive funds into your connected wallet.
                   </span>
                 </div>
               )}
-              {!walletAvailableLoading && usesApiBalance && walletAvailable > 0 && !externalWalletOrderbookUnavailable && (
+              {!linkedWalletBalancesLoading && (isEvm ? !evmBalancesLoading : true) && usesApiBalance && walletAvailable > 0 && (
                 <div className="flex items-center gap-1.5 text-[10px] text-amber-400/80 leading-tight px-0.5">
                   <span>
-                    {walletAvailableOnEthereum
-                      ? `Your ${formatBalance(walletAvailable)} A8 is on Ethereum. This A8/BNB orderbook cannot spend it because cross-chain escrow is not verified. Min/Max stay disabled. `
-                      : walletAvailableOnBnbChain
-                      ? `Your ${formatBalance(walletAvailable)} BNB is on BNB Chain. This pair has no verified BNB Chain escrow, so Min/Max cannot use it. `
-                      : available <= 0
-                        ? "Wallet funds shown above are not available to this order-book route. Min/Max stay disabled. "
-                        : `Your wallet holds ${formatBalance(walletAvailable)} ${availableSym}, but this order-book route cannot use those funds directly. `}
-                    Use a pair with a verified wallet-funded order-book route.
+                    {available <= 0
+                      ? "Wallet funds shown above are not available to this order-book route yet. Use "
+                      : `Your wallet holds ${formatBalance(walletAvailable)} ${availableSym}, but this order-book route cannot use those funds directly. Use `}
+                    <a href="/swap" className="text-cyan-400 underline underline-offset-2 font-semibold">Swap</a>
+                    {" "}or use a wallet-funded P2P market where available.
                   </span>
-                </div>
-              )}
-              {externalWalletOrderbookUnavailable && (
-                <div
-                  data-testid="status-wallet-orderbook-unavailable"
-                  className="flex items-center gap-1.5 text-[10px] text-amber-400/80 leading-tight px-0.5"
-                  role="status"
-                >
-                  {isEvm
-                    ? "Wallet balance is view-only here. MIN/MAX and order submission stay disabled until Ethereum escrow readiness passes."
-                    : "Wallet-funded order-book settlement is not verified for this wallet and pair. This form stays disabled until a supported route is available."}
-                </div>
-              )}
-              {bnbChainBalanceFailed && (
-                <div
-                  data-testid="status-bnb-chain-balance-unavailable"
-                  className="flex items-center gap-1.5 text-[10px] text-amber-400/80 leading-tight px-0.5"
-                >
-                  Could not verify BNB on BNB Chain for this connected wallet. Min/Max stay disabled until a spendable balance and supported route are available.
-                </div>
-              )}
-              {a8EthereumBalanceFailed && (
-                <div
-                  data-testid="status-a8-ethereum-balance-unavailable"
-                  className="flex items-center gap-1.5 text-[10px] text-amber-400/80 leading-tight px-0.5"
-                >
-                  Could not verify A8 on Ethereum for this connected wallet. Min/Max stay disabled until a spendable balance and supported route are available.
                 </div>
               )}
               <div className="flex items-center justify-between">
                 <span className="text-xs text-muted-foreground border-b border-dashed border-muted-foreground/40">Max {side === "buy" ? "Buy" : "Sell"}</span>
                 <span className="text-xs font-semibold text-foreground tabular-nums">
-                  {balancesPending ? "—" : walletOrderbookAvailable
-                    ? walletMax.ready ? unitsToDecimal(exactMaxBaseRaw, 18) : "—"
-                    : side === "buy" ? maxBuy : maxSell}
+                  {balancesPending ? "—" : side === "buy" ? maxBuy : maxSell}
                 </span>
               </div>
               <div className="flex items-center justify-between">
@@ -3375,12 +3224,45 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   </div>
                 )}
 
-                {/* A missing escrow route must not trigger a wallet network change. */}
+                {/* Wrong chain — offer one-tap switch to Ethereum mainnet (where escrow is deployed) */}
                 {!orderResult.matched && orderResult.tradeId && !escrowTx && isEvm && !escrowAvailable && (
-                  <div className="pt-1.5 border-t border-blue-500/20">
+                  <div className="pt-1.5 border-t border-blue-500/20 space-y-1.5">
                     <p className="text-[11px] text-amber-300/80">
-                      On-chain locking isn't available on {chainLabel(walletChainId)} for this order. OrahDEX did not change your network; use an already-connected wallet session only when its exact settlement route is verified.
+                      On-chain locking isn't available on {chainLabel(walletChainId)}. Switch to
+                      Ethereum mainnet (or Sepolia testnet) to lock these funds on-chain.
                     </p>
+                    <button
+                      onClick={async () => {
+                        if (provider === "orah-wallet") {
+                          switchChain(1);
+                        } else {
+                          const eth = (window as any).ethereum;
+                          if (eth) {
+                            try {
+                              await eth.request({
+                                method: "wallet_switchEthereumChain",
+                                params: [{ chainId: "0x1" }],
+                              });
+                              switchChain(1);
+                            } catch (e) {
+                              toast({
+                                title: "Switch failed",
+                                description: "Open your wallet and switch to Ethereum, then try again.",
+                                variant: "destructive",
+                              });
+                            }
+                          }
+                        }
+                      }}
+                      className={cn(
+                        "flex items-center gap-1.5 text-[11px] font-bold px-3 py-1.5 rounded-lg transition-all",
+                        "bg-amber-600/20 text-amber-300 border border-amber-500/30",
+                        "hover:bg-amber-600/30 active:opacity-70",
+                      )}
+                    >
+                      <Link2 size={11} />
+                      Switch to Ethereum to lock
+                    </button>
                   </div>
                 )}
 
@@ -3439,21 +3321,24 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                     orderError.code === "NO_LIQUIDITY" ? "text-amber-400/80" : "text-red-400/80",
                   )}>
                     {orderError.code === "NO_LIQUIDITY"
-                      ? "No sellers at this price in the order book. Place a limit order to set your price or try again when liquidity is available."
+                      ? "No sellers at this price in the order book. Place a limit order to set your price, or use OrahBridge for an instant cross-chain swap below."
                       : orderError.code === "DEPOSIT_REQUIRED"
                       ? (usesApiBalance
                         ? `This route requires an existing ${side === "sell" ? base : quote} trading balance. Exchange-account top-ups are disabled; use a wallet-funded route instead.`
                         : isSelfCustodyEvm
-                          ? `Not enough ${side === "sell" ? base : quote} in your connected wallet. Receive more into that wallet before trading.`
-                          : `No ${side === "sell" ? base : quote} on-chain. Receive it into your connected wallet before trading.`)
+                          ? `Not enough ${side === "sell" ? base : quote} in your connected wallet. Use Bridge to swap for more.`
+                          : `No ${side === "sell" ? base : quote} on-chain. Use Bridge to swap into your connected wallet or receive it from another wallet.`)
                       : orderError.code === "INSUFFICIENT_FUNDS"
                       ? (usesApiBalance
                         ? `Not enough ${side === "sell" ? base : quote} in your trading balance. Exchange-account top-ups are disabled; use a wallet-funded route instead.`
-                        : `Not enough ${side === "sell" ? base : quote} on-chain. Receive it into your connected wallet before trading.`)
+                        : `Not enough ${side === "sell" ? base : quote} on-chain. Use Bridge to swap into your wallet or receive it from another wallet.`)
                       : orderError.message}
                   </p>
                   {orderError.code === "DEPOSIT_REQUIRED" && (
                     <div className="ml-6 mt-0.5 flex gap-3">
+                      <a href="/swap" className="text-xs font-bold text-cyan-400 underline underline-offset-2">
+                        Open Bridge →
+                      </a>
                       {!isSelfCustodyEvm && (
                         <a href={coinWalletHref} className="text-xs font-bold text-primary underline underline-offset-2">
                           Open Wallet →
@@ -3463,6 +3348,18 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   )}
                 </div>
 
+                {/* A separate swap is an explicit user action, never a claimed fill. */}
+                {orderError.code === "NO_LIQUIDITY" && (
+                    <div className="flex flex-col gap-2 px-3 py-2.5 rounded-xl border border-border/40 bg-card">
+                      <p className="text-xs text-muted-foreground">No order-book fill was made. Open Swap to request a separate quote.</p>
+                      <a
+                        href={`${BASE}/swap`}
+                        className="text-xs font-bold text-primary underline underline-offset-2"
+                      >
+                        Browse OrahBridge →
+                      </a>
+                    </div>
+                )}
               </div>
             )}
 
@@ -3478,14 +3375,14 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
             ) : (
               <>
               <button
-                onClick={() => handlePlaceOrder()}
-                disabled={!amount || amtNum <= 0 || isSubmitting || externalWalletOrderbookUnavailable || pairNetwork.blocked}
+                onClick={handlePlaceOrder}
+                disabled={!amount || amtNum <= 0 || isSubmitting || aboveLeMax}
                 className={cn(
                   "w-full py-3.5 rounded-xl text-sm font-bold text-white transition-all active:opacity-80 flex items-center justify-center gap-2",
                   side === "sell"
                     ? "bg-red-600 shadow-lg shadow-red-500/20"
                     : "bg-green-600 shadow-lg shadow-green-500/20",
-                  (!amount || amtNum <= 0 || isSubmitting || externalWalletOrderbookUnavailable) && "opacity-50 cursor-not-allowed"
+                  (!amount || amtNum <= 0 || isSubmitting || aboveLeMax) && "opacity-50 cursor-not-allowed"
                 )}
               >
                 {isSubmitting ? (
@@ -3556,7 +3453,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   revealOrderForm();
                 }
               }}
-              disabled={isSubmitting || walletSessionBlocksOrder || (showOrderForm && amtNum > 0 && (externalWalletOrderbookUnavailable || pairNetwork.blocked))}
+              disabled={isSubmitting}
               className={cn(
                 "flex-1 py-3 rounded-xl text-sm font-bold text-white transition-all active:opacity-80",
                 isSubmitting ? "opacity-50 cursor-not-allowed"
@@ -3585,7 +3482,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   revealOrderForm();
                 }
               }}
-              disabled={isSubmitting || walletSessionBlocksOrder || (showOrderForm && amtNum > 0 && (externalWalletOrderbookUnavailable || pairNetwork.blocked))}
+              disabled={isSubmitting}
               className={cn(
                 "flex-1 py-3 rounded-xl text-sm font-bold text-white transition-all active:opacity-80",
                 isSubmitting ? "opacity-50 cursor-not-allowed"
@@ -3605,6 +3502,82 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
           </>
         )}
       </div>
+
+      {/* ── FUNDING METHOD SHEET ── */}
+      {fundingSheetOpen && (
+        <>
+          <div
+            className="fixed inset-0 z-50 bg-black/60"
+            onClick={() => setFundingSheetOpen(false)}
+          />
+          <div
+            className="fixed bottom-0 left-0 right-0 z-50 bg-card rounded-t-2xl shadow-2xl"
+            style={{ paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 16px)" }}
+          >
+            {/* Handle */}
+            <div className="w-10 h-1 bg-border rounded-full mx-auto mt-3 mb-4" />
+
+            {/* Header */}
+            <div className="flex items-center justify-between px-5 mb-4">
+              <h2 className="text-base font-bold text-foreground">Select a Method</h2>
+              <button
+                onClick={() => setFundingSheetOpen(false)}
+                className="w-8 h-8 flex items-center justify-center rounded-full bg-secondary text-muted-foreground"
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            {/* Options */}
+            {([
+              {
+                icon: <ArrowLeftRight size={20} />,
+                label: "Transfer",
+                desc: "Wallet-to-wallet transfer using your coin wallet",
+                href: coinWalletHref,
+              },
+              {
+                icon: <Download size={20} />,
+                label: "Receive",
+                desc: "Show your connected wallet address for direct transfers",
+                href: coinWalletHref,
+              },
+              {
+                icon: <CreditCard size={20} />,
+                label: "Withdraw",
+                desc: "Send funds directly from your wallet to another wallet",
+                href: coinWalletHref,
+              },
+              {
+                icon: <Users2 size={20} />,
+                label: "P2P",
+                desc: "Multiple fiats, zero fees, and the best prices",
+                href: "/p2p",
+              },
+            ] as const).map(({ icon, label, desc, href }) => (
+              <button
+                key={label}
+                onClick={() => {
+                  setFundingSheetOpen(false);
+                  window.location.hash = "";
+                  const base = import.meta.env.BASE_URL.replace(/\/$/, "");
+                  window.location.href = base + href;
+                }}
+                className="w-full flex items-center gap-4 px-5 py-4 border-t border-border/50 hover:bg-white/5 active:bg-white/8 transition-colors text-left"
+              >
+                <div className="w-10 h-10 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shrink-0">
+                  {icon}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="text-[15px] font-semibold text-foreground leading-snug">{label}</p>
+                  <p className="text-[12px] text-muted-foreground mt-0.5 leading-snug">{desc}</p>
+                </div>
+                <ChevronRight size={16} className="text-muted-foreground shrink-0" />
+              </button>
+            ))}
+          </div>
+        </>
+      )}
 
       {/* ── ORDER TYPE SHEET ── */}
       {showOrderForm && orderTypeOpen && createPortal(
@@ -3650,96 +3623,6 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
         document.body,
       )}
 
-      {showEvmEscrowConsent && evmEscrowConsentDetails && createPortal(
-        <div
-          data-testid="evm-escrow-consent-overlay"
-          className="fixed inset-0 z-[160] flex items-end bg-black/75"
-        >
-          <section
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="evm-escrow-consent-title"
-            className="w-full max-h-[85dvh] overflow-y-auto rounded-t-2xl border border-border bg-card p-4 pb-[max(env(safe-area-inset-bottom),1rem)] shadow-2xl"
-          >
-            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-muted-foreground/40" />
-            <h2 id="evm-escrow-consent-title" className="text-base font-bold">
-              Approve funds lock?
-            </h2>
-            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-              This {evmEscrowConsentDetails.side.toUpperCase()} order will lock funds in Ethereum escrow. They stay locked until the order fills or you cancel it. Nothing moves until you approve the transaction in your wallet.
-            </p>
-            <div className="mt-4 space-y-2 rounded-xl border border-border bg-background/70 p-3 text-xs">
-              <div className="flex justify-between gap-3">
-                <span className="text-muted-foreground">Pair and amount</span>
-                <span className="text-right font-mono">{evmEscrowConsentDetails.pair} · {evmEscrowConsentDetails.quantity} {base}</span>
-              </div>
-              <div className="flex justify-between gap-3">
-                <span className="text-muted-foreground">Limit price</span>
-                <span className="font-mono">{evmEscrowConsentDetails.price} {quote}</span>
-              </div>
-              <div className="flex justify-between gap-3 border-t border-border pt-2">
-                <span className="text-muted-foreground">Will be locked</span>
-                <span className="font-mono font-semibold">{evmEscrowConsentDetails.lockAmount} {evmEscrowConsentDetails.lockAsset}</span>
-              </div>
-              <div className="flex justify-between gap-3">
-                <span className="text-muted-foreground">Estimated order total</span>
-                <span className="font-mono">{evmEscrowConsentDetails.total} {quote}</span>
-              </div>
-              <div className="flex justify-between gap-3">
-                <span className="text-muted-foreground">Estimated trading fee</span>
-                <span className="font-mono">{evmEscrowConsentDetails.fee}</span>
-              </div>
-              <div className="border-t border-border pt-2 text-[10px] leading-relaxed text-muted-foreground">
-                Ethereum network gas is separate and will be shown by your wallet.
-              </div>
-              {evmEscrowConsentDetails.escrowAddress && (
-                <div className="break-all text-[10px] text-muted-foreground">
-                  Escrow contract: <code>{evmEscrowConsentDetails.escrowAddress}</code>
-                </div>
-              )}
-            </div>
-            <label className="mt-4 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs leading-relaxed text-amber-100">
-              <input
-                type="checkbox"
-                data-testid="checkbox-evm-escrow-consent"
-                checked={evmEscrowConsentChecked}
-                onChange={(event) => setEvmEscrowConsentChecked(event.target.checked)}
-                className="mt-0.5 accent-amber-500"
-              />
-              <span>I approve locking the amount shown above in Ethereum escrow until it fills or I cancel.</span>
-            </label>
-            <div className="mt-4 flex gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowEvmEscrowConsent(false);
-                  setEvmEscrowConsentChecked(false);
-                  setEvmEscrowConsentDetails(null);
-                }}
-                className="flex-1 rounded-xl border border-border bg-secondary py-3 text-sm font-semibold text-muted-foreground"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                data-testid="button-approve-evm-escrow"
-                disabled={!evmEscrowConsentChecked}
-                onClick={() => {
-                  setShowEvmEscrowConsent(false);
-                  setEvmEscrowConsentChecked(false);
-                  setEvmEscrowConsentDetails(null);
-                  void handlePlaceOrder(true);
-                }}
-                className="flex-1 rounded-xl bg-primary py-3 text-sm font-bold text-primary-foreground disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                Continue to wallet
-              </button>
-            </div>
-          </section>
-        </div>,
-        document.body,
-      )}
-
       {/* ── MARKET SELECTOR DRAWER ── */}
       <MobileMarketSelector
         open={selectorOpen}
@@ -3761,6 +3644,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       <ShareToast visible={shareToastVisible} status={shareStatus} />
 
       {/* ── LOCK FUNDS DIALOG (confirmation + live status) ── */}
+      <CrossChainSwapPanel open={atomicSwapOpen} onOpenChange={setAtomicSwapOpen} />
 
       <LockFundsDialog
         open={lockDialogOpen}

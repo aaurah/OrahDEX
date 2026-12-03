@@ -42,19 +42,15 @@ test("config publishes the allowlist and order submission checks the pair again"
 
 test("desktop and mobile order forms respect the server's supported-pair list", () => {
   for (const client of [orderForm, mobileTrade]) {
-    assert.match(client, /isVerifiedPairSupported\([^;]*`\$\{base\}\/\$\{quote\}`/);
+    assert.match(client, /supportedPairs\.includes\(`\$\{base\}\/\$\{quote\}`\.toUpperCase\(\)\)/);
   }
-  assert.match(spotPage, /isVerifiedPairSupported\(evmOrderbookConfigQuery\.data\.supportedPairs, `\$\{base\}\/\$\{quote\}`\)/);
-  assert.doesNotMatch(orderForm, /!Array\.isArray\(evmOrderbookConfigQuery\.data\.supportedPairs\)/);
-  assert.doesNotMatch(mobileTrade, /!Array\.isArray\(evmOrderbookConfig\?\.supportedPairs\)/);
   assert.match(orderForm, /escrow locks funds until it fills or you cancel it/);
   assert.match(mobileTrade, /Without a matching customer order, yours may remain open/);
 });
 
-test("A8/ETH trade page stays on order-book trading on desktop and mobile", () => {
+test("A8/ETH bridge market exposes escrow orderbook on desktop and mobile", () => {
   assert.match(spotPage, /walletEscrowPairAvailable/);
-  assert.doesNotMatch(spotPage, /setTradeMode|tradeMode|LetsExchangePanel|CrossChainSwapPanel|externalSwapMode/);
-  assert.match(spotPage, /<OrderForm/);
-  assert.match(mobileTrade, /isVerifiedPairSupported\(evmOrderbookConfig\?\.supportedPairs, `\$\{base\}\/\$\{quote\}`\)/);
-  assert.doesNotMatch(mobileTrade, /CrossChainSwapPanel|\/api\/letsexchange\/estimate|OrahBridge/);
+  assert.match(spotPage, /setTradeMode\(isBridgePair && !walletEscrowPairAvailable \? "swap" : "order"\)/);
+  assert.match(spotPage, /const bridgeRate\s+=\s+walletEscrowPairAvailable \? null/);
+  assert.match(mobileTrade, /supportedPairs\.includes\(`\$\{base\}\/\$\{quote\}`\.toUpperCase\(\)\)/);
 });

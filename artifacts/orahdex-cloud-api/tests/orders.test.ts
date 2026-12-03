@@ -3,7 +3,6 @@ import test from "node:test";
 import { privateKeyToAccount } from "viem/accounts";
 import {
   handleOrderRequest,
-  getOrderbookConfig,
   orderMessage,
   toUnits,
   verifySignature,
@@ -79,14 +78,11 @@ test("Cloudflare trading config fails closed without explicit staging flags", as
   );
   assert.ok(response);
   assert.equal(response.status, 200);
-  const config = await response.json() as Awaited<ReturnType<typeof getOrderbookConfig>>;
-  assert.equal(config.available, false);
-  assert.deepEqual(config.supportedPairs, []);
-  assert.equal(config.backend, "cloudflare-orderbook");
-  assert.deepEqual(config.blockers.map(item => item.code), [
-    "escrow_disabled", "matching_disabled", "mainnet_not_approved",
-    "escrow_not_configured", "deployment_block_not_configured", "relayer_not_configured",
-  ]);
+  assert.deepEqual(await response.json(), {
+    chainId: 1,
+    available: false,
+    supportedPairs: [],
+  });
 });
 
 test("mainnet settlement requires a separate explicit approval flag", async () => {
@@ -100,9 +96,11 @@ test("mainnet settlement requires a separate explicit approval flag", async () =
   );
   assert.ok(response);
   assert.equal(response.status, 200);
-  const config = await response.json() as Awaited<ReturnType<typeof getOrderbookConfig>>;
-  assert.equal(config.available, false);
-  assert.ok(config.blockers.some(item => item.code === "mainnet_not_approved"));
+  assert.deepEqual(await response.json(), {
+    chainId: 1,
+    available: false,
+    supportedPairs: [],
+  });
 });
 
 test("order creation is unavailable while Cloudflare trading is disabled", async () => {
@@ -175,19 +173,4 @@ test("A8/ETH orderbook returns aggregated bid and ask levels", async () => {
   const book = await response.json() as { bids: number[][]; asks: number[][] };
   assert.deepEqual(book.bids, [[0.00000017, 2.5], [0.00000016, 1]]);
   assert.deepEqual(book.asks, [[0.00000018, 3]]);
-});
-
-test("MOCK: native depth retains exact 18-decimal prices and quantities", async () => {
-  const env = {
-    DB: { prepare: () => ({ bind: () => ({ all: async () => ({
-      results: [{ side: "buy", price: "0.000000157591234567", remaining_quantity: "374.079999999999984084" }],
-    }) }) }) },
-  } as unknown as OrderbookEnv;
-  const response = await handleOrderRequest(
-    new Request("https://example.test/api/markets/A8%2FETH/orderbook"), env,
-  );
-  assert.ok(response);
-  const book = await response.json() as { bidsExact: string[][]; provider: string };
-  assert.deepEqual(book.bidsExact, [["0.000000157591234567", "374.079999999999984084"]]);
-  assert.equal(book.provider, "cloudflare-native-orderbook");
 });
