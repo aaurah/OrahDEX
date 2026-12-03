@@ -12,6 +12,7 @@ import { useNotificationStore } from "@/store/useNotificationStore";
 import { cn, formatPrice } from "@/lib/utils";
 import { getEvmBalanceTokensForSymbols, useEvmBalances } from "@/hooks/useEvmBalances";
 import { useTradeWalletBalances } from "@/hooks/useTradeWalletBalances";
+import { useOrderbookMax } from "@/hooks/useOrderbookMax";
 import { getNativeSymbol } from "@/lib/chainConfig";
 import { useQuote, KEEPER_TIER_COLORS } from "@/hooks/useQuote";
 import { precheck, TradeTimer, reportTradeMetrics, getBadge, type PrecheckResult } from "@/lib/tradeEngine";
@@ -41,7 +42,6 @@ import {
   decimalToUnits,
   floorOrderQuantity,
   limitBuyQuoteUnits,
-  maxBuyBaseUnits,
   normalizeOrderPrice,
   percentOfUnits,
   unitsToDecimal,
@@ -525,6 +525,7 @@ export function OrderForm({
         supportedPairs?: string[];
         backend?: string;
         reason?: string;
+        feeBps?: number;
       };
     },
     enabled: shouldUseEthereumOrderbookEscrow,
@@ -646,6 +647,13 @@ export function OrderForm({
     ? (() => { try { return normalizeOrderPrice(price, side); } catch { return ""; } })()
     : "";
   const exactPriceRaw = exactPriceText ? decimalToUnits(exactPriceText, 18, "reject") : 0n;
+  const walletMax = useOrderbookMax({
+    enabled: walletOrderbookAvailable, address, chainId: walletChainId,
+    escrowAddress: evmOrderbookConfigQuery.data?.address,
+    side, base, quote, price: exactPriceText, priceRaw: exactPriceRaw,
+    baseRaw: exactBaseBalanceRaw, quoteRaw: exactQuoteBalanceRaw,
+    feeBps: evmOrderbookConfigQuery.data?.feeBps,
+  });
   const formatAmountInput = (value: number) => {
     if (!Number.isFinite(value) || value <= 0) return "";
     // Keep precision for low-priced assets while flooring so quick-fill never
@@ -1754,7 +1762,7 @@ export function OrderForm({
                 key={String(opt)}
                 type="button"
                 data-testid={`order-amount-${String(opt).toLowerCase()}`}
-                disabled={externalWalletOrderbookUnavailable || availableAmt <= 0}
+                disabled={externalWalletOrderbookUnavailable || availableAmt <= 0 || (walletOrderbookAvailable && !walletMax.ready)}
                 className={cn(
                   "flex-1 py-1.5 text-xs font-semibold border rounded-md transition-all",
                   opt === "MAX"
@@ -1764,11 +1772,11 @@ export function OrderForm({
                 )}
                 onClick={() => {
                   if (walletOrderbookAvailable) {
-                    const maxBaseRaw = side === "sell"
-                      ? exactBaseBalanceRaw
-                      : exactPriceRaw > 0n
-                        ? maxBuyBaseUnits(exactQuoteBalanceRaw, exactPriceRaw)
-                        : 0n;
+                    if (!walletMax.ready) {
+                      toast({ title: "Network fee estimate unavailable", description: walletMax.error ?? "Wait for a live fee estimate before using MAX." });
+                      return;
+                    }
+                    const maxBaseRaw = walletMax.maxBaseRaw;
                     let selectedRaw = maxBaseRaw;
                     if (opt === "MIN") {
                       const minRaw = decimalToUnits(String(MIN_QUICK_FILL_QTY), 18, "floor");
@@ -1811,6 +1819,15 @@ export function OrderForm({
               </button>
             ))}
           </div>
+
+          {walletOrderbookAvailable && walletMax.nativeSpend && (
+            <p role="status" className="text-[10px] text-amber-300">
+              {walletMax.pending ? "Checking network fees before MAX…"
+                : walletMax.error ?? (walletMax.ready
+                  ? `MAX keeps ${unitsToDecimal(walletMax.reserve, 18)} ETH for network fees${side === "buy" ? ", plus a trading-fee allowance" : "; the trading fee comes from proceeds"}. Final network fees can change.`
+                  : "MAX needs a verified network and fee estimate.")}
+            </p>
+          )}
 
           {/* ── EVM Sub-wallet (BSV users buying EVM assets) ─────────── */}
           {showEvmWalletInfo && (
