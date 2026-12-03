@@ -37,7 +37,7 @@ jobs:
         run: npm install --global @codacy/analysis-cli@0.33.0
 
       - name: Configure Codacy Analysis CLI
-        run: codacy-analysis init --auto --no-update-notifier
+        run: codacy-analysis init --auto Security --no-update-notifier
 
       - name: Install configured analyzers
         shell: bash
