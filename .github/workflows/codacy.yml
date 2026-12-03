@@ -1,15 +1,5 @@
-# This workflow uses actions that are not certified by GitHub.
-# They are provided by a third-party and are governed by
-# separate terms of service, privacy policy, and support
-# documentation.
-
-# This workflow checks out code, performs a Codacy security scan
-# and integrates the results with the
-# GitHub Advanced Security code scanning feature.  For more information on
-# the Codacy security scan action usage and parameters, see
-# https://github.com/codacy/codacy-analysis-cli-action.
-# For more information on Codacy Analysis CLI in general, see
-# https://github.com/codacy/codacy-analysis-cli.
+# Run Codacy's current local analysis CLI and upload its SARIF report to GitHub
+# code scanning. See https://docs.codacy.com/codacy-analysis-cli/.
 
 name: Codacy Security Scan
 
@@ -38,24 +28,49 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      # Execute Codacy Analysis CLI and generate a SARIF output with the security issues identified during the analysis
-      - name: Run Codacy Analysis CLI
-        uses: codacy/codacy-analysis-cli-action@d840f886c4bd4edc059706d09c6a1586111c540b
-        env:
-          DOCKER_API_VERSION: "1.40"
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
         with:
-          # Check https://github.com/codacy/codacy-analysis-cli#project-token to get your project token from your Codacy repository
-          # You can also omit the token and run the tools that support default configurations
-          project-token: ${{ secrets.CODACY_PROJECT_TOKEN }}
-          verbose: true
-          output: results.sarif
-          format: sarif
-          # Adjust severity of non-security issues
-          gh-code-scanning-compat: true
-          # Force 0 exit code to allow SARIF file generation
-          # This will handover control about PR rejection to the GitHub side
-          max-allowed-issues: 2147483647
-          fail-if-incomplete: true
+          node-version: 22
+
+      - name: Install Codacy Analysis CLI
+        run: npm install --global @codacy/analysis-cli@0.33.0
+
+      - name: Configure Codacy Analysis CLI
+        run: codacy-analysis init --auto --no-update-notifier
+
+      - name: Install configured analyzers
+        shell: bash
+        run: |
+          mapfile -t tools < <(jq -r '.tools[].toolId' .codacy/codacy.config.json)
+          if [ "${#tools[@]}" -eq 0 ]; then
+            echo "::error::Codacy generated no analyzers for this repository."
+            exit 1
+          fi
+
+          tool_args=()
+          for tool in "${tools[@]}"; do
+            tool_args+=(--tool "$tool")
+          done
+          codacy-analysis install --no-update-notifier "${tool_args[@]}"
+
+      - name: Run Codacy Analysis CLI
+        shell: bash
+        run: |
+          set +e
+          codacy-analysis analyze . \
+            --fail-if-missing \
+            --output-format sarif \
+            --output results.sarif \
+            --no-update-notifier
+          analysis_status=$?
+          set -e
+
+          # Findings are uploaded to GitHub for review; missing analyzers and
+          # other analysis errors must still fail this workflow.
+          if [ "$analysis_status" -gt 1 ]; then
+            exit "$analysis_status"
+          fi
 
       - name: Validate SARIF report
         shell: bash
@@ -64,7 +79,8 @@ jobs:
             type == "object" and
             .version == "2.1.0" and
             (.runs | type == "array") and
-            (.runs | length > 0)
+            (.runs | length > 0) and
+            all(.runs[]; (.tool.driver.name | type == "string") and (.tool.driver.name | length > 0))
           ' results.sarif >/dev/null; then
             echo "::error::Codacy generated an empty or invalid SARIF report; upload was blocked."
             exit 1
