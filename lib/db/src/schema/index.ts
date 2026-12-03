@@ -31,4 +31,5 @@ export * from "./fundingRates";
 export * from "./evmToBsvSwaps";
 export * from "./overlayRecords";
 export * from "./orderbookQuoteCandles";
+export * from "./tradeExecutionEvents";
 export * from "./userApiKeys";

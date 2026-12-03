@@ -1,0 +1,37 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+
+const mobileTrade = await readFile(
+  new URL("../src/pages/mobile/MobileTrade.tsx", import.meta.url),
+  "utf8",
+);
+const marketSelector = await readFile(
+  new URL("../src/components/mobile/MobileMarketSelector.tsx", import.meta.url),
+  "utf8",
+);
+
+test("closing the mobile order form also dismisses its order-type sheet", () => {
+  assert.match(
+    mobileTrade,
+    /const closeOrderForm = useCallback\(\(\) => \{\s*if \(isSubmitting\) return;\s*setOrderTypeOpen\(false\);\s*setShowOrderForm\(false\);/,
+  );
+  assert.match(mobileTrade, /onClick={closeOrderForm}/);
+  assert.match(mobileTrade, /\{showOrderForm && orderTypeOpen && createPortal\(/);
+});
+
+test("the order-type sheet renders above the trade sheet and Escape closes the top sheet first", () => {
+  assert.match(mobileTrade, /fixed inset-0 z-\[120\].*bg-black\/65/);
+  assert.match(mobileTrade, /data-testid="order-type-overlay"[\s\S]*?fixed inset-0 z-\[140\]/);
+  assert.match(
+    mobileTrade,
+    /if \(orderTypeOpen\) \{\s*setOrderTypeOpen\(false\);\s*\} else if \(!isSubmitting\) \{\s*setShowOrderForm\(false\);/,
+  );
+});
+
+test("mobile trade sheets dim the page without leaving a blur layer behind", () => {
+  assert.match(mobileTrade, /fixed inset-0 z-\[120\].*bg-black\/65(?!.*backdrop-blur)/);
+  assert.match(mobileTrade, /data-testid="order-type-overlay"[\s\S]*?bg-black\/60(?!.*backdrop-blur)/);
+  const backdrop = marketSelector.match(/\/\* Backdrop \*\/([\s\S]*?)\/\* Slide-in drawer \*\//)?.[1] ?? "";
+  assert.doesNotMatch(backdrop, /backdrop-blur/);
+});

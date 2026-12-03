@@ -1,14 +1,9 @@
 /**
- * swap.ts — AMM swap settlement with proper ledger accounting.
+ * swap.ts — provider-backed swap routes and legacy ledger AMM routes.
  *
- * For each swap:
- *  1. Check user's available balance of assetIn.
- *  2. Debit assetIn from available.
- *  3. Credit assetOut to available.
- *  4. All in one atomic DB transaction.
- *
- * The AMM price is computed from the marketsTable (same prices the chart shows).
- * A 0.3% fee is deducted from the output amount.
+ * Legacy internal routes priced only from market references are disabled.
+ * Provider-backed flows stay separate and must use their own live quote and
+ * provider settlement; neither route is order-book depth.
  */
 
 import { Router, type IRouter, type Response } from "express";
@@ -32,6 +27,10 @@ import { BoundedMap } from "../lib/boundedMap.js";
 const router: IRouter = Router();
 
 const FEE_PCT = 0.003; // 0.3%
+
+function isUnverifiedInternalSwapSource(source: string): boolean {
+  return source === "internal" || source === "split";
+}
 
 /**
  * Default server-side slippage tolerance.
@@ -140,6 +139,13 @@ router.post("/swap/challenge", (req, res) => {
 
 // ── POST /swap/quote ───────────────────────────────────────────────────────────
 // Returns an estimated output amount without mutating any state.
+router.post("/swap/quote", (_req, res) => {
+  res.status(503).json({
+    code: "UNVERIFIED_INTERNAL_LIQUIDITY",
+    error: "Reference-price estimates are not executable swap quotes. Use a separate provider route with a fresh live quote.",
+  });
+});
+
 router.post("/swap/quote", async (req, res) => {
   const { assetIn, assetOut, amountIn } = req.body ?? {};
   if (!assetIn || !assetOut || !amountIn) {
@@ -222,6 +228,13 @@ router.post("/swap/quote", async (req, res) => {
 // funds-theft but does NOT prevent a user from submitting swaps under a different
 // address to observe balance/rate data.  External (on-chain) wallets with zero
 // internal balance are safe; on-chain funds are never touched here.
+router.post("/swap", (_req, res) => {
+  res.status(503).json({
+    code: "UNVERIFIED_INTERNAL_LIQUIDITY",
+    error: "Internal ledger swaps are disabled until funded reserves or matched customer orders can back output settlement.",
+  });
+});
+
 router.post("/swap", async (req, res) => {
   const { walletAddress, assetIn, assetOut, amountIn, minAmountOut, signature, nonce } = req.body ?? {};
   if (!walletAddress || !assetIn || !assetOut || !amountIn) {
@@ -342,31 +355,18 @@ router.post("/swap/route", async (req, res) => {
     const [a, b]   = [String(assetIn).toUpperCase(), String(assetOut).toUpperCase()];
     const splitOpt = allowSplit === true || allowSplit === "true";
     const decision = await getHybridRoute(a, b, amt, splitOpt);
-
-    // Build full internal quote using VWAP when available, oracle rate otherwise
-    let internalQuote: Record<string, unknown> | null = null;
-    const rate = decision.liquidity.vwap > 0 ? decision.liquidity.vwap : await resolveRate(a, b);
-    if (rate) {
-      const grossOut = amt * rate;
-      const fee      = grossOut * FEE_PCT;
-      internalQuote  = {
-        assetIn: a, assetOut: b,
-        amountIn:  amt.toFixed(8),
-        amountOut: (grossOut - fee).toFixed(8),
-        grossOut:  grossOut.toFixed(8),
-        fee:       fee.toFixed(8),
-        feePct:    FEE_PCT * 100,
-        rate:      rate.toFixed(8),
-        vwap:      decision.liquidity.vwap > 0 ? decision.liquidity.vwap.toFixed(8) : null,
-        slippage:  decision.liquidity.slippage !== null
-          ? parseFloat((decision.liquidity.slippage * 100).toFixed(4))
-          : null,
-        fillPct:   parseFloat(decision.liquidity.fillPct.toFixed(2)),
-      };
+    if (isUnverifiedInternalSwapSource(decision.source)) {
+      res.status(503).json({
+        code: "UNVERIFIED_INTERNAL_LIQUIDITY",
+        error: "The available orderbook route is not wired to matching settlement for this swap endpoint. No internal or split fill was executed.",
+      });
+      return;
     }
 
     res.json({
       source:                decision.source,
+      executable:            false,
+      providerQuoteRequired: true,
       fillBehavior:          decision.fillBehavior,
       reason:                decision.reason,
       routeVersion:          decision.routeVersion,
@@ -374,11 +374,11 @@ router.post("/swap/route", async (req, res) => {
       liquidity:             decision.liquidity,
       pairConfig:            decision.pairConfig,
       splitLegs:             decision.splitLegs,
-      internalQuote,
-      internalRate:          decision.internalRate,
-      fees:                  decision.fees,
-      effectiveRate:         decision.effectiveRate,
-      slippageEstimate:      decision.slippageEstimate,
+      internalQuote:         null,
+      internalRate:          null,
+      fees:                  null,
+      effectiveRate:         null,
+      slippageEstimate:      null,
     });
   } catch (err: any) {
     logger.error({ err }, "swap/route failed");
@@ -494,6 +494,13 @@ router.post("/swap/execute", async (req, res) => {
     }
 
     const source = decision.source;
+    if (isUnverifiedInternalSwapSource(source)) {
+      res.status(503).json({
+        code: "UNVERIFIED_INTERNAL_LIQUIDITY",
+        error: "Internal and split swaps are disabled because the ledger settlement is not backed by verified funded reserves or a matched orderbook fill. Use the separate provider route with a fresh quote.",
+      });
+      return;
+    }
 
     const requiresEvmSignature =
       source === "internal" ||
@@ -680,6 +687,14 @@ router.post("/swap/execute", async (req, res) => {
       } catch (metaErr) {
         logger.warn({ metaErr }, "swap/execute: meta-router selection failed, defaulting to letsexchange");
       }
+    }
+
+    if (chosenVenue === "simpleswap" || chosenVenue === "swapzone") {
+      res.status(503).json({
+        code: "UNVERIFIED_PROVIDER_EXECUTOR",
+        error: `The ${chosenVenue} quote has no matching execution adapter on this endpoint. No provider transaction was created.`,
+      });
+      return;
     }
 
     logger.info({ a, b, amt, chosenVenue }, "hybrid swap: external leg executing");

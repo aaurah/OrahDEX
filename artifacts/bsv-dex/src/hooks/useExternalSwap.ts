@@ -5,6 +5,8 @@ const API_BASE = import.meta.env.BASE_URL.replace(/\/$/, "") + "/api";
 export type ExternalSwapStatus =
   | "idle"
   | "creating"
+  | "execution_disabled"
+  | "commit_unknown"
   | "waiting_deposit"
   | "confirming"
   | "completing"
@@ -93,7 +95,11 @@ export function useExternalSwap() {
       if (!r.ok) {
         const msg = data?.error ?? "Swap creation failed";
         setError(msg);
-        setStatus("failed");
+        setStatus(data?.orderCreated === "unknown" || data?.retrySafe === false
+          ? "commit_unknown"
+          : data?.code === "ROUTE_EXECUTION_NOT_VERIFIED"
+            ? "execution_disabled"
+            : "failed");
         return null;
       }
 
@@ -116,8 +122,8 @@ export function useExternalSwap() {
       }
       return swapData;
     } catch (e: any) {
-      const msg = e?.message ?? "Network error";
-      if (mountedRef.current) { setError(msg); setStatus("failed"); }
+      const msg = "The request outcome could not be confirmed. Do not submit another swap until you check its status.";
+      if (mountedRef.current) { setError(`${e?.message ?? "Network error"} — ${msg}`); setStatus("commit_unknown"); }
       return null;
     }
   }, [pollStatus]);

@@ -4,6 +4,7 @@ import diagnosticsRouter from "./diagnostics.js";
 import marketsRouter from "./markets.js";
 import explorerRouter from "./explorer.js";
 import ordersRouter from "./orders.js";
+import tradeExecutionRouter from "./tradeExecution.js";
 import tradesRouter from "./trades.js";
 import portfolioRouter from "./portfolio.js";
 import futuresRouter from "./futures.js";
@@ -88,11 +89,15 @@ import crypto from "node:crypto";
 import { fetchPublicJson } from "../lib/safePublicFetch.js";
 import externalDepthRouter from "./externalDepth";
 import leEstimateShimRouter from "./leEstimateShim";
+import tradingReadinessRouter from "./tradingReadiness.js";
+import universalLiquidityRouter from "./universalLiquidity.js";
 
 const router: IRouter = Router()
 
 router.use(externalDepthRouter);
 router.use(leEstimateShimRouter);;
+router.use(tradingReadinessRouter);
+router.use(universalLiquidityRouter);
 
 // Public settings — only whitelisted keys exposed (Reown project ID is a public identifier)
 const PUBLIC_SETTING_KEYS = ["reown_project_id"];
@@ -115,6 +120,7 @@ router.use(diagnosticsRouter);
 router.use(marketsRouter);
 router.use(explorerRouter);
 router.use(ordersRouter);
+router.use(tradeExecutionRouter);
 router.use(advancedOrdersRouter);
 router.use(tradesRouter);
 router.use(portfolioRouter);
@@ -833,7 +839,7 @@ router.post("/wallet-request/challenge", walletRequestChallengeLimiter, async (r
     const { walletAddress, resource, method, resourceId, context } = req.body ?? {};
     if (
       typeof walletAddress !== "string" ||
-      !["withdrawal-history", "notifications", "social-notifications", "personal-api-keys"].includes(resource)
+      !["withdrawal-history", "notifications", "social-notifications", "personal-api-keys", "trade-execution-events"].includes(resource)
     ) {
       res.status(400).json({ error: "walletAddress and a supported resource are required." });
       return;

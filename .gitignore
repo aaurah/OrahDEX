@@ -73,6 +73,7 @@ secure-recovery/
 # Generated, public Solidity deployment artifact consumed by the Vite Admin build.
 /artifacts/bsv-dex/src/generated-contract-artifacts/
 *.sql
+!lib/db/drizzle/0001_trade_execution_events.sql
 !artifacts/orahdex-cloud-api/migrations/*.sql
 *.sql.gz
 *.dump

@@ -32,6 +32,7 @@ const LandingPage  = lazy(() => import("@/pages/Landing").then(m => ({ default: 
 const ExplorerPage = lazy(() => import("@/pages/Explorer").then(m => ({ default: m.ExplorerPage })));
 const Markets      = lazy(() => import("@/pages/Markets").then(m => ({ default: m.Markets })));
 const SpotTrading  = lazy(() => import("@/pages/Spot").then(m => ({ default: m.SpotTrading })));
+const ExchangePage = lazy(() => import("@/pages/Exchange").then(m => ({ default: m.ExchangePage })));
 const FuturesTrading = lazy(() => import("@/pages/Futures").then(m => ({ default: m.FuturesTrading })));
 const Portfolio    = lazy(() => import("@/pages/Portfolio").then(m => ({ default: m.Portfolio })));
 const WalletPage   = lazy(() => import("@/pages/Wallet"));
@@ -553,6 +554,14 @@ function Router() {
       {/* ── Landing page ── */}
       <Route path="/home">
         <Suspense fallback={<PageSkeleton />}><LandingPage /></Suspense>
+      </Route>
+
+      {/* Provider quote comparison; exact network is encoded after selection. */}
+      <Route path="/exchange">
+        <Suspense fallback={<PageSkeleton />}><ExchangePage /></Suspense>
+      </Route>
+      <Route path="/exchange/:pair">
+        <Suspense fallback={<PageSkeleton />}><ExchangePage /></Suspense>
       </Route>
 
       {/* ── Root: landing page ── */}

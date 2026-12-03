@@ -6,7 +6,8 @@ export type WalletRequestResource =
   | "withdrawal-history"
   | "notifications"
   | "social-notifications"
-  | "personal-api-keys";
+  | "personal-api-keys"
+  | "trade-execution-events";
 
 export type WalletRequestMethod = "GET" | "POST" | "DELETE";
 

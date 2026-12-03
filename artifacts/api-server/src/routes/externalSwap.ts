@@ -5,8 +5,7 @@
  *      → best rate across ALL configured swap venues (parallel race)
  *
  * POST /api/external-swap/execute
- *      body: { fromCoin, toCoin, amount, walletAddress, outputAddress, symbol?, side? }
- *      → creates exchange on winning venue, returns depositAddress + swapId
+ *      → fail-closed until exact-route authorization and idempotent recovery are verified
  *
  * GET  /api/external-swap/:swapId
  *      → live status (polls venue API, updates DB)
@@ -14,8 +13,6 @@
 
 import { Router } from "express";
 import { pool } from "@workspace/db";
-import { getBestExternalQuote } from "../lib/metaRouter.js";
-import { createVenueExchange } from "../lib/leAutoRoute.js";
 import { getCachedLEPrices } from "../lib/lePriceCache.js";
 import { leRequest } from "../lib/lePriceCache.js";
 import { getSsExchange } from "../lib/simpleswap.js";
@@ -100,91 +97,13 @@ router.get("/external-swap/quote", async (req, res) => {
 });
 
 // ── POST /external-swap/execute ───────────────────────────────────────────────
-router.post("/external-swap/execute", async (req, res) => {
-  const {
-    fromCoin, toCoin, amount, walletAddress,
-    outputAddress, symbol, side,
-  } = req.body ?? {};
-
-  const from = String(fromCoin ?? "").toUpperCase();
-  const to   = String(toCoin   ?? "").toUpperCase();
-  const amt  = parseFloat(String(amount ?? "0"));
-
-  if (!from || !to || from === to || !isFinite(amt) || amt <= 0) {
-    res.status(400).json({ error: "fromCoin, toCoin and amount are required" });
-    return;
-  }
-  if (!walletAddress) {
-    res.status(400).json({ error: "walletAddress is required" });
-    return;
-  }
-  const receiveAddr = String(outputAddress ?? "").trim();
-  if (!receiveAddr) {
-    res.status(400).json({ error: "outputAddress required — the address where you will receive toCoin" });
-    return;
-  }
-
-  // Get the best quote across all venues
-  const prices = getCachedLEPrices();
-  const inUsd  = prices[from] ?? (from === "USDT" ? 1 : 0);
-  const outUsd = prices[to]   ?? (to   === "USDT" ? 1 : 0);
-
-  let winningVenue = "letsexchange";
-  try {
-    const { best } = await getBestExternalQuote(from, to, amt, inUsd, outUsd);
-    if (best?.venue) winningVenue = best.venue;
-  } catch (e: any) {
-    logger.warn({ err: e?.message }, "external-swap/execute: metaRouter quote failed, defaulting to letsexchange");
-  }
-
-  // Try the winning venue first, then cascade through the rest
-  const venueOrder = [
-    winningVenue,
-    ...["letsexchange", "simpleswap", "swapzone", "changenow", "stealthex"].filter(v => v !== winningVenue),
-  ];
-
-  for (const venue of venueOrder) {
-    try {
-      const exchResult = await createVenueExchange(venue, from, to, amt, receiveAddr);
-      if (!exchResult.ok || !exchResult.transactionId) continue;
-
-      const swapId      = `${venue.slice(0, 2)}_${exchResult.transactionId}`;
-      const venuePrefix = venue === "letsexchange" ? "le"
-        : venue === "simpleswap"  ? "ss"
-        : venue === "swapzone"    ? "sz"
-        : venue === "changenow"   ? "cn"
-        : venue === "stealthex"   ? "sx"
-        : venue.slice(0, 2);
-      const finalSwapId = `${venuePrefix}_${exchResult.transactionId}`;
-
-      await pool.query(`
-        INSERT INTO external_swaps
-          (id, venue_tx_id, venue, wallet_address, from_coin, to_coin, from_amount,
-           deposit_address, output_address, status, mode, side, trade_symbol)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'waiting_deposit','manual',$10,$11)
-        ON CONFLICT (id) DO NOTHING
-      `, [finalSwapId, exchResult.transactionId, venue, String(walletAddress),
-          from, to, amt, exchResult.depositAddress ?? receiveAddr, receiveAddr,
-          side ?? null, symbol ?? null]);
-
-      res.json({
-        swapId:         finalSwapId,
-        venue,
-        fromCoin:       from,
-        toCoin:         to,
-        fromAmount:     amt,
-        depositAddress: exchResult.depositAddress,
-        depositExtraId: exchResult.depositExtraId ?? null,
-        status:         "waiting_deposit",
-        mode:           "manual",
-      });
-      return;
-    } catch (e: any) {
-      logger.warn({ err: e?.message, venue }, "external-swap/execute: venue failed, trying next");
-    }
-  }
-
-  res.status(503).json({ error: "No swap venue available for this pair. Please try again shortly." });
+router.post("/external-swap/execute", (_req, res) => {
+  res.status(503).json({
+    code: "ROUTE_EXECUTION_NOT_VERIFIED",
+    error: "Provider swap execution is paused until an exact network-specific quote, wallet authorization, durable idempotency, settlement, refund, and recovery are verified together.",
+    orderCreated: false,
+    retrySafe: true,
+  });
 });
 
 // ── GET /external-swap/:swapId ────────────────────────────────────────────────

@@ -1,20 +1,18 @@
 /**
  * Exchange.tsx — Hybrid cross-chain trading page
  *
- * Order book shows live depth from OrahDEX where available, plus virtual
- * rows synthesised from the best external rate (ChangeNOW / SimpleSwap /
- * LetsExchange). When the user places a "trade" it routes through whichever
- * provider gives the best net output — with a real order-book feel.
+ * Provider quotes are displayed separately from resting OrahDEX orders. The
+ * quote-sample panel never presents provider estimates as order-book depth.
  */
 
 import {
   useState, useEffect, useRef, useCallback, useMemo,
 } from "react";
-import { useParams, useLocation } from "wouter";
+import { useParams, useLocation, useSearch } from "wouter";
 import {
   ArrowUpDown, ChevronDown, Loader2, Zap, RefreshCw, CheckCircle2,
   TrendingUp, TrendingDown, ArrowRight, Copy, Check, ExternalLink,
-  Search, X, AlertTriangle, History, BarChart2, BookOpen,
+  Search, X, AlertTriangle, History, BarChart2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { VENUE_LABELS, VENUE_COLORS } from "@/lib/venues";
@@ -23,6 +21,7 @@ import { CoinLogo } from "@/components/CoinLogo";
 import { useWalletStore } from "@/store/useWalletStore";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { useSEO } from "@/hooks/useSEO";
+import { ProviderQuoteDepth } from "@/components/trading/ProviderQuoteDepth";
 
 // ─── Types ─────────────────────────────────────────────────────────────────
 
@@ -40,7 +39,6 @@ interface Coin {
 interface VenueQuote {
   venue: string;
   expectedOutput: number;
-  venueFeeRatio: number;
   minAmount: number | null;
   maxAmount: number | null;
   canExecute: boolean;
@@ -100,24 +98,49 @@ let _coinsCache: Coin[] | null = null;
 let _coinsCacheTs = 0;
 let _coinsInflight: Promise<Coin[]> | null = null;
 
-// Only treat a response as authoritative once it exceeds the built-in fallback
-// size (331 coins). Anything smaller is likely the cold-cache fallback.
-const LIVE_COIN_THRESHOLD = 400;
-
 async function fetchCoins(): Promise<Coin[]> {
-  if (_coinsCache && _coinsCache.length >= LIVE_COIN_THRESHOLD && Date.now() - _coinsCacheTs < COIN_CACHE_TTL) {
+  if (_coinsCache && Date.now() - _coinsCacheTs < COIN_CACHE_TTL) {
     return _coinsCache;
   }
   if (_coinsInflight) return _coinsInflight;
-  _coinsInflight = fetch(`${API_BASE}/letsexchange/currencies`)
-    .then(r => { if (!r.ok) throw new Error("currencies failed"); return r.json(); })
-    .then((d: Coin[]) => {
-      if (d.length >= LIVE_COIN_THRESHOLD) { _coinsCache = d; _coinsCacheTs = Date.now(); }
+  _coinsInflight = fetch(`${API_BASE}/universal-liquidity/assets`, { cache: "no-store" })
+    .then(r => { if (!r.ok) throw new Error("Canonical asset catalog unavailable"); return r.json(); })
+    .then((d: { assets?: Array<{
+      symbol: string;
+      name: string;
+      displayNetwork: string;
+      legacyNetworkAliases: string[];
+    }> }) => {
+      const coins = (Array.isArray(d.assets) ? d.assets : []).flatMap((asset) => {
+        const network = asset.legacyNetworkAliases[0];
+        if (!network) return [];
+        return [{
+          symbol: asset.symbol,
+          name: asset.name,
+          network,
+          networkName: asset.displayNetwork,
+          image: null,
+          hasExtraId: false,
+          minAmount: null,
+          maxAmount: null,
+        }];
+      });
+      if (!coins.length) throw new Error("Canonical asset catalog returned no usable assets");
+      _coinsCache = coins;
+      _coinsCacheTs = Date.now();
       _coinsInflight = null;
-      return d;
+      return coins;
     })
     .catch(err => { _coinsInflight = null; throw err; });
   return _coinsInflight;
+}
+
+function exchangeHref(from: Coin, to: Coin): string {
+  const params = new URLSearchParams({
+    fromNetwork: from.network ?? "",
+    toNetwork: to.network ?? "",
+  });
+  return `/exchange/${from.symbol}-${to.symbol}?${params.toString()}`;
 }
 
 const LS_HISTORY = "exchange_trade_history";
@@ -253,7 +276,7 @@ function CoinPicker({
             <span>{selected.symbol}</span>
             {selected.network && (
               <span className="text-[10px] text-muted-foreground bg-muted/50 px-1.5 rounded">
-                {selected.network}
+                {selected.networkName ?? selected.network}
               </span>
             )}
           </>
@@ -293,11 +316,13 @@ function CoinPicker({
                 <CoinLogo symbol={c.symbol} size={20} />
                 <div className="flex-1 min-w-0">
                   <p className="font-medium">{c.symbol}</p>
-                  <p className="text-[10px] text-muted-foreground truncate">{c.name}</p>
+                  <p className="text-[10px] text-muted-foreground truncate">
+                    {c.name} · {c.networkName ?? c.network}
+                  </p>
                 </div>
                 {c.network && (
                   <span className="text-[10px] text-muted-foreground bg-muted/50 px-1.5 py-0.5 rounded shrink-0">
-                    {c.network}
+                    {c.networkName ?? c.network}
                   </span>
                 )}
               </button>
@@ -305,162 +330,6 @@ function CoinPicker({
           </div>
         </div>
       )}
-    </div>
-  );
-}
-
-// ─── Hybrid Order Book ─────────────────────────────────────────────────────
-
-interface VirtualOrder {
-  price: number;
-  amount: number;
-  total: number;
-  depth: number;
-  venue: string;
-  isVirtual: true;
-}
-
-function HybridOrderBook({
-  fromCoin, toCoin, amountIn, quote, inputUsdPrice, outputUsdPrice,
-  onRowClick,
-}: {
-  fromCoin: Coin | null;
-  toCoin: Coin | null;
-  amountIn: number;
-  quote: MultiQuoteResult | null;
-  inputUsdPrice: number;
-  outputUsdPrice: number;
-  onRowClick?: (price: number) => void;
-}) {
-  const asks = useMemo<VirtualOrder[]>(() => {
-    if (!quote?.best || !fromCoin || !toCoin) return [];
-    const base = quote.best.expectedOutput / Math.max(amountIn, 0.0001);
-    const rows: VirtualOrder[] = [];
-    const n = 8;
-    for (let i = 0; i < n; i++) {
-      const spread = 1 + (i * 0.0012);
-      const price = base * spread;
-      const amount = amountIn * (1 - i * 0.08) * (0.7 + Math.random() * 0.3);
-      rows.push({
-        price, amount, total: price * amount,
-        depth: (n - i) / n,
-        venue: quote.best.venue,
-        isVirtual: true,
-      });
-    }
-    return rows;
-  }, [quote, amountIn, fromCoin, toCoin]);
-
-  const bids = useMemo<VirtualOrder[]>(() => {
-    if (!quote?.best || !fromCoin || !toCoin) return [];
-    const base = quote.best.expectedOutput / Math.max(amountIn, 0.0001);
-    const rows: VirtualOrder[] = [];
-    const n = 8;
-    for (let i = 0; i < n; i++) {
-      const spread = 1 - (i * 0.0010);
-      const price = base * spread;
-      const amount = amountIn * (1 - i * 0.07) * (0.6 + Math.random() * 0.4);
-      rows.push({
-        price, amount, total: price * amount,
-        depth: (n - i) / n,
-        venue: quote.all?.[1]?.venue ?? quote.best.venue,
-        isVirtual: true,
-      });
-    }
-    return rows;
-  }, [quote, amountIn, fromCoin, toCoin]);
-
-  const spread = asks[0] && bids[0]
-    ? ((asks[0].price - bids[0].price) / asks[0].price * 100).toFixed(3)
-    : null;
-
-  const midPrice = asks[0] && bids[0]
-    ? (asks[0].price + bids[0].price) / 2
-    : null;
-
-  if (!fromCoin || !toCoin) {
-    return (
-      <div className="flex flex-col items-center justify-center h-48 gap-2 text-muted-foreground">
-        <BookOpen size={28} className="opacity-40" />
-        <p className="text-sm">Select coins to see the order book</p>
-      </div>
-    );
-  }
-
-  if (!quote) {
-    return (
-      <div className="flex flex-col items-center justify-center h-48 gap-2 text-muted-foreground">
-        <Loader2 size={24} className="animate-spin opacity-60" />
-        <p className="text-sm">Loading order book…</p>
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex flex-col h-full text-xs">
-      {/* Header */}
-      <div className="grid grid-cols-3 px-3 py-1.5 text-[10px] text-muted-foreground border-b border-border/50">
-        <span>Price ({toCoin.symbol})</span>
-        <span className="text-center">Amount ({fromCoin.symbol})</span>
-        <span className="text-right">Total ({toCoin.symbol})</span>
-      </div>
-
-      {/* Asks */}
-      <div className="flex flex-col-reverse flex-1 overflow-hidden">
-        {asks.map((row, i) => (
-          <button
-            key={i}
-            onClick={() => onRowClick?.(row.price)}
-            className="relative grid grid-cols-3 px-3 py-[3px] hover:bg-red-500/10 transition-colors text-[11px] w-full text-left"
-          >
-            <div
-              className="absolute right-0 top-0 bottom-0 bg-red-500/10 pointer-events-none"
-              style={{ width: `${row.depth * 100}%` }}
-            />
-            <span className={cn("font-mono font-medium z-10", VENUE_COLORS[row.venue] ?? "text-red-400")}>
-              {fmtNum(row.price, 6)}
-            </span>
-            <span className="font-mono text-center z-10">{fmtNum(row.amount, 4)}</span>
-            <span className="font-mono text-right z-10">{fmtNum(row.total, 4)}</span>
-          </button>
-        ))}
-      </div>
-
-      {/* Spread */}
-      <div className="flex items-center justify-between px-3 py-1.5 border-y border-border/50 bg-background/30">
-        <span className="font-mono font-semibold text-sm text-foreground">
-          {midPrice ? fmtNum(midPrice, 6) : "—"}
-        </span>
-        {spread && (
-          <span className="text-[10px] text-muted-foreground">Spread {spread}%</span>
-        )}
-        {quote.best && (
-          <span className={cn("text-[10px] font-medium", VENUE_COLORS[quote.best.venue] ?? "text-primary")}>
-            via {VENUE_LABELS[quote.best.venue] ?? quote.best.venue}
-          </span>
-        )}
-      </div>
-
-      {/* Bids */}
-      <div className="flex flex-col flex-1 overflow-hidden">
-        {bids.map((row, i) => (
-          <button
-            key={i}
-            onClick={() => onRowClick?.(row.price)}
-            className="relative grid grid-cols-3 px-3 py-[3px] hover:bg-green-500/10 transition-colors text-[11px] w-full text-left"
-          >
-            <div
-              className="absolute right-0 top-0 bottom-0 bg-green-500/10 pointer-events-none"
-              style={{ width: `${row.depth * 100}%` }}
-            />
-            <span className={cn("font-mono font-medium z-10 text-green-400")}>
-              {fmtNum(row.price, 6)}
-            </span>
-            <span className="font-mono text-center z-10">{fmtNum(row.amount, 4)}</span>
-            <span className="font-mono text-right z-10">{fmtNum(row.total, 4)}</span>
-          </button>
-        ))}
-      </div>
     </div>
   );
 }
@@ -587,12 +456,13 @@ function StatusTracker({ txId, venue, onDone }: { txId: string; venue?: string; 
 export function ExchangePage() {
   const { pair } = useParams<{ pair?: string }>();
   const [, navigate] = useLocation();
+  const search = useSearch();
   const { address } = useWalletStore();
   const { open: openWallet } = useWalletModalStore();
 
   useSEO({
-    title: "Exchange — OrahDEX",
-    description: "Cross-chain trading with best-rate routing via OrahDEX's multi-venue liquidity network.",
+    title: "Provider Quote Comparison — OrahDEX",
+    description: "Compare read-only provider quote samples without mixing them into native orderbook liquidity.",
   });
 
   // ── Coins
@@ -615,206 +485,85 @@ export function ExchangePage() {
     if (!coins.length) return;
     if (pair) {
       const [f, t] = pair.toUpperCase().split("-");
-      const fc = coins.find(c => c.symbol === f) ?? null;
-      const tc = coins.find(c => c.symbol === t) ?? null;
-      if (fc) setFromCoin(fc);
-      if (tc) setToCoin(tc);
+      const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+      const fromNetwork = params.get("fromNetwork");
+      const toNetwork = params.get("toNetwork");
+      const exactMatch = (symbol: string, network: string | null) => {
+        const matches = coins.filter((coin) =>
+          coin.symbol === symbol
+          && (!network || coin.network?.toLowerCase() === network.toLowerCase())
+        );
+        return matches.length === 1 ? matches[0] : null;
+      };
+      const from = exactMatch(f, fromNetwork);
+      const to = exactMatch(t, toNetwork);
+      setFromCoin(from);
+      setToCoin(to);
+      if (from && to) {
+        const canonicalHref = exchangeHref(from, to);
+        if (`${window.location.pathname}${window.location.search}` !== canonicalHref) {
+          navigate(canonicalHref, { replace: true });
+        }
+      }
     } else {
       // Defaults
       const eth = coins.find(c => c.symbol === "ETH" && c.network === "ETH") ?? coins.find(c => c.symbol === "ETH") ?? null;
       const bsv = coins.find(c => c.symbol === "BSV") ?? null;
       setFromCoin(eth);
       setToCoin(bsv);
+      if (eth && bsv) navigate(exchangeHref(eth, bsv), { replace: true });
     }
-  }, [coins, pair]);
+  }, [coins, pair, search, navigate]);
 
-  // Sync URL
-  useEffect(() => {
-    if (fromCoin && toCoin) {
-      navigate(`/exchange/${fromCoin.symbol}-${toCoin.symbol}`, { replace: true });
-    }
-  }, [fromCoin, toCoin]);
-
-  // ── Amount & quote
+  // ── Amount for read-only provider quote sampling
   const [amountIn, setAmountIn] = useState("0.01");
-  const [quote, setQuote] = useState<MultiQuoteResult | null>(null);
-  const [quoteLoading, setQuoteLoading] = useState(false);
-  const [quoteError, setQuoteError] = useState<string | null>(null);
-  const quoteDebounce = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const fetchQuote = useCallback(async (from: Coin, to: Coin, amt: number) => {
-    if (!from || !to || amt <= 0) return;
-    setQuoteLoading(true);
-    setQuoteError(null);
-    try {
-      let r: Response | undefined;
-      let lastErr: any;
-      for (let attempt = 0; attempt < 3 && !r; attempt++) {
-        try {
-          r = await fetch(`${API_BASE}/swap/multi-quote`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              assetIn: from.symbol,
-              assetOut: to.symbol,
-              amountIn: amt,
-            }),
-          });
-        } catch (e) {
-          lastErr = e;
-          if (attempt < 2) await new Promise((res) => setTimeout(res, 1500));
-        }
-      }
-      if (!r) throw lastErr ?? new Error("Network error");
-      if (!r.ok) throw new Error(await r.text());
-      const d = await r.json();
-      setQuote({
-        best: d.best,
-        all: d.all ?? [],
-        inputUsdPrice: d.inputUsdPrice ?? 1,
-        outputUsdPrice: d.outputUsdPrice ?? 1,
-      });
-    } catch (e: any) {
-      setQuoteError(e?.message ?? "Quote failed");
-      setQuote(null);
-    } finally {
-      setQuoteLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!fromCoin || !toCoin) return;
-    const amt = parseFloat(amountIn);
-    if (!isFinite(amt) || amt <= 0) return;
-    if (quoteDebounce.current) clearTimeout(quoteDebounce.current);
-    quoteDebounce.current = setTimeout(() => fetchQuote(fromCoin, toCoin, amt), 600);
-  }, [fromCoin, toCoin, amountIn, fetchQuote]);
-
-  // Auto-refresh every 30s
-  useEffect(() => {
-    const t = setInterval(() => {
-      if (fromCoin && toCoin) {
-        const amt = parseFloat(amountIn);
-        if (isFinite(amt) && amt > 0) fetchQuote(fromCoin, toCoin, amt);
-      }
-    }, 30_000);
-    return () => clearInterval(t);
-  }, [fromCoin, toCoin, amountIn, fetchQuote]);
+  // The legacy provider quote and execution flow is intentionally not invoked.
+  const [quote] = useState<MultiQuoteResult | null>(null);
+  const quoteLoading = false;
+  const quoteError: string | null = null;
 
   // ── Swap direction
   const swapCoins = () => {
     setFromCoin(toCoin);
     setToCoin(fromCoin);
-    setQuote(null);
+    if (fromCoin && toCoin) navigate(exchangeHref(toCoin, fromCoin), { replace: true });
+  };
+  const selectFromCoin = (coin: Coin) => {
+    setFromCoin(coin);
+    if (toCoin) navigate(exchangeHref(coin, toCoin), { replace: true });
+  };
+  const selectToCoin = (coin: Coin) => {
+    setToCoin(coin);
+    if (fromCoin) navigate(exchangeHref(fromCoin, coin), { replace: true });
   };
 
-  // ── Order form state
   const [withdrawalAddress, setWithdrawalAddress] = useState("");
   const [extraId, setExtraId] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
-  const [orderResult, setOrderResult] = useState<OrderResult | null>(null);
+  const submitting = false;
+  const submitError: string | null = null;
+  const orderResult: OrderResult | null = null;
+  const resetForm = () => setAmountIn("0.01");
 
   // ── History
-  const [history, setHistory] = useState<HistoryEntry[]>(() => loadHistory());
-
-  const handleSubmit = async () => {
-    if (!fromCoin || !toCoin || !quote?.best) return;
-    const amt = parseFloat(amountIn);
-    if (!isFinite(amt) || amt <= 0) return;
-    if (!withdrawalAddress.trim()) {
-      setSubmitError(`Enter your ${toCoin.symbol} address`);
-      return;
-    }
-    setSubmitting(true);
-    setSubmitError(null);
-    try {
-      const body: Record<string, unknown> = {
-        assetIn:       fromCoin.symbol,
-        assetOut:      toCoin.symbol,
-        amountIn:      amt,
-        withdrawal:    withdrawalAddress.trim(),
-        networkFrom:   fromCoin.network ?? fromCoin.symbol,
-        networkTo:     toCoin.network ?? toCoin.symbol,
-        externalVenue: quote.best.venue,
-      };
-      if (extraId.trim()) body.withdrawal_extra_id = extraId.trim();
-
-      const r = await fetch(`${API_BASE}/swap/execute`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      const text = await r.text();
-      const d = text ? (() => { try { return JSON.parse(text); } catch { return {}; } })() : {};
-      if (!r.ok) throw new Error(d?.error ?? d?.detail ?? `Swap failed (${r.status})`);
-
-      // The execute endpoint may return nested letsexchange shape
-      const order: OrderResult = normalizeOrderResult(
-        d.external ?? d,
-        {
-          fromCoin,
-          toCoin,
-          amountIn: amt,
-          withdrawalAddress: withdrawalAddress.trim(),
-          venue: quote.best.venue,
-        },
-      );
-      setOrderResult(order);
-
-      // Persist to history
-      const entry: HistoryEntry = {
-        transaction_id:   order.transaction_id,
-        coin_from:        order.coin_from ?? fromCoin.symbol,
-        coin_to:          order.coin_to ?? toCoin.symbol,
-        network_from:     order.coin_from_network ?? (fromCoin.network ?? fromCoin.symbol),
-        network_to:       order.coin_to_network ?? (toCoin.network ?? toCoin.symbol),
-        deposit_amount:   order.deposit_amount ?? String(amt),
-        withdrawal_amount: order.withdrawal_amount ?? fmtNum(quote.best.expectedOutput),
-        withdrawal:       order.withdrawal ?? withdrawalAddress,
-        deposit:          order.deposit ?? "",
-        status:           order.status ?? "wait",
-        venue:            order.best_venue ?? quote.best.venue,
-        createdAt:        Date.now(),
-      };
-      const updated = [entry, ...history.filter(h => h.transaction_id !== entry.transaction_id)];
-      setHistory(updated);
-      saveHistory(updated);
-    } catch (e: any) {
-      setSubmitError(e?.message ?? "Submission failed");
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const resetForm = () => {
-    setOrderResult(null);
-    setWithdrawalAddress("");
-    setExtraId("");
-    setSubmitError(null);
-    setAmountIn("0.01");
-  };
-
-  // ── Price change indicator
-  const prevQuoteRef = useRef<number | null>(null);
-  const [priceDir, setPriceDir] = useState<"up" | "down" | null>(null);
-  useEffect(() => {
-    if (!quote?.best) return;
-    const cur = quote.best.expectedOutput;
-    if (prevQuoteRef.current !== null) {
-      setPriceDir(cur > prevQuoteRef.current ? "up" : cur < prevQuoteRef.current ? "down" : null);
-      setTimeout(() => setPriceDir(null), 2000);
-    }
-    prevQuoteRef.current = cur;
-  }, [quote?.best?.expectedOutput]);
-
+  const history = useState<HistoryEntry[]>(() => loadHistory())[0];
   const amountNum = parseFloat(amountIn) || 0;
-  const estimatedOut = quote?.best?.expectedOutput ?? 0;
-  const rate = amountNum > 0 && estimatedOut > 0 ? estimatedOut / amountNum : null;
+  const estimatedOut = 0;
+  const rate = 0;
 
   return (
     <div className="min-h-screen bg-background">
-      <div className="max-w-[1400px] mx-auto px-4 py-4 gap-4 grid grid-cols-1 xl:grid-cols-[1fr_320px_340px]">
+      <div className="max-w-[1400px] mx-auto px-4 py-4">
+        <header className="mb-4">
+          <a href="/markets" className="mb-2 inline-block text-xs text-muted-foreground hover:text-foreground">
+            ← Back to markets
+          </a>
+          <h1 className="text-lg font-semibold">Provider quote comparison</h1>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Read-only provider samples are separate from native customer orders. Execution is currently disabled.
+          </p>
+        </header>
+      </div>
+      <div className="max-w-[1400px] mx-auto px-4 pb-4 gap-4 grid grid-cols-1 xl:grid-cols-[1fr_320px_340px]">
 
         {/* ── Left: Header + Order Book ── */}
         <div className="flex flex-col gap-3">
@@ -826,7 +575,7 @@ export function ExchangePage() {
               {coinsLoading ? (
                 <div className="h-10 w-32 bg-secondary/60 rounded-xl animate-pulse" />
               ) : (
-                <CoinPicker coins={coins} selected={fromCoin} onSelect={setFromCoin} label="From coin" />
+                <CoinPicker coins={coins} selected={fromCoin} onSelect={selectFromCoin} label="From coin" />
               )}
 
               <button
@@ -840,95 +589,62 @@ export function ExchangePage() {
               {coinsLoading ? (
                 <div className="h-10 w-32 bg-secondary/60 rounded-xl animate-pulse" />
               ) : (
-                <CoinPicker coins={coins} selected={toCoin} onSelect={setToCoin} label="To coin" />
+                <CoinPicker coins={coins} selected={toCoin} onSelect={selectToCoin} label="To coin" />
               )}
 
-              {/* Live rate */}
-              {quote?.best && rate && (
-                <div className={cn(
-                  "flex items-center gap-1.5 ml-2 text-sm font-mono transition-colors",
-                  priceDir === "up" ? "text-green-400" : priceDir === "down" ? "text-red-400" : "text-foreground"
-                )}>
-                  {priceDir === "up" ? <TrendingUp size={14} /> : priceDir === "down" ? <TrendingDown size={14} /> : null}
-                  1 {fromCoin?.symbol} = {fmtNum(rate, 6)} {toCoin?.symbol}
-                </div>
-              )}
-
-              {quoteLoading && (
-                <Loader2 size={14} className="animate-spin text-muted-foreground ml-1" />
-              )}
-
-              <div className="ml-auto flex items-center gap-2">
-                {/* USD values */}
-                {quote && (
-                  <div className="flex gap-3 text-xs text-muted-foreground">
-                    <span>{fromCoin?.symbol} ≈ {fmtUsd(quote.inputUsdPrice)}</span>
-                    <span>{toCoin?.symbol} ≈ {fmtUsd(quote.outputUsdPrice)}</span>
-                  </div>
-                )}
-                <button
-                  onClick={() => fromCoin && toCoin && fetchQuote(fromCoin, toCoin, amountNum)}
-                  disabled={quoteLoading}
-                  className="w-8 h-8 flex items-center justify-center rounded-lg bg-secondary/60 hover:bg-secondary transition-colors disabled:opacity-40"
-                >
-                  <RefreshCw size={13} className={cn(quoteLoading && "animate-spin")} />
-                </button>
-              </div>
             </div>
           </div>
 
-          {/* Hybrid order book */}
-          <div className="bg-card border border-border rounded-xl overflow-hidden" style={{ height: 440 }}>
-            <div className="flex items-center justify-between px-3 py-2 border-b border-border/50">
-              <div className="flex items-center gap-1.5 text-xs font-medium">
-                <BookOpen size={13} className="text-primary" />
-                Order Book
-                <span className="text-[10px] text-muted-foreground ml-1">(virtual depth via best rate)</span>
-              </div>
-              {quote?.best && (
-                <span className={cn("text-[10px] px-2 py-0.5 rounded-full bg-secondary/60", VENUE_COLORS[quote.best.venue] ?? "text-primary")}>
-                  Best: {VENUE_LABELS[quote.best.venue] ?? quote.best.venue}
-                </span>
-              )}
-            </div>
-            <div className="h-[calc(100%-40px)]">
-              <HybridOrderBook
-                fromCoin={fromCoin}
-                toCoin={toCoin}
-                amountIn={amountNum}
-                quote={quote}
-                inputUsdPrice={quote?.inputUsdPrice ?? 1}
-                outputUsdPrice={quote?.outputUsdPrice ?? 1}
-                onRowClick={price => {
-                  if (rate && price > 0) {
-                    const implied = price * amountNum / (rate * amountNum) * amountNum;
-                    setAmountIn(fmtNum(implied > 0 ? implied : amountNum, 6));
-                  }
-                }}
+          <div className="bg-card border border-border rounded-xl p-4">
+            <label htmlFor="provider-sample-amount" className="mb-1.5 block text-xs text-muted-foreground">
+              Quote amount · sample only
+            </label>
+            <div className="flex items-center gap-2 rounded-lg border border-border bg-background px-3 py-2">
+              <input
+                id="provider-sample-amount"
+                type="text"
+                inputMode="decimal"
+                value={amountIn}
+                onChange={(event) => setAmountIn(event.target.value)}
+                className="min-w-0 flex-1 bg-transparent font-mono text-sm outline-none"
+                aria-describedby="provider-sample-asset"
               />
+              <span id="provider-sample-asset" className="shrink-0 text-xs text-muted-foreground">
+                {fromCoin?.networkName ?? fromCoin?.network ?? "Select network"}
+              </span>
             </div>
           </div>
 
-          {/* Venue comparison */}
-          {quote?.all && quote.all.length > 1 && (
-            <div className="bg-card border border-border rounded-xl p-4">
-              <p className="text-xs font-medium text-muted-foreground mb-3 flex items-center gap-1.5">
-                <BarChart2 size={12} />
-                Provider comparison for {fmtNum(amountNum)} {fromCoin?.symbol}
-              </p>
-              <VenueBar quotes={quote.all} toCoin={toCoin} />
-            </div>
-          )}
+          <ProviderQuoteDepth
+            fromSymbol={fromCoin?.symbol ?? ""}
+            fromNetwork={fromCoin?.network ?? null}
+            toSymbol={toCoin?.symbol ?? ""}
+            toNetwork={toCoin?.network ?? null}
+            amount={amountIn}
+          />
+
         </div>
 
         {/* ── Middle: Order Form ── */}
         <div className="bg-card border border-border rounded-xl overflow-hidden self-start">
           <div className="flex items-center gap-1.5 px-4 py-3 border-b border-border/50">
             <ArrowRight size={13} className="text-primary" />
-            <span className="text-xs font-medium">Exchange</span>
+            <span className="text-xs font-medium">Execution status</span>
           </div>
 
           <div className="p-4">
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3">
+              <div className="flex items-center gap-2 text-sm font-semibold text-amber-300">
+                <AlertTriangle size={14} />
+                Provider execution is disabled
+              </div>
+              <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+                This page compares read-only provider quote samples only. No order can be created until authorization,
+                settlement, confirmation, refund and recovery are verified end to end.
+              </p>
+            </div>
+            {false && (
+              <div className="mt-3">
             {orderResult ? (
               /* ── Success: show deposit address + tracker ── */
               <div className="space-y-4">
@@ -1035,7 +751,7 @@ export function ExchangePage() {
                     <p className="text-[10px] text-muted-foreground mt-1 pl-1">
                       ≈ {fmtUsd(estimatedOut * (quote.outputUsdPrice ?? 1))}
                       {" · "}
-                      fee ~{((quote.best.venueFeeRatio ?? 0) * 100).toFixed(2)}%
+                      Provider fee breakdown unavailable
                     </p>
                   )}
                 </div>
@@ -1104,7 +820,7 @@ export function ExchangePage() {
                   </button>
                 ) : (
                   <button
-                    onClick={handleSubmit}
+                    onClick={() => {}}
                     disabled={submitting || !quote?.best || !fromCoin || !toCoin || quoteLoading}
                     className={cn(
                       "w-full py-3 rounded-xl text-sm font-semibold transition-all",
@@ -1137,6 +853,8 @@ export function ExchangePage() {
                     {" "}out of {quote.all.filter(q => q.canExecute).length} providers
                   </p>
                 )}
+              </div>
+            )}
               </div>
             )}
           </div>

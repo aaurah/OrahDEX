@@ -16,6 +16,7 @@ export const ESCROW_ABI = parseAbi([
 export const ORDERBOOK_ESCROW_ABI = parseAbi([
   "function openOrder(bytes32 orderId,uint8 side,address baseToken,address quoteToken,uint256 baseAmount,uint256 quoteAmount,uint256 limitPriceX18,uint64 expiresAt) payable",
   "function cancel(bytes32 orderId)",
+  "function orders(bytes32) view returns (address maker,address baseToken,address quoteToken,uint256 originalBaseAmount,uint256 remainingBaseAmount,uint256 remainingEscrowAmount,uint256 limitPriceX18,uint64 expiresAt,uint8 side,bool active)",
 ]);
 
 /**

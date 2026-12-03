@@ -16,7 +16,6 @@ import { eq, and, inArray } from "drizzle-orm";
 import crypto from "node:crypto";
 import { setImmediate as yieldToRequests } from "node:timers/promises";
 import { logger } from "./logger.js";
-import { guardedInterval } from "./selfHealing.js";
 import { FALLBACK_PRICES, seedMarketsIfNeeded } from "./priceUpdater.js";
 import { serviceState } from "./serviceState.js";
 import { isDbConnError } from "./dbErrors.js";
@@ -408,29 +407,5 @@ async function runCycle(): Promise<void> {
 
 /* ── Public start function ──────────────────────────────────────────────── */
 export function startLiquidityBot(): void {
-  logger.info("Liquidity bot starting — seeding order books…");
-
-  // Seed markets (fast no-op after first run) then hand full control to
-  // guardedInterval.  The previous pattern called runCycle() directly before
-  // guardedInterval started, which meant guardedInterval's busy-lock was never
-  // set for that first run.  When the first cycle ran long (many chunks × pool
-  // wait), guardedInterval fired a second concurrent cycle at T+120 s, stacking
-  // multiple cycles and exhausting the connection pool.
-  //
-  // Fix: seed fire-and-forget, then guardedInterval owns ALL cycles starting at
-  // initialDelayMs=500 ms (seed completes well within that window).
-  seedMarketsIfNeeded()
-    .catch(err => logger.warn({ err }, "Liquidity bot: market seed failed (non-fatal)"));
-
-  // initialDelayMs=180_000: wait 3 minutes before the first run so all other
-  // background services can complete their first tick.  The bot fires 500 ms
-  // after startup previously, immediately saturating the pool and causing every
-  // other service to fail and be marked DEAD before they even got a chance to run.
-  //
-  // Smaller batches leave memory and connection headroom for interactive APIs.
-  // runCycle retains its own lock if the scheduler's timeout elapses.
-  guardedInterval("liquidity-bot", runCycle, 120_000, {
-    timeoutMs:      300_000,
-    initialDelayMs: 180_000,
-  });
+  logger.warn("Synthetic liquidity bot disabled; only verified customer orders count as market liquidity.");
 }

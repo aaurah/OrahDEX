@@ -20,21 +20,20 @@ permissions:
 jobs:
   create-fix-pull-requests:
     runs-on: ubuntu-latest
-    # GitHub does not allow the secrets context directly in step conditions.
-    # Resolve credentials here without logging their values.
     env:
-      JF_URL: ${{ secrets.JF_URL || vars.JF_URL }}
-      JF_ACCESS_TOKEN: ${{ secrets.JF_ACCESS_TOKEN || secrets.JFROG_ACCESS_TOKEN }}
+      # Secrets are supported in job env, but not directly in step conditions.
+      # Pass only configuration presence here, never the credential itself.
+      FROGBOT_CONFIGURED: ${{ (secrets.JF_URL != '' || vars.JF_URL != '') && (secrets.JF_ACCESS_TOKEN != '' || secrets.JFROG_ACCESS_TOKEN != '') }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Validate Frogbot configuration
-        if: ${{ env.JF_URL == '' || env.JF_ACCESS_TOKEN == '' }}
+        if: ${{ env.FROGBOT_CONFIGURED != 'true' }}
         run: |
           echo "::warning::Skipping Frogbot scan. Configure JF_URL (secret or repository variable) and JF_ACCESS_TOKEN (or JFROG_ACCESS_TOKEN) secrets."
 
       - uses: jfrog/frogbot@5d9c42c30f1169d8be4ba5510b40e75ffcbbc2a9  # v2.21.2
-        if: ${{ env.JF_URL != '' && env.JF_ACCESS_TOKEN != '' }}
+        if: ${{ env.FROGBOT_CONFIGURED == 'true' }}
         env:
           # [Mandatory if the two conditions below are met]
           # 1. The project uses npm, yarn 2, NuGet or .NET to download its dependencies

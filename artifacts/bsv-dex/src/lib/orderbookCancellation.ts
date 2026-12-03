@@ -1,4 +1,4 @@
-import { cancelOrderbookOrder } from "@/lib/escrow";
+import { cancelOrderbookOrder, readEvmOrderbookOrder } from "@/lib/escrow";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 const PENDING_CANCELLATIONS_KEY = "orahdex:pending-evm-orderbook-cancellations:v1";
@@ -209,19 +209,51 @@ export async function cancelEvmOrderbookOrder(params: {
     if (!response.ok) throw new Error("Could not verify this order before cancellation.");
     return response.json();
   };
+  const reconcileOnchainRefund = async () => {
+    const response = await fetch(
+      `${BASE}/api/orders/${encodeURIComponent(params.orderId)}/reconcile-evm-cancellation`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: AbortSignal.timeout(20_000),
+        body: JSON.stringify({ walletAddress: params.walletAddress }),
+      },
+    );
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(String(payload?.error ?? "Could not verify the on-chain refund."));
+    }
+    return payload;
+  };
 
   const currentOrder = await readServerOrder();
   if (String(currentOrder.walletAddress ?? "").toLowerCase() !== params.walletAddress.toLowerCase()) {
     throw new Error("This order does not belong to the connected wallet.");
   }
-  if (String(currentOrder.status) === "cancelled") {
-    throw new Error("The server lists this order as cancelled, but that alone does not prove a wallet refund. Use Recover Ethereum orders to check active escrow, or sync an existing cancellation transaction. No new transaction was submitted.");
+  const onchainOrder = await readEvmOrderbookOrder({
+    escrowAddress,
+    orderKey: orderKey as `0x${string}`,
+    chainId: 1,
+  });
+  if (onchainOrder.maker.toLowerCase() !== params.walletAddress.toLowerCase()) {
+    throw new Error("The Ethereum escrow owner does not match the connected wallet.");
   }
-  if (String(currentOrder.status) === "filled") {
-    throw new Error("This order is already filled. No cancellation transaction was submitted.");
-  }
-  if (!["open", "pending", "processing", "partial"].includes(String(currentOrder.status))) {
-    throw new Error("Order status changed. Refresh My Orders before retrying.");
+  if (!onchainOrder.active || onchainOrder.remainingEscrowAmount <= 0n) {
+    try {
+      const result = await reconcileOnchainRefund();
+      return {
+        ...result,
+        id: params.orderId,
+        status: "cancelled",
+        txHash: String(result.cancellationTxHash ?? result.txid ?? ""),
+        txid: String(result.cancellationTxHash ?? result.txid ?? ""),
+      };
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "Refund event could not be verified.";
+      throw new Error(
+        `No active escrow funds remain on this order, so no cancellation transaction was submitted. The order may have settled or already refunded. ${detail}`,
+      );
+    }
   }
 
   const cancellation = await cancelOrderbookOrder({

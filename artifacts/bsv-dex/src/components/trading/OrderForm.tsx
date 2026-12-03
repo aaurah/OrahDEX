@@ -37,6 +37,15 @@ import {
 import { CHAIN_TOKEN_ADDRESSES, TOKEN_DECIMALS } from "@/lib/onChainLiquidity";
 import { cancelOrderbookOrder, lockOrderbookOrder } from "@/lib/escrow";
 import { keccak256, toBytes } from "viem";
+import {
+  decimalToUnits,
+  floorOrderQuantity,
+  limitBuyQuoteUnits,
+  maxBuyBaseUnits,
+  normalizeOrderPrice,
+  percentOfUnits,
+  unitsToDecimal,
+} from "@/lib/orderAmountMath";
 
 type Side = "buy" | "sell";
 type OrderType = "limit" | "market" | "stop";
@@ -357,7 +366,7 @@ export function OrderForm({
   symbol: string;
   currentPrice?: number;
   externalFill?: OrderFormFill | null;
-  onOrderPlaced?: () => void;
+  onOrderPlaced?: (execution?: { id: string; subjectType: "order" | "provider_swap" }) => void;
   onTradeFlash?: (fill: { price: number; side: "buy" | "sell" }) => void;
   externalSwapMode?: boolean;
   externalSwapRate?: number;
@@ -432,7 +441,7 @@ export function OrderForm({
 
   const [side, setSide]       = useState<Side>("buy");
   const [type, setType]       = useState<OrderType>("limit");
-  const [price, setPrice]     = useState<string>(currentPrice > 0 ? currentPrice.toFixed(2) : "");
+  const [price, setPrice]     = useState<string>(currentPrice > 0 ? String(currentPrice) : "");
   const [stopPrice, setStopPrice] = useState<string>("");
   const [amount, setAmount]   = useState<string>("");
   const [autoBorrow, setAutoBorrow] = useState(false);
@@ -551,6 +560,9 @@ export function OrderForm({
   useEffect(() => {
     if (walletOrderbookAvailable && type !== "limit") setType("limit");
   }, [walletOrderbookAvailable, type]);
+  useEffect(() => {
+    if (walletOrderbookAvailable && !price && currentPrice > 0) setPrice(String(currentPrice));
+  }, [walletOrderbookAvailable, price, currentPrice]);
 
   // Cross-chain derived values (must come after `base` is declared)
   const baseChain = getAssetNativeChain(base);
@@ -626,6 +638,12 @@ export function OrderForm({
   const availableAmt   = side === "sell" ? baseAvailable  : quoteAvailable;
   const availableSym   = side === "sell" ? base : quote;
   const walletAvailable = side === "sell" ? walletBase : walletQuote;
+  const exactBaseBalanceRaw = BigInt(baseBalEntry?.rawAmount ?? "0");
+  const exactQuoteBalanceRaw = BigInt(quoteBalEntry?.rawAmount ?? "0");
+  const exactPriceText = walletOrderbookAvailable && price
+    ? (() => { try { return normalizeOrderPrice(price, side); } catch { return ""; } })()
+    : "";
+  const exactPriceRaw = exactPriceText ? decimalToUnits(exactPriceText, 18, "reject") : 0n;
   const formatAmountInput = (value: number) => {
     if (!Number.isFinite(value) || value <= 0) return "";
     // Keep precision for low-priced assets while flooring so quick-fill never
@@ -780,7 +798,10 @@ export function OrderForm({
         useWalletStore.getState().triggerBalanceRefresh();
         // Flash the order book at the fill price
         onTradeFlash?.({ price: avgFillPrice, side: side as "buy" | "sell" });
-        setTimeout(() => onOrderPlaced?.(), 500);
+        setTimeout(() => {
+          const orderId = typeof data?.id === "string" ? data.id : "";
+          onOrderPlaced?.(orderId ? { id: orderId, subjectType: "order" } : undefined);
+        }, 500);
       },
       onError: (err: any) => {
         setEscrowStage("");
@@ -858,6 +879,46 @@ export function OrderForm({
       });
       return;
     }
+    let orderAmountText = amount;
+    let orderLimitPriceText = price;
+    if (walletOrderbookAvailable) {
+      try {
+        orderAmountText = floorOrderQuantity(amount);
+        orderLimitPriceText = normalizeOrderPrice(price, side);
+        const quantityRaw = decimalToUnits(orderAmountText, 18, "reject");
+        const priceRaw = decimalToUnits(orderLimitPriceText, 18, "reject");
+        const quoteRequiredRaw = limitBuyQuoteUnits(quantityRaw, priceRaw);
+        if (balancesLoading || balancesLastFetch === 0) {
+          toast({ title: "Checking wallet balance", description: "Wait for the confirmed Ethereum balance before placing this order." });
+          return;
+        }
+        if (side === "sell" && quantityRaw > exactBaseBalanceRaw) {
+          toast({
+            title: "Insufficient balance",
+            description: `The wallet has ${baseBalEntry?.amountExact ?? "0"} ${base}; the requested quantity is ${orderAmountText} ${base}.`,
+            variant: "destructive",
+          });
+          return;
+        }
+        if (side === "buy" && quoteRequiredRaw > exactQuoteBalanceRaw) {
+          toast({
+            title: "Insufficient balance",
+            description: `This limit order needs ${unitsToDecimal(quoteRequiredRaw, 18)} ${quote}; the verified wallet balance is ${quoteBalEntry?.amountExact ?? "0"} ${quote}.`,
+            variant: "destructive",
+          });
+          return;
+        }
+        if (orderAmountText !== amount) setAmount(orderAmountText);
+        if (orderLimitPriceText !== price) setPrice(orderLimitPriceText);
+      } catch (error) {
+        toast({
+          title: "Invalid order precision",
+          description: error instanceof Error ? error.message : "Use a valid amount and price.",
+          variant: "destructive",
+        });
+        return;
+      }
+    }
     if (walletOrderbookNetworkPending) {
       toast({
         title: "Wallet network not detected",
@@ -917,7 +978,7 @@ export function OrderForm({
           description: `Send ${fromAmount.toFixed(8)} ${fromCoin} to the deposit address shown below.`,
         });
         onTradeFlash?.({ price: effectiveRate, side: side as "buy" | "sell" });
-        onOrderPlaced?.();
+        onOrderPlaced?.({ id: result.swapId, subjectType: "provider_swap" });
       }
       return;
     }
@@ -926,8 +987,11 @@ export function OrderForm({
     // Block immediately if the balance is clearly too low.
     // EVM external wallets are skipped: the DEX never holds their funds and the
     // server validates actual on-chain balance before executing any trade.
-    const required     = parseFloat(amount);
-    const effectivePrice = price && parseFloat(price) > 0 ? parseFloat(price) : currentPrice;
+    const required     = parseFloat(orderAmountText);
+    const effectivePrice = (walletOrderbookAvailable ? orderLimitPriceText : price) &&
+      parseFloat(walletOrderbookAvailable ? orderLimitPriceText : price) > 0
+      ? parseFloat(walletOrderbookAvailable ? orderLimitPriceText : price)
+      : currentPrice;
     const total        = effectivePrice > 0 ? effectivePrice * required : 0;
     // 1e-9 tolerance covers toFixed(6) rounding so a legitimate 100% fill is
     // never falsely blocked by floating-point arithmetic.
@@ -954,13 +1018,15 @@ export function OrderForm({
     // ── Golden path: run precheck (or use cached result) before anything ──
     const timer = new TradeTimer();
     timer.mark("precheck");
-    const submitKey = buildPrecheckKey(amount, price);
+    const submitKey = buildPrecheckKey(orderAmountText, walletOrderbookAvailable ? orderLimitPriceText : price);
     let check = precheckResult;
     if (!check || precheckKeyRef.current !== submitKey) {
       check = await precheck({
         symbol, side, type,
-        amount:           parseFloat(amount),
-        price:            price ? parseFloat(price) : undefined,
+        amount:           parseFloat(orderAmountText),
+        price:            (walletOrderbookAvailable ? orderLimitPriceText : price)
+          ? parseFloat(walletOrderbookAvailable ? orderLimitPriceText : price)
+          : undefined,
         slippageBps:      Math.round(slippage * 100),
         availableBalance: availableAmt,
         currentPrice,
@@ -1020,9 +1086,11 @@ export function OrderForm({
         walletAddress: address,
         symbol,
         side,
-        quantity: parseFloat(amount).toString(),
+          quantity: walletOrderbookAvailable ? orderAmountText : parseFloat(amount).toString(),
         type,
-        price: type !== "market" ? parseFloat(price).toString() : "",
+          price: type !== "market"
+            ? walletOrderbookAvailable ? orderLimitPriceText : parseFloat(price).toString()
+            : "",
         stopPrice: type === "stop" ? parseFloat(stopPrice).toString() : "",
         chainId: isEvm && chainId ? String(chainId) : "",
         timeInForce,
@@ -1121,8 +1189,8 @@ export function OrderForm({
           side,
           base,
           quote,
-          quantity: amount,
-          price,
+          quantity: orderAmountText,
+          price: orderLimitPriceText,
           expiresAt: orderbookExpiresAt,
           from: address,
           chainId: 1,
@@ -1174,9 +1242,11 @@ export function OrderForm({
           walletAddress: address,
           side,
           type,
-          price:          type !== "market" ? parseFloat(price) : undefined,
+          price:          type !== "market"
+            ? walletOrderbookAvailable ? orderLimitPriceText : parseFloat(price)
+            : undefined,
           stopPrice:      type === "stop" ? parseFloat(stopPrice) : undefined,
-          quantity:       parseFloat(amount),
+          quantity:       walletOrderbookAvailable ? orderAmountText : parseFloat(amount),
           timeInForce:    type === "market" ? "IOC" : "GTC",
           networkType:    isEvm ? "evm" : network === 'bch' ? "bch" : network === 'btc' ? "btc" : network === 'sol' ? "sol" : "bsv",
           walletSource:   (isOrahWallet && !isEvm) ? "orah" : "external",
@@ -1575,6 +1645,10 @@ export function OrderForm({
                 data-testid="order-price-input"
                 value={price}
                 onChange={(e) => setPrice(e.target.value)}
+                onBlur={() => {
+                  if (!walletOrderbookAvailable || !price) return;
+                  try { setPrice(normalizeOrderPrice(price, side)); } catch { /* submit validation reports invalid input */ }
+                }}
                 className="flex-1 min-w-0 bg-transparent text-right text-foreground font-mono focus:outline-none"
                 placeholder="0.00"
                 min="0"
@@ -1685,6 +1759,22 @@ export function OrderForm({
                   (externalWalletOrderbookUnavailable || availableAmt <= 0) && "opacity-50 cursor-not-allowed"
                 )}
                 onClick={() => {
+                  if (walletOrderbookAvailable) {
+                    const maxBaseRaw = side === "sell"
+                      ? exactBaseBalanceRaw
+                      : exactPriceRaw > 0n
+                        ? maxBuyBaseUnits(exactQuoteBalanceRaw, exactPriceRaw)
+                        : 0n;
+                    let selectedRaw = maxBaseRaw;
+                    if (opt === "MIN") {
+                      const minRaw = decimalToUnits(String(MIN_QUICK_FILL_QTY), 18, "floor");
+                      if (minRaw < selectedRaw) selectedRaw = minRaw;
+                    } else if (opt !== "MAX") {
+                      selectedRaw = percentOfUnits(maxBaseRaw, opt);
+                    }
+                    setAmount(selectedRaw > 0n ? unitsToDecimal(selectedRaw, 18) : "");
+                    return;
+                  }
                   if (opt === "MIN") {
                     if (side === "buy") {
                       const px = price && parseFloat(price) > 0 ? parseFloat(price) : currentPrice;

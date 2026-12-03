@@ -42,6 +42,19 @@ import { buildOrderIntentMessage, buildOrderActionMessage, signWalletMessage } f
 import { CoinInfoSheet } from "@/components/mobile/CoinInfoSheet";
 import { CHAIN_TOKEN_ADDRESSES, TOKEN_DECIMALS } from "@/lib/onChainLiquidity";
 import { withWalletRequestTimeout } from "@/lib/walletRequestTimeout.mjs";
+import { TradingRouteReadiness } from "@/components/trading/TradingRouteReadiness";
+import { TradeExecutionTracker, type TradeExecutionSubjectType } from "@/components/trading/TradeExecutionTracker";
+import { ExecutionHistoryButtons } from "@/components/trading/ExecutionHistoryButtons";
+import {
+  decimalToUnits,
+  floorOrderQuantity,
+  limitBuyQuoteUnits,
+  maxBuyBaseUnits,
+  normalizeOrderPrice,
+  percentOfUnits,
+  stepOrderPrice,
+  unitsToDecimal,
+} from "@/lib/orderAmountMath";
 
 /* ── Notifications drawer — backed by the real notification store ── */
 const TYPE_ICON: Record<string, React.ReactNode> = {
@@ -646,6 +659,16 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       // Keep the order visible/open until wallet confirmation AND API proof
       // verification succeed. A pending prompt is not a completed refund.
     },
+    onSuccess: (result) => {
+      if (result?.refundConfirmed) {
+        toast({
+          title: "Ethereum refund confirmed",
+          description: `${result.refundAmount} ${result.refundAsset} returned by the escrow contract. It was not credited to the exchange ledger.`,
+        });
+      } else {
+        toast({ title: "Order cancelled", description: "The cancellation was confirmed." });
+      }
+    },
     onError: (err: any, _vars) => {
       toast({
         title: hasPendingEvmOrderbookCancellation(_vars.orderId, _vars.walletAddress) ? "Cancellation sync pending" : "Cancel failed",
@@ -751,6 +774,11 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     quantity: number;
     price: number;
   } | null>(_bootLockFlow?.order ?? null);
+  const [trackedExecution, setTrackedExecution] = useState<{
+    subjectType: TradeExecutionSubjectType;
+    id: string;
+    walletAddress: string;
+  } | null>(null);
   const [escrowTx, setEscrowTx] = useState<{ txHash: string; explorerUrl: string } | null>(_bootLockFlow?.tx ?? null);
   const { escrowAvailable, status: escrowStatus, lockOrder, cancelOrder: cancelOrderOnChain, isLoading: escrowLoading, errorMsg: escrowErrorMsg, txResult: escrowTxResult, reset: resetEscrow } = useEscrow();
   // Lock-funds confirmation dialog (opens when user taps "Lock funds on X")
@@ -883,6 +911,13 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
         quantity: Number(ordQtyDisplay) || 0,
         price:    Number(ordPriceDisplay) || 0,
       });
+      if (tradeId) {
+        setTrackedExecution({
+          subjectType: "order",
+          id: String(tradeId),
+          walletAddress: String(data?.walletAddress ?? address ?? ""),
+        });
+      }
       setAmount("");
 
       // ── Auto-open the lock-funds confirmation popup the moment the order
@@ -1114,6 +1149,11 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   }, [rawSymbol]);
   const [showOrderForm, setShowOrderForm] = useState(false);
   const [atomicSwapOpen, setAtomicSwapOpen] = useState(false);
+  const closeOrderForm = useCallback(() => {
+    if (isSubmitting) return;
+    setOrderTypeOpen(false);
+    setShowOrderForm(false);
+  }, [isSubmitting]);
   const scrollBodyRef  = useRef<HTMLDivElement>(null);
   const orderFormRef   = useRef<HTMLDivElement>(null);
   const revealOrderForm = useCallback(() => {
@@ -1124,14 +1164,19 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !isSubmitting) setShowOrderForm(false);
+      if (event.key !== "Escape") return;
+      if (orderTypeOpen) {
+        setOrderTypeOpen(false);
+      } else if (!isSubmitting) {
+        setShowOrderForm(false);
+      }
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => {
       document.body.style.overflow = previousOverflow;
       window.removeEventListener("keydown", closeOnEscape);
     };
-  }, [showOrderForm, isSubmitting]);
+  }, [showOrderForm, isSubmitting, orderTypeOpen]);
   const [receiveAddress, setReceiveAddress] = useState("");
   const baseChain = getAssetNativeChain(base);
   const canReceiveBase = walletCanReceive(network, baseChain);
@@ -1281,6 +1326,9 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
 
   const lastPrice = parseFloat(ticker?.lastPrice) || lePairPrice || liveBridgeRate || 0;
 
+  useEffect(() => {
+    if (walletOrderbookAvailable && !price && lastPrice > 0) setPrice(String(lastPrice));
+  }, [walletOrderbookAvailable, price, lastPrice]);
 
 
   // ── lockedBuySpend: quote asset spent in open buy orders ───────────────────
@@ -1441,6 +1489,10 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     ? bnbChainBalance
     : linkedWalletBalances[quote.toUpperCase()]
       ?? (evmTokenBalances.length > 0 ? erc20QuoteBalance : isNativeQuote ? walletBal : 0);
+  const exactBaseEntry = evmTokenBalances.find(t => t.symbol.toUpperCase() === base.toUpperCase());
+  const exactQuoteEntry = evmTokenBalances.find(t => t.symbol.toUpperCase() === quote.toUpperCase());
+  const exactBaseBalanceRaw = BigInt(exactBaseEntry?.rawAmount ?? "0");
+  const exactQuoteBalanceRaw = BigInt(exactQuoteEntry?.rawAmount ?? "0");
 
   // Orah Wallet users use the API ledger balance.
   // External wallets are on-chain-first: availability comes from wallet balances,
@@ -1472,6 +1524,20 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     availableSym.toUpperCase() === "A8" && needsA8EthereumBalance && walletAvailable > 0;
   const walletAvailableLoading = linkedWalletBalancesLoading ||
     (isEvm && evmBalancesLoading) || bnbChainBalancePending || a8EthereumBalancePending;
+  const exactOrderPriceText = walletOrderbookAvailable
+    ? (() => {
+        try { return normalizeOrderPrice(price || String(lastPrice), side); }
+        catch { return ""; }
+      })()
+    : "";
+  const exactOrderPriceRaw = exactOrderPriceText
+    ? decimalToUnits(exactOrderPriceText, 18, "reject")
+    : 0n;
+  const exactMaxBaseRaw = side === "sell"
+    ? exactBaseBalanceRaw
+    : exactOrderPriceRaw > 0n
+      ? maxBuyBaseUnits(exactQuoteBalanceRaw, exactOrderPriceRaw)
+      : 0n;
   const formatBalance = (value: number) => value > 0
     ? value.toLocaleString("en-US", { maximumFractionDigits: 8, useGrouping: false })
     : "0.0000";
@@ -1494,7 +1560,12 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   // BUY : fee is charged on the quote spend, so max base = balance / (price × (1 + fee))
   // SELL: fee is deducted from the quote received, so max base = full base balance (no adjustment)
   const handleFillMax = () => {
-    if (!address || available <= 0 || externalWalletOrderbookUnavailable) return;
+    if (!address || externalWalletOrderbookUnavailable) return;
+    if (walletOrderbookAvailable) {
+      setAmount(exactMaxBaseRaw > 0n ? unitsToDecimal(exactMaxBaseRaw, 18) : "");
+      return;
+    }
+    if (available <= 0) return;
     if (side === "buy") {
       if (effectivePrice <= 0) return;
       const maxQty = buyBalance / (effectivePrice * (1 + FEE_RATE));
@@ -1504,7 +1575,14 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     }
   };
   const handleFillMin = () => {
-    if (!address || available <= 0 || externalWalletOrderbookUnavailable) return;
+    if (!address || externalWalletOrderbookUnavailable) return;
+    if (walletOrderbookAvailable) {
+      const minRaw = decimalToUnits(String(MIN_QUICK_FILL_QTY), 18, "floor");
+      const selectedRaw = exactMaxBaseRaw < minRaw ? exactMaxBaseRaw : minRaw;
+      setAmount(selectedRaw > 0n ? unitsToDecimal(selectedRaw, 18) : "");
+      return;
+    }
+    if (available <= 0) return;
     if (side === "buy") {
       if (effectivePrice <= 0) return;
       const maxQty = buyBalance / (effectivePrice * (1 + FEE_RATE));
@@ -1517,6 +1595,12 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   };
 
   function stepPrice(delta: number) {
+    if (walletOrderbookAvailable && price) {
+      try {
+        setPrice(stepOrderPrice(price, delta < 0 ? -1 : 1, side));
+        return;
+      } catch { /* preserve legacy control for malformed unsubmitted input */ }
+    }
     const cur = parseFloat(price || String(lastPrice)) || lastPrice;
     const ref = lastPrice > 0 ? lastPrice : Math.abs(cur) || 1;
     // Step = 0.1% of the price magnitude (handles sub-satoshi like 1e-11)
@@ -1534,6 +1618,17 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     setStopPrice((cur + delta * step).toFixed(dps));
   }
   function stepAmount(delta: number) {
+    if (walletOrderbookAvailable) {
+      try {
+        const current = decimalToUnits(amount || "0", 18, "floor");
+        const step = 10n ** 15n;
+        const next = delta < 0
+          ? (current > step ? current - step : 0n)
+          : current + step;
+        setAmount(next > 0n ? unitsToDecimal(next, 18) : "");
+        return;
+      } catch { /* keep the legacy control for malformed input */ }
+    }
     const cur = parseFloat(amount || "0");
     const step = 0.001;
     setAmount(Math.max(0, cur + delta * step).toFixed(3));
@@ -1548,13 +1643,53 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       });
       return;
     }
+    let orderAmountText = amount;
+    let orderPriceText = price || String(lastPrice);
+    if (walletOrderbookAvailable) {
+      try {
+        orderAmountText = floorOrderQuantity(amount);
+        orderPriceText = normalizeOrderPrice(orderPriceText, side);
+        const quantityRaw = decimalToUnits(orderAmountText, 18, "reject");
+        const priceRaw = decimalToUnits(orderPriceText, 18, "reject");
+        const quoteRequiredRaw = limitBuyQuoteUnits(quantityRaw, priceRaw);
+        if (evmBalancesLoading) {
+          toast({ title: "Checking wallet balance", description: "Wait for the confirmed Ethereum balance before placing this order." });
+          return;
+        }
+        if (side === "sell" && quantityRaw > exactBaseBalanceRaw) {
+          toast({
+            title: "Insufficient balance",
+            description: `The wallet has ${exactBaseEntry?.amountExact ?? "0"} ${base}; this order needs ${orderAmountText} ${base}.`,
+            variant: "destructive",
+          });
+          return;
+        }
+        if (side === "buy" && quoteRequiredRaw > exactQuoteBalanceRaw) {
+          toast({
+            title: "Insufficient balance",
+            description: `This limit order needs ${unitsToDecimal(quoteRequiredRaw, 18)} ${quote}; the confirmed wallet balance is ${exactQuoteEntry?.amountExact ?? "0"} ${quote}.`,
+            variant: "destructive",
+          });
+          return;
+        }
+        if (orderAmountText !== amount) setAmount(orderAmountText);
+        if (orderPriceText !== price) setPrice(orderPriceText);
+      } catch (error) {
+        toast({
+          title: "Invalid order precision",
+          description: error instanceof Error ? error.message : "Use a valid amount and price.",
+          variant: "destructive",
+        });
+        return;
+      }
+    }
 
     // ── LetsExchange max guard ────────────────────────────────────────────────
     // belowLeMin is intentionally not a hard block here — the multi-venue router
     // may find a provider (SimpleSwap, ChangeNOW) that accepts the amount even
     // when it is below LetsExchange's minimum.  The API will reject with a clear
     // error if truly no venue can fill the order.
-    if (aboveLeMax) {
+    if (!walletOrderbookAvailable && aboveLeMax) {
       toast({
         title: "Amount too high",
         description: `Maximum trade via exchange is ${leMaxBase < 1 ? leMaxBase.toFixed(4) : leMaxBase.toFixed(2)} ${base}`,
@@ -1572,7 +1707,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     // ── CONTENT FINGERPRINT DEDUP (2-second window) ───────────────────────────
     // Prevents identical orders fired from multiple code paths (form button +
     // sticky bar button) within the same user interaction.
-    const fingerprint = `${symbol}:${side}:${amtNum.toFixed(8)}:${Math.floor(Date.now() / 2000)}`;
+    const fingerprint = `${symbol}:${side}:${walletOrderbookAvailable ? orderAmountText : amtNum.toFixed(8)}:${Math.floor(Date.now() / 2000)}`;
     if (lastOrderFingerprintRef.current === fingerprint) return;
     lastOrderFingerprintRef.current = fingerprint;
 
@@ -1595,7 +1730,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       return;
     }
 
-    if (side === "buy" && amtNum * effectivePrice * (orderType === "market" ? 1.005 : 1) > buyBalance + 1e-12) {
+    if (!walletOrderbookAvailable && side === "buy" && amtNum * effectivePrice * (orderType === "market" ? 1.005 : 1) > buyBalance + 1e-12) {
       toast({ title: "Insufficient trading balance", description: `Not enough available ${quote}. Use Swap for wallet-held funds.`, variant: "destructive" });
       isSubmittingRef.current = false;
       setIsSubmitting(false);
@@ -1607,7 +1742,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     // ── SELL guard: block impossible sell orders before the network round-trip ──
     // Quick-fill values are floored to eight decimals, leaving only a tiny
     // floating-point tolerance rather than accepting a rounded-up amount.
-    if (side === "sell" && amtNum > sellBalance + 1e-9) {
+    if (!walletOrderbookAvailable && side === "sell" && amtNum > sellBalance + 1e-9) {
       const readOnlyBalanceNetwork = walletAvailableOnEthereum
         ? " on Ethereum"
         : walletAvailableOnBnbChain
@@ -1635,7 +1770,11 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       : orderType === "trailing-stop"
       ? "stop"
       : orderType; // "limit" | "market"
-    const usePrice = needsLimitPrice ? (parseFloat(price || "0") || lastPrice || undefined) : undefined;
+    const usePrice = needsLimitPrice
+      ? walletOrderbookAvailable
+        ? orderPriceText
+        : (parseFloat(price || "0") || lastPrice || undefined)
+      : undefined;
 
     // Trailing stop: derive initial stop price from callback rate % off the current market price
     const trailingStopPrice = orderType === "trailing-stop" && lastPrice > 0
@@ -1675,8 +1814,13 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
 
       // Canonical message — must mirror buildOrderAuthMessage() in walletAuth.ts
       const orderMsg = buildOrderIntentMessage({
-        walletAddress: address!, symbol, side, quantity: amtNum.toString(),
-        type: apiType, price: usePrice?.toString() ?? "", stopPrice: useStop?.toString() ?? "",
+        walletAddress: address!,
+        symbol,
+        side,
+        quantity: walletOrderbookAvailable ? orderAmountText : amtNum.toString(),
+        type: apiType,
+        price: walletOrderbookAvailable ? orderPriceText : usePrice?.toString() ?? "",
+        stopPrice: useStop?.toString() ?? "",
         chainId: walletChainId ? String(walletChainId) : "",
         timeInForce: apiType === "market" ? "IOC" : "GTC",
         nonce: orderNonce, expiry: orderExpiry,
@@ -1762,7 +1906,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
           side,
           base,
           quote,
-          quantity: amtNum,
+          quantity: orderAmountText,
           price: usePrice,
           expiresAt: orderbookExpiresAt,
           from: address,
@@ -1792,7 +1936,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       type:      apiType,
       price:     usePrice,
       stopPrice: useStop,
-      quantity:  amtNum,
+      quantity:  walletOrderbookAvailable ? orderAmountText : amtNum,
       timeInForce: apiType === "market" ? "IOC" : "GTC",
       networkType:    address.startsWith("0x") ? "evm" : "bsv",
       walletSource:   (isOrahWallet && !isEvm) ? "orah" : "external",
@@ -2067,15 +2211,24 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
         {/* ── ORDER BOOK — SPLIT FACE-TO-FACE ── */}
         {bottomTab === "orderbook" && (() => {
           const ROWS = 10;
-          // Always sort before slicing — guarantees consistent direction regardless of data source.
-          // Bids: highest price first (best bid at top)
-          const bidRows = [...(effectiveOrderBook?.bids ?? [])]
-            .sort((a: any, b: any) => parseFloat(b.price ?? b[0]) - parseFloat(a.price ?? a[0]))
-            .slice(0, ROWS);
-          // Asks: lowest price first (best ask at top) — they face the bids
-          const askRows = [...(effectiveOrderBook?.asks ?? [])]
-            .sort((a: any, b: any) => parseFloat(a.price ?? a[0]) - parseFloat(b.price ?? b[0]))
-            .slice(0, ROWS);
+          const makeBookRows = (rows: any[], exactRows: string[][] | undefined, descending: boolean) => {
+            const hasExactRows = exactRows?.length === rows.length;
+            const normalized = rows.map((row, index) => ({
+              ...row,
+              priceExact: String(row.priceExact ?? exactRows?.[index]?.[0] ?? row.price ?? row[0]),
+              quantityExact: String(row.quantityExact ?? exactRows?.[index]?.[1] ?? row.quantity ?? row[1]),
+            }));
+            return (hasExactRows
+              ? normalized
+              : normalized.sort((a, b) => descending
+                ? parseFloat(b.priceExact) - parseFloat(a.priceExact)
+                : parseFloat(a.priceExact) - parseFloat(b.priceExact)))
+              .slice(0, ROWS);
+          };
+          // Exact API levels are sorted in base units; avoid collapsing nearby
+          // 18-decimal prices by re-sorting them through Number.
+          const bidRows = makeBookRows(effectiveOrderBook?.bids ?? [], rawOB?.bidsExact, true);
+          const askRows = makeBookRows(effectiveOrderBook?.asks ?? [], rawOB?.asksExact, false);
           const allQ = [
             ...bidRows.map((b: any) => parseFloat(b.quantity ?? b[1])),
             ...askRows.map((a: any) => parseFloat(a.quantity ?? a[1])),
@@ -2101,10 +2254,14 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
               {Array.from({ length: ROWS }).map((_, i) => {
                 const bid = bidRows[i];
                 const ask = askRows[i];
-                const bP = bid ? parseFloat(bid.price ?? bid[0]) : null;
-                const bQ = bid ? parseFloat(bid.quantity ?? bid[1]) : null;
-                const aP = ask ? parseFloat(ask.price ?? ask[0]) : null;
-                const aQ = ask ? parseFloat(ask.quantity ?? ask[1]) : null;
+                const bPText = bid ? String(bid.priceExact ?? bid.price ?? bid[0]) : "";
+                const bQText = bid ? String(bid.quantityExact ?? bid.quantity ?? bid[1]) : "";
+                const aPText = ask ? String(ask.priceExact ?? ask.price ?? ask[0]) : "";
+                const aQText = ask ? String(ask.quantityExact ?? ask.quantity ?? ask[1]) : "";
+                const bP = bid ? parseFloat(bPText) : null;
+                const bQ = bid ? parseFloat(bQText) : null;
+                const aP = ask ? parseFloat(aPText) : null;
+                const aQ = ask ? parseFloat(aQText) : null;
                 const bidPct = bQ != null ? (bQ / maxQ) * 100 : 0;
                 const askPct = aQ != null ? (aQ / maxQ) * 100 : 0;
 
@@ -2115,8 +2272,8 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                       className="flex-1 relative flex items-center px-3 h-full overflow-hidden text-left active:bg-green-500/10 transition-colors"
                       onClick={() => {
                         if (bP == null) return;
-                        setPrice(String(bP));
-                        if (bQ != null) setAmount(bQ.toFixed(3));
+                        setPrice(walletOrderbookAvailable ? normalizeOrderPrice(bPText, "buy") : String(bP));
+                        if (bQ != null) setAmount(walletOrderbookAvailable ? floorOrderQuantity(bQText) : bQ.toFixed(3));
                         setSide("buy");
                         setOrderError(null);
                         revealOrderForm();
@@ -2129,10 +2286,10 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                       {bP != null ? (
                         <>
                           <span className="relative z-10 text-muted-foreground/60 flex-1 tabular-nums text-[10.5px]">
-                            {bQ!.toFixed(3)}
+                            {bid?.quantityExact ?? bQ!.toFixed(3)}
                           </span>
                           <span className="relative z-10 text-green-400 font-semibold tabular-nums">
-                            {fmt(bP)}
+                            {bid?.priceExact ?? fmt(bP)}
                           </span>
                         </>
                       ) : <span className="flex-1" />}
@@ -2146,8 +2303,8 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                       className="flex-1 relative flex items-center px-3 h-full overflow-hidden text-left active:bg-red-500/10 transition-colors"
                       onClick={() => {
                         if (aP == null) return;
-                        setPrice(String(aP));
-                        if (aQ != null) setAmount(aQ.toFixed(3));
+                        setPrice(walletOrderbookAvailable ? normalizeOrderPrice(aPText, "sell") : String(aP));
+                        if (aQ != null) setAmount(walletOrderbookAvailable ? floorOrderQuantity(aQText) : aQ.toFixed(3));
                         setSide("sell");
                         setOrderError(null);
                         revealOrderForm();
@@ -2160,10 +2317,10 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                       {aP != null ? (
                         <>
                           <span className="relative z-10 text-red-400 font-semibold tabular-nums">
-                            {fmt(aP)}
+                            {ask?.priceExact ?? fmt(aP)}
                           </span>
                           <span className="relative z-10 text-muted-foreground/60 flex-1 text-right tabular-nums text-[10.5px]">
-                            {aQ!.toFixed(3)}
+                            {ask?.quantityExact ?? aQ!.toFixed(3)}
                           </span>
                         </>
                       ) : <span className="flex-1" />}
@@ -2240,6 +2397,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
         {bottomTab === "orders" && (
           <div className="pb-2">
             <WalletOrdersSummary data={orderPages} symbol={symbol} />
+            <ExecutionHistoryButtons walletAddress={address} onOpen={setTrackedExecution} />
             {!address ? (
               <div className="flex flex-col items-center justify-center py-10 gap-3 px-6 text-center">
                 <div className="w-12 h-12 rounded-2xl bg-primary/10 flex items-center justify-center">
@@ -2329,6 +2487,18 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                         >
                           {cancellingId === String(o.id) ? "…" : hasPendingEvmOrderbookCancellation(String(o.id), getOrderWalletAddress(o)) ? "Retry sync" : "Cancel"}
                         </button>
+                        <button
+                          type="button"
+                          data-testid={`button-track-mobile-order-${String(o.id)}`}
+                          onClick={() => setTrackedExecution({
+                            subjectType: "order",
+                            id: String(o.id),
+                            walletAddress: getOrderWalletAddress(o) || "",
+                          })}
+                          className="text-[10px] font-semibold text-emerald-400 underline"
+                        >
+                          Track execution
+                        </button>
                         {String(o.fundingRef ?? "").startsWith("evm-order:1:") && (
                           <button
                             onClick={() => void syncCompletedCancellation(o)}
@@ -2412,6 +2582,30 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                             </a>
                           )}
                         </div>
+                        {o.status === "cancelled" &&
+                          !o.txid &&
+                          String(o.fundingRef ?? "").startsWith("evm-order:1:") && (
+                            <button
+                              type="button"
+                              onClick={() => handleCancelOrder(o)}
+                              disabled={cancelMutation.isPending || !!syncingCancellationId}
+                              className="mt-2 rounded-lg border border-amber-500/40 px-2.5 py-1.5 text-[10px] font-semibold text-amber-300 disabled:opacity-40"
+                            >
+                              {cancellingId === String(o.id) ? "Checking Ethereum…" : "Check escrow and refund"}
+                            </button>
+                          )}
+                        <button
+                          type="button"
+                          data-testid={`button-track-mobile-history-${String(o.id)}`}
+                          onClick={() => setTrackedExecution({
+                            subjectType: "order",
+                            id: String(o.id),
+                            walletAddress: getOrderWalletAddress(o) || "",
+                          })}
+                          className="mt-2 text-[10px] font-semibold text-emerald-400 underline"
+                        >
+                          View execution evidence
+                        </button>
                       </div>
                     ))}
                   </>
@@ -2446,14 +2640,14 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
         {showOrderForm && createPortal(
           <div
             data-testid="order-form-overlay"
-            className="fixed inset-0 z-[120] flex items-end bg-black/65 backdrop-blur-[2px] animate-in fade-in-0 duration-150"
+            className="fixed inset-0 z-[120] flex items-end bg-black/65 animate-in fade-in-0 duration-150"
           >
             <button
               type="button"
               data-testid="close-order-form-backdrop"
               aria-label="Close order form"
               disabled={isSubmitting}
-              onClick={() => setShowOrderForm(false)}
+              onClick={closeOrderForm}
               className="absolute inset-0 h-full w-full cursor-default disabled:cursor-not-allowed"
             />
             <section
@@ -2479,7 +2673,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                     data-testid="close-order-form"
                     aria-label="Close order form"
                     disabled={isSubmitting}
-                    onClick={() => setShowOrderForm(false)}
+                    onClick={closeOrderForm}
                     className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-border text-muted-foreground transition-colors hover:bg-secondary disabled:opacity-40"
                   >
                     <X size={18} />
@@ -2509,6 +2703,12 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                 </span>
               </div>
             )}
+            <TradingRouteReadiness
+              apiBase={`${BASE}/api`}
+              symbol={symbol}
+              walletChainId={isEvm ? walletChainId : null}
+              compact
+            />
 
             {/* Order type dropdown row */}
             <div className="flex items-center gap-2">
@@ -2578,6 +2778,10 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                     placeholder={fmt(lastPrice)}
                     value={price}
                     onChange={e => setPrice(e.target.value)}
+                    onBlur={() => {
+                      if (!walletOrderbookAvailable || !price) return;
+                      try { setPrice(normalizeOrderPrice(price, side)); } catch { /* submit validation reports invalid input */ }
+                    }}
                     inputMode="decimal"
                   />
                 </div>
@@ -2655,6 +2859,11 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                     disabled={balancesPending}
                     onClick={() => {
                       if (balancesPending) return;
+                      if (walletOrderbookAvailable) {
+                        const selectedRaw = percentOfUnits(exactMaxBaseRaw, p);
+                        setAmount(selectedRaw > 0n ? unitsToDecimal(selectedRaw, 18) : "");
+                        return;
+                      }
                       if (p === 100) {
                         handleFillMax();
                         return;
@@ -2913,7 +3122,6 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   {walletOrderbookAvailable
                     ? <><span className="font-bold text-blue-300">Wallet-funded limit trading is enabled.</span> Required funds are locked in Ethereum escrow until filled or canceled.</>
                     : <><span className="font-bold text-blue-300">Wallet funds stay yours.</span> This order-book route uses your trading balance; use Swap for wallet-held funds.</>}
-                  {hasEscrow(walletChainId ?? 0) && <span className="text-emerald-400"> On-chain escrow available on this chain.</span>}
                 </div>
               </div>
             )}
@@ -3433,7 +3641,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       {fundingSheetOpen && (
         <>
           <div
-            className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm"
+            className="fixed inset-0 z-50 bg-black/60"
             onClick={() => setFundingSheetOpen(false)}
           />
           <div
@@ -3506,14 +3714,20 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       )}
 
       {/* ── ORDER TYPE SHEET ── */}
-      {orderTypeOpen && (
-        <>
-          <div
-            className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm"
-            onClick={() => setOrderTypeOpen(false)}
-          />
-          <div className="fixed bottom-0 left-0 right-0 z-50 bg-card rounded-t-2xl shadow-2xl overflow-hidden"
+      {showOrderForm && orderTypeOpen && createPortal(
+        <div
+          data-testid="order-type-overlay"
+          className="fixed inset-0 z-[140] flex items-end bg-black/60 animate-in fade-in-0 duration-150"
+          onClick={() => setOrderTypeOpen(false)}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-label="Select order type"
+            data-testid="order-type-sheet"
+            className="relative w-full overflow-hidden rounded-t-2xl bg-card shadow-2xl"
             style={{ paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 8px)" }}
+            onClick={event => event.stopPropagation()}
           >
             <div className="w-10 h-1 bg-border rounded-full mx-auto mt-3 mb-1" />
             <p className="text-center text-xs text-muted-foreground pb-2 px-6">Order Type</p>
@@ -3538,8 +3752,9 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                 {orderType === t && <div className="w-2 h-2 rounded-full bg-primary shrink-0" />}
               </button>
             ))}
-          </div>
-        </>
+          </section>
+        </div>,
+        document.body,
       )}
 
       {/* ── MARKET SELECTOR DRAWER ── */}
@@ -3584,6 +3799,15 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
           }
           return result;
         }}
+      />
+      <TradeExecutionTracker
+        open={!!trackedExecution}
+        onOpenChange={(open) => { if (!open) setTrackedExecution(null); }}
+        subjectType={trackedExecution?.subjectType ?? "order"}
+        subjectId={trackedExecution?.id ?? ""}
+        walletAddress={trackedExecution?.walletAddress ?? ""}
+        walletProvider={provider}
+        walletNetwork={network}
       />
 
     </div>
