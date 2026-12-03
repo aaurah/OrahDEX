@@ -18,6 +18,7 @@ import { BOT_ADDRESS } from "../lib/liquidityBot.js";
 import { BoundedMap } from "../lib/boundedMap.js";
 import { SingleFlight } from "../lib/singleFlight.js";
 import { fetchExecutedCandleRanges, mergeExecutedCandleRanges } from "../lib/executedCandleRanges.js";
+import { aggregateExactOrderbookLevels } from "../lib/orderMatchingAmounts.js";
 
 const router: IRouter = Router();
 
@@ -734,6 +735,8 @@ type OrderbookLevel = [number, number];
 async function fetchVerifiedEscrowOrderbook(symbol: string, depth = 20): Promise<{
   bids: OrderbookLevel[];
   asks: OrderbookLevel[];
+  bidsExact: Array<[string, string]>;
+  asksExact: Array<[string, string]>;
 }> {
   const ordersPromise = db
     .select({
@@ -760,19 +763,15 @@ async function fetchVerifiedEscrowOrderbook(symbol: string, depth = 20): Promise
     ),
   ]) as Awaited<typeof ordersPromise>;
 
-  const bidMap = new Map<number, number>();
-  const askMap = new Map<number, number>();
-  for (const order of rows) {
-    const price = Number(order.price);
-    const quantity = Number(order.remainingQuantity);
-    if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(quantity) || quantity <= 0) continue;
-    const sideMap = order.side === "buy" ? bidMap : askMap;
-    sideMap.set(price, (sideMap.get(price) ?? 0) + quantity);
-  }
+  const exactLevels = aggregateExactOrderbookLevels(rows, depth);
+  const bidsExact = exactLevels.bids.map(({ price, quantity }) => [price, quantity] as [string, string]);
+  const asksExact = exactLevels.asks.map(({ price, quantity }) => [price, quantity] as [string, string]);
 
   return {
-    bids: [...bidMap.entries()].sort((a, b) => b[0] - a[0]).slice(0, depth),
-    asks: [...askMap.entries()].sort((a, b) => a[0] - b[0]).slice(0, depth),
+    bids: exactLevels.bids.map(({ price, quantity }) => [Number(price), Number(quantity)]),
+    asks: exactLevels.asks.map(({ price, quantity }) => [Number(price), Number(quantity)]),
+    bidsExact,
+    asksExact,
   };
 }
 
@@ -1016,8 +1015,10 @@ router.get("/markets/:symbol/orderbook", async (req, res) => {
     // Only verified, escrow-backed open orders are considered chartable liquidity.
     let bids: OrderbookLevel[] = [];
     let asks: OrderbookLevel[] = [];
+    let bidsExact: Array<[string, string]> = [];
+    let asksExact: Array<[string, string]> = [];
     try {
-      ({ bids, asks } = await fetchVerifiedEscrowOrderbook(symbol, depth));
+      ({ bids, asks, bidsExact, asksExact } = await fetchVerifiedEscrowOrderbook(symbol, depth));
     } catch (error) {
       req.log.warn({ error, symbol }, "Order book unavailable");
       res.status(503).json({ error: "Order book temporarily unavailable" });
@@ -1038,7 +1039,7 @@ router.get("/markets/:symbol/orderbook", async (req, res) => {
         req.log.debug({ err: error, symbol }, "Reference candle price unavailable for swap-only order book");
       }
     }
-    const result = { bids, asks, lastPrice, ...bridgePairInfo };
+    const result = { bids, asks, bidsExact, asksExact, lastPrice, ...bridgePairInfo };
     if (bids.length || asks.length) {
       void recordOrderbookQuoteCandle(symbol, bids, asks)
         .catch((error) => req.log.warn({ err: error, symbol }, "Could not persist order-book candle sample"));

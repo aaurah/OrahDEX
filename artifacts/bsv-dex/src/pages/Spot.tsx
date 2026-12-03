@@ -441,10 +441,27 @@ export function SpotTrading() {
   const candles    = Array.isArray(apiCandles) ? apiCandles : [];
   const trades     = Array.isArray(apiTrades) ? apiTrades : [];
 
-  function toEntries(raw: number[][], descending: boolean) {
-    const sorted = [...raw].sort((a, b) => descending ? b[0] - a[0] : a[0] - b[0]);
+  function toEntries(raw: number[][], descending: boolean, exactLevels?: string[][]) {
+    const hasExactLevels = exactLevels?.length === raw.length;
+    const entries = raw.map(([rawPrice, rawQuantity], index) => {
+      const exact = hasExactLevels ? exactLevels[index] : undefined;
+      const priceExact = exact?.[0] ?? String(rawPrice);
+      const quantityExact = exact?.[1] ?? String(rawQuantity);
+      return {
+        price: Number(priceExact),
+        quantity: Number(quantityExact),
+        priceExact,
+        quantityExact,
+      };
+    });
+    const sorted = hasExactLevels
+      ? entries
+      : entries.sort((a, b) => descending ? b.price - a.price : a.price - b.price);
     let cum = 0;
-    return sorted.map(([p, q]) => { cum += p * q; return { price: p, quantity: q, total: cum }; });
+    return sorted.map(({ price, quantity, priceExact, quantityExact }) => {
+      cum += price * quantity;
+      return { price, quantity, priceExact, quantityExact, total: cum };
+    });
   }
   const rawOB = apiOrderBook as any;
   // Bridge pairs normally route to provider swaps. A specifically enabled,
@@ -484,7 +501,10 @@ export function SpotTrading() {
   const orderBook = (() => {
     if (!hasRealOB) return { bids: [], asks: [] };
     if (Array.isArray(rawOB.bids[0]) || Array.isArray(rawOB.asks[0])) {
-      return { bids: toEntries(rawOB.bids, true), asks: toEntries(rawOB.asks, false) };
+      return {
+        bids: toEntries(rawOB.bids, true, rawOB.bidsExact),
+        asks: toEntries(rawOB.asks, false, rawOB.asksExact),
+      };
     }
     if (hasRealOB) return apiOrderBook;
     return { bids: [], asks: [] };
@@ -556,6 +576,16 @@ export function SpotTrading() {
     onMutate: ({ orderId }) => {
       setCancellingIds(prev => { const n = new Set(prev); n.add(orderId); return n; });
     },
+    onSuccess: (result) => {
+      if (result?.refundConfirmed) {
+        toast({
+          title: "Ethereum refund confirmed",
+          description: `${result.refundAmount} ${result.refundAsset} returned by the escrow contract. It was not credited to the exchange ledger.`,
+        });
+      } else {
+        toast({ title: "Order cancelled", description: "The cancellation was confirmed." });
+      }
+    },
     onError: (error: any) => {
       toast({
         title: "Cancel failed",
@@ -569,6 +599,9 @@ export function SpotTrading() {
       void refetchOrders();
       void refetchOrderBook();
       void refetchTrades();
+      if (vars.fundingRef?.startsWith("evm-order:1:")) {
+        window.dispatchEvent(new Event("orahdex:evm-balances-refresh"));
+      }
     },
   });
 
@@ -1228,6 +1261,22 @@ export function SpotTrading() {
                                 ) : (
                                   <span className="text-muted-foreground text-[10px]">—</span>
                                 )}
+                                {o.status === "cancelled" &&
+                                  !o.txid &&
+                                  String(o.fundingRef ?? "").startsWith("evm-order:1:") && (
+                                    <button
+                                      type="button"
+                                      onClick={() => cancelOrder.mutate({
+                                        orderId: String(o.id),
+                                        walletAddress: String(o.walletAddress || address || ""),
+                                        fundingRef: o.fundingRef,
+                                      })}
+                                      disabled={cancellingIds.has(String(o.id)) || cancelOrder.isPending}
+                                      className="mt-1 text-[10px] font-semibold text-amber-300 underline disabled:opacity-40"
+                                    >
+                                      {cancellingIds.has(String(o.id)) ? "Checking escrow…" : "Check escrow and refund"}
+                                    </button>
+                                  )}
                               </div>
                             </td>
                           </tr>

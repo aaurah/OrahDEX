@@ -73,14 +73,17 @@ test("Ethereum cancellation verifies proof even for a previously cancelled datab
   const handler = source.slice(start, end);
   assert.ok(handler.includes("await verifyEvmOrderbookCancelTx("));
   assert.ok(!handler.slice(0, handler.indexOf("await verifyEvmOrderbookCancelTx(")).includes('existingOrder.status === "cancelled"'));
-  assert.match(handler, /status IN \('open', 'pending', 'processing', 'partial', 'cancelled'\)/);
+  assert.match(handler, /status IN \('open', 'pending', 'processing', 'partial', 'cancelled', 'filled'\)/);
 });
 
 for (const file of ["Spot.tsx", "mobile/MobileTrade.tsx", "mobile/MobilePortfolio.tsx"]) {
   test(`${file} leaves the real order status intact while cancellation is pending`, async () => {
     const source = await readFile(new URL(`../../bsv-dex/src/pages/${file}`, import.meta.url), "utf8");
     const start = source.indexOf("onMutate:");
-    const end = source.indexOf("onError:", start);
+    const followingCallbacks = ["onSuccess:", "onError:"]
+      .map((name) => source.indexOf(name, start))
+      .filter((index) => index > start);
+    const end = Math.min(...followingCallbacks);
     assert.ok(start > 0 && end > start);
     const callback = source.slice(start + "onMutate:".length, end).trim().replace(/,$/, "");
     const cache = [{ id: "funded", status: "open" }];

@@ -558,6 +558,34 @@ export function getPublicClient(chainId: number) {
   });
 }
 
+export async function readEvmOrderbookOrder(params: {
+  escrowAddress: string;
+  orderKey: `0x${string}`;
+  chainId: number;
+}): Promise<{
+  maker: string;
+  remainingBaseAmount: bigint;
+  remainingEscrowAmount: bigint;
+  active: boolean;
+}> {
+  if (params.chainId !== 1 || !/^0x[0-9a-fA-F]{40}$/.test(params.escrowAddress) ||
+      !/^0x[0-9a-fA-F]{64}$/.test(params.orderKey)) {
+    throw new Error("Ethereum order escrow details are invalid");
+  }
+  const order = await getPublicClient(params.chainId).readContract({
+    address: params.escrowAddress as `0x${string}`,
+    abi: ORDERBOOK_ESCROW_ABI,
+    functionName: "orders",
+    args: [params.orderKey],
+  });
+  return {
+    maker: order[0],
+    remainingBaseAmount: order[4],
+    remainingEscrowAmount: order[5],
+    active: order[9],
+  };
+}
+
 const ZERO_EVM_ADDRESS = "0x0000000000000000000000000000000000000000" as const;
 
 function expandDecimal(value: string): string {

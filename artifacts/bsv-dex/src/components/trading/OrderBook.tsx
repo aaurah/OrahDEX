@@ -218,6 +218,7 @@ export function OrderBook({
             {showAsks && (
               <div className={cn("overflow-hidden flex flex-col justify-end", showBids ? "flex-1" : "flex-1")}>
                 {data.asks.slice(-20).reverse().map((ask, i) => {
+                  const exactAsk = ask as typeof ask & { priceExact?: string; quantityExact?: string };
                   const key = `ask-${i}`;
                   const pct = (ask.total / maxTotal) * 100;
                   const isFlash = flashKey === key;
@@ -229,11 +230,16 @@ export function OrderBook({
                         compactOrderBook ? "py-px" : "py-1",
                         isFlash ? "bg-sell/30" : "hover:bg-sell/10"
                       )}
-                      onClick={() => handleFill({ price: ask.price.toFixed(2), amount: ask.quantity.toFixed(4), side: "buy", ts: Date.now() }, key)}
+                      onClick={() => handleFill({
+                        price: exactAsk.priceExact ?? String(ask.price),
+                        amount: exactAsk.quantityExact ?? String(ask.quantity),
+                        side: "buy",
+                        ts: Date.now(),
+                      }, key)}
                     >
                       <div className="absolute right-0 top-0 h-full bg-sell/12 transition-all duration-300" style={{ width: `${pct}%` }} />
-                      <span className={cn("flex-1 text-[10px] relative z-10", highContrastPrices ? "text-red-400" : "text-sell")}>{formatPrice(ask.price, 2)}</span>
-                      <span className="w-16 text-right text-foreground text-[10px] relative z-10">{ask.quantity.toFixed(3)}</span>
+                      <span className={cn("flex-1 text-[10px] relative z-10", highContrastPrices ? "text-red-400" : "text-sell")}>{exactAsk.priceExact ?? formatPrice(ask.price, 2)}</span>
+                      <span className="w-16 text-right text-foreground text-[10px] relative z-10">{exactAsk.quantityExact ?? ask.quantity.toFixed(3)}</span>
                       <span className="w-16 text-right text-muted-foreground text-[10px] relative z-10">{formatVolume(ask.total)}</span>
                     </div>
                   );
@@ -276,6 +282,7 @@ export function OrderBook({
             {showBids && (
               <div className={cn("overflow-hidden", showAsks ? "flex-1" : "flex-1")}>
                 {data.bids.slice(0, 20).map((bid, i) => {
+                  const exactBid = bid as typeof bid & { priceExact?: string; quantityExact?: string };
                   const key = `bid-${i}`;
                   const pct = (bid.total / maxTotal) * 100;
                   const isFlash = flashKey === key;
@@ -287,11 +294,16 @@ export function OrderBook({
                         compactOrderBook ? "py-px" : "py-1",
                         isFlash ? "bg-buy/30" : "hover:bg-buy/10"
                       )}
-                      onClick={() => handleFill({ price: bid.price.toFixed(2), amount: bid.quantity.toFixed(4), side: "sell", ts: Date.now() }, key)}
+                      onClick={() => handleFill({
+                        price: exactBid.priceExact ?? String(bid.price),
+                        amount: exactBid.quantityExact ?? String(bid.quantity),
+                        side: "sell",
+                        ts: Date.now(),
+                      }, key)}
                     >
                       <div className="absolute right-0 top-0 h-full bg-buy/12 transition-all duration-300" style={{ width: `${pct}%` }} />
-                      <span className={cn("flex-1 text-[10px] relative z-10", highContrastPrices ? "text-green-400" : "text-buy")}>{formatPrice(bid.price, 2)}</span>
-                      <span className="w-16 text-right text-foreground text-[10px] relative z-10">{bid.quantity.toFixed(3)}</span>
+                      <span className={cn("flex-1 text-[10px] relative z-10", highContrastPrices ? "text-green-400" : "text-buy")}>{exactBid.priceExact ?? formatPrice(bid.price, 2)}</span>
+                      <span className="w-16 text-right text-foreground text-[10px] relative z-10">{exactBid.quantityExact ?? bid.quantity.toFixed(3)}</span>
                       <span className="w-16 text-right text-muted-foreground text-[10px] relative z-10">{formatVolume(bid.total)}</span>
                     </div>
                   );
