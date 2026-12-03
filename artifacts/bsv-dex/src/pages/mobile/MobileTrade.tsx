@@ -5,7 +5,7 @@ import { CoinLogo } from "@/components/CoinLogo";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useSignMessage, useAccount, useBalance, useReadContract } from "wagmi";
 import { erc20Abi, formatUnits, keccak256, toBytes } from "viem";
-import { Bell, Star, Share2, AlignJustify, X, TrendingUp, CheckCircle2, AlertCircle, Info, Zap, Check, Wallet, Clock, ListOrdered, ChevronDown, ChevronRight, Plus, Minus, ArrowLeftRight, Download, Users2, CreditCard, ShoppingCart, Link2, XCircle, ShieldCheck } from "lucide-react";
+import { Bell, Star, Share2, AlignJustify, X, TrendingUp, CheckCircle2, AlertCircle, Info, Zap, Check, Wallet, Clock, ListOrdered, ChevronDown, ChevronRight, Plus, Minus, ShoppingCart, Link2, XCircle, ShieldCheck } from "lucide-react";
 import { Chart } from "@/components/trading/Chart";
 import { ChartTimeControls } from "@/components/trading/ChartTimeControls";
 import { chartFetchPlan, readChartPreferences, type ChartRange } from "@/lib/chartTimeframes";
@@ -1130,7 +1130,6 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     if (walletOrderbookAvailable && orderType !== "limit") setOrderType("limit");
   }, [walletOrderbookAvailable, orderType]);
   const [orderTypeOpen, setOrderTypeOpen] = useState(false);
-  const [fundingSheetOpen, setFundingSheetOpen] = useState(false);
   const [price, setPrice] = useState("");
   const [stopPrice, setStopPrice] = useState("");
   const [trailingRate, setTrailingRate] = useState("");
@@ -3177,13 +3176,6 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                       </span>
                     )}
                   </span>
-                  <button
-                    onClick={() => setFundingSheetOpen(true)}
-                    className="rounded-full border-2 border-primary text-primary shrink-0 inline-flex items-center justify-center active:bg-primary/20 transition-colors"
-                    style={{ width: 22, height: 22, minWidth: 22, minHeight: 22 }}
-                  >
-                    <Plus size={10} strokeWidth={3} />
-                  </button>
                 </div>
               </div>
               {/* Low balance hint — shown when no balance available on any source */}
@@ -3636,82 +3628,6 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
           </>
         )}
       </div>
-
-      {/* ── FUNDING METHOD SHEET ── */}
-      {fundingSheetOpen && (
-        <>
-          <div
-            className="fixed inset-0 z-50 bg-black/60"
-            onClick={() => setFundingSheetOpen(false)}
-          />
-          <div
-            className="fixed bottom-0 left-0 right-0 z-50 bg-card rounded-t-2xl shadow-2xl"
-            style={{ paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 16px)" }}
-          >
-            {/* Handle */}
-            <div className="w-10 h-1 bg-border rounded-full mx-auto mt-3 mb-4" />
-
-            {/* Header */}
-            <div className="flex items-center justify-between px-5 mb-4">
-              <h2 className="text-base font-bold text-foreground">Select a Method</h2>
-              <button
-                onClick={() => setFundingSheetOpen(false)}
-                className="w-8 h-8 flex items-center justify-center rounded-full bg-secondary text-muted-foreground"
-              >
-                <X size={15} />
-              </button>
-            </div>
-
-            {/* Options */}
-            {([
-              {
-                icon: <ArrowLeftRight size={20} />,
-                label: "Transfer",
-                desc: "Wallet-to-wallet transfer using your coin wallet",
-                href: coinWalletHref,
-              },
-              {
-                icon: <Download size={20} />,
-                label: "Receive",
-                desc: "Show your connected wallet address for direct transfers",
-                href: coinWalletHref,
-              },
-              {
-                icon: <CreditCard size={20} />,
-                label: "Withdraw",
-                desc: "Send funds directly from your wallet to another wallet",
-                href: coinWalletHref,
-              },
-              {
-                icon: <Users2 size={20} />,
-                label: "P2P",
-                desc: "Multiple fiats, zero fees, and the best prices",
-                href: "/p2p",
-              },
-            ] as const).map(({ icon, label, desc, href }) => (
-              <button
-                key={label}
-                onClick={() => {
-                  setFundingSheetOpen(false);
-                  window.location.hash = "";
-                  const base = import.meta.env.BASE_URL.replace(/\/$/, "");
-                  window.location.href = base + href;
-                }}
-                className="w-full flex items-center gap-4 px-5 py-4 border-t border-border/50 hover:bg-white/5 active:bg-white/8 transition-colors text-left"
-              >
-                <div className="w-10 h-10 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shrink-0">
-                  {icon}
-                </div>
-                <div className="flex-1 min-w-0">
-                  <p className="text-[15px] font-semibold text-foreground leading-snug">{label}</p>
-                  <p className="text-[12px] text-muted-foreground mt-0.5 leading-snug">{desc}</p>
-                </div>
-                <ChevronRight size={16} className="text-muted-foreground shrink-0" />
-              </button>
-            ))}
-          </div>
-        </>
-      )}
 
       {/* ── ORDER TYPE SHEET ── */}
       {showOrderForm && orderTypeOpen && createPortal(
