@@ -13,6 +13,8 @@ import { MobileMarketSelector } from "@/components/mobile/MobileMarketSelector";
 import { ContractAddressBadge } from "@/components/ContractAddressBadge";
 import { cn } from "@/lib/utils";
 import { useWalletStore } from "@/store/useWalletStore";
+import { useNetworkSensitiveState, usePairNetworkSync } from "@/hooks/usePairNetworkSync";
+import { PairNetworkStatus } from "@/components/trading/PairNetworkStatus";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { getEvmBalanceTokensForSymbols, useEvmBalances } from "@/hooks/useEvmBalances";
 import { useTradeWalletBalances } from "@/hooks/useTradeWalletBalances";
@@ -743,7 +745,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   // useRef is synchronous (unlike useState) so it blocks double-taps that happen
   // within the same React render cycle before isPending propagates.
   const isSubmittingRef = useRef(false);
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useNetworkSensitiveState(false);
   const [submissionStage, setSubmissionStage] = useState("");
   const walletSignAbortRef = useRef<(() => void) | null>(null);
   // Content fingerprint: same symbol+side+amount within 2 seconds = duplicate
@@ -1636,6 +1638,10 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   }
 
   async function handlePlaceOrder() {
+    if (pairNetwork.blocked) {
+      setOrderError({ message: "Complete or retry the Reown pair-network check before trading.", code: "PAIR_NETWORK_UNVERIFIED" });
+      return;
+    }
     if (!address || !amount || amtNum <= 0) return;
     if (externalWalletOrderbookUnavailable) {
       setOrderError({
@@ -1990,8 +1996,14 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     }
   }
 
+  const pairNetwork = usePairNetworkSync(symbol, {
+    enabled: !isFutures,
+    busy: isSubmitting || lockDialogOpen || !!syncingCancellationId,
+  });
+
   return (
     <div className="flex flex-col bg-background overflow-x-hidden" style={{ height: "100%" }}>
+      <PairNetworkStatus state={pairNetwork} />
 
       {/* ── HEADER ── */}
       <div className="shrink-0 flex items-center px-3 pt-3 pb-2 border-b border-border gap-2">
@@ -3528,7 +3540,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
               <>
               <button
                 onClick={handlePlaceOrder}
-                disabled={!amount || amtNum <= 0 || isSubmitting || aboveLeMax || externalWalletOrderbookUnavailable}
+                disabled={!amount || amtNum <= 0 || isSubmitting || aboveLeMax || externalWalletOrderbookUnavailable || pairNetwork.blocked}
                 className={cn(
                   "w-full py-3.5 rounded-xl text-sm font-bold text-white transition-all active:opacity-80 flex items-center justify-center gap-2",
                   side === "sell"
@@ -3605,7 +3617,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   revealOrderForm();
                 }
               }}
-              disabled={isSubmitting}
+              disabled={isSubmitting || pairNetwork.blocked}
               className={cn(
                 "flex-1 py-3 rounded-xl text-sm font-bold text-white transition-all active:opacity-80",
                 isSubmitting ? "opacity-50 cursor-not-allowed"
@@ -3634,7 +3646,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   revealOrderForm();
                 }
               }}
-              disabled={isSubmitting}
+              disabled={isSubmitting || pairNetwork.blocked}
               className={cn(
                 "flex-1 py-3 rounded-xl text-sm font-bold text-white transition-all active:opacity-80",
                 isSubmitting ? "opacity-50 cursor-not-allowed"

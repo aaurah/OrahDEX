@@ -22,10 +22,14 @@ import { useWalletStore } from "@/store/useWalletStore";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { useSEO } from "@/hooks/useSEO";
 import { ProviderQuoteDepth } from "@/components/trading/ProviderQuoteDepth";
+import { usePairNetworkSync } from "@/hooks/usePairNetworkSync";
+import { PairNetworkStatus } from "@/components/trading/PairNetworkStatus";
 
 // ─── Types ─────────────────────────────────────────────────────────────────
 
 interface Coin {
+  canonicalId?: string;
+  chainRef?: string;
   symbol: string;
   name: string;
   network: string | null;
@@ -106,6 +110,8 @@ async function fetchCoins(): Promise<Coin[]> {
   _coinsInflight = fetch(`${API_BASE}/universal-liquidity/assets`, { cache: "no-store" })
     .then(r => { if (!r.ok) throw new Error("Canonical asset catalog unavailable"); return r.json(); })
     .then((d: { assets?: Array<{
+      id: string;
+      chainRef: string;
       symbol: string;
       name: string;
       displayNetwork: string;
@@ -115,6 +121,8 @@ async function fetchCoins(): Promise<Coin[]> {
         const network = asset.legacyNetworkAliases[0];
         if (!network) return [];
         return [{
+          canonicalId: asset.id,
+          chainRef: asset.chainRef,
           symbol: asset.symbol,
           name: asset.name,
           network,
@@ -480,6 +488,10 @@ export function ExchangePage() {
   // ── Selected pair — initialise from URL param
   const [fromCoin, setFromCoin] = useState<Coin | null>(null);
   const [toCoin, setToCoin] = useState<Coin | null>(null);
+  const pairNetwork = usePairNetworkSync(`${fromCoin?.symbol ?? ""}/${toCoin?.symbol ?? ""}`, {
+    mode: "source",
+    sourceAsset: fromCoin ? { id: fromCoin.canonicalId, chainRef: fromCoin.chainRef } : null,
+  });
 
   useEffect(() => {
     if (!coins.length) return;
@@ -551,6 +563,7 @@ export function ExchangePage() {
 
   return (
     <div className="min-h-screen bg-background">
+      <PairNetworkStatus state={pairNetwork} />
       <div className="max-w-[1400px] mx-auto px-4 py-4">
         <header className="mb-4">
           <a href="/markets" className="mb-2 inline-block text-xs text-muted-foreground hover:text-foreground">

@@ -4,6 +4,7 @@ import { useExternalSwap } from "@/hooks/useExternalSwap";
 import { ExternalSwapStatus } from "@/components/trading/ExternalSwapStatus";
 import { useAccount, useSignMessage } from "wagmi";
 import { useWalletStore } from "@/store/useWalletStore";
+import { useNetworkSensitiveState } from "@/hooks/usePairNetworkSync";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { usePlaceOrder } from "@workspace/api-client-react";
@@ -361,9 +362,10 @@ export interface OrderFormFill {
 // ── Main OrderForm ─────────────────────────────────────────────────────────────
 export function OrderForm({
   symbol, currentPrice = 0, externalFill, onOrderPlaced, onTradeFlash,
-  externalSwapMode = false, externalSwapRate = 0, externalSwapProvider = null,
+  externalSwapMode = false, externalSwapRate = 0, externalSwapProvider = null, networkBlocked = false,
 }: {
   symbol: string;
+  networkBlocked?: boolean;
   currentPrice?: number;
   externalFill?: OrderFormFill | null;
   onOrderPlaced?: (execution?: { id: string; subjectType: "order" | "provider_swap" }) => void;
@@ -383,7 +385,7 @@ export function OrderForm({
 
   // Wallet signing for external EVM wallets — used to authorise on-chain order placement.
   const { signMessageAsync } = useSignMessage();
-  const [signingOrder, setSigningOrder] = useState(false);
+  const [signingOrder, setSigningOrder] = useNetworkSensitiveState(false);
 
   const chainId = walletChainId ?? 1;
   const nativeSymbol = (network === "bsv" || network === "bsv-test") ? "BSV"
@@ -445,7 +447,7 @@ export function OrderForm({
   const [stopPrice, setStopPrice] = useState<string>("");
   const [amount, setAmount]   = useState<string>("");
   const [autoBorrow, setAutoBorrow] = useState(false);
-  const [escrowStage, setEscrowStage] = useState("");
+  const [escrowStage, setEscrowStage] = useNetworkSensitiveState("");
   const [submittedOrderbookTx, setSubmittedOrderbookTx] = useState<PendingOrderbookTx | null>(null);
   const submittedOrderbookTxRef = useRef<PendingOrderbookTx | null>(null);
 
@@ -880,6 +882,10 @@ export function OrderForm({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (networkBlocked) {
+      toast({ title: "Verify the pair network first", description: "Complete or retry the Reown network check before placing an order.", variant: "destructive" });
+      return;
+    }
     if (!address || !amount || parseFloat(amount) <= 0) return;
     if (externalWalletOrderbookUnavailable) {
       toast({
@@ -1348,6 +1354,7 @@ export function OrderForm({
   const stopValid  = type !== "stop" || (!!stopPrice && parseFloat(stopPrice) > 0);
   const canSubmit  =
     !isPending &&
+    !networkBlocked &&
     !walletOrderbookNetworkPending &&
     !walletOrderbookConfigPending &&
     !externalWalletOrderbookUnavailable &&
@@ -2341,7 +2348,7 @@ export function OrderForm({
                 </button>
                 <button
                   type="button"
-                  disabled={(availableAmt > 0 && locked > availableAmt + 1e-9) || isPending}
+                  disabled={(availableAmt > 0 && locked > availableAmt + 1e-9) || isPending || networkBlocked}
                   onClick={() => {
                     setShowConfirm(false);
                     confirmRef.current = true;
