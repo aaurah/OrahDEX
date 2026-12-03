@@ -1561,7 +1561,7 @@ export function SpotTrading() {
               <>
                 <OrderForm
                   symbol={symbol}
-                  networkBlocked={pairNetwork.blocked}
+                  networkBlocked={pairNetwork.blocked && !pairNetwork.routeUnavailable}
                   currentPrice={ticker.lastPrice}
                   externalFill={orderBookFill}
                   onOrderPlaced={(execution) => {
@@ -1675,7 +1675,7 @@ export function SpotTrading() {
           {tradeMode === "order" ? (
             <OrderForm
               symbol={symbol}
-              networkBlocked={pairNetwork.blocked}
+              networkBlocked={pairNetwork.blocked && !pairNetwork.routeUnavailable}
               currentPrice={ticker.lastPrice}
               externalFill={orderBookFill}
               onOrderPlaced={(execution) => {

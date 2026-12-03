@@ -18,6 +18,7 @@ type Eip1193EventProvider = {
 export interface PairNetworkState {
   visible: boolean;
   blocked: boolean;
+  routeUnavailable: boolean;
   stage: Stage;
   pairSymbol: string;
   routeLabel: string;
@@ -209,23 +210,23 @@ export function usePairNetworkSync(symbol: string, options: {
   }, [metadata.isError, metadata.refetch, settlementMode]);
   const pairSymbol = symbol.trim().toUpperCase();
   if (!visible) return {
-    visible, blocked: false, stage: "manual", pairSymbol, routeLabel: "", walletAddress: "",
+    visible, blocked: false, routeUnavailable: false, stage: "manual", pairSymbol, routeLabel: "", walletAddress: "",
     requiredNetworkName: "", connectedNetworkName: "", networkName: "", message: "", retry,
   };
   if (settlementMode && metadata.isError) return {
-    visible, blocked: true, stage: "error", pairSymbol, routeLabel: "Route status unavailable", walletAddress: address ?? "",
+    visible, blocked: true, routeUnavailable: false, stage: "error", pairSymbol, routeLabel: "Route status unavailable", walletAddress: address ?? "",
     requiredNetworkName: "", connectedNetworkName: "", networkName: "",
     message: "Pair network metadata could not be checked. Retry before trading.", retry,
   };
   if (settlementMode && metadata.isPending) return {
-    visible, blocked: true, stage: "checking", pairSymbol, routeLabel: "Checking route…", walletAddress: address ?? "",
+    visible, blocked: true, routeUnavailable: false, stage: "checking", pairSymbol, routeLabel: "Checking route…", walletAddress: address ?? "",
     requiredNetworkName: "", connectedNetworkName: "", networkName: "",
     message: "Checking the pair's verified network…", retry,
   };
   if (!target) {
     const unavailableRoute = settlementMode ? describeUnavailablePairRoute(metadata.data) : null;
     return {
-      visible, blocked: settlementMode, stage: "manual", pairSymbol,
+      visible, blocked: settlementMode, routeUnavailable: !!unavailableRoute, stage: "manual", pairSymbol,
       routeLabel: unavailableRoute?.label ?? "No verified route",
       walletAddress: address ?? "",
       requiredNetworkName: "", connectedNetworkName: "", networkName: "",
@@ -247,6 +248,7 @@ export function usePairNetworkSync(symbol: string, options: {
   return {
     visible,
     blocked: !verified,
+    routeUnavailable: false,
     stage,
     pairSymbol,
     routeLabel: requiredNetworkName || (target.chainId === 1 ? "Ethereum Mainnet" : `Chain ${target.chainId}`),

@@ -1638,7 +1638,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   }
 
   async function handlePlaceOrder() {
-    if (pairNetwork.blocked) {
+    if (pairNetwork.blocked && !pairNetwork.routeUnavailable) {
       setOrderError({ message: "Complete or retry the Reown pair-network check before trading.", code: "PAIR_NETWORK_UNVERIFIED" });
       return;
     }

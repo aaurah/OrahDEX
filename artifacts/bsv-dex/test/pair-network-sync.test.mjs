@@ -154,10 +154,10 @@ test("desktop, mobile and WebView use the same guarded flow without changing aut
     read("App.tsx"),
     read("lib/escrow.ts"),
   ]);
-  assert.equal((desktop.match(/networkBlocked=\{pairNetwork.blocked\}/g) ?? []).length, 2);
+  assert.equal((desktop.match(/networkBlocked=\{pairNetwork.blocked && !pairNetwork.routeUnavailable\}/g) ?? []).length, 2);
   assert.match(form, /if \(networkBlocked\)/);
   assert.match(form, /!networkBlocked &&/);
-  assert.match(mobile, /if \(pairNetwork.blocked\)/);
+  assert.match(mobile, /if \(pairNetwork.blocked && !pairNetwork.routeUnavailable\)/);
   assert.match(mobile, /enabled: !isFutures/);
   assert.match(mobile, /const ethereumOrderbookPair =[\s\S]*supportsEthereumWalletOrderbookAsset\(base\)[\s\S]*supportsEthereumWalletOrderbookAsset\(quote\)/);
   assert.match(mobile, /usePairNetworkSync\(symbol, \{ enabled: ethereumOrderbookPair \}\)/);
@@ -169,7 +169,7 @@ test("desktop, mobile and WebView use the same guarded flow without changing aut
   assert.match(hook, /chainChanged/);
   assert.match(hook, /No verified EVM escrow route is registered for this pair/);
   assert.match(hook, /describeUnavailablePairRoute/);
-  assert.match(hook, /blocked: settlementMode/);
+  assert.match(hook, /blocked: settlementMode, routeUnavailable: !!unavailableRoute/);
   assert.match(hook, /eth_chainId/);
   assert.match(hook, /wallet.provider === "reown" && wallet.network === "evm"/);
   assert.match(hook, /verifyWalletSession/);
@@ -184,6 +184,7 @@ test("desktop, mobile and WebView use the same guarded flow without changing aut
   assert.match(exchange, /<PairNetworkStatus state=\{pairNetwork\}/);
   assert.doesNotMatch(hook, /console\.|wallet_addEthereumChain|signMessage|sendTransaction|seedPhrase|privateKey/);
   assert.match(escrow, /allowChainSwitch: false/);
+  assert.match(banner, /if \(!state\.visible \|\| state\.routeUnavailable\) return null/);
   assert.match(banner, /state\.pairSymbol/);
   assert.match(banner, /state\.routeLabel/);
   assert.match(banner, /state\.walletAddress/);
