@@ -836,22 +836,16 @@ export async function getEvmOrderbookLockReadinessDiagnostic() {
   ]);
 
   let relayer: {
-    status:
-      | "skipped_matcher_disabled"
-      | "skipped_escrow_unverified"
-      | "not_checked_in_non_production"
-      | "checked";
+    status: "not_checked_in_non_production" | "checked";
     configured: boolean | null;
     keyValid: boolean | null;
     balanceReadable: boolean | null;
     gasPriceReadable: boolean | null;
     balanceMeetsMinimumGas: boolean | null;
   } = {
-    status: !matcherEnabled
-      ? "skipped_matcher_disabled"
-      : process.env.NODE_ENV !== "production"
-        ? "not_checked_in_non_production"
-        : "skipped_escrow_unverified",
+    status: process.env.NODE_ENV === "production"
+      ? "checked"
+      : "not_checked_in_non_production",
     configured: null,
     keyValid: null,
     balanceReadable: null,
@@ -859,7 +853,7 @@ export async function getEvmOrderbookLockReadinessDiagnostic() {
     balanceMeetsMinimumGas: null,
   };
 
-  if (matcherEnabled && process.env.NODE_ENV === "production" && deployedEscrow.available) {
+  if (process.env.NODE_ENV === "production") {
     const client = publicClient();
     const [active, gasPriceResult] = await Promise.all([
       inspectRelayerKey(
