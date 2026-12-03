@@ -15,7 +15,6 @@ import { cn } from "@/lib/utils";
 import { useWalletStore } from "@/store/useWalletStore";
 import { useNetworkSensitiveState, usePairNetworkSync } from "@/hooks/usePairNetworkSync";
 import { isVerifiedPairSupported } from "@/lib/pairNetwork";
-import { PairNetworkStatus } from "@/components/trading/PairNetworkStatus";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { getEvmBalanceTokensForSymbols, useEvmBalances } from "@/hooks/useEvmBalances";
 import { useTradeWalletBalances } from "@/hooks/useTradeWalletBalances";
@@ -2000,8 +1999,6 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
 
   return (
     <div className="flex flex-col bg-background overflow-x-hidden" style={{ height: "100%" }}>
-      <PairNetworkStatus state={pairNetwork} />
-
       {/* ── HEADER ── */}
       <div className="shrink-0 flex items-center px-3 pt-3 pb-2 border-b border-border gap-2">
         {/* ≡ Three-lines market selector button */}
