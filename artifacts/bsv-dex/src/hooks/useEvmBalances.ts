@@ -3,11 +3,16 @@ import { CHAIN_RPC_URLS, CHAIN_RPC_FALLBACKS, getWagmiConfig } from "@/lib/reown
 import { useCustomTokenStore, type CustomToken } from "@/store/useCustomTokenStore";
 import { useCustomChainStore } from "@/store/useCustomChainStore";
 import { CHAIN_TOKEN_ADDRESSES, TOKEN_DECIMALS } from "@/lib/onChainLiquidity";
+import { unitsToDecimal } from "@/lib/orderAmountMath";
 
 export interface TokenBalance {
   symbol: string;
   name: string;
   amount: number;
+  /** Exact on-chain quantity; use this for transaction sizing, not `amount`. */
+  amountExact?: string;
+  rawAmount?: string;
+  tokenDecimals?: number;
   usdValue: number;
   price: number;
   change24h: number;
@@ -17,6 +22,8 @@ export interface TokenBalance {
   contractAddress?: string;
   isCustom?: boolean;
 }
+
+type ExactBalance = { amount: number; rawAmount: string };
 
 export interface EvmBalanceTokenRequest {
   symbol: string;
@@ -327,7 +334,7 @@ async function batchFetchBalances(
   walletAddress: string,
   tokens: Array<{ address: string; decimals: number }>,
   chainId: number,
-): Promise<number[]> {
+): Promise<ExactBalance[]> {
   if (tokens.length === 0) return [];
 
   const CHUNK = 10;
@@ -337,7 +344,7 @@ async function batchFetchBalances(
   const chunks: Array<typeof tokens> = [];
   for (let i = 0; i < tokens.length; i += CHUNK) chunks.push(tokens.slice(i, i + CHUNK));
 
-  async function fetchChunk(chunk: typeof tokens, baseId: number): Promise<(number | null)[]> {
+  async function fetchChunk(chunk: typeof tokens, baseId: number): Promise<(ExactBalance | null)[]> {
     const batch = chunk.map((token, j) => ({
       jsonrpc: "2.0",
       id: baseId + j,
@@ -357,9 +364,16 @@ async function batchFetchBalances(
         const byId = new Map(results.map(r => [r.id, r.result]));
         return chunk.map((token, j) => {
           const hex = byId.get(baseId + j);
-          if (!hex || hex.length <= 2) return 0;
-          try { return Number(BigInt(hex)) / Math.pow(10, token.decimals); }
-          catch { return 0; }
+          if (!hex || hex.length <= 2) return { amount: 0, rawAmount: "0" };
+          try {
+            const rawAmount = BigInt(hex);
+            return {
+              amount: Number(rawAmount) / Math.pow(10, token.decimals),
+              rawAmount: rawAmount.toString(),
+            };
+          } catch {
+            return { amount: 0, rawAmount: "0" };
+          }
         });
       } catch { /* try next rpc */ }
     }
@@ -374,21 +388,25 @@ async function batchFetchBalances(
   // Flatten, falling back to individual rpcCall for any null entries
   const flat = chunkResults.flat();
   const fallbackNeeded = flat.some(v => v === null);
-  if (!fallbackNeeded) return flat as number[];
+  if (!fallbackNeeded) return flat as ExactBalance[];
 
   const individual = await Promise.allSettled(
     tokens.map(async (token, i) => {
-      if (flat[i] !== null) return flat[i] as number;
+      if (flat[i] !== null) return flat[i] as ExactBalance;
       try {
         const hex = await rpcCall("eth_call", [
           { to: token.address, data: balanceOfCalldata(walletAddress) },
           "latest",
         ], chainId);
-        return hex && hex.length > 2 ? Number(BigInt(hex)) / Math.pow(10, token.decimals) : 0;
-      } catch { return 0; }
+        const rawAmount = hex && hex.length > 2 ? BigInt(hex) : 0n;
+        return {
+          amount: Number(rawAmount) / Math.pow(10, token.decimals),
+          rawAmount: rawAmount.toString(),
+        };
+      } catch { return { amount: 0, rawAmount: "0" }; }
     })
   );
-  return individual.map(r => r.status === "fulfilled" ? (r.value ?? 0) : 0);
+  return individual.map(r => r.status === "fulfilled" ? r.value : { amount: 0, rawAmount: "0" });
 }
 
 export interface PriceTick { usd: number; change24h: number }
@@ -491,6 +509,7 @@ interface ExplorerToken {
   name:    string;
   decimals: number;
   balance: number;
+  rawBalance?: string;
 }
 
 /**
@@ -534,6 +553,7 @@ async function fetchBlockscoutTokens(
           name:     (tok.name    ?? tok.symbol ?? "Unknown").slice(0, 64),
           decimals,
           balance,
+          rawBalance: rawVal.toString(),
         });
       }
 
@@ -586,6 +606,7 @@ async function fetchAlchemyBaseTokens(walletAddress: string): Promise<ExplorerTo
         name: (token.name || token.symbol || "Unknown token").slice(0, 64),
         decimals,
         balance: Number(rawBalance) / Math.pow(10, decimals),
+        rawBalance: rawBalance.toString(),
       }];
     } catch {
       return [];
@@ -695,7 +716,11 @@ async function scanTokensFromExplorerInternal(
         chainId,
       );
       tokens = candidates
-        .map((t, i) => ({ ...t, balance: amounts[i] ?? 0 }))
+        .map((t, i) => ({
+          ...t,
+          balance: amounts[i]?.amount ?? 0,
+          rawBalance: amounts[i]?.rawAmount ?? "0",
+        }))
         .filter(t => t.balance > 0);
     }
   }
@@ -946,7 +971,7 @@ export function useEvmBalances(
 
     setLoading(true);
     try {
-      async function fetchNativeAmount(): Promise<number> {
+      async function fetchNativeAmount(): Promise<ExactBalance> {
         const config = getWagmiConfig();
         if (config) {
           try {
@@ -957,11 +982,15 @@ export function useEvmBalances(
               address: address as `0x${string}`,
               chainId: wagmiChainId,
             });
-            return Number(result.value) / 1e18;
+            return {
+              amount: Number(result.value) / 1e18,
+              rawAmount: result.value.toString(),
+            };
           } catch { /* fall through */ }
         }
         const hex = await rpcCall("eth_getBalance", [address, "latest"], resolvedChainId);
-        return Number(BigInt(hex)) / 1e18;
+        const rawAmount = BigInt(hex);
+        return { amount: Number(rawAmount) / 1e18, rawAmount: rawAmount.toString() };
       }
 
       const [usdPrices, nativeAmount] = await Promise.all([
@@ -979,8 +1008,11 @@ export function useEvmBalances(
       result.push({
         symbol:    nativeDef.symbol,
         name:      nativeDef.name,
-        amount:    nativeAmount,
-        usdValue:  nativeAmount * nativePrice,
+        amount:    nativeAmount.amount,
+        amountExact: unitsToDecimal(BigInt(nativeAmount.rawAmount), 18),
+        rawAmount: nativeAmount.rawAmount,
+        tokenDecimals: 18,
+        usdValue:  nativeAmount.amount * nativePrice,
         price:     nativePrice,
         change24h: nativeChange,
         color:     nativeDef.color,
@@ -1041,7 +1073,8 @@ export function useEvmBalances(
 
       for (let i = 0; i < tokens.length; i++) {
         const token  = tokens[i];
-        const amount = amounts[i] ?? 0;
+        const amount = amounts[i]?.amount ?? 0;
+        const rawAmount = amounts[i]?.rawAmount ?? "0";
         if (amount <= 0 && !token.isCustom) continue;
 
         const tick  = usdPrices[token.symbol];
@@ -1051,6 +1084,9 @@ export function useEvmBalances(
           symbol:          token.symbol,
           name:            token.name,
           amount,
+          amountExact:     token.decimals <= 36 ? unitsToDecimal(BigInt(rawAmount), token.decimals) : undefined,
+          rawAmount,
+          tokenDecimals:   token.decimals,
           usdValue:        amount * price,
           price,
           change24h:       ch24,
@@ -1115,6 +1151,13 @@ export function useEvmBalances(
   }, [address, chainId, cacheKey, stableRequestedTokens]);
 
   const refresh = useCallback(() => fetch(true), [fetch]);
+
+  useEffect(() => {
+    if (!address || !chainId) return;
+    const onWalletBalanceRefresh = () => { void fetch(true); };
+    window.addEventListener("orahdex:evm-balances-refresh", onWalletBalanceRefresh);
+    return () => window.removeEventListener("orahdex:evm-balances-refresh", onWalletBalanceRefresh);
+  }, [address, chainId, fetch]);
 
   useEffect(() => {
     if (!address || !chainId) return;

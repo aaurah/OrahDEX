@@ -8,11 +8,17 @@ const walletAddress = `0x${"1".repeat(40)}`;
 const txHash = `0x${"2".repeat(64)}`;
 const fundingRef = `evm-order:1:0x${"3".repeat(40)}:0x${"4".repeat(64)}`;
 const source = await readFile(new URL("../../bsv-dex/src/lib/orderbookCancellation.ts", import.meta.url), "utf8");
+const apiRouteSource = await readFile(new URL("../src/routes/orders.ts", import.meta.url), "utf8");
 const compiled = ts.transpileModule(source.replace("import.meta.env.BASE_URL", '"/"'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
-function harness({ responses = [], saved = [], cancelError } = {}) {
+function harness({
+  responses = [],
+  saved = [],
+  cancelError,
+  onchain = { maker: walletAddress, remainingBaseAmount: 10n, remainingEscrowAmount: 10n, active: true },
+} = {}) {
   const storage = new Map([
     ["orahdex:pending-evm-orderbook-cancellations:v1", JSON.stringify(saved)],
   ]);
@@ -28,6 +34,7 @@ function harness({ responses = [], saved = [], cancelError } = {}) {
         if (cancelError) throw cancelError;
         return { txHash, explorerUrl: `https://etherscan.io/tx/${txHash}` };
       },
+      readEvmOrderbookOrder: async () => onchain,
     }),
     window: { localStorage: { getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value) } },
     AbortSignal,
@@ -103,17 +110,90 @@ test("a rejected manual proof cannot remove the order or submit a transaction", 
   assert.equal(h.pending().length, 0);
 });
 
-test("a DB-only cancelled status cannot report a wallet refund", async () => {
-  const h = harness({ responses: [{ status: 200, body: { walletAddress, status: "cancelled" } }] });
-  await assert.rejects(h.api.cancelEvmOrderbookOrder(params), /does not prove a wallet refund/);
+test("an active escrow can be cancelled even when the database says cancelled", async () => {
+  const h = harness({
+    responses: [
+      { status: 200, body: { walletAddress, status: "cancelled" } },
+      successResponse,
+    ],
+  });
+  const result = await h.api.cancelEvmOrderbookOrder(params);
+  assert.equal(result.status, "cancelled");
+  assert.equal(h.walletTransactions(), 1);
+  assert.equal(h.requests.filter((request) => request.method === "DELETE").length, 1);
+});
+
+test("confirmed on-chain cancellation reconciles without a second wallet transaction", async () => {
+  const h = harness({
+    onchain: { maker: walletAddress, remainingBaseAmount: 0n, remainingEscrowAmount: 0n, active: false },
+    responses: [
+      { status: 200, body: { walletAddress, status: "cancelled" } },
+      {
+        status: 200,
+        body: { status: "cancelled", cancellationTxHash: txHash, refundConfirmed: true, balanceCredited: false },
+      },
+    ],
+  });
+  const result = await h.api.cancelEvmOrderbookOrder(params);
+  assert.equal(result.txHash, txHash);
+  assert.equal(result.refundConfirmed, true);
+  assert.equal(result.balanceCredited, false);
+  assert.equal(h.walletTransactions(), 0);
+  assert.equal(h.requests[1].method, "POST");
+  assert.match(h.requests[1].url, /reconcile-evm-cancellation/);
+});
+
+test("escrow owned by a different wallet is never cancelled", async () => {
+  const h = harness({
+    onchain: { maker: `0x${"9".repeat(40)}`, remainingBaseAmount: 10n, remainingEscrowAmount: 10n, active: true },
+    responses: [orderResponse],
+  });
+  await assert.rejects(h.api.cancelEvmOrderbookOrder(params), /owner does not match/);
   assert.equal(h.walletTransactions(), 0);
   assert.equal(h.requests.length, 1);
 });
 
-test("a filled order is not reported as a successful cancellation", async () => {
-  const h = harness({ responses: [{ status: 200, body: { walletAddress, status: "filled" } }] });
-  await assert.rejects(h.api.cancelEvmOrderbookOrder(params), /already filled/);
+test("no funds locked or confirmed refund means no retry transaction", async () => {
+  const h = harness({
+    onchain: { maker: walletAddress, remainingBaseAmount: 0n, remainingEscrowAmount: 0n, active: false },
+    responses: [
+      { status: 200, body: { walletAddress, status: "filled" } },
+      { status: 409, body: { error: "No confirmed cancellation refund was found." } },
+    ],
+  });
+  await assert.rejects(h.api.cancelEvmOrderbookOrder(params), /no active escrow funds remain/i);
   assert.equal(h.walletTransactions(), 0);
+  assert.equal(h.requests[1].method, "POST");
+});
+
+test("partial fills may cancel only while the contract still reports escrow", async () => {
+  const h = harness({
+    onchain: { maker: walletAddress, remainingBaseAmount: 4n, remainingEscrowAmount: 4n, active: true },
+    responses: [
+      { status: 200, body: { walletAddress, status: "partial", filledQuantity: "6", remainingQuantity: "4" } },
+      successResponse,
+    ],
+  });
+  await h.api.cancelEvmOrderbookOrder(params);
+  assert.equal(h.walletTransactions(), 1);
+});
+
+test("failed placement with no saved order never submits a cancellation", async () => {
+  const h = harness({ responses: [{ status: 404, body: { error: "Order not found" } }] });
+  await assert.rejects(h.api.cancelEvmOrderbookOrder(params), /verify this order/);
+  assert.equal(h.walletTransactions(), 0);
+  assert.equal(h.requests.length, 1);
+});
+
+test("server refund reconciliation requires a confirmed contract event and never credits ledger funds", () => {
+  const start = apiRouteSource.indexOf('router.post("/orders/:orderId/reconcile-evm-cancellation"');
+  const end = apiRouteSource.indexOf('// ── DELETE /orders/:orderId ──', start);
+  assert.ok(start >= 0 && end > start, "refund reconciliation route exists");
+  const route = apiRouteSource.slice(start, end);
+  assert.match(route, /findConfirmedEvmOrderbookCancellation/);
+  assert.match(route, /refundConfirmed:\s*true/);
+  assert.match(route, /balanceCredited:\s*false/);
+  assert.doesNotMatch(route, /unlockFunds|recordPlatformFee|UPDATE user_balances|INSERT INTO user_balances/);
 });
 
 test("a saved proof can reconcile an incorrectly cancelled server row", async () => {

@@ -62,8 +62,15 @@ test("sample amounts stay integer and canonical identity requires an exact netwo
     "eip155:1/erc20:0xdac17f958d2ee523a2206206994597c13d831ec7");
   assert.equal(liquidity.resolveCanonicalAsset("USDT", "TRC20").id,
     "tron:mainnet/trc20:TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t");
+  assert.equal(liquidity.resolveCanonicalAsset("USDT", "BSC").id,
+    "eip155:56/erc20:0x55d398326f99059ff775485246999027b3197955");
+  assert.equal(liquidity.resolveCanonicalAsset("USDC", "BASE").id,
+    "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913");
+  assert.equal(liquidity.resolveCanonicalAsset("ETH", "ARBITRUM").id,
+    "eip155:42161/slip44:60");
+  assert.equal(liquidity.resolveCanonicalAsset("USDC", "SOL").id,
+    "solana:mainnet-beta/spl:EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
   assert.equal(liquidity.resolveCanonicalAsset("USDT", null), null);
-  assert.equal(liquidity.resolveCanonicalAsset("USDT", "BEP20"), null);
 });
 
 test("provider minimum rounds up and maximum rounds down to whole chain units", () => {

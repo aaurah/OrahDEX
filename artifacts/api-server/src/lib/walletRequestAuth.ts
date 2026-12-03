@@ -6,7 +6,8 @@ export type WalletRequestResource =
   | "withdrawal-history"
   | "notifications"
   | "social-notifications"
-  | "personal-api-keys";
+  | "personal-api-keys"
+  | "trade-execution-events";
 
 type WalletRequestMethod = "GET" | "POST" | "DELETE";
 
@@ -42,6 +43,9 @@ function targetPath(resource: WalletRequestResource, wallet: string, resourceId?
       return resourceId
         ? `/user/api-keys/${encodeURIComponent(resourceId)}`
         : "/user/api-keys";
+    case "trade-execution-events":
+      if (!resourceId) throw new Error("Trade execution event access requires a subject.");
+      return `/trade-execution/${encodeURIComponent(resourceId)}`;
   }
 }
 
@@ -50,6 +54,9 @@ function isAllowedMethod(resource: WalletRequestResource, method: string, resour
   if (resource === "personal-api-keys") {
     if (method === "DELETE") return typeof resourceId === "string" && /^uak_[a-f0-9]{32}$/.test(resourceId);
     return (method === "GET" || method === "POST") && !resourceId;
+  }
+  if (resource === "trade-execution-events") {
+    return method === "GET" && typeof resourceId === "string" && resourceId.length > 0 && resourceId.length <= 256;
   }
   if (resourceId) return false;
   return method === "GET" || method === "DELETE";

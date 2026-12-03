@@ -31,6 +31,7 @@ import {
   EVM_ORDERBOOK_RECOVERY_CURSOR_RETENTION_MS,
   getEvmOrderbookEscrowConfig,
   findActiveEvmOrderbookOrders,
+  findConfirmedEvmOrderbookCancellation,
   settleEvmOrderFill,
   supportsEthereumOrderbookPair,
   verifyEvmOrderLock,
@@ -50,6 +51,7 @@ import {
 import { invalidateMarketOrderCaches } from "./markets.js";
 import orderRetryRouter from "./orderRetry.js";
 import { ownSettlementOrders, retainSettlementProof } from "../lib/evmSettlementRecovery.js";
+import { appendTradeExecutionEvent, orderStatusEvent } from "./tradeExecution.js";
 
 const router: IRouter = Router();
 router.use(orderRetryRouter);
@@ -227,6 +229,13 @@ function ethereumSymbolForAddress(address: string): string | null {
 function serializeOrder(o: typeof ordersTable.$inferSelect) {
   return {
     ...o,
+    priceExact:        o.price ?? undefined,
+    stopPriceExact:    o.stopPrice ?? undefined,
+    quantityExact:     o.quantity,
+    filledQuantityExact: o.filledQuantity,
+    remainingQuantityExact: o.remainingQuantity,
+    totalExact:         o.total ?? undefined,
+    feeExact:           o.fee,
     price:             o.price             ? parseFloat(o.price)             : undefined,
     stopPrice:         o.stopPrice         ? parseFloat(o.stopPrice)         : undefined,
     quantity:          parseFloat(o.quantity),
@@ -471,17 +480,23 @@ router.post("/orders", async (req, res) => {
       quantityText = orderDecimal(body.quantity);
       priceText = body.price == null ? undefined : orderDecimal(body.price);
       stopPriceText = body.stopPrice == null ? undefined : orderDecimal(body.stopPrice);
-      // Existing wallet signatures use Number.toString(). Do not accept extra
-      // unsigned precision that cannot be represented by that signed value.
-      if (quantityText !== orderDecimal(quantity) ||
-          (priceText != null && priceText !== orderDecimal(rawPrice!)) ||
-          (stopPriceText != null && stopPriceText !== orderDecimal(stopPrice!))) {
-        throw new Error("Order amount exceeds supported signing precision");
-      }
     } catch (amountErr: any) {
       res.status(400).json({ error: String(amountErr?.message ?? "Invalid order amount") });
       return;
     }
+    // New clients send exact decimal strings and sign those same canonical
+    // values. Preserve number-based signing for older clients.
+    const signedQuantity = typeof body.quantity === "string" ? quantityText : quantity.toString();
+    const signedPrice = body.price == null
+      ? ""
+      : typeof body.price === "string"
+        ? (priceText ?? "")
+        : (rawPrice?.toString() ?? "");
+    const signedStopPrice = body.stopPrice == null
+      ? ""
+      : typeof body.stopPrice === "string"
+        ? (stopPriceText ?? "")
+        : (stopPrice?.toString() ?? "");
     if (type === "stop" && (stopPrice == null || !Number.isFinite(stopPrice) || stopPrice <= 0)) {
       res.status(400).json({ error: "Stop orders require a valid stopPrice" });
       return;
@@ -512,17 +527,36 @@ router.post("/orders", async (req, res) => {
 
     const id            = crypto.randomUUID();
     const price         = rawPrice;
-    const total         = price ? price * quantity : undefined;
+    const priceRaw      = priceText ? parseUnits(priceText, 18) : 0n;
+    const quantityRaw   = parseUnits(quantityText, 18);
+    const totalRaw      = priceRaw > 0n
+      ? mulPriceQty({
+          priceRaw,
+          priceDecimals: 18,
+          quantityRaw,
+          quantityDecimals: 18,
+          outputDecimals: 18,
+          rounding: "floor",
+        })
+      : 0n;
+    const totalText     = priceRaw > 0n ? formatUnits(totalRaw, 18) : undefined;
     // Look up the per-market taker fee so the recorded order fee matches what
     // the matching engine and ledger will actually deduct on settlement.
     // Falls back to 0.1% if the market row is missing or the fee column is unset.
     let feeRate = 0.001;
+    let feeRateText = "0.001";
     try {
       const [feeMkt] = await db.select().from(marketsTable).where(eq(marketsTable.symbol, symbol));
-      const tf = feeMkt ? parseFloat(feeMkt.takerFee) : NaN;
-      if (Number.isFinite(tf) && tf >= 0) feeRate = tf;
+      const tfText = feeMkt?.takerFee == null ? "" : orderDecimal(String(feeMkt.takerFee));
+      const tf = tfText ? Number(tfText) : NaN;
+      if (Number.isFinite(tf) && tf >= 0) {
+        feeRate = tf;
+        feeRateText = tfText;
+      }
     } catch { /* fall back to default */ }
-    const fee           = (total || 0) * feeRate;
+    const feeRateRaw    = parseUnits(feeRateText, 18);
+    const feeRaw        = mulDiv(totalRaw, feeRateRaw, pow10(18), "ceil");
+    const feeText       = formatUnits(feeRaw, 18);
 
     // Classify wallet source based on address format — explicit format detection
     // prevents clients from lying about their wallet type to bypass auth checks.
@@ -601,10 +635,10 @@ router.post("/orders", async (req, res) => {
           walletAddress: body.walletAddress,
           symbol:        symbol,
           side:          body.side,
-          quantity:      quantity.toString(),
+          quantity:      signedQuantity,
           type,
-          price:         rawPrice == null ? "" : rawPrice.toString(),
-          stopPrice:     stopPrice == null ? "" : stopPrice.toString(),
+          price:         signedPrice,
+          stopPrice:     signedStopPrice,
           chainId:       signedChainId,
           timeInForce,
           nonce:         orderNonce,
@@ -634,10 +668,10 @@ router.post("/orders", async (req, res) => {
           verifyBsvOrderSignature(body.walletAddress, sig, {
             symbol,
             side,
-            quantity: quantity.toString(),
+            quantity: signedQuantity,
             type,
-            price: rawPrice == null ? "" : rawPrice.toString(),
-            stopPrice: stopPrice == null ? "" : stopPrice.toString(),
+            price: signedPrice,
+            stopPrice: signedStopPrice,
             chainId: signedChainId,
             timeInForce,
             expiry: orderExpiry,
@@ -663,10 +697,10 @@ router.post("/orders", async (req, res) => {
           verifySolOrderSignature(body.walletAddress, sig, {
             symbol,
             side,
-            quantity: quantity.toString(),
+            quantity: signedQuantity,
             type,
-            price: rawPrice == null ? "" : rawPrice.toString(),
-            stopPrice: stopPrice == null ? "" : stopPrice.toString(),
+            price: signedPrice,
+            stopPrice: signedStopPrice,
             chainId: signedChainId,
             timeInForce,
             expiry: orderExpiry,
@@ -719,12 +753,19 @@ router.post("/orders", async (req, res) => {
     const [baseAsset, quoteAsset = "USDT"] = symbol.split("/");
     const lockAsset = side === "buy" ? quoteAsset : baseAsset;
 
-    let lockPrice = price;
-    if (!lockPrice && side === "buy") {
+    let lockPriceText = priceText;
+    if (!lockPriceText && side === "buy") {
       const [mktRow] = await db.select().from(marketsTable).where(eq(marketsTable.symbol, symbol));
-      lockPrice = mktRow ? parseFloat(mktRow.lastPrice) : 0;
+      if (mktRow?.lastPrice) {
+        try {
+          lockPriceText = orderDecimal(String(mktRow.lastPrice));
+        } catch {
+          lockPriceText = undefined;
+        }
+      }
     }
-    if (side === "buy" && (lockPrice == null || !Number.isFinite(lockPrice) || lockPrice <= 0)) {
+    const lockPriceRaw = lockPriceText ? parseUnits(lockPriceText, 18) : 0n;
+    if (side === "buy" && lockPriceRaw <= 0n) {
       res.status(400).json({ error: "Unable to determine buy price for funding lock" });
       return;
     }
@@ -733,13 +774,29 @@ router.post("/orders", async (req, res) => {
     // happens at the bot's ask (slightly higher). Add a 0.5% slippage buffer so
     // the locked amount always covers the fill cost and settleTrade never throws
     // SETTLEMENT_INSUFFICIENT_LOCK due to a small price discrepancy.
-    const lockSlippage = (side === "buy" && type === "market") ? 1.005 : 1;
-    const lockAmount = side === "buy"
-      ? (lockPrice ? (lockPrice * quantity * lockSlippage).toString() : "0")
-      : quantity.toString();
+    let lockAmountRaw = quantityRaw;
+    if (side === "buy") {
+      lockAmountRaw = mulPriceQty({
+        priceRaw: lockPriceRaw,
+        priceDecimals: 18,
+        quantityRaw,
+        quantityDecimals: 18,
+        outputDecimals: 18,
+        rounding: "ceil",
+      });
+      if (type === "market") {
+        lockAmountRaw = mulDiv(
+          lockAmountRaw,
+          parseUnits("1.005", 18),
+          pow10(18),
+          "ceil",
+        );
+      }
+    }
+    const lockAmount = formatUnits(lockAmountRaw, 18);
 
     let fundingRef = "";
-    if (parseFloat(lockAmount) > 0 && lockAsset) {
+    if (lockAmountRaw > 0n && lockAsset) {
       const requestedOrderbookLock = body.orderbookLockTxHash;
       const ethereumTokenPair =
         isEvmAddress &&
@@ -843,8 +900,8 @@ router.post("/orders", async (req, res) => {
       quantity:          quantityText,
       filledQuantity:    "0",
       remainingQuantity: quantityText,
-      total:             total != null ? total.toFixed(18) : undefined,
-      fee:               fee.toFixed(18),
+      total:             totalText,
+      fee:               feeText,
       feeAsset:          symbol.split("/")[1] || "USDT",
       timeInForce,
       txid:              null as string | null,
@@ -880,6 +937,16 @@ router.post("/orders", async (req, res) => {
     await db.update(ordersTable)
       .set({ status: "pending", updatedAt: new Date() })
       .where(and(eq(ordersTable.id, id), eq(ordersTable.status, "open")));
+    try {
+      await appendTradeExecutionEvent({
+        subjectType: "order",
+        subjectId: id,
+        ownerAddress: body.walletAddress,
+        event: orderStatusEvent("pending", "0", quantityText),
+      });
+    } catch (eventError) {
+      req.log.error({ err: eventError, orderId: id }, "Order execution event could not be persisted");
+    }
 
 
     /* Push order-placed notification to the user */
@@ -1699,7 +1766,7 @@ router.post("/orders", async (req, res) => {
           try {
             const feeRaw = historyFeeRaw ?? mulDiv(
               fillValueRaw,
-              parseUnits(feeRate.toString(), LEDGER_DECIMALS),
+              feeRateRaw,
               pow10(LEDGER_DECIMALS),
               "ceil",
             );
@@ -1754,7 +1821,7 @@ router.post("/orders", async (req, res) => {
 
       if (totalFilledRaw > 0n) {
         const avgFillPriceRaw = mulDiv(totalFillValueRaw, 1n, totalFilledRaw, "floor");
-        const feeFractionRaw = parseUnits(feeRate.toString(), LEDGER_DECIMALS);
+        const feeFractionRaw = feeRateRaw;
         const correctFeeRaw = incomingOrderbookFunding
           ? totalEvmOrderbookFeeRaw
           : mulDiv(totalFillValueRaw, feeFractionRaw, pow10(LEDGER_DECIMALS), "ceil");
@@ -1904,6 +1971,39 @@ router.post("/orders", async (req, res) => {
 
     // Return the created order (re-read for updated status if matched)
     const [created] = await db.select().from(ordersTable).where(eq(ordersTable.id, id));
+    if (created) {
+      try {
+        await appendTradeExecutionEvent({
+          subjectType: "order",
+          subjectId: id,
+          ownerAddress: created.walletAddress,
+          event: orderStatusEvent(
+            created.status,
+            String(created.filledQuantity),
+            String(created.remainingQuantity),
+          ),
+        });
+        if (settlementTxid && /^(0x[0-9a-fA-F]{64}|[0-9a-fA-F]{64})$/.test(settlementTxid)) {
+          const chainId = lastEvmHtlcSession?.chainId ?? created.chainId ?? null;
+          await appendTradeExecutionEvent({
+            subjectType: "order",
+            subjectId: id,
+            ownerAddress: created.walletAddress,
+            event: {
+              stage: "settlement_broadcast",
+              status: "pending",
+              title: "Settlement transaction broadcast",
+              detail: "A transaction hash is recorded. This does not confirm finality or wallet balance refresh.",
+              source: "backend",
+              chainId,
+              txHash: settlementTxid,
+            },
+          });
+        }
+      } catch (eventError) {
+        req.log.error({ err: eventError, orderId: id }, "Final order execution event could not be persisted");
+      }
+    }
     invalidateMarketOrderCaches(symbol);
 
     // Derive quoteSymbol from the order symbol so the client never has to
@@ -1984,6 +2084,122 @@ router.get("/orders/:orderId", async (req, res) => {
   }
 });
 
+// Reconcile an already-completed Ethereum refund from its confirmed contract
+// event. This changes only order metadata; it never credits an internal balance.
+router.post("/orders/:orderId/reconcile-evm-cancellation", async (req, res) => {
+  const walletAddress = String(req.body?.walletAddress ?? "");
+  if (!/^0x[0-9a-fA-F]{40}$/.test(walletAddress)) {
+    res.status(400).json({ error: "A valid Ethereum wallet address is required." });
+    return;
+  }
+
+  try {
+    const [order] = await db.select().from(ordersTable)
+      .where(eq(ordersTable.id, req.params.orderId))
+      .limit(1);
+    if (!order || !sameWalletAddress(order.walletAddress, walletAddress)) {
+      res.status(404).json({ error: "Order not found or not owned by this wallet." });
+      return;
+    }
+    const funding = parseEvmOrderbookFundingRef(order.fundingRef);
+    if (!funding) {
+      res.status(409).json({ error: "This order does not contain verifiable Ethereum escrow details." });
+      return;
+    }
+
+    const cancellation = await findConfirmedEvmOrderbookCancellation({
+      escrowAddress: funding.escrowAddress,
+      orderKey: funding.orderKey,
+      walletAddress: order.walletAddress,
+      lockTxHash: funding.lockTxHash,
+    });
+    if (!cancellation) {
+      res.status(409).json({
+        error: "No confirmed cancellation refund was found. The order was not changed and no balance was credited.",
+        code: "ORDERBOOK_REFUND_NOT_CONFIRMED",
+      });
+      return;
+    }
+
+    const refundAsset = String(order.side) === "buy"
+      ? String(order.symbol).split("/")[1] ?? "quote asset"
+      : String(order.symbol).split("/")[0] ?? "base asset";
+    await appendTradeExecutionEvent({
+      subjectType: "order",
+      subjectId: order.id,
+      ownerAddress: order.walletAddress,
+      event: {
+        stage: "refund_confirmed",
+        status: "verified",
+        title: "Ethereum escrow cancellation and refund verified",
+        detail: `Confirmed refund amount: ${formatUnits(cancellation.refundAmount, 18)} ${refundAsset}. The internal balance was not credited by this reconciliation.`,
+        source: "chain_receipt",
+        chainId: 1,
+        txHash: cancellation.txHash,
+        explorerUrl: `${EVM_CHAINS[1].blockExplorer}/tx/${cancellation.txHash}`,
+      },
+    });
+
+    const { rows } = await pool.query<Record<string, unknown>>(
+      `UPDATE orders
+          SET status = 'cancelled',
+              txid = CASE WHEN txid IS NULL OR txid = '' THEN $3 ELSE txid END,
+              updated_at = NOW()
+        WHERE id = $1
+          AND LOWER(wallet_address) = LOWER($2)
+          AND funding_ref = $4
+          AND status IN ('open', 'pending', 'processing', 'partial', 'cancelled', 'filled')
+        RETURNING *`,
+      [req.params.orderId, walletAddress, cancellation.txHash, order.fundingRef],
+    );
+    const row = rows[0];
+    if (!row) {
+      const [latest] = await db.select().from(ordersTable)
+        .where(eq(ordersTable.id, req.params.orderId))
+        .limit(1);
+      if (!latest || !sameWalletAddress(latest.walletAddress, walletAddress)) {
+        res.status(404).json({ error: "Order not found or not owned by this wallet." });
+        return;
+      }
+      if (latest.status !== "cancelled") {
+        res.status(409).json({ error: "Order state changed during refund reconciliation.", code: "ORDER_STATE_CHANGED" });
+        return;
+      }
+      res.json({
+        ...serializeOrder(latest),
+        cancellationTxHash: cancellation.txHash,
+        refundAmountRaw: cancellation.refundAmount.toString(),
+        refundAmount: formatUnits(cancellation.refundAmount, 18),
+        refundAsset: String(latest.side) === "buy"
+          ? String(latest.symbol).split("/")[1] ?? "quote asset"
+          : String(latest.symbol).split("/")[0] ?? "base asset",
+        refundConfirmed: true,
+        balanceCredited: false,
+      });
+      return;
+    }
+
+    invalidateMarketOrderCaches(String(row.symbol ?? order.symbol));
+    res.json({
+      ...serializeOrder(row as any),
+      cancellationTxHash: cancellation.txHash,
+      refundAmountRaw: cancellation.refundAmount.toString(),
+      refundAmount: formatUnits(cancellation.refundAmount, 18),
+      refundAsset: String(row.side) === "buy"
+        ? String(row.symbol).split("/")[1] ?? "quote asset"
+        : String(row.symbol).split("/")[0] ?? "base asset",
+      refundConfirmed: true,
+      balanceCredited: false,
+    });
+  } catch (error: any) {
+    req.log.error({ err: error, orderId: req.params.orderId }, "evm-order-cancellation: refund reconciliation failed");
+    res.status(502).json({
+      error: "Ethereum cancellation could not be confirmed. No balance was credited.",
+      code: "ORDERBOOK_REFUND_RECONCILIATION_FAILED",
+    });
+  }
+});
+
 // ── DELETE /orders/:orderId ───────────────────────────────────────────────────
 // Atomically cancels the order AND unlocks its reserved balance in a single
 // pool transaction.  No fire-and-forget — if the unlock fails the entire
@@ -2016,10 +2232,6 @@ router.delete("/orders/:orderId", async (req, res) => {
         res.status(400).json({ error: "A confirmed Ethereum escrow cancellation transaction is required.", code: "ORDERBOOK_CANCEL_INVALID" });
         return;
       }
-      if (existingOrder.status === "filled") {
-        res.status(409).json({ error: "This order has already filled and cannot be cancelled.", code: "ORDERBOOK_CANCEL_INVALID" });
-        return;
-      }
       try {
         await verifyEvmOrderbookCancelTx({
           escrowAddress: escrowFunding.escrowAddress,
@@ -2041,7 +2253,7 @@ router.delete("/orders/:orderId", async (req, res) => {
           WHERE id = $1
             AND LOWER(wallet_address) = LOWER($2)
             AND funding_ref = $4
-            AND status IN ('open', 'pending', 'processing', 'partial', 'cancelled')
+            AND status IN ('open', 'pending', 'processing', 'partial', 'cancelled', 'filled')
           RETURNING *`,
         [req.params.orderId, body.walletAddress, cancelTxHash, existingOrder.fundingRef],
       );
@@ -2057,6 +2269,21 @@ router.delete("/orders/:orderId", async (req, res) => {
         return;
       }
       const row = rows[0]!;
+      await appendTradeExecutionEvent({
+        subjectType: "order",
+        subjectId: String(row.id),
+        ownerAddress: String(row.wallet_address),
+        event: {
+          stage: "refund_confirmed",
+          status: "verified",
+          title: "Ethereum escrow cancellation receipt verified",
+          detail: "The signed cancellation transaction and escrow event were verified before the order state changed.",
+          source: "chain_receipt",
+          chainId: escrowFunding.chainId,
+          txHash: cancelTxHash,
+          explorerUrl: `${EVM_CHAINS[escrowFunding.chainId].blockExplorer}/tx/${cancelTxHash}`,
+        },
+      });
       invalidateMarketOrderCaches(String(row.symbol ?? existingOrder.symbol));
       res.json({
         id: String(row.id ?? ""),
@@ -2216,6 +2443,20 @@ router.delete("/orders/:orderId", async (req, res) => {
 
     // Return a serialized response from the raw DB row
     invalidateMarketOrderCaches(String(orderRow!.symbol ?? ""));
+    try {
+      await appendTradeExecutionEvent({
+        subjectType: "order",
+        subjectId: String(orderRow!.id),
+        ownerAddress: String(orderRow!.wallet_address),
+        event: orderStatusEvent(
+          String(orderRow!.status ?? "cancelled"),
+          String(orderRow!.filled_quantity ?? "0"),
+          String(orderRow!.remaining_quantity ?? "0"),
+        ),
+      });
+    } catch (eventError) {
+      req.log.error({ err: eventError, orderId: req.params.orderId }, "Cancellation event could not be persisted");
+    }
     res.json({
       id:                String(orderRow!.id ?? ""),
       walletAddress:     String(orderRow!.wallet_address ?? ""),

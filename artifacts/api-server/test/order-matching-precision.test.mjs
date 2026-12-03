@@ -21,10 +21,18 @@ async function loadModule(path, dependencies = {}) {
 }
 
 const money = await loadModule("../src/lib/money.ts");
-const { orderDecimal, orderPriceAllowsFill, planEvmOrderbookFill, remainingIocLockRaw } = await loadModule(
+const {
+  aggregateExactOrderbookLevels,
+  orderDecimal,
+  normalizeOrderPrice,
+  orderPriceAllowsFill,
+  planEvmOrderbookFill,
+  remainingIocLockRaw,
+} = await loadModule(
   "../src/lib/orderMatchingAmounts.ts", { "./money.js": money },
 );
-const { parseUnits, formatUnits } = money;
+const clientAmountMath = await loadModule("../../bsv-dex/src/lib/orderAmountMath.ts");
+const { parseUnits, formatUnits, mulPriceQty, mulDiv } = money;
 const scale = 10n ** 18n;
 const price = parseUnits("0.00000105", 18);
 const legacyQuantity = parseUnits("374.079999999999984084", 18);
@@ -54,6 +62,91 @@ test("expands small numeric and scientific notation exactly", () => {
   assert.equal(orderDecimal("1.05e-6"), "0.00000105");
   assert.equal(orderDecimal("3.7408e2"), "374.08");
   assert.equal(orderDecimal("1e3"), "1000");
+});
+
+test("18-decimal limit prices round down for buys and up for sells", () => {
+  const noisyPrice = "0.0000018185772804717425";
+  assert.equal(normalizeOrderPrice(noisyPrice, "buy"), "0.000001818577280471");
+  assert.equal(normalizeOrderPrice(noisyPrice, "sell"), "0.000001818577280472");
+  assert.equal(clientAmountMath.normalizeOrderPrice(noisyPrice, "buy"), normalizeOrderPrice(noisyPrice, "buy"));
+  assert.equal(clientAmountMath.normalizeOrderPrice(noisyPrice, "sell"), normalizeOrderPrice(noisyPrice, "sell"));
+});
+
+test("MAX and percentage fills stay within exact on-chain balance units", () => {
+  const rawBalance = parseUnits("374.08", 18);
+  const priceRaw = parseUnits("0.000001818577280471", 18);
+  const maxBuyRaw = clientAmountMath.maxBuyBaseUnits(rawBalance, priceRaw);
+  const maxSellRaw = clientAmountMath.decimalToUnits("374.08", 18, "floor");
+  assert.equal(formatUnits(maxSellRaw, 18), "374.08");
+  assert.equal(formatUnits(clientAmountMath.percentOfUnits(maxSellRaw, 75), 18), "280.56");
+  assert.ok(clientAmountMath.limitBuyQuoteUnits(maxBuyRaw, priceRaw) <= rawBalance);
+  assert.ok(clientAmountMath.limitBuyQuoteUnits(maxBuyRaw + 1n, priceRaw) > rawBalance);
+  assert.equal(clientAmountMath.floorOrderQuantity("374.0799999999999840849"), "374.079999999999984084");
+  assert.throws(() => clientAmountMath.decimalToUnits("0.0000000000000000001", 18, "reject"), /more than 18 decimal places/);
+  assert.equal(clientAmountMath.stepOrderPrice("0.0000053", 1, "buy"), "0.0000053053");
+  assert.equal(clientAmountMath.stepOrderPrice("0.0000053", -1, "sell"), "0.0000052947");
+});
+
+test("quote totals, fees, and escrow locks use exact base-unit arithmetic", () => {
+  const quantityRaw = parseUnits("374.08", 18);
+  const priceRaw = parseUnits("0.000001818577280471", 18);
+  const totalFloor = mulPriceQty({
+    priceRaw, priceDecimals: 18, quantityRaw, quantityDecimals: 18, outputDecimals: 18, rounding: "floor",
+  });
+  const lockCeil = mulPriceQty({
+    priceRaw, priceDecimals: 18, quantityRaw, quantityDecimals: 18, outputDecimals: 18, rounding: "ceil",
+  });
+  const feeRaw = mulDiv(totalFloor, parseUnits("0.001", 18), scale, "ceil");
+  assert.ok(lockCeil >= totalFloor);
+  assert.equal(formatUnits(feeRaw, 18), "0.000000680293389079");
+});
+
+test("orderbook aggregation preserves exact ticks and quantities in API order", () => {
+  const levels = aggregateExactOrderbookLevels([
+    { side: "buy", price: "1000.000000000000000001", remainingQuantity: "1.25" },
+    { side: "buy", price: "1000.000000000000000002", remainingQuantity: "0.75" },
+    { side: "buy", price: "1000.000000000000000001", remainingQuantity: "0.75" },
+    { side: "sell", price: "1000.000000000000000003", remainingQuantity: "4.000000000000000001" },
+  ], 10);
+  assert.equal(JSON.stringify(levels.bids), JSON.stringify([
+    { price: "1000.000000000000000002", quantity: "0.75" },
+    { price: "1000.000000000000000001", quantity: "2" },
+  ]));
+  assert.equal(JSON.stringify(levels.asks), JSON.stringify([
+    { price: "1000.000000000000000003", quantity: "4.000000000000000001" },
+  ]));
+  assert.equal(Number(levels.bids[0].price), Number(levels.bids[1].price));
+});
+
+test("order APIs preserve exact decimal strings beside legacy numeric fields", async () => {
+  const source = await readFile(new URL("../src/routes/orders.ts", import.meta.url), "utf8");
+  const start = source.indexOf("function serializeOrder(");
+  const end = source.indexOf("\n}", start);
+  const serializer = source.slice(start, end);
+  assert.match(serializer, /priceExact:\s*o\.price/);
+  assert.match(serializer, /quantityExact:\s*o\.quantity/);
+  assert.match(serializer, /filledQuantityExact:\s*o\.filledQuantity/);
+  assert.match(serializer, /remainingQuantityExact:\s*o\.remainingQuantity/);
+  assert.match(serializer, /totalExact:\s*o\.total/);
+  assert.match(serializer, /feeExact:\s*o\.fee/);
+});
+
+test("exact verified orderbook levels flow through desktop and mobile order selection", async () => {
+  const [marketsSource, spotSource, bookSource, mobileSource] = await Promise.all([
+    readFile(new URL("../src/routes/markets.ts", import.meta.url), "utf8"),
+    readFile(new URL("../../bsv-dex/src/pages/Spot.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../../bsv-dex/src/components/trading/OrderBook.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../../bsv-dex/src/pages/mobile/MobileTrade.tsx", import.meta.url), "utf8"),
+  ]);
+  assert.match(marketsSource, /bidsExact,\s*asksExact/);
+  assert.match(spotSource, /rawOB\.bidsExact/);
+  assert.match(spotSource, /rawOB\.asksExact/);
+  assert.match(bookSource, /exactAsk\.priceExact \?\? String\(ask\.price\)/);
+  assert.match(bookSource, /exactBid\.priceExact \?\? String\(bid\.price\)/);
+  assert.match(mobileSource, /rawOB\?\.bidsExact/);
+  assert.match(mobileSource, /rawOB\?\.asksExact/);
+  assert.match(mobileSource, /normalizeOrderPrice\(bPText, "buy"\)/);
+  assert.match(mobileSource, /normalizeOrderPrice\(aPText, "sell"\)/);
 });
 
 test("rejects invalid, zero, excessive precision and unbounded amounts", () => {

@@ -41,6 +41,7 @@ import { useBaseTokenList } from "@/hooks/useBaseTokenList";
 import { useBaseTokenPrices } from "@/hooks/useBaseTokenPrices";
 import { useZoraCoins } from "@/hooks/useZoraCoins";
 import { buildOrderActionMessage, signWalletMessage } from "@/lib/tradeAuth";
+import { TradeExecutionTracker, type TradeExecutionSubjectType } from "@/components/trading/TradeExecutionTracker";
 
 type BottomTab = "open" | "history" | "trades" | "liquidity";
 // Markets-style category tabs — same structure as the Markets page
@@ -230,6 +231,11 @@ export function SpotTrading() {
   const [marketSearch, setMarketSearch] = useState("");
   const [orderBookFill, setOrderBookFill] = useState<OrderFormFill | null>(null);
   const [obFlash, setObFlash] = useState<ExternalFlash | null>(null);
+  const [trackedExecution, setTrackedExecution] = useState<{
+    subjectType: TradeExecutionSubjectType;
+    id: string;
+    walletAddress: string;
+  } | null>(null);
   const [pairDropOpen, setPairDropOpen] = useState(false);
   const [dropSearch, setDropSearch] = useState("");
   const [dropChain, setDropChain] = useState<number | null>(null);
@@ -274,11 +280,21 @@ export function SpotTrading() {
     setObFlash({ price: fill.price, side: fill.side, ts: Date.now() });
   }, []);
 
-  const handleLeExchangeCreated = useCallback((_fill: { price: number; side: "buy" | "sell" }) => {
+  const handleLeExchangeCreated = useCallback((
+    _fill: { price: number; side: "buy" | "sell" },
+    execution?: { id: string; walletAddress: string; provider: string },
+  ) => {
     toast({
       title: "Provider swap order created",
       description: "The provider is waiting for a deposit. This is not a native order-book fill.",
     });
+    if (execution?.id && execution.walletAddress) {
+      setTrackedExecution({
+        subjectType: "provider_swap",
+        id: execution.id,
+        walletAddress: execution.walletAddress,
+      });
+    }
   }, [toast]);
 
   // Handle both dash-separated (/trade/BTC-USDT) and URL-encoded slash (/trade/BTC%2FUSDT)
@@ -441,10 +457,27 @@ export function SpotTrading() {
   const candles    = Array.isArray(apiCandles) ? apiCandles : [];
   const trades     = Array.isArray(apiTrades) ? apiTrades : [];
 
-  function toEntries(raw: number[][], descending: boolean) {
-    const sorted = [...raw].sort((a, b) => descending ? b[0] - a[0] : a[0] - b[0]);
+  function toEntries(raw: number[][], descending: boolean, exactLevels?: string[][]) {
+    const hasExactLevels = exactLevels?.length === raw.length;
+    const entries = raw.map(([rawPrice, rawQuantity], index) => {
+      const exact = hasExactLevels ? exactLevels[index] : undefined;
+      const priceExact = exact?.[0] ?? String(rawPrice);
+      const quantityExact = exact?.[1] ?? String(rawQuantity);
+      return {
+        price: Number(priceExact),
+        quantity: Number(quantityExact),
+        priceExact,
+        quantityExact,
+      };
+    });
+    const sorted = hasExactLevels
+      ? entries
+      : entries.sort((a, b) => descending ? b.price - a.price : a.price - b.price);
     let cum = 0;
-    return sorted.map(([p, q]) => { cum += p * q; return { price: p, quantity: q, total: cum }; });
+    return sorted.map(({ price, quantity, priceExact, quantityExact }) => {
+      cum += price * quantity;
+      return { price, quantity, priceExact, quantityExact, total: cum };
+    });
   }
   const rawOB = apiOrderBook as any;
   // Bridge pairs normally route to provider swaps. A specifically enabled,
@@ -484,7 +517,10 @@ export function SpotTrading() {
   const orderBook = (() => {
     if (!hasRealOB) return { bids: [], asks: [] };
     if (Array.isArray(rawOB.bids[0]) || Array.isArray(rawOB.asks[0])) {
-      return { bids: toEntries(rawOB.bids, true), asks: toEntries(rawOB.asks, false) };
+      return {
+        bids: toEntries(rawOB.bids, true, rawOB.bidsExact),
+        asks: toEntries(rawOB.asks, false, rawOB.asksExact),
+      };
     }
     if (hasRealOB) return apiOrderBook;
     return { bids: [], asks: [] };
@@ -556,6 +592,16 @@ export function SpotTrading() {
     onMutate: ({ orderId }) => {
       setCancellingIds(prev => { const n = new Set(prev); n.add(orderId); return n; });
     },
+    onSuccess: (result) => {
+      if (result?.refundConfirmed) {
+        toast({
+          title: "Ethereum refund confirmed",
+          description: `${result.refundAmount} ${result.refundAsset} returned by the escrow contract. It was not credited to the exchange ledger.`,
+        });
+      } else {
+        toast({ title: "Order cancelled", description: "The cancellation was confirmed." });
+      }
+    },
     onError: (error: any) => {
       toast({
         title: "Cancel failed",
@@ -569,6 +615,9 @@ export function SpotTrading() {
       void refetchOrders();
       void refetchOrderBook();
       void refetchTrades();
+      if (vars.fundingRef?.startsWith("evm-order:1:")) {
+        window.dispatchEvent(new Event("orahdex:evm-balances-refresh"));
+      }
     },
   });
 
@@ -1160,6 +1209,18 @@ export function SpotTrading() {
                               >
                                 {cancellingIds.has(String(o.id)) ? "…" : "Cancel"}
                               </button>
+                              <button
+                                type="button"
+                                data-testid={`button-track-order-${String(o.id)}`}
+                                onClick={() => setTrackedExecution({
+                                  subjectType: "order",
+                                  id: String(o.id),
+                                  walletAddress: String(o.walletAddress || address || ""),
+                                })}
+                                className="ml-2 text-[10px] font-semibold px-2 py-0.5 rounded border border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/10"
+                              >
+                                Track
+                              </button>
                               <SettlementPendingNotice order={o} />
                               <OrderRetryButton order={o} />
                             </td>
@@ -1228,6 +1289,34 @@ export function SpotTrading() {
                                 ) : (
                                   <span className="text-muted-foreground text-[10px]">—</span>
                                 )}
+                                {o.status === "cancelled" &&
+                                  !o.txid &&
+                                  String(o.fundingRef ?? "").startsWith("evm-order:1:") && (
+                                    <button
+                                      type="button"
+                                      onClick={() => cancelOrder.mutate({
+                                        orderId: String(o.id),
+                                        walletAddress: String(o.walletAddress || address || ""),
+                                        fundingRef: o.fundingRef,
+                                      })}
+                                      disabled={cancellingIds.has(String(o.id)) || cancelOrder.isPending}
+                                      className="mt-1 text-[10px] font-semibold text-amber-300 underline disabled:opacity-40"
+                                    >
+                                      {cancellingIds.has(String(o.id)) ? "Checking escrow…" : "Check escrow and refund"}
+                                    </button>
+                                  )}
+                                <button
+                                  type="button"
+                                  data-testid={`button-track-order-history-${String(o.id)}`}
+                                  onClick={() => setTrackedExecution({
+                                    subjectType: "order",
+                                    id: String(o.id),
+                                    walletAddress: String(o.walletAddress || address || ""),
+                                  })}
+                                  className="mt-1 block text-[10px] font-semibold text-emerald-400 underline"
+                                >
+                                  View execution evidence
+                                </button>
                               </div>
                             </td>
                           </tr>
@@ -1464,10 +1553,17 @@ export function SpotTrading() {
                   symbol={symbol}
                   currentPrice={ticker.lastPrice}
                   externalFill={orderBookFill}
-                  onOrderPlaced={() => {
+                  onOrderPlaced={(execution) => {
                     void refetchOrders();
                     void refetchTrades();
                     void refetchOrderBook();
+                    if (execution?.id && address) {
+                      setTrackedExecution({
+                        subjectType: execution.subjectType,
+                        id: execution.id,
+                        walletAddress: address,
+                      });
+                    }
                   }}
                   onTradeFlash={handleTradeFlash}
                   externalSwapMode={isExternalSwapMode}
@@ -1570,7 +1666,16 @@ export function SpotTrading() {
               symbol={symbol}
               currentPrice={ticker.lastPrice}
               externalFill={orderBookFill}
-              onOrderPlaced={refetchOrders}
+              onOrderPlaced={(execution) => {
+                void refetchOrders();
+                if (execution?.id && address) {
+                  setTrackedExecution({
+                    subjectType: execution.subjectType,
+                    id: execution.id,
+                    walletAddress: address,
+                  });
+                }
+              }}
               onTradeFlash={handleTradeFlash}
               externalSwapMode={isExternalSwapMode}
               externalSwapRate={bridgeRate ? Number(bridgeRate.rate) : 0}
@@ -1617,6 +1722,15 @@ export function SpotTrading() {
     </div>
 
     <CrossChainSwapPanel open={atomicSwapOpen} onOpenChange={setAtomicSwapOpen} />
+    <TradeExecutionTracker
+      open={!!trackedExecution}
+      onOpenChange={(open) => { if (!open) setTrackedExecution(null); }}
+      subjectType={trackedExecution?.subjectType ?? "order"}
+      subjectId={trackedExecution?.id ?? ""}
+      walletAddress={trackedExecution?.walletAddress ?? ""}
+      walletProvider={provider}
+      walletNetwork={network}
+    />
     </>
   );
 }
