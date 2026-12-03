@@ -211,7 +211,7 @@ export function usePairNetworkSync(symbol: string, options: {
   if (!target) return {
     visible, blocked: switching, stage: switching ? "switching" : "manual", networkName: "",
     message: settlementMode
-      ? "No verified single-network route for automatic switching. Select networks manually in Swap for cross-chain assets. Existing settlement restrictions still apply."
+      ? "No verified EVM escrow route is registered for this pair. No network switch was made; other chain and provider routes remain separate."
       : "Select a canonical EVM source asset for network switching. Other chains need their own wallet connection; the destination network is not changed.",
     retry,
   };

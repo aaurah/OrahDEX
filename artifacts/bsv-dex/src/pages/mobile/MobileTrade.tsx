@@ -14,6 +14,7 @@ import { ContractAddressBadge } from "@/components/ContractAddressBadge";
 import { cn } from "@/lib/utils";
 import { useWalletStore } from "@/store/useWalletStore";
 import { useNetworkSensitiveState, usePairNetworkSync } from "@/hooks/usePairNetworkSync";
+import { isVerifiedPairSupported } from "@/lib/pairNetwork";
 import { PairNetworkStatus } from "@/components/trading/PairNetworkStatus";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { getEvmBalanceTokensForSymbols, useEvmBalances } from "@/hooks/useEvmBalances";
@@ -443,8 +444,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     !isFutures &&
     supportsEthereumWalletOrderbookAsset(base) &&
     supportsEthereumWalletOrderbookAsset(quote) &&
-    (!Array.isArray(evmOrderbookConfig?.supportedPairs) ||
-      evmOrderbookConfig.supportedPairs.includes(`${base}/${quote}`.toUpperCase())) &&
+    isVerifiedPairSupported(evmOrderbookConfig?.supportedPairs, `${base}/${quote}`) &&
     evmOrderbookConfig?.available === true;
   const externalWalletOrderbookUnavailable =
     !!address &&

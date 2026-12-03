@@ -9,7 +9,7 @@ const exports = {};
 vm.runInNewContext(ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, { exports, Error });
-const { resolvePairNetwork, resolveSourceNetwork, pairNetworkAttemptKey, parseProviderChainId, verifyPairNetwork, createPairNetworkQueue, createWalletOperationGuard } = exports;
+const { resolvePairNetwork, resolveSourceNetwork, pairNetworkAttemptKey, parseProviderChainId, isVerifiedPairSupported, verifyPairNetwork, createPairNetworkQueue, createWalletOperationGuard } = exports;
 
 const address = `0x${"a".repeat(40)}`;
 const other = `0x${"b".repeat(40)}`;
@@ -24,6 +24,14 @@ test("network identity comes from an explicit verified pair, never a ticker or w
     { ...metadata, chainId: "1" }, { ...metadata, chainId: -1 }, { ...metadata, chainId: 1.5 },
     { ...metadata, address: `0x${"0".repeat(40)}` }, { ...metadata, supportedPairs: undefined }]) {
     assert.equal(resolvePairNetwork("A8/ETH", value), null);
+  }
+});
+
+test("verified EVM routes require an explicit exact supported-pair entry", () => {
+  assert.equal(isVerifiedPairSupported(["A8/ETH"], "a8/eth"), true);
+  assert.equal(isVerifiedPairSupported([" A8/ETH "], "a8/eth"), true);
+  for (const pairs of [undefined, null, {}, [], ["A8/BNB"], ["A8/ETH-PERP"], [1, "A8/BNB"]]) {
+    assert.equal(isVerifiedPairSupported(pairs, "A8/ETH"), false);
   }
 });
 
@@ -185,6 +193,7 @@ test("desktop, mobile and WebView use the same guarded flow without changing aut
   assert.match(hook, /transaction.status === "pending"/);
   assert.match(hook, /document.visibilityState/);
   assert.match(hook, /chainChanged/);
+  assert.match(hook, /No verified EVM escrow route is registered for this pair/);
   assert.match(hook, /eth_chainId/);
   assert.match(hook, /wallet.provider === "reown" && wallet.network === "evm"/);
   const injectedChainHandler = app.match(/const onChainChanged = async \(chainHex: string\) => \{([\s\S]*?)\n    \};/)?.[1] ?? "";

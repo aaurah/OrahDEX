@@ -44,6 +44,7 @@ import { buildOrderActionMessage, signWalletMessage } from "@/lib/tradeAuth";
 import { TradeExecutionTracker, type TradeExecutionSubjectType } from "@/components/trading/TradeExecutionTracker";
 import { ExecutionHistoryButtons } from "@/components/trading/ExecutionHistoryButtons";
 import { usePairNetworkSync } from "@/hooks/usePairNetworkSync";
+import { isVerifiedPairSupported } from "@/lib/pairNetwork";
 import { PairNetworkStatus } from "@/components/trading/PairNetworkStatus";
 
 type BottomTab = "open" | "history" | "trades" | "liquidity";
@@ -329,8 +330,7 @@ export function SpotTrading() {
     supportsEthereumWalletOrderbookAsset(quote) &&
     evmOrderbookConfigQuery.data?.available === true &&
     evmOrderbookConfigQuery.data?.chainId === 1 &&
-    Array.isArray(evmOrderbookConfigQuery.data.supportedPairs) &&
-    evmOrderbookConfigQuery.data.supportedPairs.includes(`${base}/${quote}`.toUpperCase());
+    isVerifiedPairSupported(evmOrderbookConfigQuery.data.supportedPairs, `${base}/${quote}`);
 
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get("mode") === "swap") {

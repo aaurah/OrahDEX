@@ -17,6 +17,14 @@ export function parseProviderChainId(value: unknown): number | null {
   } catch { return null; }
 }
 
+export function isVerifiedPairSupported(supportedPairs: unknown, symbol: string): boolean {
+  const pair = symbol.trim().toUpperCase();
+  if (!/^[A-Z0-9.]+\/[A-Z0-9.]+$/.test(pair) || !Array.isArray(supportedPairs)) return false;
+  return supportedPairs.some(candidate =>
+    typeof candidate === "string" && candidate.trim().toUpperCase() === pair,
+  );
+}
+
 export function resolvePairNetwork(symbol: string, metadata: unknown): PairNetworkTarget | null {
   if (!metadata || typeof metadata !== "object") return null;
   const value = metadata as Record<string, unknown>;
@@ -26,7 +34,7 @@ export function resolvePairNetwork(symbol: string, metadata: unknown): PairNetwo
       !Number.isSafeInteger(value.chainId) || Number(value.chainId) <= 0 ||
       typeof value.address !== "string" || !/^0x[0-9a-fA-F]{40}$/.test(value.address) ||
       /^0x0{40}$/i.test(value.address) ||
-      !Array.isArray(value.supportedPairs) || !value.supportedPairs.includes(pair)) return null;
+      !isVerifiedPairSupported(value.supportedPairs, pair)) return null;
   return { chainId: Number(value.chainId), identity: value.address.toLowerCase() };
 }
 

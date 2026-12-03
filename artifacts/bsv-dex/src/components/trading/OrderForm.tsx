@@ -5,6 +5,7 @@ import { ExternalSwapStatus } from "@/components/trading/ExternalSwapStatus";
 import { useAccount, useSignMessage } from "wagmi";
 import { useWalletStore } from "@/store/useWalletStore";
 import { useNetworkSensitiveState } from "@/hooks/usePairNetworkSync";
+import { isVerifiedPairSupported } from "@/lib/pairNetwork";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { usePlaceOrder } from "@workspace/api-client-react";
@@ -548,8 +549,7 @@ export function OrderForm({
     evmOrderbookConfigQuery.data?.available === true &&
     evmOrderbookConfigQuery.data?.chainId === 1 &&
     !!evmOrderbookConfigQuery.data?.address &&
-    (!Array.isArray(evmOrderbookConfigQuery.data.supportedPairs) ||
-      evmOrderbookConfigQuery.data.supportedPairs.includes(`${base}/${quote}`.toUpperCase()));
+    isVerifiedPairSupported(evmOrderbookConfigQuery.data.supportedPairs, `${base}/${quote}`);
   const walletOrderbookUnavailable =
     shouldUseEthereumOrderbookEscrow &&
     walletChainId === 1 &&
