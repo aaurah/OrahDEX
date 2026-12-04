@@ -16,6 +16,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
 import { useWalletStore } from "@/store/useWalletStore";
 import { openReownModal } from "@/lib/reown-appkit";
+import { TradeEvmWalletPanel } from "@/components/wallet/TradeEvmWalletPanel";
 import {
   registerPasskeyWallet,
   importPasskeyWallet,
@@ -116,6 +117,7 @@ type Tab =
   | "trezor"
   | "keystone"
   | "gridplus"
+  | "trade-evm"
   | "mobile-qr"
   | "handcash";
 
@@ -1161,7 +1163,7 @@ function MobileQRPanel({ onDone }: { onDone: () => void }) {
 /* ─── Main Dialog ───────────────────────────────────────────────────────── */
 
 export function WalletChooserDialog() {
-  const { isOpen, close, initialTab, handCashLinkOnly } = useWalletModalStore();
+  const { isOpen, close, initialTab, handCashLinkOnly, connectionPurpose } = useWalletModalStore();
   const [tab, setTab] = useState<Tab>("choose");
   const [socialOrigin, setSocialOrigin] = useState<string | null>(null);
   const openReownAfterCloseRef = useRef(false);
@@ -1169,6 +1171,10 @@ export function WalletChooserDialog() {
 
   const handleClose = () => { setTab("choose"); setSocialOrigin(null); close(); };
   const handleOpenEvmWallet = () => {
+    if (connectionPurpose === "trade") {
+      setTab("trade-evm");
+      return;
+    }
     openReownAfterCloseRef.current = true;
     handleClose();
   };
@@ -1286,7 +1292,9 @@ export function WalletChooserDialog() {
                   iconBg="bg-blue-500/10 border border-blue-500/20 group-hover:bg-blue-500/15 group-hover:border-blue-500/30"
                   icon={<Globe className="w-5 h-5 text-blue-400" />}
                   title="EVM Wallet"
-                  sub="MetaMask · Phantom · WalletConnect · Coinbase + more"
+                  sub={connectionPurpose === "trade"
+                    ? "MetaMask · Rabby · Trust · Uniswap · WalletConnect QR"
+                    : "MetaMask · Phantom · WalletConnect · Coinbase + more"}
                 />
 
                 <OptionCard
@@ -1470,6 +1478,18 @@ export function WalletChooserDialog() {
               {tab === "keystone" && <KeystonePanel onDone={handleClose} />}
               {tab === "gridplus" && <GridPlusPanel onDone={handleClose} />}
             </div>
+          </>
+        )}
+
+        {tab === "trade-evm" && (
+          <>
+            <SubHeader
+              onBack={() => setTab("choose")}
+              icon={<Globe className="w-5 h-5 text-blue-400" />}
+              title="Connect EVM wallet for Trade"
+              description="Connect directly or pair with WalletConnect QR"
+            />
+            <TradeEvmWalletPanel onBack={() => setTab("choose")} onDone={handleClose} />
           </>
         )}
 
