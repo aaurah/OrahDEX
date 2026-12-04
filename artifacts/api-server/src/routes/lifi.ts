@@ -21,13 +21,18 @@ import {
   LIFI_CHAINS,
 } from "../lib/lifi.js";
 
+import { toAtomicAmount } from "../lib/exactTokenAmount.js";
+
 const router = Router();
+function validAmount(amount: string, decimals: number): boolean {
+  try { toAtomicAmount(amount, decimals); return true; } catch { return false; }
+}
 
 // ── GET /api/lifi/quote ───────────────────────────────────────────────────────
 router.get("/lifi/quote", async (req, res) => {
   const fromSymbol  = String(req.query.from        ?? "").toUpperCase();
   const toSymbol    = String(req.query.to          ?? "").toUpperCase();
-  const amtRaw      = parseFloat(String(req.query.amount  ?? "0"));
+  const amtRaw      = String(req.query.amount ?? "0");
   const fromAddress = String(req.query.fromAddress ?? "");
   const fromChain   = String(req.query.fromChain   ?? "").toLowerCase() || undefined;
   const toChain     = String(req.query.toChain     ?? "").toLowerCase() || undefined;
@@ -43,7 +48,7 @@ router.get("/lifi/quote", async (req, res) => {
     res.status(400).json({ error: "Input and output must represent different chain assets" });
     return;
   }
-  if (!isFinite(amtRaw) || amtRaw <= 0) {
+  if (!validAmount(amtRaw, fromToken.decimals)) {
     res.status(400).json({ error: "amount must be a positive number" });
     return;
   }
@@ -86,7 +91,7 @@ router.get("/lifi/quote", async (req, res) => {
 router.get("/lifi/routes", async (req, res) => {
   const fromSymbol  = String(req.query.from        ?? "").toUpperCase();
   const toSymbol    = String(req.query.to          ?? "").toUpperCase();
-  const amtRaw      = parseFloat(String(req.query.amount  ?? "0"));
+  const amtRaw      = String(req.query.amount ?? "0");
   const fromAddress = String(req.query.fromAddress ?? "") || undefined;
   const fromChain   = String(req.query.fromChain   ?? "").toLowerCase() || undefined;
   const toChain     = String(req.query.toChain     ?? "").toLowerCase() || undefined;
@@ -94,7 +99,7 @@ router.get("/lifi/routes", async (req, res) => {
   const toToken     = toSymbol ? resolveLifiToken(toSymbol, toChain) : null;
   const maxRoutes   = Math.min(parseInt(String(req.query.maxRoutes ?? "5"), 10), 10);
 
-  if (!fromToken || !toToken || !isFinite(amtRaw) || amtRaw <= 0) {
+  if (!fromToken || !toToken || !validAmount(amtRaw, fromToken.decimals)) {
     res.status(400).json({ error: "Supported chain-specific from/to assets and a positive amount are required" });
     return;
   }
@@ -114,7 +119,7 @@ router.get("/lifi/routes", async (req, res) => {
       count:         routes.length,
       fromSymbol,
       toSymbol,
-      fromAmount:    amtRaw,
+      fromAmount:    Number(amtRaw),
       source:        "lifi",
       executionType: "onchain",
       quoteOnly: true,
