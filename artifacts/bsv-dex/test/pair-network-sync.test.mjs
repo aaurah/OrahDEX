@@ -98,10 +98,14 @@ test("a manual wallet chain change re-verifies the current pair without guessing
   assert.equal(pairNetworkAttemptKey(selection, 137), onPolygon);
 });
 
-test("EIP-1193 chain notifications are parsed exactly and reject malformed values", () => {
+test("wallet chain IDs accept EIP-1193 hex, numeric and CAIP-2 forms without guessing", () => {
   assert.equal(parseProviderChainId("0x1"), 1);
   assert.equal(parseProviderChainId("0x89"), 137);
-  for (const value of ["1", "0x0", "0x-1", "", null, 1, "ethereum"]) {
+  assert.equal(parseProviderChainId("1"), 1);
+  assert.equal(parseProviderChainId(1), 1);
+  assert.equal(parseProviderChainId(137), 137);
+  assert.equal(parseProviderChainId("eip155:8453"), 8453);
+  for (const value of ["0x0", "0x-1", "", null, 0, -1, "ethereum", "solana:mainnet", "1.5"]) {
     assert.equal(parseProviderChainId(value), null);
   }
 });
