@@ -83,7 +83,12 @@ const appKit = createAppKit({
     url: typeof window !== "undefined" ? window.location.origin : "https://orahdex.io",
     icons: typeof window !== "undefined"
       ? [`${window.location.origin}${import.meta.env.BASE_URL}icon-512.png`]
-      : ["https://orahdex.io/icon-512.png"],
+      : ["https://orahdex.com/icon-512.png"],
+    // Return mobile wallet approvals to the installed OrahDEX Android app.
+    redirect: {
+      native: "orahdex://",
+      universal: "https://orahdex.com",
+    },
   },
   features: {
     analytics:     false,
