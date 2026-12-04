@@ -3,7 +3,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useWalletStore } from "@/store/useWalletStore";
 import { API_BASE } from "@/lib/api";
 import { isDisconnectedPairNetworkSession, pairNetworkAttemptKey, parseProviderChainId, resolvePairNetwork, resolveSourceNetwork, safePairNetworkFailureMessage, verifyWalletSession } from "@/lib/pairNetwork";
-import { isTradeEvmWalletId } from "@/lib/tradeEvmWallet";
 
 export function useNetworkSensitiveState<T>(initial: T) {
   const [value, setValue] = useState(initial);
@@ -37,11 +36,7 @@ export function usePairNetworkSync(symbol: string, options: {
   const { address, provider, network, chainId } = useWalletStore();
   const queryClient = useQueryClient();
   const pairSymbol = symbol.trim().toUpperCase();
-  const directProviderSelected = isTradeEvmWalletId(provider);
-  const reownSelected = provider === "reown";
-  const visible = options.enabled !== false && (directProviderSelected || reownSelected) &&
-    network === "evm" && !!address;
-  const directVisible = visible && directProviderSelected;
+  const visible = options.enabled !== false && provider === "reown" && network === "evm" && !!address;
   const settlementMode = options.mode !== "source";
   const metadata = useQuery({
     queryKey: ["pair-network-settlement-metadata"],
@@ -70,7 +65,7 @@ export function usePairNetworkSync(symbol: string, options: {
   const [foreground, setForeground] = useState(() => document.visibilityState === "visible");
   const attempted = useRef("");
   const mounted = useRef(true);
-  const lastTradeWalletSession = useRef<{ pairSymbol: string; walletAddress: string; key: string } | null>(null);
+  const lastReownSession = useRef<{ pairSymbol: string; walletAddress: string; key: string } | null>(null);
   const current = useRef({ key, visible });
   current.current = { key, visible };
   useEffect(() => {
@@ -92,8 +87,8 @@ export function usePairNetworkSync(symbol: string, options: {
   }, []);
 
   useEffect(() => {
-    if (directVisible && address) lastTradeWalletSession.current = { pairSymbol, walletAddress: address, key };
-  }, [directVisible, address, pairSymbol, key]);
+    if (visible && address) lastReownSession.current = { pairSymbol, walletAddress: address, key };
+  }, [visible, address, pairSymbol, key]);
 
   useEffect(() => {
     if (!visible) return;
