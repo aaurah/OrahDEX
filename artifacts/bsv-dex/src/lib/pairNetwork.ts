@@ -31,6 +31,25 @@ export function parseProviderChainId(value: unknown): number | null {
   } catch { return null; }
 }
 
+/** Map provider failures to safe guidance without exposing wallet/RPC error bodies. */
+export function safePairNetworkFailureMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : "";
+  if (message.includes("Reconnect the selected wallet account") ||
+      message.includes("Invalid selected wallet account")) {
+    return "The active wallet session does not match the selected account. Reconnect that same account, then retry. Trading remains blocked.";
+  }
+  if (message.includes("selected wallet provider is unavailable")) {
+    return "The wallet connector did not provide a live Ethereum session. Reconnect the wallet, then retry. Trading remains blocked.";
+  }
+  if (message.includes("wallet account or network could not be verified")) {
+    return "The wallet did not return the selected account and a valid chain ID. Confirm Ethereum Mainnet in your wallet, then retry. Trading remains blocked.";
+  }
+  if (message.includes("Pair selection changed")) {
+    return "The selected pair changed during verification. Retry the check for the current pair. Trading remains blocked.";
+  }
+  return "The wallet connector could not complete the read-only account/network check. Reconnect the selected wallet, then retry. Trading remains blocked.";
+}
+
 export function isVerifiedPairSupported(supportedPairs: unknown, symbol: string): boolean {
   const pair = symbol.trim().toUpperCase();
   if (!/^[A-Z0-9.]+\/[A-Z0-9.]+$/.test(pair) || !Array.isArray(supportedPairs)) return false;
