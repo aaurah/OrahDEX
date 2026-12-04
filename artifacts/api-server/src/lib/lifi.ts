@@ -10,6 +10,7 @@
 
 import { logger } from "./logger.js";
 import { BoundedMap } from "./boundedMap.js";
+import { normalizeProviderChain, selectChainToken } from "./lifiChainIdentity.js";
 
 const LIFI_BASE = "https://li.quest/v1";
 const INTEGRATOR = "orahdex"; // identifies OrahDEX in LI.FI analytics
@@ -129,12 +130,9 @@ export function resolveLifiToken(
   preferChain?: string,
 ): LifiTokenInfo | null {
   const infos = TOKEN_REGISTRY[symbol.toUpperCase()];
-  if (!infos || infos.length === 0) return null;
-  if (preferChain) {
-    const match = infos.find(t => t.chain === preferChain.toLowerCase());
-    if (match) return match;
-  }
-  return infos[0]; // primary
+  // Never silently fall back to an asset on another chain. A ticker alone
+  // does not establish chain identity (e.g. USDC on Base vs Ethereum).
+  return selectChainToken(infos, normalizeProviderChain(preferChain, LIFI_CHAINS));
 }
 
 /** Convert human-readable amount to token smallest unit (BigInt as string). */
@@ -296,8 +294,8 @@ export async function getLifiQuote(params: LifiQuoteParams): Promise<LifiQuote |
 
   try {
     const raw = await liGet<any>("/quote", {
-      fromChain:   params.fromChain ?? fromToken.chain,
-      toChain:     params.toChain   ?? toToken.chain,
+      fromChain:   fromToken.chain,
+      toChain:     toToken.chain,
       fromToken:   fromTokenId,
       toToken:     toTokenId,
       fromAmount:  fromAmountRaw,
@@ -374,8 +372,8 @@ export async function getLifiRoutes(params: LifiRoutesParams): Promise<LifiQuote
   const fromAmountRaw = toTokenUnits(fromAmount, fromToken.decimals);
   const fromTokenId = fromToken.address === ZERO ? fromToken.symbol : fromToken.address;
   const toTokenId   = toToken.address   === ZERO ? toToken.symbol   : toToken.address;
-  const fromChainKey = params.fromChain ?? fromToken.chain;
-  const toChainKey   = params.toChain   ?? toToken.chain;
+  const fromChainKey = fromToken.chain;
+  const toChainKey   = toToken.chain;
 
   try {
     const raw = await liPost<any>("/advanced/routes", {
