@@ -355,6 +355,50 @@ export function isReownSocialOrEmail(): boolean {
   }
 }
 
+function parseReownChainId(value: unknown): number | null {
+  if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return value;
+  if (typeof value === "string") {
+    const input = value.trim();
+    const caip = /^eip155:([1-9]\\d*)$/i.exec(input);
+    if (caip) {
+      const id = Number(caip[1]);
+      return Number.isSafeInteger(id) && id > 0 ? id : null;
+    }
+    if (/^0x[0-9a-f]+$/i.test(input)) {
+      try {
+        const id = Number(BigInt(input));
+        return Number.isSafeInteger(id) && id > 0 ? id : null;
+      } catch { return null; }
+    }
+    if (/^[1-9]\\d*$/.test(input)) {
+      const id = Number(input);
+      return Number.isSafeInteger(id) && id > 0 ? id : null;
+    }
+  }
+  return null;
+}
+
+/** Resolve the chain from the active signer first; AppKit's namespace chain can
+ * describe the original session rather than the wallet's current network. */
+async function resolveLiveReownChainId(address: string, appKitChainId: unknown): Promise<number | null> {
+  try {
+    const { getAccount } = await import("wagmi/actions");
+    const account = getAccount(wagmiAdapter.wagmiConfig);
+    if (account.isConnected && account.address?.toLowerCase() === address.toLowerCase()) {
+      const provider = await account.connector?.getProvider();
+      if (provider && typeof (provider as { request?: unknown }).request === "function") {
+        const live = await (provider as { request(args: { method: string }): Promise<unknown> })
+          .request({ method: "eth_chainId" });
+        const parsed = parseReownChainId(live);
+        if (parsed) return parsed;
+      }
+    }
+  } catch {
+    // The callback's AppKit chain is a fallback only when the live signer is not ready.
+  }
+  return parseReownChainId(appKitChainId);
+}
+
 export function subscribeReownAccount(
   cb: (address: string | null, chainId: number, isSocialOrEmail: boolean) => void
 ): () => void {
@@ -362,20 +406,24 @@ export function subscribeReownAccount(
     return appKit.subscribeAccount((acc: any) => {
       if (acc?.isConnected && acc?.address) {
         if (_suppressNextConnect) return;
-        // acc.chainId may be a number (1) or a CAIP-2 string ("eip155:11155111").
-        let chainId: number;
-        if (typeof acc.chainId === "number") {
-          chainId = acc.chainId;
-        } else if (typeof acc.chainId === "string" && acc.chainId.includes(":")) {
-          chainId = parseInt(acc.chainId.split(":")[1], 10) || 1;
-        } else {
-          chainId = 1;
-        }
-        // Detect social/email via the acc object itself (most reliable) or
-        // fall back to reading appKit state.
+        const address = acc.address as string;
         const ct: string = ((acc as any).connectorType ?? "").toUpperCase();
         const isSocialOrEmail = ct === "EMAIL" || ct === "SOCIAL" || isReownSocialOrEmail();
-        cb(acc.address as string, chainId, isSocialOrEmail);
+        void resolveLiveReownChainId(address, acc.chainId).then((chainId) => {
+          // Ignore a late result if the user disconnected or changed accounts while
+          // the provider request was pending. Never invent Ethereum Mainnet (1).
+          if (_suppressNextConnect) return;
+          const current = (appKit as any).getAccount?.();
+          if (current?.isConnected === false) return;
+          if (current?.address && current.address.toLowerCase() !== address.toLowerCase()) return;
+          if (chainId === null) {
+            console.warn("[OrahDEX] Reown connected, but the wallet did not provide a verifiable EVM chain ID.");
+            return;
+          }
+          cb(address, chainId, isSocialOrEmail);
+        }).catch(() => {
+          console.warn("[OrahDEX] Could not read the active Reown wallet chain ID.");
+        });
       } else {
         _suppressNextConnect = false;
         cb(null, 1, false);
