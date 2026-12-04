@@ -196,12 +196,29 @@ function createDatabase(shared) {
     },
     update: () => ({
       set: (fields) => ({
-        where: async (condition) => {
+        where: (condition) => {
           const conditions = Array.isArray(condition) ? condition : [condition];
           const id = conditions.find((entry) => entry?.column === "id")?.value;
-          const status = conditions.find((entry) => entry?.column === "status")?.value;
-          const row = shared.orders.get(id);
-          if (row && (!status || row.status === status)) Object.assign(row, fields);
+          const apply = () => {
+            const row = shared.orders.get(id);
+            if (!row) return [];
+            shared.beforeRecoveryUpdate?.(row);
+            const matches = conditions.every(entry => {
+              if (entry?.column) return row[entry.column] === entry.value;
+              if (entry?.sql?.includes("IS NOT DISTINCT FROM")) {
+                const [column, observed] = entry.values;
+                return (row[column] ?? null) === (observed ?? null);
+              }
+              throw new Error("Unsupported recovery update condition in test database");
+            });
+            if (!matches) return [];
+            Object.assign(row, fields);
+            return [{ id: row.id }];
+          };
+          return {
+            returning: async () => apply(),
+            then(resolve, reject) { return Promise.resolve().then(apply).then(resolve, reject); },
+          };
         },
       }),
     }),
@@ -451,6 +468,33 @@ test("Ethereum recovery does not overwrite proof metadata on an already reconcil
   assert.equal(partialOrder.matchedOrderId, "persisted-counter-order");
   assert.equal(partialOrder.filledQuantity, "0.4");
   assert.equal(partialOrder.remainingQuantity, "0.6");
+});
+
+test("Ethereum recovery preserves a concurrent claim or execution proof added after its read", async () => {
+  for (const changed of [
+    { status: "processing" },
+    { txid: `0x${"d".repeat(64)}` },
+    { signedTx: "new-concurrent-signed-proof" },
+    { matchedOrderId: "concurrently-claimed-counterorder" },
+  ]) {
+    const row = {
+      id: "concurrently-claimed-order",
+      fundingRef: `evm-order:1:${escrowAddress}:${orderKey}:${lockTxHash}`,
+      walletAddress, status: "open", txid: null, signedTx: null, matchedOrderId: null,
+      quantity: "1", filledQuantity: "0.25", remainingQuantity: "0.75",
+    };
+    const shared = {
+      settings: new Map(), orders: new Map([[row.id, row]]), scans: [],
+      scanThroughBlock: 110n,
+      beforeRecoveryUpdate: current => Object.assign(current, changed),
+    };
+    const response = await postRecovery(createRouteProcess(shared));
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.body.count, 0);
+    for (const [key, value] of Object.entries(changed)) assert.equal(row[key], value);
+    assert.equal(row.filledQuantity, "0.25");
+    assert.equal(row.remainingQuantity, "0.75");
+  }
 });
 
 test("EVM recovery retries the same block after an Ethereum RPC failure", async () => {
