@@ -212,7 +212,7 @@ function MobileConnectQR({ onConnected }: { onConnected: () => void }) {
 
 // ── Wallet prompt shown when no wallet is connected ───────────────────────────
 function WalletPrompt({ base = "BSV", quote = "USDT" }: { base?: string; quote?: string }) {
-  const openModal = useWalletModalStore((s) => s.open);
+  const openModal = useWalletModalStore((s) => s.openForTrade);
 
   return (
     <div className="flex flex-col h-full">

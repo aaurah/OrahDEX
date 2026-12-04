@@ -5,8 +5,10 @@ interface WalletModalState {
   isOrahWalletOpen: boolean;
   initialTab: "choose" | "handcash";
   handCashLinkOnly: boolean;
+  connectionPurpose: "general" | "trade";
 
   open: () => void;
+  openForTrade: () => void;
   openHandCashForLink: () => void;
   close: () => void;
 
@@ -19,10 +21,12 @@ export const useWalletModalStore = create<WalletModalState>(() => ({
   isOrahWalletOpen: false,
   initialTab: "choose",
   handCashLinkOnly: false,
+  connectionPurpose: "general",
 
-  open: () => useWalletModalStore.setState({ isOpen: true, initialTab: "choose", handCashLinkOnly: false }),
-  openHandCashForLink: () => useWalletModalStore.setState({ isOpen: true, initialTab: "handcash", handCashLinkOnly: true }),
-  close: () => useWalletModalStore.setState({ isOpen: false, initialTab: "choose", handCashLinkOnly: false }),
+  open: () => useWalletModalStore.setState({ isOpen: true, initialTab: "choose", handCashLinkOnly: false, connectionPurpose: "general" }),
+  openForTrade: () => useWalletModalStore.setState({ isOpen: true, initialTab: "choose", handCashLinkOnly: false, connectionPurpose: "trade" }),
+  openHandCashForLink: () => useWalletModalStore.setState({ isOpen: true, initialTab: "handcash", handCashLinkOnly: true, connectionPurpose: "general" }),
+  close: () => useWalletModalStore.setState({ isOpen: false, initialTab: "choose", handCashLinkOnly: false, connectionPurpose: "general" }),
 
   openOrahWallet: () => useWalletModalStore.setState({ isOrahWalletOpen: true }),
   closeOrahWallet: () => useWalletModalStore.setState({ isOrahWalletOpen: false }),
