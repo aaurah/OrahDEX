@@ -1,4 +1,6 @@
 import { createAppKit } from "@reown/appkit/react";
+import { ConnectionController, StorageUtil } from "@reown/appkit-controllers";
+import { createReownConnectionFlow } from "./reownConnectionFlow";
 import { WagmiAdapter } from "@reown/appkit-adapter-wagmi";
 import { SolanaAdapter } from "@reown/appkit-adapter-solana";
 import { BitcoinAdapter } from "@reown/appkit-adapter-bitcoin";
@@ -111,6 +113,37 @@ const appKit = createAppKit({
 
 /** Prevents the account subscription from re-connecting after intentional disconnect. */
 let _suppressNextConnect = false;
+
+const connectionFlow = createReownConnectionFlow({
+  getAccount: namespace => appKit.getAccount(namespace),
+  // Read the same session map that disables AppKit's wallet list. The SDK's
+  // getConnections() public helper is remote-multiWallet-feature gated and can
+  // return [] even when a WalletConnect session is blocking the Connect screen.
+  getConnections: () => ConnectionController.state.connections,
+  ready: () => appKit.ready(),
+  beforeOpen: () => { _suppressNextConnect = false; },
+  confirmRecovery: () => window.confirm(
+    "An inactive WalletConnect connection is blocking the wallet picker. Remove saved inactive connection records and try again? This does not delete your wallet, keys, balances or orders.",
+  ),
+  clearWalletConnect: namespace => {
+    const connections = ConnectionController.state.connections.get(namespace) ?? [];
+    for (const connection of connections) {
+      if (connection.connectorId !== "walletConnect") continue;
+      for (const account of connection.accounts) {
+        // Only SDK connection-history metadata; never clear wallet/key storage.
+        StorageUtil.deleteAddressFromConnection({
+          connectorId: connection.connectorId, address: account.address, namespace,
+        });
+      }
+    }
+    ConnectionController.setConnections(
+      connections.filter(connection => connection.connectorId !== "walletConnect"), namespace,
+    );
+    ConnectionController.resetWcConnection();
+  },
+  open: target => appKit.open(target),
+  disconnect: () => appKit.disconnect(),
+});
 
 /** Hides the Reown attribution element across AppKit's nested shadow roots. */
 function hideReownBranding(): void {
@@ -444,14 +477,12 @@ export function getAppKitWagmiConfig() {
 }
 
 export async function openReownModal(namespace?: "eip155" | "solana" | "bip122"): Promise<boolean> {
-  _suppressNextConnect = false;
   // Sync theme right before opening — guarantees the modal always opens in the
   // current OrahDEX theme even if the Zustand subscription hasn't fired yet
   // (e.g. the module just loaded for the first time after a theme change).
   try { syncReownTheme(readStoredOrahTheme()); } catch {}
   try {
-    await appKit.open({ view: "Connect", ...(namespace ? { namespace } : {}) });
-    return true;
+    return await connectionFlow.open(namespace);
   } catch (e) {
     console.error("[OrahDEX] Failed to open Reown modal:", e);
     return false;
@@ -533,9 +564,13 @@ export async function fetchReownSwapCoins(chainIds?: readonly number[]): Promise
   return [...new Map(results.map(token => [token.address.toLowerCase(), token])).values()];
 }
 
-export function disconnectReown(): void {
+export function disconnectReown(): Promise<void> {
   _suppressNextConnect = true;
-  try {
-    appKit.disconnect();
-  } catch { /* */ }
+  const operation = connectionFlow.disconnect();
+  // Legacy fire-and-forget callers must not create an unhandled rejection.
+  // Callers that await this promise still receive the failure.
+  void operation.catch(() => {
+    console.warn("[OrahDEX] Wallet disconnect did not complete. Reopen wallet management to retry.");
+  });
+  return operation;
 }

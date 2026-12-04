@@ -23,6 +23,7 @@ async function load(path, deps = {}) {
 }
 
 const safety = await load("../src/lib/routeQuoteSafety.ts");
+const lifiChainIdentity = await load("../src/lib/lifiChainIdentity.ts");
 const { atomicAmount, decimalAmountToAtomic, exactChainId, slippageBasisPoints, validateEvmQuoteTerms } = safety;
 const sender = `0x${"12".repeat(20)}`;
 const recipient = `0x${"34".repeat(20)}`;
@@ -124,6 +125,7 @@ test("MOCK: LI.FI explicit unsupported chain does not fall back to primary token
     "./logger.js": { logger: { warn() {}, debug() {} } },
     "./boundedMap.js": { BoundedMap: class extends Map { constructor() { super(); } } },
     "./routeQuoteSafety.js": safety,
+    "./lifiChainIdentity.js": lifiChainIdentity,
   });
   assert.equal(lifi.resolveLifiToken("USDC", "unknown-chain"), null);
   assert.equal(await lifi.getLifiQuote({

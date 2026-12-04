@@ -1,0 +1,27 @@
+name: API financial safety
+on:
+  pull_request:
+    branches: [Main]
+  push:
+    branches: [Main]
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.26.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: pnpm install --frozen-lockfile
+      - name: Backend typecheck
+        run: pnpm --filter @workspace/api-server typecheck
+      - name: Backend regression suite
+        run: pnpm --filter @workspace/api-server test
+      - name: Backend build
+        run: pnpm --filter @workspace/api-server build
