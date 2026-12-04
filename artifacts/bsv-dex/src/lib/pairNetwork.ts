@@ -41,8 +41,8 @@ export function safePairNetworkFailureMessage(error: unknown): string {
   if (message.includes("selected wallet provider is unavailable")) {
     return "The wallet connector did not provide a live Ethereum session. Reconnect the wallet, then retry. Trading remains blocked.";
   }
-  if (message.includes("wallet account or network could not be verified")) {
-    return "The wallet did not return the selected account and a valid chain ID. Confirm Ethereum Mainnet in your wallet, then retry. Trading remains blocked.";
+  if (message.includes("wallet chain could not be verified")) {
+    return "The wallet connector did not return a valid chain ID. Confirm Ethereum Mainnet in your wallet, then retry. Trading remains blocked.";
   }
   if (message.includes("Pair selection changed")) {
     return "The selected pair changed during verification. Retry the check for the current pair. Trading remains blocked.";
@@ -110,17 +110,15 @@ export async function verifyWalletSession(args: {
   if (!/^0x[0-9a-fA-F]{40}$/.test(args.address)) throw new Error("Invalid selected wallet account.");
   assertCurrent();
   const provider = await args.provider();
-  const [chain, accounts] = await Promise.all([
-    provider.request({ method: "eth_chainId" }),
-    provider.request({ method: "eth_accounts" }),
-  ]);
+  let chain: unknown;
+  try {
+    chain = await provider.request({ method: "eth_chainId" });
+  } catch {
+    throw new Error("The wallet chain could not be verified.");
+  }
   assertCurrent();
   const chainId = parseProviderChainId(chain);
-  if (!chainId ||
-      !Array.isArray(accounts) ||
-      !accounts.some(account => typeof account === "string" && account.toLowerCase() === args.address.toLowerCase())) {
-    throw new Error("The wallet account or network could not be verified.");
-  }
+  if (!chainId) throw new Error("The wallet chain could not be verified.");
   return chainId;
 }
 
