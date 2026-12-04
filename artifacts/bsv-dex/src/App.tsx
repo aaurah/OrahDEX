@@ -385,19 +385,14 @@ function Router() {
           const { provider, address: storedAddress } = useWalletStore.getState();
           const handCashLinkedAlongsideEvm = provider === "handcash"
             && localStorage.getItem("orahdex-handcash-link-only") === "1";
-          let storedChainPreference: number | null = null;
-          if (provider === "reown" && storedAddress?.toLowerCase() === address.toLowerCase()) {
-            try {
-              const saved = parseInt(localStorage.getItem("orah-reown-chain") ?? "", 10);
-              if (saved) storedChainPreference = saved;
-            } catch {}
-          }
+          // The subscription resolves the active signer's live chain. A saved
+          // network preference must not override it after a wallet handoff.
           const resolved = resolveReownAccountSync({
             provider,
             storedAddress,
             incomingAddress: address,
             incomingChainId: chainId,
-            storedChainPreference,
+            storedChainPreference: null,
             handCashLinkedAlongsideEvm,
           });
           if (!resolved) return;
