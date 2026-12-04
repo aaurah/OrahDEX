@@ -22,14 +22,17 @@ const module = { exports: {} };
 new Function("require", "exports", "module", result.outputFiles[0].text)(require, module.exports, module);
 const { AndroidAppSettings, SettingsTabs, readInitialSettingsTab } = module.exports;
 
-test("Android release is pending with no private or unverified download link", () => {
+test("Android release links to the verified public GitHub APK", () => {
   const html = renderToStaticMarkup(React.createElement(AndroidAppSettings));
-  assert.match(html, /OrahDEX for Android v1\.2/);
-  assert.match(html, /Trusted Web Activity \(TWA\)/);
-  assert.match(html, /Download pending/);
-  assert.match(html, /<button[^>]*disabled=""/);
-  assert.doesNotMatch(html, /href=/);
-  assert.doesNotMatch(html, /github\.com|api\.github\.com|Bearer /);
+  assert.match(html, /OrahDEX for Android v1\.5</);
+  assert.match(html, /WebView app \(not a TWA\)/);
+  assert.match(html, /Download APK v1\.5</);
+  assert.match(html, /href="https:\/\/github\.com\/aaurah\/OrahDEX\/releases\/download\/v1\.5\.0\/OrahDEX-Native-v1\.5\.apk"/);
+  assert.match(html, /href="https:\/\/github\.com\/aaurah\/OrahDEX\/releases\/tag\/v1\.5\.0"/);
+  assert.match(html, /rel="noopener noreferrer"/);
+  assert.match(html, /fa3e9d990a0711a58d7f2d303fe5035bfd8776bd52fb78d034bd1d7563f1c47f/);
+  assert.doesNotMatch(html, /Download pending/);
+  assert.doesNotMatch(html, /api\.github\.com|Bearer |access_token|\/artifacts\//);
 });
 
 test("instructions preserve recovery, signing continuity and encryption", () => {

@@ -114,7 +114,8 @@ function Item({ icon: Icon, color = "#EAB308", title, children, testId }: {
 
 export function AndroidAppSettings({ compact = false }: { compact?: boolean }) {
   const r = ANDROID_RELEASE;
-  const pending = r.downloadStatus === "pending" || !r.apkUrl;
+  const apkUrl = r.apkUrl;
+  const pending = r.downloadStatus !== "published" || !apkUrl;
   return (
     <div
       role="tabpanel"
@@ -153,7 +154,10 @@ export function AndroidAppSettings({ compact = false }: { compact?: boolean }) {
           </div>
           <span
             data-testid="status-android-release"
-            className="text-[10px] font-bold uppercase tracking-widest px-2 py-1 rounded-lg bg-yellow-500/15 text-yellow-500 shrink-0"
+            className={cn(
+              "text-[10px] font-bold uppercase tracking-widest px-2 py-1 rounded-lg shrink-0",
+              pending ? "bg-yellow-500/15 text-yellow-500" : "bg-green-500/15 text-green-500",
+            )}
           >
             {pending ? "Pending" : String(r.downloadStatus)}
           </span>
@@ -169,21 +173,57 @@ export function AndroidAppSettings({ compact = false }: { compact?: boolean }) {
               {r.certificateSha256 || "Not published"}
             </p>
           </div>
+          <div>
+            <span className="text-muted-foreground">APK SHA-256</span>
+            <p className="font-mono text-[11px] text-foreground break-all mt-1" data-testid="text-android-apk-sha256">
+              {r.sha256 || "Not published"}
+            </p>
+          </div>
+          <div>
+            <span className="text-muted-foreground">Source</span>
+            <p className="mt-1">
+              <a
+                href={r.releaseUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="link-android-release-notes"
+                className="text-primary underline underline-offset-2"
+              >
+                GitHub release {r.releaseUrl.split("/tag/")[1] ?? ""}
+              </a>
+            </p>
+          </div>
         </div>
         <div className="px-4 py-4">
-          <button
-            type="button"
-            disabled
-            aria-disabled="true"
-            aria-describedby="android-download-reason"
-            data-testid="button-android-download"
-            className="w-full flex items-center justify-center gap-2 py-3 rounded-xl bg-muted text-muted-foreground text-sm font-semibold cursor-not-allowed opacity-80"
-          >
-            <Download size={15} aria-hidden="true" />
-            Download pending
-          </button>
+          {!apkUrl ? (
+            <button
+              type="button"
+              disabled
+              aria-disabled="true"
+              aria-describedby="android-download-reason"
+              data-testid="button-android-download"
+              className="w-full flex items-center justify-center gap-2 py-3 rounded-xl bg-muted text-muted-foreground text-sm font-semibold cursor-not-allowed opacity-80"
+            >
+              <Download size={15} aria-hidden="true" />
+              Download pending
+            </button>
+          ) : (
+            <a
+              href={apkUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-describedby="android-download-reason"
+              data-testid="link-android-download"
+              className="w-full flex items-center justify-center gap-2 py-3 rounded-xl bg-primary text-primary-foreground text-sm font-semibold hover:bg-primary/90 transition-colors"
+            >
+              <Download size={15} aria-hidden="true" />
+              Download APK v{r.version}
+            </a>
+          )}
           <p id="android-download-reason" className="text-[11px] text-muted-foreground mt-2 leading-relaxed" data-testid="text-android-download-reason">
-            No signed APK has been verified and published at an authorized public location yet. Do not install OrahDEX APKs from links shared in chats, forums or build systems. This page will offer the download once it is published.
+            {pending
+              ? "No signed APK has been verified and published at an authorized public location yet. Do not install OrahDEX APKs from links shared in chats, forums or build systems. This page will offer the download once it is published."
+              : `Served from the OrahDEX GitHub releases page. Before installing, confirm the package is ${r.packageName} and the APK SHA-256 above matches. Do not install OrahDEX APKs from links shared in chats, forums or build systems.`}
           </p>
         </div>
       </Block>
@@ -191,8 +231,8 @@ export function AndroidAppSettings({ compact = false }: { compact?: boolean }) {
       <Block title="Install and update" testId="section-android-install">
         <Item icon={Download} color="#22c55e" title="Installing" testId="text-android-install-steps">
           <ol className="list-decimal pl-4 space-y-0.5">
-            <li>Download only from this Settings page once the release is available.</li>
-            <li>Check that the package is {r.packageName} and the signing certificate matches the SHA-256 above.</li>
+            <li>Download {`OrahDEX for Android v${r.version}`} only from this page or the GitHub release it links to.</li>
+            <li>Check that the package is {r.packageName}, the APK SHA-256 matches, and the signing certificate matches the SHA-256 above.</li>
             <li>Allow installation from that source in Android settings, install, then reopen OrahDEX.</li>
             <li>Verify your wallet recovery before relying on the app.</li>
           </ol>
@@ -210,7 +250,7 @@ export function AndroidAppSettings({ compact = false }: { compact?: boolean }) {
           Passkey wallets require a browser and passkey provider that support the WebAuthn PRF extension. If PRF is unavailable, OrahDEX will not fall back to weaker encryption; there is no encryption downgrade.
         </Item>
         <Item icon={Maximize2} color="#a855f7" title="Fullscreen and TWA verification" testId="text-android-twa">
-          Fullscreen display depends on Digital Asset Links verification between the app and orahdex.com. This has not yet been verified on devices; you may see a browser address bar.
+          This release wraps orahdex.com in an Android WebView, so it is not a Trusted Web Activity and fullscreen depends on the app itself rather than Digital Asset Links verification. Fullscreen and origin display have not been verified on devices.
         </Item>
         <Item icon={BellOff} color="#64748b" title="Notifications" testId="text-android-notifications">
           Notifications need browser and Android permission. The current desktop notification path is not verified for Android; mobile delivery needs service-worker notification support. Background push is not implemented.

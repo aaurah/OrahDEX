@@ -1,13 +1,32 @@
 /**
  * Public release metadata only. A private Actions artifact is not a download.
- * Keep pending until an authorized public APK has had its package, version,
- * signing certificate and checksum independently verified.
+ * Every value below is verified against the published GitHub release asset: the
+ * APK at apkUrl reports package com.orahdex.app, versionName 1.5.0, versionCode 4,
+ * is signed by certificateSha256 and its bytes hash to sha256 (also published as
+ * OrahDEX-Native-v1.5.apk.sha256 on the same release).
  */
-export const ANDROID_RELEASE = Object.freeze({
-  version: "1.2",
-  delivery: "TWA",
+export type AndroidRelease = {
+  version: string;
+  versionCode: number;
+  delivery: string;
+  packageName: string;
+  certificateSha256: string | null;
+  sha256: string | null;
+  sizeBytes: number | null;
+  releaseUrl: string;
+  apkUrl: string | null;
+  downloadStatus: "pending" | "published";
+};
+
+export const ANDROID_RELEASE: AndroidRelease = Object.freeze({
+  version: "1.5",
+  versionCode: 4,
+  delivery: "WebView app (not a TWA)",
   packageName: "com.orahdex.app",
   certificateSha256: "F9:4B:09:7D:8C:E3:DD:47:5A:9B:DF:FE:CE:86:2A:C6:C9:54:CC:1F:05:05:1A:B0:22:95:F4:7D:BE:89:B6:4C",
-  downloadStatus: "pending",
-  apkUrl: null,
-} as const);
+  sha256: "fa3e9d990a0711a58d7f2d303fe5035bfd8776bd52fb78d034bd1d7563f1c47f",
+  sizeBytes: 915359,
+  releaseUrl: "https://github.com/aaurah/OrahDEX/releases/tag/v1.5.0",
+  apkUrl: "https://github.com/aaurah/OrahDEX/releases/download/v1.5.0/OrahDEX-Native-v1.5.apk",
+  downloadStatus: "published",
+});
