@@ -1309,7 +1309,12 @@ router.post("/orders", async (req, res) => {
         // settlement race where two matchers could settle the same counter-order.
         const [claimedMatch] = await db.update(ordersTable)
           .set({ status: "pending", matchedOrderId: id, updatedAt: new Date() })
-          .where(and(eq(ordersTable.id, match.id), eq(ordersTable.status, "open")))
+          .where(and(
+            eq(ordersTable.id, match.id),
+            eq(ordersTable.status, "open"),
+            sql`${ordersTable.expiry} > ${String(Math.floor(Date.now() / 1000))}`,
+            eq(ordersTable.remainingQuantity, match.remainingQuantity),
+          ))
           .returning({ id: ordersTable.id });
 
         if (!claimedMatch) {
@@ -2908,7 +2913,8 @@ router.post("/orders/precheck", async (req, res) => {
     // Uses LIMIT 1 so we only need to know existence, not count the entire book.
     const counterSide = side === "buy" ? "sell" : "buy";
     const counterOrders = await db.select({ id: ordersTable.id }).from(ordersTable).where(
-      and(eq(ordersTable.symbol, symbol), eq(ordersTable.side, counterSide), eq(ordersTable.status, "open"))
+      and(eq(ordersTable.symbol, symbol), eq(ordersTable.side, counterSide), eq(ordersTable.status, "open"),
+        sql`${ordersTable.expiry} > ${String(Math.floor(Date.now() / 1000))}`)
     ).limit(1);
     if (counterOrders.length === 0) {
       warnings.push({ code: "LOW_LIQUIDITY", message: "No counter-orders visible — your order may wait for a match." });
