@@ -10,6 +10,12 @@ vm.runInNewContext(ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, { exports, Error });
 const { resolvePairNetwork, resolveSourceNetwork, pairNetworkAttemptKey, isDisconnectedPairNetworkSession, parseProviderChainId, isVerifiedPairSupported, verifyWalletSession, safePairNetworkFailureMessage, createWalletOperationGuard } = exports;
+const accountSyncSource = await readFile(new URL("../src/lib/reown-account-sync.ts", import.meta.url), "utf8");
+const accountSyncExports = {};
+vm.runInNewContext(ts.transpileModule(accountSyncSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText, { exports: accountSyncExports });
+const { resolveReownAccountSync } = accountSyncExports;
 
 const address = `0x${"a".repeat(40)}`;
 const other = `0x${"b".repeat(40)}`;
@@ -48,6 +54,39 @@ test("a disconnected Reown session keeps its pair status visible and blocked", (
   ]) {
     assert.equal(isDisconnectedPairNetworkSession({ ...current, previous }), false);
   }
+});
+
+test("Reown account sync accepts any active account without an address allowlist", () => {
+  const first = `0x${"a".repeat(40)}`;
+  const second = `0x${"b".repeat(40)}`;
+  const changedAccount = resolveReownAccountSync({
+    provider: "reown",
+    storedAddress: first,
+    incomingAddress: second,
+    incomingChainId: 1,
+    storedChainPreference: 56,
+    handCashLinkedAlongsideEvm: false,
+  });
+  assert.equal(changedAccount.address, second);
+  assert.equal(changedAccount.chainId, 1);
+  const sameAccount = resolveReownAccountSync({
+    provider: "reown",
+    storedAddress: first.toUpperCase().replace("0X", "0x"),
+    incomingAddress: first,
+    incomingChainId: 1,
+    storedChainPreference: 56,
+    handCashLinkedAlongsideEvm: false,
+  });
+  assert.equal(sameAccount.address, first);
+  assert.equal(sameAccount.chainId, 56);
+  assert.equal(resolveReownAccountSync({
+    provider: "metamask",
+    storedAddress: first,
+    incomingAddress: second,
+    incomingChainId: 1,
+    storedChainPreference: null,
+    handCashLinkedAlongsideEvm: false,
+  }), null);
 });
 
 test("Exchange uses the exact canonical EVM source chain, independently of destination", () => {
@@ -183,6 +222,7 @@ test("desktop, mobile and WebView use the same guarded flow without changing aut
   assert.match(hook, /getAppKitWagmiConfig/);
   assert.match(hook, /document.visibilityState/);
   assert.match(hook, /chainChanged/);
+  assert.match(hook, /accountsChanged/);
   assert.match(hook, /No verified EVM escrow route is registered for this pair/);
   assert.match(hook, /eth_chainId/);
   assert.match(hook, /wallet.provider === "reown" && wallet.network === "evm"/);
@@ -198,6 +238,7 @@ test("desktop, mobile and WebView use the same guarded flow without changing aut
   assert.match(exchange, /chainRef: asset\.chainRef/);
   assert.doesNotMatch(hook, /console\.|wallet_addEthereumChain|signMessage|sendTransaction|seedPhrase|privateKey/);
   assert.match(escrow, /allowChainSwitch: false/);
+  assert.match(app, /resolveReownAccountSync/);
   assert.match(banner, /state\.pairSymbol/);
   assert.match(banner, /state\.walletAddress/);
   assert.match(banner, /state\.connectedNetworkName/);

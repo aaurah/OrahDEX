@@ -70,7 +70,18 @@ export function usePairNetworkSync(symbol: string, options: {
   current.current = { key, visible };
   useEffect(() => {
     mounted.current = true;
-    const update = () => setForeground(document.visibilityState === "visible");
+    let wasForeground = document.visibilityState === "visible";
+    const update = () => {
+      const isForeground = document.visibilityState === "visible";
+      if (isForeground && !wasForeground) {
+        // Wallet apps often return to the browser with a refreshed session but
+        // unchanged address/chain values. Re-run the read-only check on resume.
+        attempted.current = "";
+        setRetryCount(count => count + 1);
+      }
+      wasForeground = isForeground;
+      setForeground(isForeground);
+    };
     document.addEventListener("visibilitychange", update);
     return () => { mounted.current = false; document.removeEventListener("visibilitychange", update); };
   }, []);
@@ -96,6 +107,11 @@ export function usePairNetworkSync(symbol: string, options: {
         });
       }
     };
+    const onAccountsChanged = () => {
+      if (!mounted.current) return;
+      attempted.current = "";
+      setRetryCount(count => count + 1);
+    };
     void (async () => {
       try {
         const { getAccount } = await import("wagmi/actions");
@@ -111,6 +127,7 @@ export function usePairNetworkSync(symbol: string, options: {
         const liveChain = parseProviderChainId(await typedProvider.request({ method: "eth_chainId" }));
         if (liveChain && !cancelled) onChainChanged(`0x${liveChain.toString(16)}`);
         typedProvider.on?.("chainChanged", onChainChanged);
+        typedProvider.on?.("accountsChanged", onAccountsChanged);
       } catch {
         // Live chain events are a freshness path; the pre-sign verification remains authoritative.
       }
@@ -118,6 +135,7 @@ export function usePairNetworkSync(symbol: string, options: {
     return () => {
       cancelled = true;
       connectedProvider?.removeListener?.("chainChanged", onChainChanged);
+      connectedProvider?.removeListener?.("accountsChanged", onAccountsChanged);
     };
   }, [visible, address, queryClient]);
 
