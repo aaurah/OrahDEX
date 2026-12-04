@@ -364,7 +364,7 @@ function parseReownChainId(value: unknown): number | null {
   if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return value;
   if (typeof value === "string") {
     const input = value.trim();
-    const caip = /^eip155:([1-9]\\d*)$/i.exec(input);
+    const caip = /^eip155:([1-9]\d*)$/i.exec(input);
     if (caip) {
       const id = Number(caip[1]);
       return Number.isSafeInteger(id) && id > 0 ? id : null;
@@ -375,7 +375,7 @@ function parseReownChainId(value: unknown): number | null {
         return Number.isSafeInteger(id) && id > 0 ? id : null;
       } catch { return null; }
     }
-    if (/^[1-9]\\d*$/.test(input)) {
+    if (/^[1-9]\d*$/.test(input)) {
       const id = Number(input);
       return Number.isSafeInteger(id) && id > 0 ? id : null;
     }
