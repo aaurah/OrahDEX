@@ -9,6 +9,7 @@
  */
 
 import { logger } from "./logger.js";
+import { toAtomicAmount } from "./exactTokenAmount.js";
 import { BoundedMap } from "./boundedMap.js";
 import { normalizeProviderChain, selectChainToken } from "./lifiChainIdentity.js";
 
@@ -136,9 +137,8 @@ export function resolveLifiToken(
 }
 
 /** Convert human-readable amount to token smallest unit (BigInt as string). */
-function toTokenUnits(amount: number, decimals: number): string {
-  const factor = Math.pow(10, decimals);
-  return Math.round(amount * factor).toString();
+function toTokenUnits(amount: string | number, decimals: number): string {
+  return toAtomicAmount(String(amount), decimals);
 }
 
 /** Convert token smallest unit back to human-readable. */
@@ -236,7 +236,7 @@ export async function getLifiTokensByChain(chainKey: string): Promise<unknown[]>
 export interface LifiQuoteParams {
   fromSymbol:    string;
   toSymbol:      string;
-  fromAmount:    number;           // human-readable (e.g. 1.5 ETH)
+  fromAmount:    string | number;           // human-readable (e.g. 1.5 ETH)
   fromAddress:   string;           // user's wallet address (required for tx generation)
   fromChain?:    string;           // override: LI.FI chain key (e.g. "eth")
   toChain?:      string;           // override: LI.FI chain key
@@ -330,7 +330,7 @@ export async function getLifiQuote(params: LifiQuoteParams): Promise<LifiQuote |
       toChain:         toToken.chain,
       fromSymbol,
       toSymbol,
-      fromAmount,
+      fromAmount: Number(fromAmount),
       toAmount:        fromTokenUnits(toAmtRaw, toToken.decimals),
       toAmountMin:     fromTokenUnits(toMinRaw, toToken.decimals),
       gasCostUsd,
@@ -404,7 +404,7 @@ export async function getLifiRoutes(params: LifiRoutesParams): Promise<LifiQuote
         toChain:      toChainKey,
         fromSymbol,
         toSymbol,
-        fromAmount,
+        fromAmount: Number(fromAmount),
         toAmount:     fromTokenUnits(toAmtRaw, toToken.decimals),
         toAmountMin:  fromTokenUnits(String(r.toAmountMin ?? toAmtRaw), toToken.decimals),
         gasCostUsd,
