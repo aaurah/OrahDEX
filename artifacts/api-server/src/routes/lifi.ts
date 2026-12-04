@@ -21,7 +21,13 @@ import {
   LIFI_CHAINS,
 } from "../lib/lifi.js";
 
+import { toAtomicAmount } from "../lib/exactTokenAmount.js";
+
 const router = Router();
+function validAmount(amount: string, decimals: number): boolean {
+  if (amount.length > 110 || !/^(0|[1-9]\d*)(?:\.\d+)?$/.test(amount)) return false;
+  try { toAtomicAmount(amount, decimals); return true; } catch { return false; }
+}
 
 // ── GET /api/lifi/quote ───────────────────────────────────────────────────────
 router.get("/lifi/quote", async (req, res) => {
@@ -31,13 +37,19 @@ router.get("/lifi/quote", async (req, res) => {
   const fromAddress = String(req.query.fromAddress ?? "");
   const fromChain   = String(req.query.fromChain   ?? "").toLowerCase() || undefined;
   const toChain     = String(req.query.toChain     ?? "").toLowerCase() || undefined;
+  const fromToken   = fromSymbol ? resolveLifiToken(fromSymbol, fromChain) : null;
+  const toToken     = toSymbol ? resolveLifiToken(toSymbol, toChain) : null;
   const slippage    = parseFloat(String(req.query.slippage ?? "0.005"));
 
-  if (!fromSymbol || !toSymbol || fromSymbol === toSymbol) {
-    res.status(400).json({ error: "from and to required and must differ" });
+  if (!fromSymbol || !toSymbol || !fromToken || !toToken) {
+    res.status(400).json({ error: "from/to must identify supported tokens on the requested chains" });
     return;
   }
-  if (!/^(0|[1-9]\d*)(?:\.\d+)?$/.test(amtRaw) || amtRaw.length > 110 || !/[1-9]/.test(amtRaw)) {
+  if (fromSymbol === toSymbol && fromToken.chain === toToken.chain) {
+    res.status(400).json({ error: "Input and output must represent different chain assets" });
+    return;
+  }
+  if (!validAmount(amtRaw, fromToken.decimals)) {
     res.status(400).json({ error: "amount must be a positive number" });
     return;
   }
@@ -61,7 +73,16 @@ router.get("/lifi/quote", async (req, res) => {
       return;
     }
 
-    res.json({ ...quote, source: "lifi", executionType: "onchain" });
+    res.json({
+      ...quote,
+      source: "lifi",
+      executionType: "onchain",
+      fromChain: fromToken.chain,
+      toChain: toToken.chain,
+      quoteOnly: true,
+      executionVerified: false,
+      note: "A provider quote is not settlement confirmation. Wallet authorization, live route validation, approvals and transaction execution remain required.",
+    });
   } catch (err: any) {
     res.status(502).json({ error: "LI.FI API unavailable", detail: err?.message });
   }
@@ -75,11 +96,16 @@ router.get("/lifi/routes", async (req, res) => {
   const fromAddress = String(req.query.fromAddress ?? "") || undefined;
   const fromChain   = String(req.query.fromChain   ?? "").toLowerCase() || undefined;
   const toChain     = String(req.query.toChain     ?? "").toLowerCase() || undefined;
+  const fromToken   = fromSymbol ? resolveLifiToken(fromSymbol, fromChain) : null;
+  const toToken     = toSymbol ? resolveLifiToken(toSymbol, toChain) : null;
   const maxRoutes   = Math.min(parseInt(String(req.query.maxRoutes ?? "5"), 10), 10);
 
-  if (!fromSymbol || !toSymbol || !/^(0|[1-9]\d*)(?:\.\d+)?$/.test(amtRaw)
-    || amtRaw.length > 110 || !/[1-9]/.test(amtRaw)) {
-    res.status(400).json({ error: "from, to and amount required" });
+  if (!fromToken || !toToken || !validAmount(amtRaw, fromToken.decimals)) {
+    res.status(400).json({ error: "Supported chain-specific from/to assets and a positive amount are required" });
+    return;
+  }
+  if (fromSymbol === toSymbol && fromToken.chain === toToken.chain) {
+    res.status(400).json({ error: "Input and output must represent different chain assets" });
     return;
   }
 
@@ -94,9 +120,13 @@ router.get("/lifi/routes", async (req, res) => {
       count:         routes.length,
       fromSymbol,
       toSymbol,
-      fromAmount:    amtRaw,
+      fromAmount:    Number(amtRaw),
       source:        "lifi",
       executionType: "onchain",
+      quoteOnly: true,
+      executionVerified: false,
+      fromChain: fromToken.chain,
+      toChain: toToken.chain,
     });
   } catch (err: any) {
     res.status(502).json({ error: "LI.FI API unavailable", detail: err?.message });
@@ -147,31 +177,41 @@ router.get("/lifi/status", async (req, res) => {
 });
 
 // ── GET /api/lifi/supported ───────────────────────────────────────────────────
-// Quick check: does LI.FI know about these tokens?
+// Registry eligibility is not a live price, available bridge or executable swap.
+// Exact source/destination chain identity must be resolved before quote discovery.
 router.get("/lifi/supported", (req, res) => {
-  const from = String(req.query.from ?? "").toUpperCase();
-  const to   = String(req.query.to   ?? "").toUpperCase();
+  const from = String(req.query.from ?? "").trim().toUpperCase();
+  const to   = String(req.query.to ?? "").trim().toUpperCase();
+  const fromChain = String(req.query.fromChain ?? "").trim() || undefined;
+  const toChain = String(req.query.toChain ?? "").trim() || undefined;
 
-  const knownCoins  = Object.keys(TOKEN_REGISTRY);
-  const knownChains = Object.keys(LIFI_CHAINS);
+  const fromInfo = from ? resolveLifiToken(from, fromChain) : null;
+  const toInfo = to ? resolveLifiToken(to, toChain) : null;
+  const distinctAssets = Boolean(fromInfo && toInfo &&
+    (from !== to || fromInfo.chain !== toInfo.chain));
+  const pairEligible = Boolean(fromInfo && toInfo && distinctAssets);
 
-  const fromInfo = from ? resolveLifiToken(from) : null;
-  const toInfo   = to   ? resolveLifiToken(to)   : null;
-
+  res.setHeader("Cache-Control", "no-store");
   res.json({
-    from:          from || undefined,
-    to:            to   || undefined,
+    from: from || undefined,
+    to: to || undefined,
     fromSupported: fromInfo !== null,
-    toSupported:   toInfo   !== null,
+    toSupported: toInfo !== null,
+    // Preserve the local fail-closed meaning. Registry eligibility is separate.
     pairSupported: false,
     assetsListed: fromInfo !== null && toInfo !== null,
     executableQuoteRequired: true,
-    fromChain:     fromInfo?.chain,
-    toChain:       toInfo?.chain,
-    crossChain:    fromInfo?.chain !== toInfo?.chain,
-    knownCoins:    knownCoins.length,
-    knownChains:   knownChains.length,
-    note:          "Registry entries do not prove liquidity or executable settlement. Request an exact-chain, wallet-bound quote.",
+    registryEligible: pairEligible,
+    fromChain: fromInfo?.chain ?? null,
+    toChain: toInfo?.chain ?? null,
+    crossChain: fromInfo && toInfo ? fromInfo.chain !== toInfo.chain : null,
+    executionVerified: false,
+    state: pairEligible ? "quote_required" : "unavailable",
+    knownCoins: Object.keys(TOKEN_REGISTRY).length,
+    knownChains: Object.keys(LIFI_CHAINS).length,
+    note: pairEligible
+      ? "Registry match only. Request a fresh provider quote and verify wallet chain, fees, slippage and settlement before trading."
+      : "Exact chain-specific asset identity unavailable or source and destination are identical. No trade is implied.",
   });
 });
 

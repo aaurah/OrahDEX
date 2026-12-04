@@ -956,7 +956,8 @@ router.post("/orders", async (req, res) => {
       networkType,
       side,                                      // "buy" | "sell"
       type,                                      // "limit" | "market" | "stop"
-      status:            "open",
+      // Insert already claimed: never expose an open order before matching owns it.
+      status:            "pending",
       price:             priceText,
       stopPrice:         stopPriceText,
       quantity:          quantityText,
@@ -992,13 +993,7 @@ router.post("/orders", async (req, res) => {
       throw insertErr; // re-throw all other DB errors
     }
     req.log.info({ orderId: id, side, networkType, walletSource }, "Order placed");
-    // Claim the incoming order for the duration of its match loop.
-    // This mirrors the counter-order claim: no other cancel/matcher should
-    // treat it as open while this request is settling fills. The final update
-    // below moves it back to open/filled.
-    await db.update(ordersTable)
-      .set({ status: "pending", updatedAt: new Date() })
-      .where(and(eq(ordersTable.id, id), eq(ordersTable.status, "open")));
+    // The insert owns the incoming claim; finalization releases it.
     try {
       await appendTradeExecutionEvent({
         subjectType: "order",
@@ -1309,7 +1304,12 @@ router.post("/orders", async (req, res) => {
         // settlement race where two matchers could settle the same counter-order.
         const [claimedMatch] = await db.update(ordersTable)
           .set({ status: "pending", matchedOrderId: id, updatedAt: new Date() })
-          .where(and(eq(ordersTable.id, match.id), eq(ordersTable.status, "open")))
+          .where(and(
+            eq(ordersTable.id, match.id),
+            eq(ordersTable.status, "open"),
+            sql`${ordersTable.expiry} > ${String(Math.floor(Date.now() / 1000))}`,
+            eq(ordersTable.remainingQuantity, match.remainingQuantity),
+          ))
           .returning({ id: ordersTable.id });
 
         if (!claimedMatch) {
@@ -2743,10 +2743,19 @@ router.post("/orders/recover-evm", async (req, res) => {
           continue;
         }
 
-        await db.update(ordersTable)
+        // Compare the observed row at write time: a matcher may have claimed it
+        // while the recovery scan was reading blockchain state.
+        const [restored] = await db.update(ordersTable)
           .set(recoveredFields)
-          .where(eq(ordersTable.id, existing.id));
-        restoredCount += 1;
+          .where(and(
+            eq(ordersTable.id, existing.id),
+            eq(ordersTable.status, existing.status),
+            sql`${ordersTable.txid} IS NOT DISTINCT FROM ${existing.txid}`,
+            sql`${ordersTable.signedTx} IS NOT DISTINCT FROM ${existing.signedTx}`,
+            sql`${ordersTable.matchedOrderId} IS NOT DISTINCT FROM ${existing.matchedOrderId}`,
+          ))
+          .returning({ id: ordersTable.id });
+        if (restored) restoredCount += 1;
         continue;
       }
 
@@ -2787,79 +2796,15 @@ router.post("/orders/recover-evm", async (req, res) => {
   }
 });
 
-router.post("/orders/recover-locked", async (req, res) => {
-  try {
-    const { walletAddress, altAddress } = req.body ?? {};
-    if (!walletAddress) {
-      res.status(400).json({ error: "walletAddress is required" });
-      return;
-    }
-
-    const addresses: string[] = [walletAddress];
-    if (altAddress && altAddress !== walletAddress) addresses.push(altAddress);
-
-    // 1. Gather all open orders across all wallet addresses
-    const openOrders = await db
-      .select()
-      .from(ordersTable)
-      .where(and(
-        eq(ordersTable.status, "open"),
-        // drizzle `inArray` for two values
-        ...(addresses.length === 1
-          ? [eq(ordersTable.walletAddress, addresses[0]!)]
-          : [eq(ordersTable.walletAddress, addresses[0]!)] // handled below via merge
-        ),
-      ));
-
-    // If there's a second address, fetch its open orders too and merge
-    let openOrdersAll = [...openOrders];
-    if (addresses.length > 1) {
-      const alt = await db
-        .select()
-        .from(ordersTable)
-        .where(and(eq(ordersTable.status, "open"), eq(ordersTable.walletAddress, addresses[1]!)));
-      openOrdersAll = [...openOrders, ...alt];
-    }
-
-    // 2. Calculate expected locked amount per (walletAddress, asset) from open orders
-    const expectedLocked: Record<string, Record<string, number>> = {};
-    for (const o of openOrdersAll) {
-      const [baseAsset, quoteAsset = "USDT"] = o.symbol.split("/");
-      const lockAsset = o.side === "buy" ? quoteAsset : baseAsset;
-      const remaining = parseFloat(o.remainingQuantity ?? o.quantity);
-      const lockPrice = parseFloat(o.price ?? "0");
-      const lockAmount = o.side === "buy"
-        ? lockPrice * remaining
-        : remaining;
-
-      if (!lockAsset || lockAmount <= 0) continue;
-      if (!expectedLocked[o.walletAddress]) expectedLocked[o.walletAddress] = {};
-      expectedLocked[o.walletAddress][lockAsset] = (expectedLocked[o.walletAddress][lockAsset] ?? 0) + lockAmount;
-    }
-
-    // 3. For each address, get actual locked balances and unlock any orphaned amount
-    const recovered: { walletAddress: string; asset: string; amount: string }[] = [];
-
-    for (const addr of addresses) {
-      const balances = await getBalances(addr);
-      for (const bal of balances) {
-        const actualLocked = parseFloat(bal.locked);
-        if (actualLocked <= 0) continue;
-        const expectedForAsset = expectedLocked[addr]?.[bal.asset] ?? 0;
-        const orphaned = actualLocked - expectedForAsset;
-        if (orphaned > 0.000001) {
-          await unlockFunds({ walletAddress: addr, asset: bal.asset, amount: orphaned.toFixed(8) });
-          recovered.push({ walletAddress: addr, asset: bal.asset, amount: orphaned.toFixed(8) });
-          req.log.info({ addr, asset: bal.asset, orphaned }, "recover-locked: unlocked orphaned funds");
-        }
-      }
-    }
-
-    res.json({ recovered, count: recovered.length });
-  } catch (err) {
-    req.log.error({ err }, "Failed to recover locked funds");
-    res.status(500).json({ error: "Internal server error" });
-  }
+// Legacy aggregate recovery cannot distinguish live reservations from orphaned locks.
+// Fail closed until authenticated, transactionally reconciled recovery is available.
+router.post("/orders/recover-locked", (_req, res) => {
+  res.status(503).json({
+    code: "LEDGER_RECOVERY_REQUIRES_RECONCILIATION",
+    error: "Automatic ledger recovery is unavailable. Existing funds remain locked until verified reconciliation. Ethereum on-chain escrow recovery is a separate flow.",
+    recovered: [],
+    count: 0,
+  });
 });
 
 // ── POST /orders/precheck ─────────────────────────────────────────────────────
@@ -2908,7 +2853,8 @@ router.post("/orders/precheck", async (req, res) => {
     // Uses LIMIT 1 so we only need to know existence, not count the entire book.
     const counterSide = side === "buy" ? "sell" : "buy";
     const counterOrders = await db.select({ id: ordersTable.id }).from(ordersTable).where(
-      and(eq(ordersTable.symbol, symbol), eq(ordersTable.side, counterSide), eq(ordersTable.status, "open"))
+      and(eq(ordersTable.symbol, symbol), eq(ordersTable.side, counterSide), eq(ordersTable.status, "open"),
+        sql`${ordersTable.expiry} > ${String(Math.floor(Date.now() / 1000))}`)
     ).limit(1);
     if (counterOrders.length === 0) {
       warnings.push({ code: "LOW_LIQUIDITY", message: "No counter-orders visible — your order may wait for a match." });
