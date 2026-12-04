@@ -197,7 +197,8 @@ const queryClient = new QueryClient({
         // Exponential back-off: 1 s → 2 s → 4 s, capped at 30 s, with ±500 ms jitter
         Math.min(1_000 * 2 ** attempt + Math.random() * 500, 30_000),
       refetchOnWindowFocus: false,
-      refetchOnReconnect: true,   // Re-fetch stale data automatically when API comes back      staleTime: 30_000,          // 30 s — data considered fresh; no re-fetch during this window
+      refetchOnReconnect: true,   // Re-fetch stale data automatically when API comes back
+      staleTime: 30_000,          // 30 s — data considered fresh; no re-fetch during this window
       gcTime: 5 * 60_000,         // 5 min — keep unused data in memory cache
     },
   },
@@ -585,7 +586,8 @@ function Router() {
         <Suspense fallback={<PageSkeleton />}><TutorialsPage /></Suspense>
       </Route>
       <Route path="/support/thread/:id">
-        {(params) => (          <Suspense fallback={<PageSkeleton />}>
+        {(params) => (
+          <Suspense fallback={<PageSkeleton />}>
             <SupportThreadPage ticketId={params.id ?? "0"} />
           </Suspense>
         )}
