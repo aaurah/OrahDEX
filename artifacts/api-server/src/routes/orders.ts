@@ -2743,10 +2743,19 @@ router.post("/orders/recover-evm", async (req, res) => {
           continue;
         }
 
-        await db.update(ordersTable)
+        // Compare the observed row at write time: a matcher may have claimed it
+        // while the recovery scan was reading blockchain state.
+        const [restored] = await db.update(ordersTable)
           .set(recoveredFields)
-          .where(eq(ordersTable.id, existing.id));
-        restoredCount += 1;
+          .where(and(
+            eq(ordersTable.id, existing.id),
+            eq(ordersTable.status, existing.status),
+            sql`${ordersTable.txid} IS NOT DISTINCT FROM ${existing.txid}`,
+            sql`${ordersTable.signedTx} IS NOT DISTINCT FROM ${existing.signedTx}`,
+            sql`${ordersTable.matchedOrderId} IS NOT DISTINCT FROM ${existing.matchedOrderId}`,
+          ))
+          .returning({ id: ordersTable.id });
+        if (restored) restoredCount += 1;
         continue;
       }
 
