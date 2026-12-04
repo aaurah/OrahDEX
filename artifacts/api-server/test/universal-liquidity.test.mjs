@@ -6,6 +6,7 @@ import ts from "typescript";
 import { createRequire } from "node:module";
 
 const nodeRequire = createRequire(import.meta.url);
+const quoteSafety = await loadTsModule("../src/lib/routeQuoteSafety.ts");
 
 async function loadTsModule(relativePath, dependencies = {}) {
   const source = await readFile(new URL(relativePath, import.meta.url), "utf8");
@@ -28,6 +29,7 @@ async function loadTsModule(relativePath, dependencies = {}) {
     },
     clearTimeout() {},
     require(name) {
+      if (name === "./routeQuoteSafety.js") return quoteSafety;
       if (name in dependencies) return dependencies[name];
       return nodeRequire(name);
     },
@@ -223,6 +225,9 @@ test("settlement journal deduplicates an authorized intent and blocks retry afte
           const normalized = sql.replace(/\s+/g, " ").trim();
           if (["BEGIN", "COMMIT", "ROLLBACK"].includes(normalized)) return { rows: [] };
           if (normalized.startsWith("SELECT quote_payload")) return { rows: [store.quote] };
+          if (normalized.startsWith("SELECT idempotency_key FROM universal_liquidity_settlements")) {
+            return { rows: [...store.settlements.values()].filter(row => row.quote_id === params[0]) };
+          }
           if (normalized.startsWith("INSERT INTO universal_liquidity_settlements")) {
             store.inserts += 1;
             if (!store.settlements.has(params[0])) {
@@ -278,6 +283,14 @@ test("settlement journal deduplicates an authorized intent and blocks retry afte
   assert.match(verifiedMessage, /recipientAddress=0x2222/);
   assert.equal(duplicate.idempotency_key, intent.idempotency_key);
   assert.equal(store.settlements.size, 1);
+  await assert.rejects(
+    settlement.createSettlementIntent(pool, { ...args, idempotencyKey: "different-key-0002", signature }),
+    /already reserved/,
+  );
+  await assert.rejects(
+    settlement.createSettlementIntent(pool, { ...args, recipientNetwork: "eip155:56", signature }),
+    /networks must match/,
+  );
 
   await settlement.transitionSettlementIntent(pool, args.idempotencyKey, "provider_order_submitted");
   await settlement.transitionSettlementIntent(pool, args.idempotencyKey, "provider_commit_ambiguous");

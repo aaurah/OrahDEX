@@ -10,6 +10,7 @@
 
 import { logger } from "./logger.js";
 import { BoundedMap } from "./boundedMap.js";
+import { decimalAmountToAtomic, validateEvmQuoteTerms } from "./routeQuoteSafety.js";
 
 const LIFI_BASE = "https://li.quest/v1";
 const INTEGRATOR = "orahdex"; // identifies OrahDEX in LI.FI analytics
@@ -132,15 +133,14 @@ export function resolveLifiToken(
   if (!infos || infos.length === 0) return null;
   if (preferChain) {
     const match = infos.find(t => t.chain === preferChain.toLowerCase());
-    if (match) return match;
+    return match ?? null;
   }
   return infos[0]; // primary
 }
 
 /** Convert human-readable amount to token smallest unit (BigInt as string). */
-function toTokenUnits(amount: number, decimals: number): string {
-  const factor = Math.pow(10, decimals);
-  return Math.round(amount * factor).toString();
+function toTokenUnits(amount: string | number, decimals: number): string {
+  return decimalAmountToAtomic(String(amount), decimals);
 }
 
 /** Convert token smallest unit back to human-readable. */
@@ -194,7 +194,8 @@ async function liPost<T>(path: string, body: unknown): Promise<T> {
 /** Resolve a LI.FI chain key (e.g. "eth") to its numeric chain ID. */
 function chainKeyToId(key: string): number {
   const entry = Object.values(LIFI_CHAINS).find(c => c.key === key.toLowerCase());
-  return entry?.id ?? 1;
+  if (!entry) throw new Error("Unknown LI.FI chain; no default network is allowed");
+  return entry.id;
 }
 
 // ── Chains cache ──────────────────────────────────────────────────────────────
@@ -238,8 +239,9 @@ export async function getLifiTokensByChain(chainKey: string): Promise<unknown[]>
 export interface LifiQuoteParams {
   fromSymbol:    string;
   toSymbol:      string;
-  fromAmount:    number;           // human-readable (e.g. 1.5 ETH)
+  fromAmount:    string | number;  // exact decimal string; numbers are legacy display callers
   fromAddress:   string;           // user's wallet address (required for tx generation)
+  toAddress?:    string;           // explicit destination; defaults only to the same verified EVM sender
   fromChain?:    string;           // override: LI.FI chain key (e.g. "eth")
   toChain?:      string;           // override: LI.FI chain key
   slippage?:     number;           // 0–1, default 0.005
@@ -255,7 +257,13 @@ export interface LifiQuote {
   toChain:        string;
   fromSymbol:     string;
   toSymbol:       string;
-  fromAmount:     number;          // human-readable
+  fromAmount:     number;          // display only; never use for execution
+  fromAmountAtomic: string;
+  toAmountAtomic: string;
+  toAmountMinAtomic: string;
+  termsVerified: boolean;
+  executionReady: false;
+  executionReason: string;
   toAmount:       number;          // human-readable
   toAmountMin:    number;          // after slippage
   gasCostUsd:     number;
@@ -290,6 +298,16 @@ export async function getLifiQuote(params: LifiQuoteParams): Promise<LifiQuote |
   }
 
   const fromAmountRaw = toTokenUnits(fromAmount, fromToken.decimals);
+  if (!Number.isFinite(slippage) || slippage < 0 || slippage > 0.05
+    || !Number.isInteger(slippage * 10_000)) {
+    throw new Error("Slippage must be 0–500 whole basis points");
+  }
+  const toAddress = params.toAddress ?? fromAddress;
+  if (!/^0x[0-9a-f]{40}$/i.test(fromAddress) || /^0x0{40}$/i.test(fromAddress)
+    || !/^0x[0-9a-f]{40}$/i.test(toAddress) || /^0x0{40}$/i.test(toAddress)
+    || fromToken.chain === "sol" || toToken.chain === "sol") {
+    return null; // No placeholder signer or inferred cross-family recipient.
+  }
   // LI.FI rejects 0x000...0 for native tokens — use the symbol instead
   const fromTokenId = fromToken.address === ZERO ? fromToken.symbol : fromToken.address;
   const toTokenId   = toToken.address   === ZERO ? toToken.symbol   : toToken.address;
@@ -301,7 +319,8 @@ export async function getLifiQuote(params: LifiQuoteParams): Promise<LifiQuote |
       fromToken:   fromTokenId,
       toToken:     toTokenId,
       fromAmount:  fromAmountRaw,
-      fromAddress: safeAddr(fromAddress),
+      fromAddress,
+      toAddress,
       slippage:    String(slippage),
       ...(params.allowBridges ? { allowBridges: params.allowBridges.join(",") } : {}),
       ...(params.denyBridges  ? { denyBridges:  params.denyBridges.join(",")  } : {}),
@@ -311,6 +330,14 @@ export async function getLifiQuote(params: LifiQuoteParams): Promise<LifiQuote |
       logger.debug({ err: raw.message ?? raw.errors, fromSymbol, toSymbol }, "lifi: quote error");
       return null;
     }
+    validateEvmQuoteTerms(raw, {
+      from: { chainId: chainKeyToId(fromToken.chain), address: fromToken.address, decimals: fromToken.decimals },
+      to: { chainId: chainKeyToId(toToken.chain), address: toToken.address, decimals: toToken.decimals },
+      amountAtomic: fromAmountRaw,
+      sender: fromAddress,
+      recipient: toAddress,
+      slippageBps: slippage * 10_000,
+    });
 
     const est       = raw.estimate ?? {};
     const toAmtRaw  = String(est.toAmount      ?? "0");
@@ -332,7 +359,13 @@ export async function getLifiQuote(params: LifiQuoteParams): Promise<LifiQuote |
       toChain:         toToken.chain,
       fromSymbol,
       toSymbol,
-      fromAmount,
+      fromAmount: Number(fromAmount),
+      fromAmountAtomic: fromAmountRaw,
+      toAmountAtomic: toAmtRaw,
+      toAmountMinAtomic: toMinRaw,
+      termsVerified: true,
+      executionReady: false,
+      executionReason: "Quote terms verified; opaque router calldata and recipient-bound settlement still require a verified execution adapter.",
       toAmount:        fromTokenUnits(toAmtRaw, toToken.decimals),
       toAmountMin:     fromTokenUnits(toMinRaw, toToken.decimals),
       gasCostUsd,
@@ -344,8 +377,8 @@ export async function getLifiQuote(params: LifiQuoteParams): Promise<LifiQuote |
         data:     String(txReq.data     ?? ""),
         value:    String(txReq.value    ?? "0"),
         gasLimit: String(txReq.gasLimit ?? "0"),
-        chainId:  Number(txReq.chainId  ?? 1),
-        from:     String(txReq.from     ?? fromAddress),
+        chainId:  chainKeyToId(fromToken.chain),
+        from:     fromAddress,
       },
       approvalAddress: approvalAddr,
       transactionId:   String(raw.id ?? ""),
@@ -406,7 +439,13 @@ export async function getLifiRoutes(params: LifiRoutesParams): Promise<LifiQuote
         toChain:      toChainKey,
         fromSymbol,
         toSymbol,
-        fromAmount,
+        fromAmount: Number(fromAmount),
+        fromAmountAtomic: fromAmountRaw,
+        toAmountAtomic: toAmtRaw,
+        toAmountMinAtomic: String(r.toAmountMin ?? "0"),
+        termsVerified: false,
+        executionReady: false,
+        executionReason: "Route comparison is indicative; request a fresh sender- and recipient-bound executable quote.",
         toAmount:     fromTokenUnits(toAmtRaw, toToken.decimals),
         toAmountMin:  fromTokenUnits(String(r.toAmountMin ?? toAmtRaw), toToken.decimals),
         gasCostUsd,

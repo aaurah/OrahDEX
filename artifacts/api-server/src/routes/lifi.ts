@@ -27,7 +27,7 @@ const router = Router();
 router.get("/lifi/quote", async (req, res) => {
   const fromSymbol  = String(req.query.from        ?? "").toUpperCase();
   const toSymbol    = String(req.query.to          ?? "").toUpperCase();
-  const amtRaw      = parseFloat(String(req.query.amount  ?? "0"));
+  const amtRaw      = String(req.query.amount ?? "");
   const fromAddress = String(req.query.fromAddress ?? "");
   const fromChain   = String(req.query.fromChain   ?? "").toLowerCase() || undefined;
   const toChain     = String(req.query.toChain     ?? "").toLowerCase() || undefined;
@@ -37,7 +37,7 @@ router.get("/lifi/quote", async (req, res) => {
     res.status(400).json({ error: "from and to required and must differ" });
     return;
   }
-  if (!isFinite(amtRaw) || amtRaw <= 0) {
+  if (!/^(0|[1-9]\d*)(?:\.\d+)?$/.test(amtRaw) || amtRaw.length > 110 || !/[1-9]/.test(amtRaw)) {
     res.status(400).json({ error: "amount must be a positive number" });
     return;
   }
@@ -71,13 +71,14 @@ router.get("/lifi/quote", async (req, res) => {
 router.get("/lifi/routes", async (req, res) => {
   const fromSymbol  = String(req.query.from        ?? "").toUpperCase();
   const toSymbol    = String(req.query.to          ?? "").toUpperCase();
-  const amtRaw      = parseFloat(String(req.query.amount  ?? "0"));
+  const amtRaw      = String(req.query.amount ?? "");
   const fromAddress = String(req.query.fromAddress ?? "") || undefined;
   const fromChain   = String(req.query.fromChain   ?? "").toLowerCase() || undefined;
   const toChain     = String(req.query.toChain     ?? "").toLowerCase() || undefined;
   const maxRoutes   = Math.min(parseInt(String(req.query.maxRoutes ?? "5"), 10), 10);
 
-  if (!fromSymbol || !toSymbol || !isFinite(amtRaw) || amtRaw <= 0) {
+  if (!fromSymbol || !toSymbol || !/^(0|[1-9]\d*)(?:\.\d+)?$/.test(amtRaw)
+    || amtRaw.length > 110 || !/[1-9]/.test(amtRaw)) {
     res.status(400).json({ error: "from, to and amount required" });
     return;
   }
@@ -162,13 +163,15 @@ router.get("/lifi/supported", (req, res) => {
     to:            to   || undefined,
     fromSupported: fromInfo !== null,
     toSupported:   toInfo   !== null,
-    pairSupported: fromInfo !== null && toInfo !== null,
+    pairSupported: false,
+    assetsListed: fromInfo !== null && toInfo !== null,
+    executableQuoteRequired: true,
     fromChain:     fromInfo?.chain,
     toChain:       toInfo?.chain,
     crossChain:    fromInfo?.chain !== toInfo?.chain,
     knownCoins:    knownCoins.length,
     knownChains:   knownChains.length,
-    note:          "Token registry covers major assets. For exotic tokens, use /api/lifi/tokens",
+    note:          "Registry entries do not prove liquidity or executable settlement. Request an exact-chain, wallet-bound quote.",
   });
 });
 

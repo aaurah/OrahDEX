@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { verifyMessage, type Hex } from "viem";
+import { assetChainRef, atomicAmount } from "./routeQuoteSafety.js";
 
 interface QueryResult<Row = Record<string, unknown>> {
   rows: Row[];
@@ -155,7 +156,7 @@ export async function createSettlementIntent(
       `SELECT quote_payload, expires_at
          FROM universal_liquidity_quotes
         WHERE quote_id = $1
-        FOR SHARE`,
+        FOR UPDATE`,
       [args.quoteId],
     );
     const quote = quoteResult.rows[0];
@@ -169,13 +170,30 @@ export async function createSettlementIntent(
     if (!payload || payload.executionReady !== true) {
       throw new Error("This quote has no verified executable route; no settlement intent was created");
     }
-    if (!quote.expires_at || Date.parse(String(quote.expires_at)) <= Date.now()) {
+    if (!quote.expires_at || !Number.isFinite(Date.parse(String(quote.expires_at)))
+      || Date.parse(String(quote.expires_at)) <= Date.now()) {
       throw new Error("An unexpired provider quote expiry is required for execution");
     }
     if (payload.providerId !== args.providerId || payload.quoteId !== args.quoteId
       || typeof payload.fromAssetId !== "string" || typeof payload.toAssetId !== "string"
       || typeof payload.fromAmountAtomic !== "string" || typeof payload.toAmountAtomic !== "string") {
       throw new Error("Settlement intent does not match the stored provider quote");
+    }
+    atomicAmount(payload.fromAmountAtomic);
+    atomicAmount(payload.toAmountAtomic);
+    if (assetChainRef(payload.fromAssetId) !== args.refundNetwork
+      || assetChainRef(payload.toAssetId) !== args.recipientNetwork) {
+      throw new Error("Recipient and refund networks must match the exact quoted assets");
+    }
+    // The quote row lock serializes reservations across processes. A different
+    // idempotency key must never create a second settlement for the same quote.
+    const reservation = await client.query<{ idempotency_key: string }>(
+      `SELECT idempotency_key FROM universal_liquidity_settlements
+        WHERE quote_id = $1 LIMIT 1 FOR UPDATE`,
+      [args.quoteId],
+    );
+    if (reservation.rows.some(row => row.idempotency_key !== args.idempotencyKey)) {
+      throw new Error("Quote is already reserved by another settlement intent");
     }
     const authorizationMessage = [
       "OrahDEX Provider Settlement Authorization",
