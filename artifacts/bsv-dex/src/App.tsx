@@ -21,6 +21,7 @@ import { useInactivityLock } from "@/hooks/useInactivityLock";
 import { usePageMeta } from "@/hooks/usePageMeta";
 import { getLastTradeRoute } from "@/lib/lastTradeRoute";
 import { getNavigationDestination, rememberAppPage } from "@/lib/navigationMemory";
+import { resolveReownAccountSync } from "@/lib/reown-account-sync";
 
 const AdminLayout  = lazy(() => import("@/components/AdminLayout").then(m => ({ default: m.AdminLayout })));
 const MobileLayout = lazy(() => import("@/components/mobile/MobileLayout").then(m => ({ default: m.MobileLayout })));
@@ -384,47 +385,35 @@ function Router() {
           const { provider, address: storedAddress } = useWalletStore.getState();
           const handCashLinkedAlongsideEvm = provider === "handcash"
             && localStorage.getItem("orahdex-handcash-link-only") === "1";
-          if (!provider || provider === "reown" || handCashLinkedAlongsideEvm) {
-            // Guard: when already connected via Reown and AppKit emits a DIFFERENT
-            // address (happens on some mobile WalletConnect wallets after a chain
-            // switch — the wallet returns the account registered on the new chain,
-            // which may differ from the Sepolia/testnet account), do NOT silently
-            // swap the user's address.  ChainSwitcherDropdown already called
-            // switchChain() to update the chainId; there is nothing else to do.
-            if (provider === "reown" && storedAddress && storedAddress !== address) {
-              return;
-            }
-
-            // AppKit fires subscribeAccount multiple times during WC session
-            // restoration, each time reporting the session's original negotiated
-            // chain (often mainnet=1) — NOT what the user last switched to via
-            // wallet_switchEthereumChain.  The authoritative source of the user's
-            // chosen chain is "orah-reown-chain" in localStorage, which is written
-            // ONLY by ChainSwitcherDropdown on an explicit user switch.
-            // When reconnecting to the same Reown address, always honour that
-            // stored preference over whatever AppKit reports.
-            let effectiveChainId = chainId;
-            if (storedAddress === address && provider === "reown") {
-              try {
-                const saved = parseInt(localStorage.getItem("orah-reown-chain") ?? "", 10);
-                if (saved) effectiveChainId = saved;
-              } catch {}
-            }
-
-            // Fresh connection (no prior provider) via social/email → open OrahWallet
-            // so the user can set up their native passkey wallet after social login.
-            // Only fires on a brand-new connect, not on page-refresh session restores.
-            if (!provider && isSocialOrEmail) {
-              useWalletModalStore.getState().openOrahWallet();
-            }
-
-            useWalletStore.getState().connect({
-              address,
-              provider: "reown",
-              network: "evm",
-              chainId: effectiveChainId,
-            });
+          let storedChainPreference: number | null = null;
+          if (provider === "reown" && storedAddress?.toLowerCase() === address.toLowerCase()) {
+            try {
+              const saved = parseInt(localStorage.getItem("orah-reown-chain") ?? "", 10);
+              if (saved) storedChainPreference = saved;
+            } catch {}
           }
+          const resolved = resolveReownAccountSync({
+            provider,
+            storedAddress,
+            incomingAddress: address,
+            incomingChainId: chainId,
+            storedChainPreference,
+            handCashLinkedAlongsideEvm,
+          });
+          if (!resolved) return;
+
+          // AppKit reports the live connected signer. Sync account changes too,
+          // so an old persisted address cannot block a newly selected wallet.
+          // Orders still require a fresh account-and-chain check before submit.
+          if (!provider && isSocialOrEmail) {
+            useWalletModalStore.getState().openOrahWallet();
+          }
+          useWalletStore.getState().connect({
+            address: resolved.address,
+            provider: "reown",
+            network: "evm",
+            chainId: resolved.chainId,
+          });
         } else {
           if (useWalletStore.getState().provider === "reown") {
             useWalletStore.getState().disconnect();
