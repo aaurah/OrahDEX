@@ -35,8 +35,7 @@ export function parseProviderChainId(value: unknown): number | null {
 export function safePairNetworkFailureMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : "";
   if (message.includes("Reconnect the selected wallet account") ||
-      message.includes("Invalid selected wallet account") ||
-      message.includes("selected wallet account could not be verified")) {
+      message.includes("Invalid selected wallet account")) {
     return "The active wallet session does not match the selected account. Reconnect that same account, then retry. Trading remains blocked.";
   }
   if (message.includes("selected wallet provider is unavailable")) {
@@ -97,7 +96,6 @@ export async function verifyWalletSession(args: {
   address: string;
   connection: () => Connection;
   provider: () => Promise<Provider>;
-  verifyProviderAccount?: boolean;
   current: () => boolean;
 }): Promise<number> {
   const initial = args.connection();
@@ -112,20 +110,6 @@ export async function verifyWalletSession(args: {
   if (!/^0x[0-9a-fA-F]{40}$/.test(args.address)) throw new Error("Invalid selected wallet account.");
   assertCurrent();
   const provider = await args.provider();
-  if (args.verifyProviderAccount) {
-    let accounts: unknown;
-    try {
-      accounts = await provider.request({ method: "eth_accounts" });
-    } catch {
-      throw new Error("The selected wallet account could not be verified.");
-    }
-    assertCurrent();
-    if (!Array.isArray(accounts) ||
-        !accounts.some(account => typeof account === "string" &&
-          account.toLowerCase() === args.address.toLowerCase())) {
-      throw new Error("The selected wallet account could not be verified.");
-    }
-  }
   let chain: unknown;
   try {
     chain = await provider.request({ method: "eth_chainId" });

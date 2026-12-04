@@ -480,7 +480,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   const externalWalletOrderbookUnavailable =
     !!address &&
     ((isEvm && !walletOrderbookAvailable) || (!isEvm && !isOrahWallet));
-  const { openForTrade: openWallet } = useWalletModalStore();
+  const { open: openWallet } = useWalletModalStore();
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const { addNotification } = useNotificationStore();
