@@ -22,6 +22,7 @@ import { useWalletStore } from "@/store/useWalletStore";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { useSEO } from "@/hooks/useSEO";
 import { ProviderQuoteDepth } from "@/components/trading/ProviderQuoteDepth";
+import { PairRouteExplorer } from "@/components/trading/PairRouteExplorer";
 
 // ─── Types ─────────────────────────────────────────────────────────────────
 
@@ -562,11 +563,12 @@ export function ExchangePage() {
           <a href="/markets" className="mb-2 inline-block text-xs text-muted-foreground hover:text-foreground">
             ← Back to markets
           </a>
-          <h1 className="text-lg font-semibold">Provider quote comparison</h1>
+          <h1 className="text-lg font-semibold">Trading routes and provider comparison</h1>
           <p className="mt-1 text-xs text-muted-foreground">
-            Read-only provider samples are separate from native customer orders. Execution is currently disabled.
+            Discover exact-chain routes. Funded limit orders and provider swaps remain separate settlement paths.
           </p>
         </header>
+        <PairRouteExplorer />
       </div>
       <div className="max-w-[1400px] mx-auto px-4 pb-4 gap-4 grid grid-cols-1 xl:grid-cols-[1fr_320px_340px]">
 
