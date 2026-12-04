@@ -325,6 +325,25 @@ test.describe("desktop Trade order form", () => {
 test.describe("mobile Trade order form", () => {
   test.use({ viewport: { width: 402, height: 874 } });
 
+  test("opens Buy and Sell panels while Reown session verification blocks submission", async ({ page }) => {
+    const mocks = await installMocks(page);
+    await page.goto("/test/e2e/fixture.html?view=mobile&reown=1", { waitUntil: "domcontentloaded" });
+
+    await page.getByTestId("action-buy").click();
+    await expect(page.getByTestId("order-form-sheet")).toBeVisible();
+    await expect(page.getByTestId("status-pair-network")).toBeVisible({ timeout: 5_000 });
+    await page.getByTestId("trade-amount-input").fill("1");
+    await expect(page.getByTestId("mobile-order-submit")).toBeDisabled();
+
+    await page.getByTestId("close-order-form").click();
+    await page.getByTestId("action-sell").click();
+    await expect(page.getByTestId("order-form-sheet")).toBeVisible();
+    await expect(page.getByTestId("status-pair-network")).toBeVisible({ timeout: 5_000 });
+    await page.getByTestId("trade-amount-input").fill("1");
+    await expect(page.getByTestId("mobile-order-submit")).toBeDisabled();
+    await mocks.expectNoWalletSigning();
+  });
+
   test("ready route enables wallet balance, amount shortcuts, and Sell", async ({ page }) => {
     const mocks = await installMocks(page);
     await page.goto("/test/e2e/fixture.html?view=mobile", { waitUntil: "domcontentloaded" });
