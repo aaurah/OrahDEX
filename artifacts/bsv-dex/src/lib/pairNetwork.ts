@@ -33,14 +33,14 @@ export function parseProviderChainId(value: unknown): number | null {
   }
   if (typeof value !== "string") return null;
   const input = value.trim();
-  const caip = /^eip155:([1-9]\\d*)$/i.exec(input);
+  const caip = /^eip155:([1-9]\d*)$/i.exec(input);
   if (caip) raw = caip[1];
   else if (/^0x[0-9a-f]+$/i.test(input)) {
     try {
       const id = Number(BigInt(input));
       return Number.isSafeInteger(id) && id > 0 ? id : null;
     } catch { return null; }
-  } else if (/^[1-9]\\d*$/.test(input)) raw = input;
+  } else if (/^[1-9]\d*$/.test(input)) raw = input;
   else return null;
   const id = Number(raw);
   return Number.isSafeInteger(id) && id > 0 ? id : null;
