@@ -197,8 +197,7 @@ const queryClient = new QueryClient({
         // Exponential back-off: 1 s → 2 s → 4 s, capped at 30 s, with ±500 ms jitter
         Math.min(1_000 * 2 ** attempt + Math.random() * 500, 30_000),
       refetchOnWindowFocus: false,
-      refetchOnReconnect: true,   // Re-fetch stale data automatically when API comes back
-      staleTime: 30_000,          // 30 s — data considered fresh; no re-fetch during this window
+      refetchOnReconnect: true,   // Re-fetch stale data automatically when API comes back      staleTime: 30_000,          // 30 s — data considered fresh; no re-fetch during this window
       gcTime: 5 * 60_000,         // 5 min — keep unused data in memory cache
     },
   },
@@ -395,21 +394,10 @@ function Router() {
               return;
             }
 
-            // AppKit fires subscribeAccount multiple times during WC session
-            // restoration, each time reporting the session's original negotiated
-            // chain (often mainnet=1) — NOT what the user last switched to via
-            // wallet_switchEthereumChain.  The authoritative source of the user's
-            // chosen chain is "orah-reown-chain" in localStorage, which is written
-            // ONLY by ChainSwitcherDropdown on an explicit user switch.
-            // When reconnecting to the same Reown address, always honour that
-            // stored preference over whatever AppKit reports.
-            let effectiveChainId = chainId;
-            if (storedAddress === address && provider === "reown") {
-              try {
-                const saved = parseInt(localStorage.getItem("orah-reown-chain") ?? "", 10);
-                if (saved) effectiveChainId = saved;
-              } catch {}
-            }
+            // The subscription chain ID was resolved from the active Reown signer
+            // via eth_chainId. Never override it with a persisted preference:
+            // localStorage can be stale after a network change inside the wallet.
+            const effectiveChainId = chainId;
 
             // Fresh connection (no prior provider) via social/email → open OrahWallet
             // so the user can set up their native passkey wallet after social login.
@@ -597,8 +585,7 @@ function Router() {
         <Suspense fallback={<PageSkeleton />}><TutorialsPage /></Suspense>
       </Route>
       <Route path="/support/thread/:id">
-        {(params) => (
-          <Suspense fallback={<PageSkeleton />}>
+        {(params) => (          <Suspense fallback={<PageSkeleton />}>
             <SupportThreadPage ticketId={params.id ?? "0"} />
           </Suspense>
         )}
