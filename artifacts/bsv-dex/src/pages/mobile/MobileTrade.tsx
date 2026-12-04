@@ -1977,6 +1977,30 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   }
 
   const pairNetwork = usePairNetworkSync(symbol, { enabled: !isFutures });
+  const [reconnectingPairWallet, setReconnectingPairWallet] = useState(false);
+  async function reconnectPairWallet() {
+    if (reconnectingPairWallet) return;
+    setReconnectingPairWallet(true);
+    try {
+      const { openReownModal } = await import("@/lib/reown-appkit");
+      const opened = await openReownModal("eip155");
+      if (!opened) {
+        toast({
+          title: "Could not open wallet connection",
+          description: "Reconnect your EVM wallet, return to this panel, then tap Retry. No transaction was sent.",
+          variant: "destructive",
+        });
+      }
+    } catch {
+      toast({
+        title: "Could not open wallet connection",
+        description: "Reconnect your EVM wallet, return to this panel, then tap Retry. No transaction was sent.",
+        variant: "destructive",
+      });
+    } finally {
+      setReconnectingPairWallet(false);
+    }
+  }
 
   return (
     <div className="flex flex-col bg-background overflow-x-hidden" style={{ height: "100%" }}>
@@ -2711,15 +2735,29 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                 role="status"
               >
                 <span>{pairNetwork.message}</span>
-                {pairNetwork.stage !== "checking" && pairNetwork.stage !== "deferred" && (
-                  <button
-                    type="button"
-                    onClick={pairNetwork.retry}
-                    className="shrink-0 underline underline-offset-2"
-                  >
-                    Retry
-                  </button>
-                )}
+                <div className="flex shrink-0 items-center gap-2">
+                  {(pairNetwork.stage === "error" || pairNetwork.stage === "disconnected") && (
+                    <button
+                      type="button"
+                      data-testid="button-reconnect-pair-wallet"
+                      onClick={() => void reconnectPairWallet()}
+                      disabled={reconnectingPairWallet}
+                      className="underline underline-offset-2 disabled:opacity-50"
+                    >
+                      {reconnectingPairWallet ? "Opening…" : "Reconnect"}
+                    </button>
+                  )}
+                  {pairNetwork.stage !== "checking" && pairNetwork.stage !== "deferred" && (
+                    <button
+                      type="button"
+                      data-testid="button-retry-pair-network"
+                      onClick={pairNetwork.retry}
+                      className="underline underline-offset-2"
+                    >
+                      Retry
+                    </button>
+                  )}
+                </div>
               </div>
             )}
             {walletOrderbookReadinessPending && (

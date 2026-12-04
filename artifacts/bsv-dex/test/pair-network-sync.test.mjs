@@ -9,7 +9,7 @@ const exports = {};
 vm.runInNewContext(ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, { exports, Error });
-const { resolvePairNetwork, resolveSourceNetwork, pairNetworkAttemptKey, isDisconnectedPairNetworkSession, parseProviderChainId, isVerifiedPairSupported, verifyWalletSession, createWalletOperationGuard } = exports;
+const { resolvePairNetwork, resolveSourceNetwork, pairNetworkAttemptKey, isDisconnectedPairNetworkSession, parseProviderChainId, isVerifiedPairSupported, verifyWalletSession, safePairNetworkFailureMessage, createWalletOperationGuard } = exports;
 
 const address = `0x${"a".repeat(40)}`;
 const other = `0x${"b".repeat(40)}`;
@@ -106,6 +106,18 @@ test("EIP-1193 chain notifications are parsed exactly and reject malformed value
   }
 });
 
+test("wallet verification failures provide safe actionable text without provider details", () => {
+  assert.match(
+    safePairNetworkFailureMessage(new Error("The wallet account or network could not be verified.")),
+    /selected account and a valid chain ID/,
+  );
+  const unknown = safePairNetworkFailureMessage(
+    new Error("provider failed at https://private-rpc.example/?key=never-display"),
+  );
+  assert.match(unknown, /Reconnect the selected wallet/);
+  assert.doesNotMatch(unknown, /private-rpc|never-display/);
+});
+
 test("a wallet on a different chain is reported without a switch request", async () => {
   const mock = fixture({ chain: "0x38" });
   assert.equal(await verifyWalletSession(mock.args), 56);
@@ -165,7 +177,9 @@ test("desktop, mobile and WebView use the same guarded flow without changing aut
   assert.match(form, /!networkBlocked &&/);
   assert.match(mobile, /if \(pairNetwork.blocked\)/);
   assert.match(mobile, /enabled: !isFutures/);
-  assert.ok((mobile.match(/disabled=\{[^\n]*pairNetwork.blocked/g) ?? []).length >= 3);
+  assert.equal((mobile.match(/disabled=\{[^\n]*pairNetwork.blocked/g) ?? []).length, 1);
+  assert.match(mobile, /data-testid="status-pair-network"/);
+  assert.match(mobile, /data-testid="button-reconnect-pair-wallet"/);
   assert.match(hook, /getAppKitWagmiConfig/);
   assert.match(hook, /document.visibilityState/);
   assert.match(hook, /chainChanged/);

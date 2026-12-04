@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useWalletStore } from "@/store/useWalletStore";
 import { API_BASE } from "@/lib/api";
-import { isDisconnectedPairNetworkSession, pairNetworkAttemptKey, parseProviderChainId, resolvePairNetwork, resolveSourceNetwork, verifyWalletSession } from "@/lib/pairNetwork";
+import { isDisconnectedPairNetworkSession, pairNetworkAttemptKey, parseProviderChainId, resolvePairNetwork, resolveSourceNetwork, safePairNetworkFailureMessage, verifyWalletSession } from "@/lib/pairNetwork";
 
 export function useNetworkSensitiveState<T>(initial: T) {
   const [value, setValue] = useState(initial);
@@ -195,12 +195,12 @@ export function usePairNetworkSync(symbol: string, options: {
           ? `The connected wallet session is verified for ${symbol.toUpperCase()} on ${chainName}. OrahDEX did not request a network change.`
           : `The connected wallet session is verified on ${chainName}. The destination network remains separate; OrahDEX did not request a network change.`,
       });
-    })().catch(() => {
-      // Provider error bodies can contain session details; never log or display them.
+    })().catch((error: unknown) => {
+      // Map known failures to safe guidance; never log or display raw provider details.
       if (isCurrent()) setResult({
         key,
         stage: "error",
-        message: "The selected wallet account and network could not be verified. Reconnect the intended wallet session and check again. Trading remains blocked.",
+        message: safePairNetworkFailureMessage(error),
         requiredNetworkName: "",
         connectedNetworkName: "",
       });
