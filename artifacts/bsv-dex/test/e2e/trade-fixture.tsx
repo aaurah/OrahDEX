@@ -13,10 +13,11 @@ const query = new URLSearchParams(window.location.search);
 const address = "0x1111111111111111111111111111111111111111";
 const chainId = Number(query.get("chain") ?? "1");
 const view = query.get("view") ?? "desktop";
+const provider = query.get("reown") === "1" ? "reown" : "e2e-mock-wallet";
 
 useWalletStore.setState({
   address,
-  provider: "e2e-mock-wallet",
+  provider,
   network: "evm",
   chainId,
   balance: null,

@@ -2704,6 +2704,24 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                 Switch wallet to Ethereum Mainnet (chain ID 1) to use this wallet-escrow market. OrahDEX will not switch your network.
               </div>
             )}
+            {pairNetwork.visible && pairNetwork.blocked && (
+              <div
+                data-testid="status-pair-network"
+                className="flex items-start justify-between gap-2 rounded-xl border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-[10px] text-amber-300"
+                role="status"
+              >
+                <span>{pairNetwork.message}</span>
+                {pairNetwork.stage !== "checking" && pairNetwork.stage !== "deferred" && (
+                  <button
+                    type="button"
+                    onClick={pairNetwork.retry}
+                    className="shrink-0 underline underline-offset-2"
+                  >
+                    Retry
+                  </button>
+                )}
+              </div>
+            )}
             {walletOrderbookReadinessPending && (
               <div data-testid="status-ethereum-wallet-readiness-pending" className="rounded-xl border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-[10px] text-amber-300" role="status">
                 Checking Ethereum escrow readiness. Min/Max, percentage fills, and Buy/Sell stay disabled until every check passes.
@@ -3522,7 +3540,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   revealOrderForm();
                 }
               }}
-              disabled={isSubmitting || pairNetwork.blocked}
+              disabled={isSubmitting}
               className={cn(
                 "flex-1 py-3 rounded-xl text-sm font-bold text-white transition-all active:opacity-80",
                 isSubmitting ? "opacity-50 cursor-not-allowed"
@@ -3551,7 +3569,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   revealOrderForm();
                 }
               }}
-              disabled={isSubmitting || pairNetwork.blocked || (side === "sell" && showOrderForm && amtNum > 0 && !walletMax.sellGasReady)}
+              disabled={isSubmitting || (side === "sell" && showOrderForm && amtNum > 0 && !walletMax.sellGasReady)}
               className={cn(
                 "flex-1 py-3 rounded-xl text-sm font-bold text-white transition-all active:opacity-80",
                 isSubmitting || (side === "sell" && showOrderForm && amtNum > 0 && !walletMax.sellGasReady) ? "opacity-50 cursor-not-allowed"
