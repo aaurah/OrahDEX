@@ -24,11 +24,26 @@ export function isDisconnectedPairNetworkSession(args: {
 }
 
 export function parseProviderChainId(value: unknown): number | null {
-  if (typeof value !== "string" || !/^0x[0-9a-f]+$/i.test(value)) return null;
-  try {
-    const id = Number(BigInt(value));
-    return Number.isSafeInteger(id) && id > 0 ? id : null;
-  } catch { return null; }
+  let raw: string;
+  if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) {
+    return value;
+  }
+  if (typeof value === "bigint" && value > 0n && value <= BigInt(Number.MAX_SAFE_INTEGER)) {
+    return Number(value);
+  }
+  if (typeof value !== "string") return null;
+  const input = value.trim();
+  const caip = /^eip155:([1-9]\\d*)$/i.exec(input);
+  if (caip) raw = caip[1];
+  else if (/^0x[0-9a-f]+$/i.test(input)) {
+    try {
+      const id = Number(BigInt(input));
+      return Number.isSafeInteger(id) && id > 0 ? id : null;
+    } catch { return null; }
+  } else if (/^[1-9]\\d*$/.test(input)) raw = input;
+  else return null;
+  const id = Number(raw);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
 export function isVerifiedPairSupported(supportedPairs: unknown, symbol: string): boolean {
