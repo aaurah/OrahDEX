@@ -114,7 +114,10 @@ function fixture(options = {}) {
       request: async ({ method }) => {
         methods.push(method);
         if (method === "eth_chainId") return chain;
-        if (method === "eth_accounts") return options.accounts ?? [address];
+        if (method === "eth_accounts") {
+          if (options.accountsRequestFails) throw Error("eth_accounts unsupported");
+          return options.accounts ?? [address];
+        }
         throw Error("Unexpected provider capability");
       },
     }),
@@ -123,10 +126,16 @@ function fixture(options = {}) {
   return { args, methods, setConnection: value => { connection = value; }, setChain: value => { chain = value; } };
 }
 
-test("a matching linked wallet session is verified with read-only provider calls", async () => {
+test("a matching linked wallet session is verified from Wagmi account plus read-only chain check", async () => {
   const mock = fixture();
   assert.equal(await verifyWalletSession(mock.args), 1);
-  assert.deepEqual(mock.methods, ["eth_chainId", "eth_accounts"]);
+  assert.deepEqual(mock.methods, ["eth_chainId"]);
+});
+
+test("Reown wallets do not need raw eth_accounts when Wagmi confirms the active signer", async () => {
+  const mock = fixture({ accountsRequestFails: true });
+  assert.equal(await verifyWalletSession(mock.args), 1);
+  assert.deepEqual(mock.methods, ["eth_chainId"]);
 });
 
 test("a manual wallet chain change re-verifies the current pair without guessing its network", () => {
@@ -147,8 +156,8 @@ test("EIP-1193 chain notifications are parsed exactly and reject malformed value
 
 test("wallet verification failures provide safe actionable text without provider details", () => {
   assert.match(
-    safePairNetworkFailureMessage(new Error("The wallet account or network could not be verified.")),
-    /selected account and a valid chain ID/,
+    safePairNetworkFailureMessage(new Error("The wallet chain could not be verified.")),
+    /valid chain ID/,
   );
   const unknown = safePairNetworkFailureMessage(
     new Error("provider failed at https://private-rpc.example/?key=never-display"),
@@ -160,16 +169,19 @@ test("wallet verification failures provide safe actionable text without provider
 test("a wallet on a different chain is reported without a switch request", async () => {
   const mock = fixture({ chain: "0x38" });
   assert.equal(await verifyWalletSession(mock.args), 56);
-  assert.deepEqual(mock.methods, ["eth_chainId", "eth_accounts"]);
+  assert.deepEqual(mock.methods, ["eth_chainId"]);
 });
 
-test("disconnected, stale-pair, wrong active account or unavailable account proof is rejected", async () => {
-  for (const option of [{ current: false }, { accounts: [other] }, { disconnected: true }, { wrongAccount: true }]) {
+test("disconnected, stale-pair, wrong active account or unavailable provider is rejected", async () => {
+  for (const option of [{ current: false }, { disconnected: true }, { wrongAccount: true }]) {
     const mock = fixture(option);
     if (option.disconnected) mock.setConnection({ address, isConnected: false, connectorId: "selected-wallet" });
     if (option.wrongAccount) mock.setConnection({ address: other, isConnected: true, connectorId: "selected-wallet" });
     await assert.rejects(verifyWalletSession(mock.args));
   }
+  const unavailable = fixture();
+  unavailable.args.provider = async () => { throw new Error("provider unavailable"); };
+  await assert.rejects(verifyWalletSession(unavailable.args));
 });
 
 test("a pair change during the wallet check cannot verify the old selection", async () => {
@@ -180,7 +192,7 @@ test("a pair change during the wallet check cannot verify the old selection", as
     request: async ({ method }) => {
       mock.methods.push(method);
       current = false;
-      return method === "eth_chainId" ? "0x1" : [address];
+      return method === "eth_chainId" ? "0x1" : [];
     },
   });
   await assert.rejects(verifyWalletSession(mock.args), /selection changed/);
