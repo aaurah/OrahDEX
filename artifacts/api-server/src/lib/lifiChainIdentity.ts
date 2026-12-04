@@ -4,11 +4,18 @@
  */
 export function normalizeProviderChain(
   input: string | undefined,
-  aliases: Readonly<Record<string, { key: string }>>,
+  aliases: Readonly<Record<string, { key: string; id?: number }>>,
 ): string | undefined {
   const raw = input?.trim().toLowerCase();
   if (!raw) return undefined;
-  return aliases[raw.toUpperCase()]?.key ?? raw;
+  const byName = aliases[raw.toUpperCase()];
+  if (byName) return byName.key;
+  // Accept numeric IDs and CAIP-2 references supplied by wallet connectors.
+  const numeric = raw.startsWith("eip155:") ? raw.slice(7) : raw;
+  if (/^[1-9]\\d*$/.test(numeric)) {
+    return Object.values(aliases).find((chain) => chain.id != null && String(chain.id) === numeric)?.key ?? raw;
+  }
+  return raw;
 }
 
 export function selectChainToken<T extends { chain: string }>(
