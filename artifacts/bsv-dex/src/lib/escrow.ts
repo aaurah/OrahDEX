@@ -11,6 +11,7 @@ import { encodeFunctionData, keccak256, toBytes, erc20Abi, createWalletClient, c
 import {
   switchChain as wagmiSwitchChain,
   getAccount as wagmiGetAccount,
+  sendTransaction as wagmiSendTransaction,
 } from "@wagmi/core";
 import { ESCROW_ADDRESSES, ESCROW_ABI, ORDERBOOK_ESCROW_ABI, ESCROW_CHAIN_ID } from "./escrowConfig";
 import { readErc20SellGasBudget, readOrderGasBudget } from "./orderGasBudget";
@@ -287,59 +288,53 @@ async function sendTxUniversal(params: {
     }
   }
 
-  // Track the last real error from an active WalletConnect provider so we can
-  // surface it instead of the generic "No wallet found" if all connectors fail.
-  let lastProviderError: Error | null = null;
-
-  // Try AppKit (Reown/WalletConnect) connectors.
-  // For non-orderbook paths, preserve the established explicit chain-switch flow.
-  // Orderbook transactions pass allowChainSwitch=false and must use an already-
-  // connected account session on the verified settlement chain.
+  // Use Wagmi's connector-aware transaction action for Reown AppKit.
+  // Calling connector.getProvider() and manually issuing eth_sendTransaction can
+  // bypass AppKit's active mobile WalletConnect session: the browser opens MetaMask
+  // for the pairing handoff, but the subsequent transaction request is not routed
+  // through the selected connector. wagmiSendTransaction resolves the active
+  // connector for this account and dispatches the request through its WalletConnect
+  // session, which triggers MetaMask's native transaction confirmation UI.
   const appKitConfig = getAppKitWagmiConfig();
   if (appKitConfig) {
-    try {
-      const acct = wagmiGetAccount(appKitConfig);
-      if (acct.address?.toLowerCase() === params.from.toLowerCase() &&
-          acct.chainId !== undefined && acct.chainId !== params.chainId) {
-        if (params.allowChainSwitch === false) pairWalletWrongNetwork = true;
-        else await wagmiSwitchChain(appKitConfig, { chainId: params.chainId });
+    const acct = wagmiGetAccount(appKitConfig);
+    if (!acct.isConnected || !acct.address ||
+        acct.address.toLowerCase() !== params.from.toLowerCase()) {
+      throw new Error(
+        "Your Reown wallet session is not connected to the selected account. Return to OrahDEX, reconnect MetaMask, and try again.",
+      );
+    }
+
+    if (acct.chainId !== params.chainId) {
+      if (params.allowChainSwitch === false) {
+        pairWalletWrongNetwork = true;
+      } else {
+        await wagmiSwitchChain(appKitConfig, { chainId: params.chainId });
       }
-      const txObj: Record<string, string> = { from: params.from, to: params.to, data: params.data };
-      if (params.value !== undefined && params.value > 0n) {
-        txObj.value = "0x" + params.value.toString(16);
+    }
+
+    if (!(params.allowChainSwitch === false && pairWalletWrongNetwork)) {
+      try {
+        const hash = await wagmiSendTransaction(appKitConfig, {
+          account: params.from as `0x${string}`,
+          to: params.to as `0x${string}`,
+          data: params.data,
+          value: params.value,
+          chainId: params.chainId,
+          gas: gasHex ? BigInt(gasHex) : undefined,
+        });
+        if (hash) return hash;
+      } catch (err: any) {
+        // Never swallow wallet rejection or connector errors. The user needs the
+        // actual MetaMask/Reown failure rather than a misleading "No wallet found".
+        throw err;
       }
-      if (gasHex) txObj.gas = gasHex;
-      for (const connector of (appKitConfig as any).connectors ?? []) {
-        try {
-          const provider = await (connector as any).getProvider?.();
-          if (!provider) continue;
-          const hash = await trySelectedProvider(provider);
-          if (hash) return hash;
-        } catch (err: any) {
-          const msg = (err?.message ?? "").toLowerCase();
-          const isReject = err?.code === 4001 || err?.code === "ACTION_REJECTED" ||
-            msg.includes("rejected") || msg.includes("denied") || msg.includes("cancel");
-          if (isReject) throw err;
-          // Record the error — it came from an active provider, so it's meaningful
-          lastProviderError = err instanceof Error ? err : new Error(String(err?.message ?? err));
-        }
-      }
-    } catch (err: any) {
-      const msg = (err?.message ?? "").toLowerCase();
-      const isReject = err?.code === 4001 || err?.code === "ACTION_REJECTED" ||
-        msg.includes("rejected") || msg.includes("denied") || msg.includes("cancel");
-      if (isReject) throw err;
-      // Chain switch or provider setup failed non-rejection → fall through to error
     }
   }
 
   if (params.allowChainSwitch === false && pairWalletWrongNetwork) {
     throw new Error("The selected wallet session is not on Ethereum mainnet. No network change was requested; select a wallet session already on Ethereum.");
   }
-
-  // Surface the last real provider error rather than the generic "No wallet found"
-  // so users (and developers) see the actual failure reason.
-  if (lastProviderError) throw lastProviderError;
 
   throw new Error(
     "No wallet found. Open MetaMask, connect via WalletConnect, or use the Orah Wallet.",

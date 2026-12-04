@@ -28,10 +28,11 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
+          version: 10.26.1
           run_install: false
 
       - name: Install dependencies
-        run: pnpm install --no-frozen-lockfile
+        run: pnpm install --frozen-lockfile
 
       - name: Validate Worker TypeScript
         run: pnpm --filter orahdex-cloud-api check
@@ -43,7 +44,6 @@ jobs:
           test -n "$(find /tmp/orahdex-worker-bundle -type f -print -quit)"
 
       - name: Audit frontend TypeScript
-        continue-on-error: true
         env:
           NODE_OPTIONS: --max-old-space-size=4096
         run: pnpm --filter @workspace/bsv-dex typecheck
@@ -97,7 +97,7 @@ jobs:
           node-version: "24"
 
       - name: Install dependencies
-        run: pnpm install --no-frozen-lockfile
+        run: pnpm install --frozen-lockfile
 
       - name: Build read-only staging frontend
         env:
