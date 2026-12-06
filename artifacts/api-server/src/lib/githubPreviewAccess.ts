@@ -10,6 +10,7 @@ const publicPaths = new Set([
   "/api/letsexchange/currencies", "/api/letsexchange/usd-prices",
   "/api/simpleswap/pairs", "/api/simpleswap/currencies",
   "/api/dex/prices",
+  "/api/coins/all-sources",
 ]);
 const marketPath = /^\/api\/markets\/[^/]+(?:\/(?:ticker|history|candles|orderbook|trades))?$/;
 const tokenLogoPath = /^\/api\/tokens\/logo\/[^/]+$/;

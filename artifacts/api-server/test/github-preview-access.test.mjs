@@ -19,7 +19,7 @@ test("preview permits only public market and status reads", () => {
     "/api/markets/A8%2FETH/candles", "/api/markets/A8%2FETH/trades",
     "/api/trading/readiness", "/api/order-engine/status", "/api/prices", "/api/dex/prices",
     "/api/letsexchange/pairs", "/api/simpleswap/pairs", "/api/letsexchange/currencies",
-    "/api/simpleswap/currencies", "/api/tokens/logo/ETH"]) {
+    "/api/simpleswap/currencies", "/api/coins/all-sources", "/api/tokens/logo/ETH"]) {
     assert.equal(isGithubPreviewRead(path, "GET"), true, path);
     assert.equal(isGithubPreviewRead(path, "HEAD"), true, path);
     assert.equal(isGithubPreviewRead(path, "POST"), false, path);

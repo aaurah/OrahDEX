@@ -7,6 +7,7 @@ const PUBLIC_PATHS = new Set([
   "/api/letsexchange/pairs/count", "/api/letsexchange/pairs",
   "/api/letsexchange/currencies", "/api/letsexchange/usd-prices",
   "/api/simpleswap/pairs", "/api/simpleswap/currencies", "/api/dex/prices",
+  "/api/coins/all-sources",
 ]);
 const MARKET_PATH = /^\/api\/markets\/[^/]+(?:\/(?:ticker|history|candles|orderbook|trades))?$/;
 

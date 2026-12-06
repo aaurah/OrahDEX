@@ -10,7 +10,7 @@ const request = (path, init = {}) => new Request(BASE + path, {
 });
 
 test("only public market and status reads pass the gateway", async () => {
-  for (const path of ["/api/health", "/api/markets?limit=1", "/api/markets/BSV%2FUSDT/candles?limit=2", "/api/prices", "/api/dex/prices"]) {
+  for (const path of ["/api/health", "/api/markets?limit=1", "/api/markets/BSV%2FUSDT/candles?limit=2", "/api/prices", "/api/dex/prices", "/api/coins/all-sources"]) {
     const parsed = new URL(BASE + path);
     assert.equal(isPublicRead(parsed.pathname), true);
     let target;
