@@ -457,6 +457,42 @@ test("Pages proxy forwards a HandCash payment with its body", async () => {
   });
 });
 
+test("Pages proxy accepts a HandCash token in a POST body instead of the URL", async () => {
+  const captured: Array<{ url: string; method: string; body: string }> = [];
+  globalThis.fetch = async (input, init) => {
+    captured.push({
+      url: String(input),
+      method: String(init?.method),
+      body: await new Response(init?.body).text(),
+    });
+    return Response.json({ handle: "satoshi" });
+  };
+
+  const routes = ["/api/handcash/profile", "/api/handcash/balance"];
+  for (const route of routes) {
+    const response = await onRequest({
+      request: new Request(`https://orahdex.example${route}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ authToken: "user-token" }),
+      }),
+    });
+    assert.equal(response.status, 200, route);
+  }
+
+  assert.equal(captured.length, routes.length);
+  captured.forEach((call, index) => {
+    const route = routes[index];
+    assert.equal(call.method, "POST", route);
+    const upstream = new URL(call.url);
+    assert.equal(upstream.origin, "https://orah-dex.replit.app", route);
+    // The token travels in the body only; the forwarded URL must stay clean.
+    assert.equal(upstream.pathname, route, route);
+    assert.equal(upstream.search, "", route);
+    assert.deepEqual(JSON.parse(call.body), { authToken: "user-token" });
+  });
+});
+
 test("Pages proxy keeps HandCash payment POST-only", async () => {
   let upstreamCalled = false;
   globalThis.fetch = async () => {
@@ -476,10 +512,17 @@ test("Pages proxy keeps HandCash payment POST-only", async () => {
       body: "{}",
     }),
   });
+  const postResolveHandle = await onRequest({
+    request: new Request("https://orahdex.example/api/handcash/resolve-handle", {
+      method: "POST",
+      body: "{}",
+    }),
+  });
 
   assert.equal(getPayment.status, 405);
   assert.equal(deletePayment.status, 405);
   assert.equal(postAuthUrl.status, 405);
+  assert.equal(postResolveHandle.status, 405);
   assert.equal(upstreamCalled, false);
 });
 

@@ -52,6 +52,11 @@ export const onRequest = async (
     incoming.pathname === "/api/handcash/profile" ||
     incoming.pathname === "/api/handcash/balance" ||
     incoming.pathname === "/api/handcash/resolve-handle";
+  // The wallet sends its HandCash auth token in a POST body so the credential
+  // never sits in a URL, query string or server access log.
+  const isHandCashTokenPostRoute =
+    incoming.pathname === "/api/handcash/profile" ||
+    incoming.pathname === "/api/handcash/balance";
   const isHandCashPayRoute = incoming.pathname === "/api/handcash/pay";
 
   // Serve live, read-only market data from the active app API. Keep the
@@ -90,6 +95,7 @@ export const onRequest = async (
       (incoming.pathname === "/api/orders" ||
         incoming.pathname === "/api/orders/recover-evm" ||
         isSwapPostRoute ||
+        isHandCashTokenPostRoute ||
         isHandCashPayRoute)) ||
     (method === "DELETE" && orderIdRoute);
 
