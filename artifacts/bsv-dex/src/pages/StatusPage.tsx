@@ -8,7 +8,7 @@ const STATUS_API_BASE = (import.meta.env.VITE_STATUS_API_BASE ?? "").trim().repl
 import { BrandLogo } from "@/components/BrandLogo";
 import { cn } from "@/lib/utils";
 import { getOrderEngineStatus, ORDER_ENGINE_STATUS_QUERY } from "@/lib/orderEngineStatus";
-import type { TradingReadinessResponse } from "@/lib/ethereumOrderbookReadiness";
+import type { OrderEngineReadiness } from "@/lib/orderEngineStatus";
 
 interface HealthService {
   name: string;
@@ -49,7 +49,7 @@ function svcStatus(svc: HealthService | undefined): "operational" | "degraded" |
 function buildServices(
   health: HealthData | null,
   bsvChain: { online: boolean; blockHeight: number } | null,
-  readiness: TradingReadinessResponse | null,
+  readiness: OrderEngineReadiness | null,
 ): DisplayService[] {
   const find = (name: string) => health?.services?.find(s => s.name === name);
   const make = (
@@ -351,7 +351,7 @@ function InternalMonitorRow({ svc }: { svc: HealthService }) {
 
 export function StatusPage() {
   const [health, setHealth]     = useState<HealthData | null>(null);
-  const [tradingReadiness, setTradingReadiness] = useState<TradingReadinessResponse | null>(null);
+  const [tradingReadiness, setTradingReadiness] = useState<OrderEngineReadiness | null>(null);
   const [bsvChain, setBsvChain] = useState<{ online: boolean; blockHeight: number } | null>(null);
   const [loading, setLoading]   = useState(true);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
@@ -395,11 +395,11 @@ export function StatusPage() {
       controller = new AbortController();
       const timeout = setTimeout(() => controller?.abort(), 15_000);
       try {
-        const response = await fetch(`${STATUS_API_BASE}/trading/readiness?${ORDER_ENGINE_STATUS_QUERY}`, {
+        const response = await fetch(`${STATUS_API_BASE}/order-engine/status?${ORDER_ENGINE_STATUS_QUERY}`, {
           cache: "no-store", signal: controller.signal,
         });
         if (!response.ok) throw new Error("Readiness unavailable");
-        const data: TradingReadinessResponse = await response.json();
+        const data: OrderEngineReadiness = await response.json();
         if (!cancelled) setTradingReadiness(data);
       } catch {
         if (!cancelled) setTradingReadiness(null);

@@ -17,7 +17,7 @@ test("preview permits only public market and status reads", () => {
   for (const path of ["/api/health", "/api/markets", "/api/markets/count",
     "/api/markets/A8%2FETH/ticker", "/api/markets/A8%2FETH/orderbook",
     "/api/markets/A8%2FETH/candles", "/api/markets/A8%2FETH/trades",
-    "/api/trading/readiness", "/api/prices", "/api/dex/prices",
+    "/api/trading/readiness", "/api/order-engine/status", "/api/prices", "/api/dex/prices",
     "/api/letsexchange/pairs", "/api/simpleswap/pairs", "/api/letsexchange/currencies",
     "/api/simpleswap/currencies", "/api/tokens/logo/ETH"]) {
     assert.equal(isGithubPreviewRead(path, "GET"), true, path);
@@ -43,7 +43,7 @@ test("real middleware returns precise non-credentialed CORS and rejects mutation
   await new Promise(resolve => server.once("listening", resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
-    for (const path of ["/api/health", "/api/markets", "/api/trading/readiness?symbol=A8%2FETH&walletChainId=1"]) {
+    for (const path of ["/api/health", "/api/markets", "/api/trading/readiness?symbol=A8%2FETH&walletChainId=1", "/api/order-engine/status?symbol=A8%2FETH&walletChainId=1"]) {
       const res = await fetch(base + path, { headers: { Origin: GITHUB_PREVIEW_ORIGIN } });
       assert.equal(res.status, 200);
       assert.equal(res.headers.get("access-control-allow-origin"), GITHUB_PREVIEW_ORIGIN);

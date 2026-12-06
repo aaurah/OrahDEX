@@ -23,6 +23,9 @@ export const onRequest = async (
   const isCloudflareHealthRoute =
     incoming.pathname === "/api/cloudflare/health";
   const isAppHealthRoute = incoming.pathname === "/api/health";
+  // Status must describe the same venue that owns this preview's orders.
+  // Never substitute Replit's enabled matcher for this separate Worker.
+  const isOrderEngineStatusRoute = incoming.pathname === "/api/order-engine/status";
   // Wallet valuations are public reads, not ledger credits or trading funds.
   // Keep the separate order API and its escrow readiness checks unchanged.
   const isWalletPricesRoute = incoming.pathname === "/api/prices-full";
@@ -65,6 +68,7 @@ export const onRequest = async (
   const allowed =
     isCloudflareHealthRoute ||
     isAppHealthRoute ||
+    isOrderEngineStatusRoute ||
     isWalletPricesRoute ||
     isBsvStatusRoute ||
     isPublicMarketRoute ||
@@ -125,12 +129,12 @@ export const onRequest = async (
 
   const usesCloudflareWorker =
     isOrderRoute || isCloudflareHealthRoute || isSimpleSwapCatalogRoute ||
-    isCloudflareNativeMarketRead;
+    isCloudflareNativeMarketRead || isOrderEngineStatusRoute;
   const upstreamPath = isCloudflareHealthRoute
     ? "/api/health"
-    : incoming.pathname;
+    : isOrderEngineStatusRoute ? "/api/orders/evm-settlement/config" : incoming.pathname;
   const upstream = new URL(
-    upstreamPath + incoming.search,
+    upstreamPath + (isOrderEngineStatusRoute ? "" : incoming.search),
     usesCloudflareWorker
       ? CLOUDFLARE_ORDER_API_ORIGIN
       : LIVE_READ_API_ORIGIN
@@ -156,6 +160,29 @@ export const onRequest = async (
         "application/octet-stream"
     );
     headers.set("cache-control", "no-store");
+
+    if (isOrderEngineStatusRoute && response.ok) {
+      const config = await response.json() as {
+        chainId?: unknown; available?: unknown; supportedPairs?: unknown;
+        reason?: unknown; blockers?: Array<{ code?: unknown; message?: unknown }>;
+      };
+      if (typeof config.available !== "boolean" || config.chainId !== 1 ||
+          !Array.isArray(config.supportedPairs) || config.supportedPairs.some(pair => typeof pair !== "string")) {
+        return Response.json({ error: "Cloudflare orderbook status could not be verified" }, {
+          status: 502, headers,
+        });
+      }
+      return Response.json({
+        backend: "cloudflare-orderbook",
+        chainId: config.chainId,
+        available: config.available,
+        supportedPairs: config.supportedPairs,
+        ...(typeof config.reason === "string" ? { reason: config.reason } : {}),
+        ...(Array.isArray(config.blockers) ? { blockers: config.blockers
+          .filter(item => item && typeof item.code === "string" && typeof item.message === "string")
+          .map(item => ({ code: item.code, message: item.message })) } : {}),
+      }, { headers });
+    }
 
     return new Response(response.body, {
       status: response.status,

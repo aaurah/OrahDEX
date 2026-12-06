@@ -5,7 +5,7 @@ export const GITHUB_PREVIEW_ORIGIN = "https://aaurah.github.io";
 const publicPaths = new Set([
   "/api/health", "/api/healthz", "/api/bsv-status",
   "/api/markets", "/api/markets/count", "/api/markets/search", "/api/markets/catalog",
-  "/api/prices", "/api/prices-full", "/api/trading/readiness",
+  "/api/prices", "/api/prices-full", "/api/trading/readiness", "/api/order-engine/status",
   "/api/letsexchange/pairs/count", "/api/letsexchange/pairs",
   "/api/letsexchange/currencies", "/api/letsexchange/usd-prices",
   "/api/simpleswap/pairs", "/api/simpleswap/currencies",
