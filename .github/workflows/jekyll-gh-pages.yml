@@ -23,7 +23,7 @@ jobs:
       - name: Build full OrahDEX application
         env:
           BASE_PATH: /OrahDEX/
-          VITE_API_BASE: https://orahdex.com/api
+          VITE_API_BASE: ${{ vars.VITE_API_BASE || 'https://orahdex.com/api' }}
           VITE_REOWN_PROJECT_ID: ${{ vars.VITE_REOWN_PROJECT_ID }}
           NODE_OPTIONS: --max-old-space-size=4096
         run: |
