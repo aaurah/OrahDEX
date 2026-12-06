@@ -4,6 +4,7 @@ import {
   ChevronDown, ChevronUp, Clock, Timer, AlertCircle, Server, Cpu, Wifi, Layers,
 } from "lucide-react";
 import { API_BASE } from "@/lib/api";
+const STATUS_API_BASE = typeof window !== "undefined" && window.location.origin === "https://aaurah.github.io" ? "https://orahdex-github-status.orahdex.workers.dev/api" : API_BASE;
 import { BrandLogo } from "@/components/BrandLogo";
 import { cn } from "@/lib/utils";
 
@@ -351,7 +352,7 @@ export function StatusPage() {
   const fetchHealth = useCallback(async (showRefresh = false) => {
     if (showRefresh) setRefreshing(true);
     try {
-      const r = await fetch(`${API_BASE}/health`, { cache: "no-store" });
+      const r = await fetch(`${STATUS_API_BASE}/health`, { cache: "no-store" });
       if (r.ok) {
         const d: HealthData = await r.json();
         setHealth(d);
@@ -377,7 +378,7 @@ export function StatusPage() {
     let cancelled = false;
     const fetchBsvStatus = async () => {
       try {
-        const response = await fetch(`${API_BASE}/bsv-status`, { cache: "no-store" });
+        const response = await fetch(`${STATUS_API_BASE}/bsv-status`, { cache: "no-store" });
         if (!response.ok) throw new Error("BSV status unavailable");
         const data = await response.json();
         if (!cancelled && typeof data?.online === "boolean") {
@@ -399,7 +400,7 @@ export function StatusPage() {
     let cancelled = false;
     const fetchPairCounts = async () => {
       try {
-        const response = await fetch(`${API_BASE}/letsexchange/pairs/count?all=true`, { cache: "no-store" });
+        const response = await fetch(`${STATUS_API_BASE}/letsexchange/pairs/count?all=true`, { cache: "no-store" });
         if (!response.ok) throw new Error("Exchange pair counts unavailable");
         const data = await response.json();
         const active = Number(data?.activeExchangePairs);
