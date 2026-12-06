@@ -265,6 +265,38 @@ async function openMobileSellForm(page: Page) {
   await page.getByTestId("trade-amount-input").fill("1");
 }
 
+for (const view of ["mobile", "desktop"]) {
+  test(`${view} explains relayer gas pause and restores available trading only after readiness recovers`, async ({ page }) => {
+    if (view === "mobile") await page.setViewportSize({ width: 402, height: 874 });
+    const mocks = await installMocks(page);
+    let recovered = false;
+    await page.route("**/api/trading/readiness?**", async route => {
+      const snapshot = readiness({ ...readyFlags, relayerGasReady: recovered });
+      await route.fulfill({ json: {
+        ...snapshot,
+        activation: { ...snapshot.activation, relayerStatus: recovered ? "ready" : "insufficient_gas" },
+      } });
+    });
+    await page.goto(`/test/e2e/fixture.html?view=${view}`, { waitUntil: "domcontentloaded" });
+    if (view === "mobile") await openMobileSellForm(page);
+    else {
+      await page.getByTestId("order-side-sell").click();
+      await page.getByTestId("order-amount-input").fill("1");
+    }
+    const submit = page.getByTestId(view === "mobile" ? "mobile-order-submit" : "order-submit-btn");
+    const max = page.getByTestId(view === "mobile" ? "trade-amount-max" : "order-amount-max");
+    await expect(page.getByText(/Wallet [Bb]alance · [Tt]rading [Pp]aused/)).toBeVisible();
+    await expect(page.getByText(/settlement relayer needs more Ethereum gas reserve/).first()).toBeVisible();
+    await expect(submit).toBeDisabled();
+    await expect(max).toBeDisabled();
+    recovered = true;
+    await expect(max).toBeEnabled({ timeout: 15_000 });
+    await expect(submit).toBeEnabled({ timeout: 15_000 });
+    await expect(page.getByText(/Wallet [Bb]alance · [Tt]rading [Pp]aused/)).toHaveCount(0);
+    await mocks.expectNoWalletSigning();
+  });
+}
+
 test.describe("desktop Trade order form", () => {
   test("ready route and sufficient ETH enable Sell while MIN and MAX stay available", async ({ page }) => {
     const mocks = await installMocks(page);
@@ -290,7 +322,7 @@ test.describe("desktop Trade order form", () => {
       await page.goto("/test/e2e/fixture.html?view=desktop", { waitUntil: "domcontentloaded" });
       await page.getByTestId("order-side-sell").click();
       await expect(page.getByTestId("status-wallet-orderbook-unavailable")).toBeVisible({ timeout: 5_000 });
-      await expect(page.getByText(/View Only/)).toBeVisible({ timeout: 5_000 });
+      await expect(page.getByText(flag === "relayerGasReady" ? /Trading Paused/ : /View Only/)).toBeVisible({ timeout: 5_000 });
       await expect(page.getByTestId("order-submit-btn")).toBeDisabled({ timeout: 5_000 });
       await mocks.expectNoWalletSigning();
     });
@@ -392,7 +424,8 @@ test.describe("mobile Trade order form", () => {
       await page.goto("/test/e2e/fixture.html?view=mobile", { waitUntil: "domcontentloaded" });
       await openMobileSellForm(page);
       await expect(page.getByTestId("status-wallet-orderbook-unavailable")).toBeVisible({ timeout: 5_000 });
-      await expect(page.getByText(/Wallet balance · view only/i)).toBeVisible({ timeout: 5_000 });
+      await expect(page.getByText(flag === "relayerGasReady"
+        ? /Wallet balance · trading paused/i : /Wallet balance · view only/i)).toBeVisible({ timeout: 5_000 });
       await expect(page.getByTestId("mobile-order-submit")).toBeDisabled({ timeout: 5_000 });
       if (flag === "matcherEnabled") {
         await page.getByTestId("close-order-form").click();

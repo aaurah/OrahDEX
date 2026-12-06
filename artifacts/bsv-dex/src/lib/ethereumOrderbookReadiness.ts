@@ -10,6 +10,8 @@ export interface TradingReadinessResponse {
     matcherEnabled: boolean;
     escrowEnabled: boolean;
     relayerGasReady: boolean;
+    relayerStatus?: "ready" | "not_checked" | "relayer_unavailable"
+      | "balance_unreadable" | "gas_price_unreadable" | "insufficient_gas";
     mainnetRpcVerified: boolean;
     escrowInterfaceVerified: boolean;
   };
@@ -73,6 +75,16 @@ export function getEthereumOrderbookBlockerMessage(
     return "Ethereum Mainnet RPC or escrow contract interface verification failed.";
   }
   if (!activation.relayerGasReady) {
+    switch (activation.relayerStatus) {
+      case "insufficient_gas":
+        return "Trading is paused: the exchange settlement relayer needs more Ethereum gas reserve. Your wallet balance is not the problem. An administrator must fund the configured relayer; do not send funds to an address from a message.";
+      case "relayer_unavailable":
+        return "Trading is paused: the exchange settlement relayer is missing or invalid. An administrator must check its secure configuration. Do not share wallet keys or seed phrases.";
+      case "balance_unreadable":
+        return "Trading is paused: the server could not read the settlement relayer's Ethereum gas balance. The server RPC must recover before trading can resume.";
+      case "gas_price_unreadable":
+        return "Trading is paused: the server could not verify a valid Ethereum gas price. Gas checks must pass before trading can resume.";
+    }
     return "Ethereum relayer or gas reserve readiness check did not pass.";
   }
 
