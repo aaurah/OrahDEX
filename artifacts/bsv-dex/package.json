@@ -130,7 +130,7 @@
     "@workspace/integrations-openai-ai-react": "workspace:*",
     "bitcoinjs-lib": "6.1.8",
     "buffer": "^6.0.3",
-    "dompurify": "^3.4.17",
+    "dompurify": "3.5.0",
     "gridplus-sdk": "^4.0.0",
     "jsqr": "^1.4.0",
     "lightweight-charts": "^5.1.0",
