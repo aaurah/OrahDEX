@@ -73,7 +73,23 @@ test("resting orders are not a guaranteed fill", () => {
 test("status UI no longer depends on disabled synthetic bot and refreshes route checks", async () => {
   const page = await readFile(new URL("../src/pages/StatusPage.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(page, /find\("liquidity-bot"\)/);
-  assert.match(page, /trading\/readiness\?\$\{ORDER_ENGINE_STATUS_QUERY\}/);
+  assert.match(page, /order-engine\/status\?\$\{ORDER_ENGINE_STATUS_QUERY\}/);
   assert.match(page, /setTradingReadiness\(null\)/);
   assert.match(page, /\[statusRefreshKey\]/);
+});
+
+test("Cloudflare disabled config never inherits a ready Replit state", () => {
+  const config = { backend: "cloudflare-orderbook", chainId: 1, available: false, supportedPairs: [] };
+  const result = getOrderEngineStatus(config);
+  assert.equal(result.status, "disabled");
+  assert.match(result.detail, /Replit readiness does not enable/);
+});
+test("Cloudflare readiness is scoped to chain one and the configured pair", () => {
+  const config = { backend: "cloudflare-orderbook", chainId: 1, available: true, supportedPairs: ["A8/ETH"] };
+  assert.equal(getOrderEngineStatus(config).status, "ready");
+  assert.match(getOrderEngineStatus(config).detail, /Liquidity and fills are not verified/);
+  assert.equal(getOrderEngineStatus({ ...config, chainId: 8453 }).status, "unknown");
+  assert.equal(getOrderEngineStatus({ ...config, supportedPairs: [] }).status, "disabled");
+  assert.equal(getOrderEngineStatus({ ...config, blockers: [{ code: "mainnet_not_approved", message: "Not approved" }] }).status, "disabled");
+  assert.equal(getOrderEngineStatus({ ...config, available: undefined }).status, "unknown");
 });
