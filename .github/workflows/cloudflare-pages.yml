@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - Main
+      - fix/trading-integrity-traceability
   pull_request:
     branches:
       - Main
