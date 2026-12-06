@@ -13,6 +13,7 @@ import { getEvmBalanceTokensForSymbols, useEvmBalances } from "@/hooks/useEvmBal
 import { useTradeWalletBalances } from "@/hooks/useTradeWalletBalances";
 import { useOrderbookMax } from "@/hooks/useOrderbookMax";
 import { getEthereumOrderbookBlockerMessage, useTradingReadiness } from "@/hooks/useTradingReadiness";
+import { getCloudflareOrderbookBlockerMessage, verifyCloudflareOrderbookBeforeLock } from "@/lib/ethereumOrderbookReadiness";
 import { getNativeSymbol } from "@/lib/chainConfig";
 import { precheck, TradeTimer, reportTradeMetrics, getBadge, type PrecheckResult } from "@/lib/tradeEngine";
 import { MIN_QUICK_FILL_QTY } from "@/lib/tradeConstants";
@@ -28,6 +29,7 @@ import {
 } from "lucide-react";
 import { QRCodeCanvas } from "qrcode.react";
 import { API_BASE } from "@/lib/api";
+import { useEscrowLocks } from "@/hooks/useEscrowLocks";
 import { getViemAccountForAddress } from "@/lib/walletSigner";
 import { buildOrderIntentMessage } from "@/lib/tradeAuth";
 import {
@@ -515,17 +517,23 @@ export function OrderForm({
   const walletOrderbookConfigPending =
     shouldUseEthereumOrderbookEscrow &&
     walletChainId === 1 &&
-    (evmOrderbookConfigQuery.isLoading || tradingReadinessQuery.isPending);
+    (evmOrderbookConfigQuery.isLoading ||
+      (evmOrderbookConfigQuery.data?.backend !== "cloudflare-orderbook" && tradingReadinessQuery.isPending));
   const tradingReadinessBlocker = getEthereumOrderbookBlockerMessage(
     tradingReadinessQuery.data,
     walletChainId,
     tradingReadinessQuery.isError,
   );
+  const isCloudflareOrderbook = evmOrderbookConfigQuery.data?.backend === "cloudflare-orderbook";
+  const cloudflareBlocker = isCloudflareOrderbook
+    ? getCloudflareOrderbookBlockerMessage(evmOrderbookConfigQuery.data, symbol, walletChainId)
+    : null;
   const walletOrderbookFailureMessage = shouldUseEthereumOrderbookEscrow
-    ? tradingReadinessBlocker ??
-      (evmOrderbookConfigQuery.error
-        ? "Ethereum orderbook readiness could not be verified. New wallet-funded orders are disabled."
-        : "Ethereum wallet escrow configuration could not be verified. New wallet-funded orders are disabled.")
+    ? evmOrderbookConfigQuery.isError
+      ? "Orderbook escrow configuration could not be verified. New wallet-funded orders are disabled."
+      : isCloudflareOrderbook
+        ? cloudflareBlocker ?? "Cloudflare orderbook readiness could not be verified. New wallet-funded orders are disabled."
+        : tradingReadinessBlocker ?? "Ethereum wallet escrow configuration could not be verified. New wallet-funded orders are disabled."
     : "No verified wallet-orderbook escrow settlement and refund/recovery path for this pair or network.";
   const walletOrderbookAvailable =
     shouldUseEthereumOrderbookEscrow &&
@@ -535,10 +543,12 @@ export function OrderForm({
     evmOrderbookConfigQuery.data?.chainId === 1 &&
     !!evmOrderbookConfigQuery.data?.address &&
     isVerifiedPairSupported(evmOrderbookConfigQuery.data.supportedPairs, `${base}/${quote}`) &&
-    !tradingReadinessQuery.isError &&
-    tradingReadinessQuery.data?.routes.ethereumWalletOrderbook.available === true &&
-    tradingReadinessQuery.data.routes.ethereumWalletOrderbook.walletCompatible === true &&
-    tradingReadinessBlocker === null;
+    (isCloudflareOrderbook
+      ? cloudflareBlocker === null
+      : !tradingReadinessQuery.isError &&
+        tradingReadinessQuery.data?.routes.ethereumWalletOrderbook.available === true &&
+        tradingReadinessQuery.data.routes.ethereumWalletOrderbook.walletCompatible === true &&
+        tradingReadinessBlocker === null);
   const walletOrderbookViewOnly =
     shouldUseEthereumOrderbookEscrow && !walletOrderbookAvailable;
   const walletOrderbookUnavailable =
@@ -665,6 +675,15 @@ export function OrderForm({
   const apiLockedAmt = usesApiBalance
     ? (apiLockedBalances[availableSym] ?? 0)
     : 0;
+
+  // ── Escrow-locked amount for open orders (on-chain escrow contract) ────────
+  // Funds locked in the escrow contract have already left the wallet, so they
+  // are NOT part of the free balance "Available" shows. Reading them separately
+  // keeps the available-for-trade figure honest: Available is what can still be
+  // spent, In escrow is what is already reserved for an open order. An
+  // unreadable escrow balance is never shown as 0 (fail closed).
+  const escrowLocks = useEscrowLocks(address ?? null);
+  const escrowLockedAmt = escrowLocks.totals[availableSym.toUpperCase()] ?? 0;
 
   // ── Precheck runner (declared after balances so availableAmt is in scope) ──
   const buildPrecheckKey = useCallback((amt: string, px: string) => {
@@ -1138,6 +1157,9 @@ export function OrderForm({
       orderbookExpiresAt = Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60;
       try {
         setEscrowStage("Preparing Ethereum escrow lock…");
+        if (isCloudflareOrderbook) {
+          await verifyCloudflareOrderbookBeforeLock(API_BASE, symbol, walletChainId, evmOrderbookConfigQuery.data!);
+        }
         const lock = await lockOrderbookOrder({
           escrowAddress,
           nonce: orderNonce,
@@ -2056,6 +2078,20 @@ export function OrderForm({
                   <span className="text-muted-foreground">Available {isBuy ? quote : base}</span>
                   <span className="font-mono">{availableAmt.toLocaleString("en-US", { maximumFractionDigits: 6 })} {availableSym}</span>
                 </div>
+                {escrowLockedAmt > 0 && (
+                  <div className="flex justify-between text-xs">
+                    <span className="text-muted-foreground">In escrow</span>
+                    <span className="font-mono text-amber-400">
+                      {escrowLockedAmt.toLocaleString("en-US", { maximumFractionDigits: 6 })} {availableSym}
+                    </span>
+                  </div>
+                )}
+                {escrowLocks.unavailable && (
+                  <div className="flex justify-between text-xs text-muted-foreground/70">
+                    <span>Escrow balance</span>
+                    <span>unavailable — retrying</span>
+                  </div>
+                )}
                 <div className="flex justify-between text-xs">
                   <span className="text-muted-foreground">Locked in order</span>
                   <span className={cn("font-mono", availableAmt > 0 && locked > availableAmt ? "text-sell" : "text-amber-400")}>

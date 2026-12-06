@@ -1,14 +1,14 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { buildCoinChangeMap } from "@/lib/marketChange";
+import { API_BASE } from "@/lib/api";
 
-const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
 export function useCoinChangeMap(enabled = true) {
   const { data } = useQuery<unknown>({
     queryKey: ["coins-all-sources"],
     queryFn: async () => {
-      const response = await fetch(`${BASE}/api/coins/all-sources`);
+      const response = await fetch(`${API_BASE}/coins/all-sources`);
       if (!response.ok) throw new Error("Failed to load coin change data");
       return response.json();
     },

@@ -391,6 +391,8 @@ export function MobileSettings() {
           }
         />
         <Row icon={BookOpen} iconColor="#4ade80" label="White Paper" value="OrahDEX project white paper" onClick={() => navigate("/whitepaper")} />
+        <Row icon={Shield} iconColor="#f5a623" label="Full Audit" value="All modules — static review" onClick={() => navigate("/full-audit")} />
+        <Row icon={Shield} iconColor="#f5a623" label="Escrow Audit" value="Trading escrow & trade balance" onClick={() => navigate("/escrow-audit")} />
         <Row icon={FileText} label="Terms of Service" onClick={() => navigate("/terms")} />
         <Row icon={Shield} label="Privacy Policy" onClick={() => navigate("/privacy")} />
       </Section>

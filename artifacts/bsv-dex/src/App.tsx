@@ -23,6 +23,7 @@ import { getLastTradeRoute } from "@/lib/lastTradeRoute";
 import { getNavigationDestination, rememberAppPage } from "@/lib/navigationMemory";
 import { resolveReownAccountSync } from "@/lib/reown-account-sync";
 import { toast } from "@/hooks/use-toast";
+import { githubPreviewLiveUrl } from "@/lib/githubPreviewRoute";
 
 const AdminLayout  = lazy(() => import("@/components/AdminLayout").then(m => ({ default: m.AdminLayout })));
 const MobileLayout = lazy(() => import("@/components/mobile/MobileLayout").then(m => ({ default: m.MobileLayout })));
@@ -69,6 +70,8 @@ const NotFound     = lazy(() => import("@/pages/not-found"));
 const TermsOfService  = lazy(() => import("@/pages/TermsOfService").then(m => ({ default: m.TermsOfService })));
 const PrivacyPolicy   = lazy(() => import("@/pages/PrivacyPolicy").then(m => ({ default: m.PrivacyPolicy })));
 const WhitePaper      = lazy(() => import("@/pages/WhitePaper").then(m => ({ default: m.WhitePaper })));
+const FullAudit        = lazy(() => import("@/pages/FullAudit").then(m => ({ default: m.FullAudit })));
+const EscrowAudit      = lazy(() => import("@/pages/EscrowAudit").then(m => ({ default: m.EscrowAudit })));
 const SupportPage     = lazy(() => import("@/pages/Support").then(m => ({ default: m.SupportPage })));
 const TutorialsPage   = lazy(() => import("@/pages/Tutorials").then(m => ({ default: m.TutorialsPage })));
 const WebSettings     = lazy(() => import("@/pages/Settings").then(m => ({ default: m.WebSettings })));
@@ -605,6 +608,12 @@ function Router() {
       <Route path="/whitepaper">
         <Suspense fallback={<PageSkeleton />}><WhitePaper /></Suspense>
       </Route>
+      <Route path="/full-audit">
+        <Suspense fallback={<PageSkeleton />}><FullAudit /></Suspense>
+      </Route>
+      <Route path="/escrow-audit">
+        <Suspense fallback={<PageSkeleton />}><EscrowAudit /></Suspense>
+      </Route>
       <Route path="/support">
         <Suspense fallback={<PageSkeleton />}><SupportPage /></Suspense>
       </Route>
@@ -681,7 +690,7 @@ function AppContent() {
   return (
     <>
       <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, "")}>
-        <Router />
+        <GithubPreviewRouter />
       </WouterRouter>
       <Toaster />
       <PinPromptModal />
@@ -691,6 +700,16 @@ function AppContent() {
       <OrahWalletDialogGlobal />
     </>
   );
+}
+
+function GithubPreviewRouter() {
+  const [location] = useLocation();
+  const base = import.meta.env.BASE_URL.replace(/\/$/, "");
+  const liveUrl = githubPreviewLiveUrl(window.location.hostname, `${base}${location}`, import.meta.env.BASE_URL);
+  useEffect(() => {
+    if (liveUrl) window.location.replace(liveUrl);
+  }, [liveUrl]);
+  return liveUrl ? null : <Router />;
 }
 
 function OrahWalletDialogGlobal() {

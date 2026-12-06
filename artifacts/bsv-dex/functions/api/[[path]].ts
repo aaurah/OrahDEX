@@ -26,6 +26,8 @@ export const onRequest = async (
   // Status must describe the same venue that owns this preview's orders.
   // Never substitute Replit's enabled matcher for this separate Worker.
   const isOrderEngineStatusRoute = incoming.pathname === "/api/order-engine/status";
+  const isOrderbookConfigRoute = incoming.pathname === "/api/orders/evm-settlement/config";
+  const isTradingReadinessRoute = incoming.pathname === "/api/trading/readiness";
   // Wallet valuations are public reads, not ledger credits or trading funds.
   // Keep the separate order API and its escrow readiness checks unchanged.
   const isWalletPricesRoute = incoming.pathname === "/api/prices-full";
@@ -69,6 +71,8 @@ export const onRequest = async (
     isCloudflareHealthRoute ||
     isAppHealthRoute ||
     isOrderEngineStatusRoute ||
+    isOrderbookConfigRoute ||
+    isTradingReadinessRoute ||
     isWalletPricesRoute ||
     isBsvStatusRoute ||
     isPublicMarketRoute ||
@@ -129,7 +133,7 @@ export const onRequest = async (
 
   const usesCloudflareWorker =
     isOrderRoute || isCloudflareHealthRoute || isSimpleSwapCatalogRoute ||
-    isCloudflareNativeMarketRead || isOrderEngineStatusRoute;
+    isCloudflareNativeMarketRead || isOrderEngineStatusRoute || isOrderbookConfigRoute;
   const upstreamPath = isCloudflareHealthRoute
     ? "/api/health"
     : isOrderEngineStatusRoute ? "/api/orders/evm-settlement/config" : incoming.pathname;
@@ -160,10 +164,13 @@ export const onRequest = async (
         "application/octet-stream"
     );
     headers.set("cache-control", "no-store");
+    const candleSource = response.headers.get("X-Candle-Source");
+    if (candleSource) headers.set("X-Candle-Source", candleSource);
 
-    if (isOrderEngineStatusRoute && response.ok) {
+    if ((isOrderEngineStatusRoute || isOrderbookConfigRoute) && response.ok) {
       const config = await response.json() as {
         chainId?: unknown; available?: unknown; supportedPairs?: unknown;
+        address?: unknown; feeBps?: unknown;
         reason?: unknown; blockers?: Array<{ code?: unknown; message?: unknown }>;
       };
       if (typeof config.available !== "boolean" || config.chainId !== 1 ||
@@ -177,6 +184,10 @@ export const onRequest = async (
         chainId: config.chainId,
         available: config.available,
         supportedPairs: config.supportedPairs,
+        ...(isOrderbookConfigRoute && typeof config.address === "string"
+          ? { address: config.address } : {}),
+        ...(isOrderbookConfigRoute && typeof config.feeBps === "number"
+          ? { feeBps: config.feeBps } : {}),
         ...(typeof config.reason === "string" ? { reason: config.reason } : {}),
         ...(Array.isArray(config.blockers) ? { blockers: config.blockers
           .filter(item => item && typeof item.code === "string" && typeof item.message === "string")

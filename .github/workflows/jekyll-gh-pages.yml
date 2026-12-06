@@ -20,11 +20,31 @@ jobs:
         with:
           node-version: '24'
       - run: pnpm install --frozen-lockfile
+      - name: Verify public market API is reachable from GitHub Pages
+        env:
+          VITE_API_BASE: https://orahdex-github-markets.orahdex.workers.dev/api
+        run: |
+          node --input-type=module <<'NODE'
+          const endpoint = `${process.env.VITE_API_BASE.replace(/\/$/, '')}/markets?limit=1`;
+          const response = await fetch(endpoint, { headers: { Origin: 'https://aaurah.github.io' } });
+          if (!response.ok || response.headers.get('access-control-allow-origin') !== 'https://aaurah.github.io') {
+            throw new Error(`GitHub preview market API unavailable: HTTP ${response.status}, CORS ${response.headers.get('access-control-allow-origin') ?? 'missing'}`);
+          }
+          const markets = await response.json();
+          if (!Array.isArray(markets) || markets.length === 0) throw new Error('GitHub preview market API returned no markets');
+          const symbol = encodeURIComponent(markets[0].symbol);
+          for (const path of [`/markets/${symbol}/ticker`, `/markets/${symbol}/candles?interval=1h&limit=2`]) {
+            const marketResponse = await fetch(`${process.env.VITE_API_BASE}${path}`, { headers: { Origin: 'https://aaurah.github.io' } });
+            if (!marketResponse.ok || marketResponse.headers.get('access-control-allow-origin') !== 'https://aaurah.github.io') {
+              throw new Error(`GitHub preview chart API unavailable at ${path}: HTTP ${marketResponse.status}`);
+            }
+          }
+          NODE
       - name: Build full OrahDEX application
         env:
           BASE_PATH: /OrahDEX/
-          VITE_API_BASE: ${{ vars.VITE_API_BASE || 'https://orahdex.com/api' }}
-          VITE_STATUS_API_BASE: ${{ vars.VITE_API_BASE || 'https://orahdex.com/api' }}
+          VITE_API_BASE: https://orahdex-github-markets.orahdex.workers.dev/api
+          VITE_STATUS_API_BASE: https://orahdex-github-markets.orahdex.workers.dev/api
           VITE_REOWN_PROJECT_ID: ${{ vars.VITE_REOWN_PROJECT_ID }}
           NODE_OPTIONS: --max-old-space-size=4096
         run: |
@@ -42,7 +62,8 @@ jobs:
               p = Path(name)
               s = p.read_text()
               s = s.replace('<head>', '<head><meta name="robots" content="noindex"><style>body{padding-top:28px}#github-preview-notice{position:fixed;top:0;left:0;right:0;z-index:2147483647;background:#14251a;color:#c9f7d2;text-align:center;font:12px system-ui;padding:6px}</style>', 1)
-              s = s.replace('<body>', '<body><div id="github-preview-notice">GitHub preview — wallet and trading operations are not verified</div>', 1)
+              s = s.replace('<body>', '<body><div id="github-preview-notice">GitHub preview: markets and status only. App pages open on <a href="https://orahdex.com" style="color:#fff;text-decoration:underline">live OrahDEX</a>.</div>', 1)
+              s = s.replace('<link rel="manifest" href="/OrahDEX/manifest.json" />', '', 1)
               p.write_text(s)
           PY
       - uses: actions/upload-pages-artifact@v3

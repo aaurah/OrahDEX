@@ -19,6 +19,36 @@ const bar = (time, price, volume = 0) => ({ time, open: price, high: price, low:
 const fill = bar(current, 0.00000105, 374.08);
 const reference = { ...bar(current, 0.0000018), high: 0.00000185, low: 0.00000175 };
 
+test("confirmed ticker retains the exact 0.0000005 execution price and real trade totals", async () => {
+  let sql;
+  const api = load(async (text, values) => {
+    sql = { text, values };
+    return { rows: [{ price: "0.000000500000000000", timestamp: new Date(now * 1000),
+      high: "0.0000005", low: "0.0000005", open: "0.0000005", volume: "375", quote_volume: "0.0001875" }] };
+  });
+  const ticker = await api.fetchConfirmedTradeTicker("A8/ETH", now);
+  assert.equal(ticker.lastPrice, 0.0000005);
+  assert.equal(ticker.lastPriceExact, "0.000000500000000000");
+  assert.equal(ticker.priceSource, "orahdex-confirmed-fills");
+  assert.equal(ticker.priceChangePercent, 0);
+  assert.equal(ticker.volume, 375);
+  assert.equal(ticker.quoteVolume, 0.0001875);
+  assert.match(sql.text, /txid NOT LIKE 'htlc-pending-%'/);
+  assert.match(sql.text, /ORDER BY timestamp DESC,id DESC LIMIT 1/);
+  assert.match(sql.text, /timestamp <=/);
+  assert.deepEqual(Array.from(sql.values), ["A8/ETH", now]);
+});
+test("an old confirmed trade stays the last price without inventing 24-hour trade activity", async () => {
+  const api = load(async () => ({ rows: [{ price: "0.0000005", timestamp: new Date(0),
+    high: null, low: null, open: null, volume: null, quote_volume: null }] }));
+  const ticker = await api.fetchConfirmedTradeTicker("A8/ETH", now);
+  assert.equal(ticker.lastPrice, 0.0000005);
+  assert.equal(ticker.volume, 0);
+  assert.equal(ticker.highPrice, null);
+  assert.equal(ticker.priceChangePercent, null);
+  assert.equal(await load().fetchConfirmedTradeTicker("A8/ETH", now), null);
+});
+
 test("a single A8/ETH fill hits the candle low before its close follows the live rate", () => {
   const { mergeExecutedCandleRanges: merge } = load();
   const [candle] = merge([reference], [fill], "1h", 0.00000181, 300, now);

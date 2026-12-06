@@ -97,6 +97,14 @@ const STATIC: Record<string, PageMeta> = {
     title: `White Paper — OrahDEX Protocol${S}`,
     description: "Read the OrahDEX technical white paper. Protocol design, BSV settlement, Genesis Liquidity Engine, and tokenomics.",
   },
+  "/full-audit": {
+    title: `Full Project Audit${S}`,
+    description: "Static full-project audit of the OrahDEX codebase: 1 critical, 4 high, 5 medium and 6 low findings with evidence, impact and fixes across the API server, the contracts and CI.",
+  },
+  "/escrow-audit": {
+    title: `Trading Escrow & Balance Audit${S}`,
+    description: "Static audit of the OrahDEX trading escrow and trade balance: order funding, the internal ledger, per-fill settlement, the matching loop and the EVM escrow relayer.",
+  },
   "/support": {
     title: `Support Center${S}`,
     description: "Get help with OrahDEX. Browse FAQs, submit a support ticket, or chat with the team.",

@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OrahDEX — Full Project Audit</title>
+<meta name="description" content="Static full-project audit of OrahDEX at Main cfb9d1f plus the working tree: 1 critical, 4 high, 5 medium and 7 low findings, with the trading escrow and ledger path re-reviewed and its fixes recorded.">
+<style>
+  :root{
+    --bg:#07090b; --panel:#0f1418; --line:#1f2a32;
+    --ink:#e8eef4; --mute:#8fa1b0; --dim:#5f7280;
+    --green:#4ade80; --amber:#f5a623;
+    --crit:#ff5c6c; --high:#ff9f43; --med:#ffd166; --low:#7cc4ff;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:var(--bg);color:var(--ink)}
+  body{
+    font:15px/1.62 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    -webkit-text-size-adjust:100%;
+    background:
+      radial-gradient(120% 60% at 50% -10%, #10231a 0%, transparent 60%),
+      var(--bg);
+    min-height:100dvh;
+  }
+  .wrap{max-width:820px;margin:0 auto;padding:0 20px 64px}
+  a{color:#8ec9ff;text-decoration:none}
+  a:hover{text-decoration:underline}
+
+  header.top{position:sticky;top:0;z-index:5;background:#080b0d;border-bottom:1px solid var(--line)}
+  .bar{max-width:820px;margin:0 auto;padding:14px 20px;display:flex;align-items:center;gap:12px}
+  .brand{font-weight:800;letter-spacing:-.02em;font-size:17px;color:var(--ink);text-decoration:none}
+  .brand span{color:var(--green)}
+  .grow{flex:1}
+  .tag{font-size:11px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;color:var(--dim)}
+
+  h1{font-size:clamp(28px,6vw,38px);line-height:1.05;letter-spacing:-.03em;margin:34px 0 10px;font-weight:900}
+  .sub{color:var(--mute);font-size:13.5px;margin:0 0 8px}
+  .meta{color:var(--dim);font-size:12.5px;margin:0 0 26px}
+
+  .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:0 0 34px}
+  .stat{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 10px;text-align:center}
+  .stat b{display:block;font-size:22px;font-weight:900;line-height:1.1}
+  .stat i{display:block;font-style:normal;font-size:9px;letter-spacing:.11em;text-transform:uppercase;color:var(--dim);font-weight:800;margin-top:4px}
+  .c b{color:var(--crit)} .h b{color:var(--high)} .m b{color:var(--med)} .l b{color:var(--low)}
+
+  h2{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--dim);font-weight:900;margin:38px 0 14px}
+  h3{font-size:16.5px;font-weight:800;letter-spacing:-.01em;margin:0 0 6px}
+  .sev{display:inline-block;font-size:9.5px;font-weight:900;letter-spacing:.1em;text-transform:uppercase;
+       border-radius:5px;padding:2px 7px;margin-left:6px;vertical-align:2px}
+  .sev.c{color:var(--crit);border:1px solid rgba(255,92,108,.35);background:rgba(255,92,108,.1)}
+  .sev.h{color:var(--high);border:1px solid rgba(255,159,67,.35);background:rgba(255,159,67,.1)}
+  .sev.m{color:var(--med);border:1px solid rgba(255,209,102,.3);background:rgba(255,209,102,.08)}
+  .sev.l{color:var(--low);border:1px solid rgba(124,196,255,.3);background:rgba(124,196,255,.08)}
+  .sev.ok{color:var(--green);border:1px solid rgba(74,222,128,.3);background:rgba(74,222,128,.08)}
+
+  article{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px 17px;margin:0 0 12px}
+  article p{margin:0 0 9px;font-size:13.6px;color:#c6d2dd}
+  article p:last-child{margin:0}
+  article b{color:var(--ink)}
+  .where{font-size:12px;color:var(--dim);margin:0 0 9px}
+  code{font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+       background:#0a0e12;border:1px solid var(--line);border-radius:5px;padding:1px 5px;color:#b9d2e6}
+  .fix{margin:9px 0 0;font-size:13.2px;color:#c6d2dd}
+  .fix b{color:var(--green)}
+
+  ol.steps{margin:0;padding-left:20px}
+  ol.steps li{font-size:13.6px;color:#c6d2dd;margin:0 0 6px}
+
+  footer{border-top:1px solid var(--line);margin-top:40px;padding:18px 0 0;font-size:12px;color:var(--dim)}
+  @media (max-width:420px){ .stats{grid-template-columns:repeat(2,1fr)} }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="bar">
+    <a class="brand" href="/">Orah<span>DEX</span></a>
+    <span class="grow"></span>
+    <span class="tag">Full audit</span>
+    <a href="/" style="font-size:12.5px;font-weight:700;color:var(--mute)">App</a>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <h1>Full project audit</h1>
+  <p class="sub">Static review of <b>aaurah/OrahDEX</b> at <code>Main</code> (<code>cfb9d1f</code>) plus the uncommitted working tree — backend money paths, auth middleware, contracts, CI and the published claims.</p>
+  <p class="meta">No build, test run, deployment, wallet signature or fund movement was performed. Re-reviewed: the trading money path line by line — <code>ledger.ts</code>, <code>spotSettlement.ts</code>, <code>fundingVerifier.ts</code>, <code>escrowRelayer.ts</code>, the matching loop in <code>routes/orders.ts</code> and <code>OrahDEXEscrow.sol</code> — together with the personal-key store, API-key auth, the admin session, the SSRF fetch, quote validation, withdrawals, the HTLC contract, the workflows and the README. The five-thousand-line admin routes, <code>wallet.ts</code>, <code>trade.ts</code>, <code>dex.ts</code> and the React pages were sampled, not exhausted.</p>
+
+  <div class="stats">
+    <div class="stat c"><b>1</b><i>Critical</i></div>
+    <div class="stat h"><b>4</b><i>High</i></div>
+    <div class="stat m"><b>5</b><i>Medium</i></div>
+    <div class="stat l"><b>7</b><i>Low</i></div>
+  </div>
+
+  <h2>Since the last review</h2>
+
+  <article>
+    <h3>Trading escrow and ledger money path — re-reviewed, fixes applied <span class="sev ok">Updated</span></h3>
+    <p>Every finding below still stands. The trading money path was reviewed again and the following were fixed in the working tree (the escrow and balance audit's E1–E10):</p>
+    <p><b>E1</b> — an order funded from the internal ledger (<code>fundingRef: ledger:…</code>) is no longer classified as wallet-settled, so the matching loop settles it through <code>settleTrade</code> instead of taking the HTLC branch that skipped the ledger and stranded the lock. A fill that would mix internal balance with a wallet-settled counterparty is refused before funds move.</p>
+    <p><b>E2 / E4</b> — the escrow precheck now compares the deposit's token and amount with the exact amount the fill needs (<code>checkEscrowLegDeposit</code>) and reads every deployed chain (<code>findEscrowDeposits</code>), refusing a second live deposit instead of silently ignoring it.</p>
+    <p><b>E3</b> — a half-settled release writes a durable <code>escrow_half_settled</code> execution event for both orders, and <code>bothReleased</code> — not <code>bothLocked</code> — now marks the trade settled.</p>
+    <p><b>E5</b> — the synthetic-liquidity bot's credit is booked as <code>seeded</code>, so platform-minted balances can be traded but not withdrawn.</p>
+    <p><b>E6 / E8 / E9</b> — <code>settleSwap</code> requires <code>minAmountOut</code>, refuses an output above the route's gross, and works in exact 18-decimal <code>bigint</code>; fill-completion and full-match tests are exact <code>bigint</code> comparisons; <code>lt</code>/<code>gte</code> throw on an invalid decimal and the dead <code>SETTLE_EPSILON</code> is gone.</p>
+    <p><b>Still open</b> — LP positions still return the recorded deposit rather than a share of a pool reserve (E7), the on-chain <code>lock</code>/<code>release</code> binding (part of E2, and H3 below) needs a contract redeploy, and the durable settlement retry (part of E3) is not implemented.</p>
+  </article>
+
+  <h2>Critical</h2>
+
+  <article>
+    <h3>C1 — A production database dump is still in public Git history <span class="sev c">Critical</span></h3>
+    <p class="where"><code>backups/orahdex_full_backup_20260701.sql.gz</code> · <code>.gitignore:67-82</code> · <code>SECURITY_AUDIT_REVIEW.md:9</code></p>
+    <p>The 10.5 MB dump is out of the tree and dumps are ignored now, but the blob is reachable in every earlier commit. Anyone can still fetch the bootstrap admin, wallet and order rows.</p>
+    <p><b>In place:</b> <code>scripts/purge-dump-history.mjs</code> reports what history holds and rewrites it — refusing a shallow clone and a dirty tree, never pushing — and <code>.github/workflows/purge-history.yml</code> runs that rewrite from Actions, gated on typing <code>PURGE-AND-FORCE-PUSH</code>. The rotation checklist is <code>docs/incident-dump-exposure.md</code>. A rewrite changes every commit SHA, so all three are manual by design.</p>
+    <p class="fix"><b>Still open:</b> run the purge (script or the workflow), force-push every branch and tag, then rotate the admin password/TOTP and every admin session, <code>admin_wallet_whitelist</code>, the hot-wallet keys, the <code>internal_bsv_wallets</code> encryption key, every personal API key with <code>API_KEY_HMAC_SECRET</code>, <code>STRIPE_WEBHOOK_SECRET</code> and the database password. Rewriting history stops the exposure; it does not un-publish what has already been cloned.</p>
+  </article>
+
+  <h2>High</h2>
+
+  <article>
+    <h3>H1 — A withdrawal signature authorises no amount, asset, network or recipient <span class="sev h">High</span></h3>
+    <p class="where"><code>lib/walletAuth.ts:129-149</code> (EVM), <code>:184-203</code> (BSV), <code>:368-387</code> (Solana) · consumed at <code>routes/withdrawals.ts:136-206</code></p>
+    <p>The signed text is only the wallet, a nonce and a timestamp. <code>POST /api/withdrawals</code> takes <code>asset</code>, <code>amount</code>, <code>network</code> and <code>recipient</code> from the same body. One signature over that wording yields the maximum withdrawable balance of any asset to any address for five minutes — a phishing page, a malicious DApp reusing the challenge endpoint, a compromised front end or anyone in the middle can shape the request. The newer <code>walletRequestAuth.ts:93-165</code> already binds method, path and request context; withdrawals predate it.</p>
+    <p class="fix"><b>Fix:</b> put asset, network, the exact decimal amount, the recipient and the account address into the signed message; key the challenge by <code>challengeId</code>; verify each field server-side before touching <code>user_balances</code>.</p>
+  </article>
+
+  <article>
+    <h3>H2 — A synchronous memory-hard KDF on the request path <span class="sev h">High</span></h3>
+    <p class="where"><code>middleware/apiKeyAuth.ts:30-39</code> (<code>crypto.scryptSync(…, { N: 32768, r: 8, p: 1 })</code>), called by <code>findMatch()</code> at <code>:154-161</code> for every <code>orah_</code> key</p>
+    <p>Each request allocates ~32 MiB and blocks the event loop for tens of milliseconds — before any per-key limit. The only guard is the 200/min per-IP limiter (<code>app.ts:447-468</code>), so a few source addresses buy seconds of stall per minute. This matches the production heap-exhaustion crash loop in <code>API_AUDIT.md:18-22</code> and is a cheap remote DoS on its own.</p>
+    <p class="fix"><b>Fix:</b> use the async <code>crypto.scrypt</code>, or an HMAC-SHA-256 keyed by <code>API_KEY_HMAC_SECRET</code> as personal keys already use, and cache the verified key id for a short TTL.</p>
+  </article>
+
+  <article>
+    <h3>H3 — Escrow <code>release()</code> pays any address the relayer names <span class="sev h">High</span></h3>
+    <p class="where"><code>artifacts/orahdex-contracts/contracts/OrahDEXEscrow.sol:130-140</code> · <code>lib/escrowRelayer.ts:44-51, 309-373</code></p>
+    <p><code>release(orderId, recipient)</code> checks only <code>msg.sender == relayer</code>. The recipient is whatever the backend passes, and the contract cannot check it is the counterparty or that amount and price match. A compromised relayer key, or one mixed-up order, moves every deposit anywhere.</p>
+    <p class="fix"><b>Fix:</b> bind the recipient at lock time, or verify a depositor EIP-712 settlement signature in <code>release</code>; keep a server-side router allowlist as defence in depth.</p>
+  </article>
+
+  <article>
+    <h3>H4 — Escrow <code>cancel()</code> is unconditional, so one leg can leave after the other committed <span class="sev h">High</span></h3>
+    <p class="where"><code>OrahDEXEscrow.sol:78-122</code>, <code>:147-161</code> · <code>escrowRelayer.ts:440-499</code></p>
+    <p>The deposit's only state is <code>released</code>. The depositor or relayer may cancel at any time — including after the opposite leg is locked and claimed off-chain — because matching and the second leg live in Postgres. A maker can let the taker pay, then cancel and keep both sides.</p>
+    <p class="fix"><b>Fix:</b> settle both legs from one on-chain state machine (lock → both locked → release both or refund both), or gate <code>cancel()</code> on a deadline plus a relayer co-signature that the DB order is still open.</p>
+  </article>
+
+  <h2>Medium</h2>
+
+  <article>
+    <h3>M1 — Any caller can create or overwrite a wallet registry row <span class="sev m">Medium</span></h3>
+    <p class="where"><code>routes/index.ts:781-826</code></p>
+    <p><code>POST /api/users/ping</code> upserts <code>wallets</code> from an unauthenticated body and, on conflict, rewrites <code>provider</code>, <code>chainId</code> and <code>networkType</code> (<code>:808-816</code>) — anyone can relabel a victim wallet's chain. The same handler lowercases every address (<code>:795</code>), which mangles case-sensitive BSV and Solana addresses so a stored row can differ from the real one.</p>
+    <p class="fix"><b>Fix:</b> require the signed <code>wallet-request</code> proof, insert only, and normalise by chain.</p>
+  </article>
+
+  <article>
+    <h3>M2 — Challenge and rate-limit state is split between shared and per-process stores <span class="sev m">Medium</span></h3>
+    <p class="where"><code>walletAuth.ts:96-122</code> · <code>apiKeyAuth.ts:83-160</code> · <code>app.ts:438-537</code> · good example <code>walletRequestAuth.ts:105-123</code></p>
+    <p>Withdraw nonces live in a <code>Map</code>, express-rate-limit uses its in-memory store and the API-key counters are per process. Across instances or a restart a challenge vanishes (401 mid-flow) and every limit is enforced N times its configured rate. The read-only challenges already live in <code>platform_settings</code> and are consumed with <code>DELETE … RETURNING</code>.</p>
+    <p class="fix"><b>Fix:</b> move withdrawal nonces and the financial limits to Postgres or Redis.</p>
+  </article>
+
+  <article>
+    <h3>M3 — Content Security Policy is still switched off <span class="sev m">Medium</span></h3>
+    <p class="where"><code>app.ts:255-262</code> — <code>helmet({ contentSecurityPolicy: false, crossOriginEmbedderPolicy: false })</code></p>
+    <p>One origin serves the wallet-connected SPA and the admin console behind a 30-day session cookie. With no CSP any injected script runs with both.</p>
+    <p class="fix"><b>Fix:</b> serve the Vite build with a hashed <code>script-src</code> and <code>default-src 'none'</code> on API JSON.</p>
+  </article>
+
+  <article>
+    <h3>M4 — The quote validator does not bind the transaction target <span class="sev m">Medium</span></h3>
+    <p class="where"><code>lib/routeQuoteSafety.ts:92-97</code></p>
+    <p>Chain, sender, recipient, exact input, <code>toAmountMin</code> (rounded up, correctly) and calldata shape are checked — but <code>tx.to</code> may be any contract. A provider can return a transaction to its own contract that moves the user's tokens through an existing allowance. The file's own comment (<code>:56-57</code>) says opaque calldata is not semantically verified.</p>
+    <p class="fix"><b>Fix:</b> accept the risk in the docs, or allowlist the router per chain.</p>
+  </article>
+
+  <article>
+    <h3>M5 — The README and the live product still disagree <span class="sev m">Medium</span></h3>
+    <p class="where"><code>README.md:29-35</code>, <code>:48</code>, <code>:262-267</code></p>
+    <p>~2.15M pairs across 3,396 coins and 69 chains, against 775,371 markets and "20+" chains on the live site; "onchain routes consistently outperform custodial rates" with no published data; spot coverage and HTLC bridging marked "Complete" while H3/H4 show settlement is not atomic on-chain.</p>
+    <p class="fix"><b>Fix:</b> state one measured set of numbers and label the rest as unverified.</p>
+  </article>
+
+  <h2>Low</h2>
+
+  <article>
+    <h3>L1 — NAT64 and special IPv6 ranges are missing from the SSRF blocklist <span class="sev l">Low</span></h3>
+    <p class="where"><code>lib/safePublicFetch.ts:6-18</code></p>
+    <p>RFC1918, loopback, link-local, ULA, multicast and the documentation ranges are blocked; <code>64:ff9b::/96</code> (NAT64, which maps to IPv4) and <code>192.175.48.0/24</code> are not. The pinned <code>lookup</code> stops DNS rebinding; the gap needs a resolver to hand back a NAT64 form.</p>
+  </article>
+
+  <article>
+    <h3>L2 — Third-party actions are pinned by tag, not SHA <span class="sev l">Low</span></h3>
+    <p class="where"><code>.github/workflows/codeql.yml:77,108</code> · <code>codacy.yml:29,91</code></p>
+    <p><code>actions/checkout@v4</code>, <code>pnpm/action-setup@v4</code> and <code>github/codeql-action/*@v4</code> move with their tags; only <code>frogbot-scan-and-fix.yml:43</code> is SHA-pinned. A moved tag is a supply-chain path into CI with <code>security-events: write</code>.</p>
+  </article>
+
+  <article>
+    <h3>L3 — <code>sha256Hex</code> is named for SHA-256 but performs scrypt <span class="sev l">Low</span></h3>
+    <p class="where"><code>middleware/apiKeyAuth.ts:30</code></p>
+    <p>The next reader will assume it is cheap — the assumption H2 breaks.</p>
+  </article>
+
+  <article>
+    <h3>L4 — <code>depositorOrders</code> grows without bound <span class="sev l">Low</span></h3>
+    <p class="where"><code>OrahDEXEscrow.sol:89,119</code></p>
+    <p>Every lock appends an id that is never removed; the array only grows.</p>
+  </article>
+
+  <article>
+    <h3>L5 — Order ids can be squatted before the real lock <span class="sev l">Low</span></h3>
+    <p class="where"><code>routes/orders.ts:527</code> · <code>OrahDEXEscrow.sol:80,108</code></p>
+    <p>Ids are published before the lock, and any observer can pre-lock 1 wei with the same <code>orderId</code> to block the real depositor; only the squatter or relayer can cancel. Derive the id on-chain from <code>(depositor, salt)</code>.</p>
+  </article>
+
+  <article>
+    <h3>L6 — Personal-key permission names are misleading <span class="sev l">Low</span></h3>
+    <p class="where"><code>lib/personalApiKeys.ts:6</code> · <code>middleware/apiKeyAuth.ts:209-258</code></p>
+    <p>"trading" cannot use the exchange endpoints (only <code>POST/DELETE /api/orders</code>) while "full" gains only a small set; any other write is 403. Correct, but it will generate support load.</p>
+  </article>
+
+  <article>
+    <h3>L7 — The escrow-locked read is unauthenticated and keyed only by address <span class="sev l">Low</span></h3>
+    <p class="where"><code>routes/orders.ts:2278-2336</code> · <code>bsv-dex/src/hooks/useEscrowLocks.ts</code></p>
+    <p><code>GET /orders/escrow-locked?walletAddress=</code> returns the live escrow deposits held for that wallet's open orders — order ids, chain, asset and amount — to any caller. The deposit itself is public on-chain data, so no private balance is disclosed and nothing can be moved with it (only the relayer can release), but it does publish which orders belong to a wallet and how much each has reserved. The read is fail-closed: an RPC error is a <code>503</code>, never a zero.</p>
+    <p class="fix"><b>Fix:</b> require the same signed <code>wallet-request</code> proof the withdrawal history uses, or cache the per-wallet answer for 15–30 s so the read cannot be used to poll.</p>
+  </article>
+
+  <h2>Verified sound</h2>
+
+  <article>
+    <h3>Signed read access, keys, sessions, webhooks, SSRF, quotes, HTLC <span class="sev ok">Holds</span></h3>
+    <p><b>Read proofs</b> — <code>walletRequestAuth.ts:143-165</code>: <code>DELETE … RETURNING</code> makes the challenge single-use under concurrency; wallet, resource, method, path, context and expiry are all compared. Wired into notifications (<code>routes/index.ts:871-899</code>), personal keys (<code>:942-1010</code>), withdrawal history (<code>withdrawals.ts:810</code>), social (<code>socialNft.ts:500,520</code>) and trade execution (<code>tradeExecution.ts:691</code>).</p>
+    <p><b>Personal API keys</b> — <code>personalApiKeys.ts:78-82</code> stores only a SHA-256 digest of a 256-bit key, returns a preview, scopes revocation by owner and resets the counter in one statement.</p>
+    <p><b>Admin sessions</b> — <code>adminAuth.ts</code>: hashed keys, DB-authoritative per-request verification, constant-time compare across unequal lengths, a 1,000-session cap with deterministic eviction, plaintext legacy rows upgraded, and <code>503</code> rather than open on failure.</p>
+    <p><b>Webhooks</b> — an unsigned Stripe event is refused in every environment; <code>app.ts:239-249,368-424</code> asserts the raw-body routes precede <code>express.json()</code> and fails at boot otherwise.</p>
+    <p><b>SSRF</b> — one resolution, every address must be public, the connection is pinned to the validated IP, redirects and non-200s rejected, body capped.</p>
+    <p><b>Quotes</b> — exact atomic amounts, explicit chain ids, sender-bound transactions, <code>toAmountMin</code> rounded up, native value pinned.</p>
+    <p><b>HTLC</b> — SHA-256 used consistently, legacy keccak256 deployment blocked, reveal window keeps a safety margin (<code>security-regressions.test.mjs:576-581</code>).</p>
+    <p><b>Limits</b> — bounded API-key buffers and caches, a global limiter plus financial per-route limiters keyed on the trusted <code>req.ip</code>, and query-string keys rejected.</p>
+  </article>
+
+  <article>
+    <h3>Trading ledger and escrow accounting <span class="sev ok">Holds</span></h3>
+    <p><b>Row-locked ledger</b> — <code>lockForOrder</code>, <code>_unlockFundsImpl</code>, <code>settleTrade</code>, <code>debitAvailable</code>, <code>settleSwap</code>, <code>addLiquidity</code> and <code>removeLiquidity</code> each run in one transaction with <code>SELECT … FOR UPDATE</code>, ordered lock acquisition and rollback on failure. <code>settleTrade</code> refuses with <code>SETTLEMENT_INSUFFICIENT_LOCK</code> instead of <code>GREATEST(locked − x, 0)</code>.</p>
+    <p><b>Exact money maths</b> — prices, quantities and fees are <code>bigint</code> in 18-decimal units (<code>parseUnits</code>, <code>mulDiv</code>, ceiling on the buyer debit and floor on the seller fee), and a swap is bounded by <code>minAmountOut</code> and the route's gross before any balance is written.</p>
+    <p><b>Escrow gate</b> — a live deposit forces a full-match fill, a partial fill is refused with a notification, an RPC failure fails closed, and <code>release()</code> runs once per order id; the relayer verifies the deposit's token and amount before releasing, and never releases one leg unless both sides locked.</p>
+    <p><b>No seeded withdrawals</b> — <code>withdrawals.ts</code> subtracts <code>seeded</code> from <code>available</code> before allowing a payout, so platform and bot-minted liquidity cannot be withdrawn.</p>
+  </article>
+
+  <h2>Order to fix</h2>
+
+  <ol class="steps">
+    <li>Rewrite history for C1, then rotate every credential the dump contained.</li>
+    <li>Bind asset, network, amount and recipient into the withdrawal signature (H1).</li>
+    <li>Take the synchronous scrypt off the request path (H2).</li>
+    <li>Recipient-bound escrow release and a cancel that cannot race a claimed counter-leg (H3, H4).</li>
+    <li>M1–M5, then the low findings (L1–L7).</li>
+  </ol>
+
+  <footer>
+    <p>Static review, not a penetration test. No build, test suite, dependency audit, contract deploy or mainnet configuration was run, and no wallet, key or fund was touched. <code>pnpm --filter @workspace/api-server run test</code>, the Hardhat suite and <code>pnpm audit</code> are the checks that decide whether these fixes behave.</p>
+    <p><a href="/">Back to OrahDEX</a> · <a href="https://github.com/aaurah/OrahDEX/tree/Main">Repository</a></p>
+  </footer>
+
+</main>
+
+</body>
+</html>

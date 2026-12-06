@@ -287,7 +287,11 @@ router.post("/swap", async (req, res) => {
     const effectiveMinOut = minAmountOut != null && minAmountOut !== ""
       ? parseFloat(minAmountOut)
       : grossOut * (1 - DEFAULT_MAX_SLIPPAGE_PCT / 100);
-    if (Number.isFinite(effectiveMinOut) && amtOut < effectiveMinOut) {
+    if (!Number.isFinite(effectiveMinOut) || effectiveMinOut <= 0) {
+      res.status(400).json({ error: "minAmountOut must be a positive finite number" });
+      return;
+    }
+    if (amtOut < effectiveMinOut) {
       res.status(422).json({
         error:    "Slippage exceeded",
         code:     "SLIPPAGE_EXCEEDED",
@@ -304,6 +308,10 @@ router.post("/swap", async (req, res) => {
       assetOut:  assetOut.toUpperCase(),
       amountIn:  amtIn.toFixed(18),
       amountOut: amtOut.toFixed(18),
+      // Bounds the ledger enforces itself: the credit may not fall below the
+      // quote the user accepted, and may not exceed the gross the route priced.
+      minAmountOut: effectiveMinOut.toFixed(18),
+      maxAmountOut: grossOut.toFixed(18),
     });
 
     // Record exchange platform fee revenue
@@ -541,12 +549,17 @@ router.post("/swap/execute", async (req, res) => {
       const gross   = internalAmt * rate;
       const fee     = gross * FEE_PCT;
       const amtOut  = gross - fee;
-      if (minAmountOut) {
-        const minOut = parseFloat(String(minAmountOut)) * (internalAmt / amt);
-        if (amtOut < minOut) throw new Error(`SLIPPAGE_EXCEEDED:${amtOut.toFixed(8)}:${minOut.toFixed(8)}`);
-      }
+      // The client's minAmountOut is quoted for the whole request, so scale it
+      // to this leg. Without one, apply the server-side default tolerance.
+      const minRatio = internalAmt / amt;
+      const minOut = minAmountOut
+        ? parseFloat(String(minAmountOut)) * minRatio
+        : gross * (1 - DEFAULT_MAX_SLIPPAGE_PCT / 100);
+      if (!Number.isFinite(minOut) || minOut <= 0) throw new Error("INVALID_MIN_AMOUNT_OUT");
+      if (amtOut < minOut) throw new Error(`SLIPPAGE_EXCEEDED:${amtOut.toFixed(8)}:${minOut.toFixed(8)}`);
       await settleSwap({ walletAddress, assetIn: a, assetOut: b,
-        amountIn: internalAmt.toFixed(18), amountOut: amtOut.toFixed(18) });
+        amountIn: internalAmt.toFixed(18), amountOut: amtOut.toFixed(18),
+        minAmountOut: minOut.toFixed(18), maxAmountOut: gross.toFixed(18) });
       await recordPlatformFee({ source: "swap", amount: fee, asset: b, txRef: walletAddress });
       return { gross, fee, amtOut, rate };
     };
@@ -557,6 +570,7 @@ router.post("/swap/execute", async (req, res) => {
         const msg = String(err?.message ?? "");
         if (msg === "MISSING_WALLET")  throw Object.assign(new Error("walletAddress is required for internal swap"), { status: 400 });
         if (msg === "NO_ORACLE")       throw Object.assign(new Error("No price available for this pair internally"), { status: 422 });
+        if (msg === "INVALID_MIN_AMOUNT_OUT") throw Object.assign(new Error("minAmountOut must be a positive finite number"), { status: 400 });
         if (msg.startsWith("SLIPPAGE_EXCEEDED")) {
           const [, out, min] = msg.split(":");
           throw Object.assign(new Error("Slippage exceeded"), { status: 422, detail: { amtOut: out, minOut: min } });
@@ -583,6 +597,7 @@ router.post("/swap/execute", async (req, res) => {
         const msg = String(err?.message ?? "");
         if (msg === "MISSING_WALLET") throw Object.assign(new Error("walletAddress is required for split swap internal leg"), { status: 400 });
         if (msg === "NO_ORACLE")      throw Object.assign(new Error("No price available for internal leg"), { status: 422 });
+        if (msg === "INVALID_MIN_AMOUNT_OUT") throw Object.assign(new Error("minAmountOut must be a positive finite number"), { status: 400 });
         throw err;
       });
 

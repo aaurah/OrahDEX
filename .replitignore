@@ -15,3 +15,6 @@ secure-recovery/
 /artifacts/bsv-dex/src/generated-contract-artifacts/
 /artifacts/bsv-dex/test-results/
 /artifacts/bsv-dex/playwright-report/
+
+# Android builds ship as GitHub release assets, not as published site files.
+*.apk

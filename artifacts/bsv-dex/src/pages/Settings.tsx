@@ -415,6 +415,8 @@ export function WebSettings() {
             }
           />
           <Row icon={BookOpen} iconColor="#4ade80" label="White Paper" value="OrahDEX project white paper" onClick={() => navigate("/whitepaper")} />
+          <Row icon={Shield} iconColor="#f5a623" label="Full Audit" value="All modules — 1 critical, 4 high, 5 medium, 6 low" onClick={() => navigate("/full-audit")} />
+          <Row icon={Shield} iconColor="#f5a623" label="Escrow & Balance Audit" value="Trading escrow — 3 high, 3 medium, 3 low" onClick={() => navigate("/escrow-audit")} />
           <Row icon={FileText} label="Terms of Service" onClick={() => navigate("/terms")} />
           <Row icon={Shield} label="Privacy Policy" onClick={() => navigate("/privacy")} />
         </Section>

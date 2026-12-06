@@ -1,8 +1,8 @@
 import { useEffect, useRef } from "react";
 import { usePriceAlertsStore } from "@/store/usePriceAlertsStore";
 import { useNotificationStore } from "@/store/useNotificationStore";
+import { API_BASE } from "@/lib/api";
 
-const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 const POLL_MS = 30_000;
 
 /**
@@ -30,7 +30,7 @@ export function usePriceAlertsWatcher() {
       if (armed.length === 0) return;
 
       try {
-        const res = await fetch(`${BASE}/api/prices`, { cache: "no-store" });
+        const res = await fetch(`${API_BASE}/prices`, { cache: "no-store" });
         if (!res.ok) return;
         const prices = (await res.json()) as Record<string, number>;
         if (cancelled) return;

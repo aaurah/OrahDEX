@@ -64,7 +64,7 @@ test("unavailable escrow fixture stays unavailable on the separate Cloudflare or
     return Response.json(unavailable);
   });
   const response = await run(request("/api/orders/evm-settlement/config"));
-  assert.deepEqual(await response.json(), unavailable);
+  assert.deepEqual(await response.json(), { ...unavailable, backend: "cloudflare-orderbook" });
 });
 
 test("public market reads and Cloudflare health retain their existing upstreams", async () => {
@@ -132,6 +132,15 @@ test("Order Engine status is read-only and never falls back to a ready Replit ve
 test("malformed Worker status cannot become ready", async () => {
   const run = proxy(async () => Response.json({ available: true, chainId: 8453, supportedPairs: ["A8/ETH"] }));
   assert.equal((await run(request("/api/order-engine/status"))).status, 502);
+});
+
+test("Pages preserves the market candle source without changing the order venue", async () => {
+  const run = proxy(async url => {
+    assert.equal(url, `${live}/api/markets/A8%2FETH/candles?interval=1h`);
+    return Response.json([], { headers: { "X-Candle-Source": "orahdex-confirmed-fills" } });
+  });
+  const response = await run(request("/api/markets/A8%2FETH/candles?interval=1h"));
+  assert.equal(response.headers.get("X-Candle-Source"), "orahdex-confirmed-fills");
 });
 
 test("query strings cannot select a different upstream origin", async () => {

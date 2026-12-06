@@ -2,6 +2,7 @@ import {
   getEthereumOrderbookBlockerMessage,
   useTradingReadiness,
 } from "@/hooks/useTradingReadiness";
+import { formatOrderbookReason } from "@/lib/ethereumOrderbookReadiness";
 
 interface TradingRouteReadinessProps {
   apiBase: string;
@@ -86,11 +87,15 @@ export function TradingRouteReadiness({
         Source wallet: {accountLabel} · {networkName}
       </p>
       {query.data.pairIdentity.state !== "verified" && (
-        <p className="mt-1 text-amber-200">{query.data.pairIdentity.reason}</p>
+        <p className="mt-1 text-amber-200">
+          {formatOrderbookReason(query.data.pairIdentity.reason, "Pair identity could not be verified.")}
+        </p>
       )}
       {!walletToWalletOrderbook.available &&
         query.data.pairIdentity.state === "verified" && (
-          <p className="mt-1 text-amber-200">{walletToWalletOrderbook.reason}</p>
+          <p className="mt-1 text-amber-200">
+            {formatOrderbookReason(walletToWalletOrderbook.reason, "This wallet trading route is not available.")}
+          </p>
         )}
       <p className="mt-1 text-muted-foreground">{bookStatus}</p>
       {compact ? (
@@ -127,7 +132,9 @@ export function TradingRouteReadiness({
               <p className="font-medium text-foreground">
                 {network.name} (chain {network.chainId}) · {network.orderbook}
               </p>
-              <p className="text-muted-foreground">{network.reason}</p>
+              <p className="text-muted-foreground">
+                {formatOrderbookReason(network.reason, "No verified settlement route for this network.")}
+              </p>
             </div>
           ))}
           {query.data.networkCoverage.nonEvm.map(network => (
@@ -135,7 +142,9 @@ export function TradingRouteReadiness({
               <p className="font-medium text-foreground">
                 {network.name} · {network.orderbook}
               </p>
-              <p className="text-muted-foreground">{network.reason}</p>
+              <p className="text-muted-foreground">
+                {formatOrderbookReason(network.reason, "No verified settlement route for this network.")}
+              </p>
             </div>
           ))}
         </div>

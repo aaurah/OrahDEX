@@ -10,6 +10,7 @@ const publicPaths = new Set([
   "/api/letsexchange/currencies", "/api/letsexchange/usd-prices",
   "/api/simpleswap/pairs", "/api/simpleswap/currencies",
   "/api/dex/prices",
+  "/api/coins/all-sources",
 ]);
 const marketPath = /^\/api\/markets\/[^/]+(?:\/(?:ticker|history|candles|orderbook|trades))?$/;
 const tokenLogoPath = /^\/api\/tokens\/logo\/[^/]+$/;
@@ -24,6 +25,7 @@ const previewCors = cors({
   methods: ["GET", "HEAD", "OPTIONS"],
   credentials: false,
   allowedHeaders: ["Content-Type"],
+  exposedHeaders: ["X-Candle-Source"],
 });
 
 /** Shared GitHub Pages origin: expose only public discovery, never sessions,

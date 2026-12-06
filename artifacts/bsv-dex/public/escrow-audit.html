@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OrahDEX — Trading Escrow &amp; Balance Audit</title>
+<meta name="description" content="Static audit of the money path of an OrahDEX fill — order funding, the internal ledger, per-fill settlement, the matching loop and the EVM escrow relayer — re-reviewed after the fixes, with what is fixed and what is still open.">
+<style>
+  :root{
+    --bg:#07090b; --panel:#0f1418; --line:#1f2a32;
+    --ink:#e8eef4; --mute:#8fa1b0; --dim:#5f7280;
+    --green:#4ade80; --amber:#f5a623;
+    --crit:#ff5c6c; --high:#ff9f43; --med:#ffd166; --low:#7cc4ff;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:var(--bg);color:var(--ink)}
+  body{
+    font:15px/1.62 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    -webkit-text-size-adjust:100%;
+    background:
+      radial-gradient(120% 60% at 50% -10%, #231a10 0%, transparent 60%),
+      var(--bg);
+    min-height:100dvh;
+  }
+  .wrap{max-width:820px;margin:0 auto;padding:0 20px 64px}
+  a{color:#8ec9ff;text-decoration:none}
+  a:hover{text-decoration:underline}
+
+  header.top{position:sticky;top:0;z-index:5;background:#080b0d;border-bottom:1px solid var(--line)}
+  .bar{max-width:820px;margin:0 auto;padding:14px 20px;display:flex;align-items:center;gap:12px}
+  .brand{font-weight:800;letter-spacing:-.02em;font-size:17px;color:var(--ink);text-decoration:none}
+  .brand span{color:var(--green)}
+  .grow{flex:1}
+  .tag{font-size:11px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;color:var(--dim)}
+
+  h1{font-size:clamp(26px,6vw,36px);line-height:1.06;letter-spacing:-.03em;margin:34px 0 10px;font-weight:900}
+  h1 span{color:var(--amber)}
+  .sub{color:var(--mute);font-size:13.5px;margin:0 0 8px}
+  .meta{color:var(--dim);font-size:12.5px;margin:0 0 26px}
+
+  .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:0 0 12px}
+  .stat{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 10px;text-align:center}
+  .stat b{display:block;font-size:22px;font-weight:900;line-height:1.1}
+  .stat i{display:block;font-style:normal;font-size:9px;letter-spacing:.11em;text-transform:uppercase;color:var(--dim);font-weight:800;margin-top:4px}
+  .h b{color:var(--high)} .m b{color:var(--med)} .l b{color:var(--low)}
+
+  .status{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:0 0 30px}
+  .status div{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px;text-align:center;font-size:11px;color:var(--mute)}
+  .status b{display:block;font-size:18px;font-weight:900;color:var(--green)}
+  .status .part b{color:var(--amber)}
+  .status .open b{color:var(--high)}
+
+  h2{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--dim);font-weight:900;margin:38px 0 14px}
+  h3{font-size:16.5px;font-weight:800;letter-spacing:-.01em;margin:0 0 6px}
+  .sev{display:inline-block;font-size:9.5px;font-weight:900;letter-spacing:.1em;text-transform:uppercase;
+       border-radius:5px;padding:2px 7px;margin-left:6px;vertical-align:2px}
+  .sev.h{color:var(--high);border:1px solid rgba(255,159,67,.35);background:rgba(255,159,67,.1)}
+  .sev.m{color:var(--med);border:1px solid rgba(255,209,102,.3);background:rgba(255,209,102,.08)}
+  .sev.l{color:var(--low);border:1px solid rgba(124,196,255,.3);background:rgba(124,196,255,.08)}
+  .sev.ok{color:var(--green);border:1px solid rgba(74,222,128,.3);background:rgba(74,222,128,.08)}
+
+  article{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px 17px;margin:0 0 12px}
+  article p{margin:0 0 9px;font-size:13.6px;color:#c6d2dd}
+  article p:last-child{margin:0}
+  article b{color:var(--ink)}
+  .where{font-size:12px;color:var(--dim);margin:0 0 9px}
+  code{font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+       background:#0a0e12;border:1px solid var(--line);border-radius:5px;padding:1px 5px;color:#b9d2e6}
+  pre{background:#0a0e12;border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto;max-width:100%}
+  pre code{border:0;background:none;padding:0;font-size:11.5px;line-height:1.5;display:block}
+  .fix{margin:9px 0 0;font-size:13.2px;color:#c6d2dd}
+  .fix b{color:var(--green)}
+
+  ol.steps{margin:0;padding-left:20px}
+  ol.steps li{font-size:13.6px;color:#c6d2dd;margin:0 0 6px}
+
+  footer{border-top:1px solid var(--line);margin-top:40px;padding:18px 0 0;font-size:12px;color:var(--dim)}
+  @media (max-width:420px){ .stats,.status{grid-template-columns:repeat(3,1fr)} }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="bar">
+    <a class="brand" href="/">Orah<span>DEX</span></a>
+    <span class="grow"></span>
+    <span class="tag">Escrow &amp; balance</span>
+    <a href="/" style="font-size:12.5px;font-weight:700;color:var(--mute)">App</a>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <h1>Trading escrow<br>&amp; trade balance <span>audit</span></h1>
+  <p class="sub">Static review of the money path of a fill — order funding, the internal ledger, per-fill settlement, the matching loop and the EVM escrow relayer with <code>OrahDEXEscrow.sol</code> — re-read after the fixes and split into what is fixed and what is still open.</p>
+  <p class="meta">No build, test run, contract deploy, wallet signature or fund movement was performed. The internal ledger, the per-fill settlement, the matching loop and the escrow relayer were read line by line; the remaining routes that call them were sampled. Re-reviewed against the working tree: <code>ledger.ts</code> (1,011), <code>spotSettlement.ts</code> (381), <code>fundingVerifier.ts</code> (434), <code>escrowRelayer.ts</code> (628), <code>routes/orders.ts</code> (3,184) and <code>OrahDEXEscrow.sol</code> (187).</p>
+
+  <div class="stats">
+    <div class="stat h"><b>1</b><i>High open</i></div>
+    <div class="stat m"><b>1</b><i>Medium open</i></div>
+    <div class="stat l"><b>1</b><i>Low open</i></div>
+  </div>
+  <div class="status">
+    <div><b>6</b>fixed in the tree</div>
+    <div class="part"><b>2</b>partly fixed</div>
+    <div class="open"><b>1</b>not fixed</div>
+  </div>
+
+  <h2>Fixed in the working tree</h2>
+
+  <article>
+    <h3>E1 — A <code>ledger:</code>-funded order no longer takes the on-chain branch <span class="sev ok">Fixed</span></h3>
+    <p class="where"><code>routes/orders.ts:1069-1096, 1240-1248</code> · <code>fundingVerifier.ts:166-178</code> · <code>ledger.ts:settleTrade</code></p>
+    <p>An incoming order whose <code>fundingRef</code> starts with <code>ledger:</code> was still an EVM external order, so the matching loop classified it <code>bothEvmExternal</code>, took the HTLC branch and skipped <code>settleTrade</code> — the only function that debits <code>locked</code> — leaving the lock stranded on a <code>filled</code> order.</p>
+    <p class="fix"><b>Applied:</b> <code>incomingLedgerFunded</code> is computed from the funding ref and excluded from <code>incomingIsEvmExternal</code> and <code>requiresDefiWalletToWallet</code>, so such an order settles through <code>settleTrade</code> in the ledger. A fill that would mix internal-ledger funding with a wallet-settled counterparty is refused before any funds move (<code>SETTLEMENT_INSUFFICIENT_LOCK</code>) and both parties are notified, so the funds stay recoverable by cancel.</p>
+  </article>
+
+  <article>
+    <h3>E4 — Every escrow chain is read; a second deposit refuses the match <span class="sev ok">Fixed</span></h3>
+    <p class="where"><code>escrowRelayer.ts:findEscrowDeposits()</code>, <code>settleEscrowMatch()</code> · <code>routes/orders.ts:1276-1304</code></p>
+    <p><code>findEscrowChain()</code> returned the <b>first</b> chain with a live deposit, so a user who locked the same order id on two chains got one released and the other left in escrow with no record that it existed.</p>
+    <p class="fix"><b>Applied:</b> <code>findEscrowDeposits()</code> returns every deployed chain holding a live deposit, in parallel and still fail-closed on an RPC error. The precheck and <code>settleEscrowMatch</code> both refuse a match when an order has more than one, with a notification telling the user to cancel and re-place on a single network.</p>
+  </article>
+
+  <article>
+    <h3>E5 — The synthetic-liquidity bot's credit is booked as <code>seeded</code> <span class="sev ok">Fixed</span></h3>
+    <p class="where"><code>ledger.ts:settleTrade</code> — the <code>credit()</code> helper · <code>withdrawals.ts:222-237</code></p>
+    <p>For <code>isBotSeller</code> / <code>isBotBuyer</code> the locked assertion and debit are skipped while the credits always ran, so every bot fill increased <code>user_balances.available</code> with no backing and without the <code>seeded</code> tag — withdrawable platform value.</p>
+    <p class="fix"><b>Applied:</b> the bot's credit is written to <code>seeded</code> (<code>COALESCE(seeded,0) + amount</code>) instead of <code>available</code>, so platform-minted liquidity can still be traded but cannot be withdrawn; user credits stay withdrawable. The taker's side is unchanged — the VAMM still pays the taker from platform liquidity by design.</p>
+  </article>
+
+  <article>
+    <h3>E6 — <code>settleSwap</code> now enforces the quote bounds itself <span class="sev ok">Fixed</span></h3>
+    <p class="where"><code>ledger.ts:settleSwap</code> · <code>routes/swap.ts:287-320, 549-563</code> · <code>routes/trade.ts:124-144</code></p>
+    <p><code>settleSwap</code> checked only that both amounts parsed as non-negative, then debited one asset and credited the other — a routing bug, a stale oracle rate or a caller that skipped the minimum-output check could mint value.</p>
+    <p class="fix"><b>Applied:</b> <code>minAmountOut</code> is now required, an output below it is refused (<code>SLIPPAGE_EXCEEDED</code>, <code>SLIPPAGE_BOUND_REQUIRED</code>) and an output above the route's gross is refused (<code>SWAP_OUTPUT_ABOVE_QUOTE</code>). All three call sites pass both bounds, and the maths is exact 18-decimal <code>bigint</code> — no <code>parseFloat</code>, no <code>toFixed(8)</code> truncation in the ledger.</p>
+  </article>
+
+  <article>
+    <h3>E9 — <code>lt</code>/<code>gte</code> fail closed, and the dead epsilon is gone <span class="sev ok">Fixed</span></h3>
+    <p class="where"><code>ledger.ts:75-101</code></p>
+    <p>A <code>false</code> from <code>lt</code> reads as "not less than", i.e. "the balance is sufficient" — an unparsable balance could satisfy a funding or withdrawal check. <code>SETTLE_EPSILON</code> was declared and never used.</p>
+    <p class="fix"><b>Applied:</b> both comparison helpers now log and throw <code>INVALID_DECIMAL_COMPARISON</code> on invalid input; every caller runs inside a DB transaction, so the attempt rolls back instead of moving funds. <code>SETTLE_EPSILON</code> is deleted and the remaining comparisons are exact.</p>
+  </article>
+
+  <article>
+    <h3>E10 — <code>settleEscrowMatch</code> reports <code>bothReleased</code>; the caller keys off it <span class="sev ok">Fixed</span></h3>
+    <p class="where"><code>escrowRelayer.ts:485-637</code> · <code>routes/orders.ts:1769-1775</code></p>
+    <p>The cross-chain and same-chain paths returned <code>bothLocked: true</code> with a failed leg, so a caller reading only <code>bothLocked</code> marked the trade filled with one leg un-released.</p>
+    <p class="fix"><b>Applied:</b> the result now carries <code>bothReleased = baseLeg.ok &amp;&amp; quoteLeg.ok</code>, and the caller sets <code>escrowSettled</code> only from it; <code>bothLocked</code> keeps its accurate meaning (both sides had a live deposit). A half-settled release is still gated and notified.</p>
+  </article>
+
+  <h2>Partly fixed</h2>
+
+  <article>
+    <h3>E2 — The deposit amount is checked off-chain; <code>release()</code> still pays the whole deposit <span class="sev m">Partly fixed</span></h3>
+    <p class="where"><code>escrowRelayer.ts:checkEscrowLegDeposit()</code> · <code>routes/orders.ts:1311-1350</code> · open: <code>OrahDEXEscrow.sol:130-140</code></p>
+    <p>The precheck only asked <i>whether a live deposit exists</i> and never compared <code>deposit.amount</code> with the fill, so a party who locked far less than their order — 1 wei, or a token with the wrong decimals — still received the full counterparty leg on a full match.</p>
+    <p class="fix"><b>Applied off-chain:</b> <code>checkEscrowLegDeposit()</code> compares the deposit's <code>token</code> and <code>amount</code> with the asset and exact 18-decimal amount the fill needs (base for the seller leg, quote value for the buyer leg), allowing 0.01% for client rounding, and the precheck refuses the match — with a notification — on a mismatch. <b>Still open on-chain:</b> <code>release(orderId, recipient)</code> pays the whole deposit to any address the relayer names, because the amount and recipient are not bound at lock time. That needs a contract change and a redeploy.</p>
+  </article>
+
+  <article>
+    <h3>E3 — The two legs are still not atomic; the retry is not durable <span class="sev h">Partly fixed</span></h3>
+    <p class="where"><code>escrowRelayer.ts:484-498</code> · <code>routes/orders.ts:1769-1844</code></p>
+    <p><code>settleEscrowMatch</code> releases the base leg first, then the quote leg, retrying only in-process twice with a 2 s sleep. If the quote leg still fails, the buyer has the seller's base and the seller's quote is still in escrow, with nothing durable scheduling a retry.</p>
+    <p class="fix"><b>Applied:</b> a half-settled release writes an <code>escrow_half_settled</code> execution event for <b>both</b> orders (released hash, both failure reasons, chain id) through <code>appendTradeExecutionEvent</code>, and <code>bothReleased</code> — not <code>bothLocked</code> — is what marks the trade settled. <b>Still open:</b> no recovery worker reads that record and retries the failed leg, so an operator (or a future worker) still drives the retried <code>release()</code>. Until then a restart can leave the seller short.</p>
+  </article>
+
+  <h2>Not fixed</h2>
+
+  <article>
+    <h3>E7 — LP positions are still not a share of anything <span class="sev l">Low</span></h3>
+    <p class="where"><code>ledger.ts:addLiquidity / removeLiquidity / getLpPositions</code></p>
+    <p><code>addLiquidity</code> debits both assets and computes <code>lpTokens</code> from a float <code>Math.sqrt(amtA * amtB)</code>; <code>removeLiquidity</code> credits exactly the recorded <code>amount_a</code> / <code>amount_b</code> back — no share of a pool, no fees, no relation to the LP tokens. Two LPs adding and removing in any order always get their exact deposits back, so the LP token number is decorative.</p>
+    <p class="fix"><b>Fix:</b> make an LP a share of a real pool balance (pro rata on add and remove, fees accruing to the pool), and remove the LP-token claim from the UI until it is one.</p>
+  </article>
+
+  <h2>Verified sound</h2>
+
+  <article>
+    <h3>Row locks, claims, the escrow gate, ledger-before-broadcast, price protection <span class="sev ok">Holds</span></h3>
+    <p><b>Row-locked ledger</b> — <code>lockForOrder</code>, <code>_unlockFundsImpl</code>, <code>settleTrade</code>, <code>debitAvailable</code>, <code>settleSwap</code>, <code>addLiquidity</code> and <code>removeLiquidity</code> each run in one transaction with <code>SELECT … FOR UPDATE</code>, ordered lock acquisition and rollback. <code>settleTrade</code> refuses with <code>SETTLEMENT_INSUFFICIENT_LOCK</code> rather than <code>GREATEST(locked − x, 0)</code> and debits only the fill cost, so the over-lock stays for the remaining fill or the cancel refund.</p>
+    <p><b>Counter-order claim</b> — <code>orders.ts</code> claims <code>status='pending'</code> + <code>matchedOrderId</code> before any settlement side effect and releases the claim on failure, so two matchers cannot settle the same counter-order.</p>
+    <p><b>Escrow gate</b> — a live deposit forces a full-match fill; a partial fill is refused with a notification and the order left open; an RPC failure fails closed; <code>release()</code> runs only when the fill consumes both orders. The relayer also verifies the deposit's token and amount before releasing, and never releases one leg unless both sides locked.</p>
+    <p><b>Deposit read fails closed</b> — <code>escrowRelayer.ts:getEscrowDeposit</code>: an RPC error throws rather than reading as "no deposit"; a zero-depositor struct is the only "no deposit" answer. <code>release</code> refuses an undeployed chain, a missing relayer key or an already-released deposit.</p>
+    <p><b>EVM orderbook settlement</b> — <code>evmOrderbookEscrow.ts:894-959</code>: <code>settledFills</code> idempotency, <code>retainProof</code> before <code>sendRawTransaction</code>, hash-equality on the returned hash, receipt confirmation and the indexed event for the fee.</p>
+    <p><b>Exact escrow fill planning</b> — <code>orderMatchingAmounts.ts:108-133</code> mirrors the deployed contract's buyer/seller price bounds without floats, refuses unrepresentable fills, and never violates either signed limit; <code>orderPriceAllowsFill</code> protects the taker's limit per counter-order.</p>
+    <p><b>No seeded withdrawals</b> — <code>withdrawals.ts:222-237</code> subtracts <code>seeded</code> from <code>available</code> before a payout, so platform and bot-minted liquidity cannot be withdrawn.</p>
+    <p><b>Order signatures bind their terms</b> — the EVM <code>buildOrderAuthMessage</code> covers symbol, side, quantity, type, price, stop price, chain id, time-in-force, nonce and expiry, verified at <code>routes/orders.ts:660-678</code>; the BSV and Solana challenges are order-bound too.</p>
+  </article>
+
+  <h2>Order to fix</h2>
+
+  <ol class="steps">
+    <li>E3: add the durable retry — a worker that reads <code>escrow_half_settled</code> and re-runs the failed leg, then settles the order only when both legs report <code>ok</code>.</li>
+    <li>E2: redeploy <code>OrahDEXEscrow</code> with the amount and recipient bound at <code>lock</code> and verified in <code>release</code>.</li>
+    <li>E7: give the pool a real reserve so an LP position is a pro-rata share with fees.</li>
+  </ol>
+
+  <footer>
+    <p>Static review, not a penetration test. No build, test suite, contract deploy, mainnet configuration, wallet signature or fund movement was performed. <code>pnpm --filter @workspace/api-server run test</code> and the Hardhat suite are still the checks that decide whether a change behaves.</p>
+    <p><a href="/">Back to OrahDEX</a> · <a href="/full-audit">Full project audit</a> · <a href="https://github.com/aaurah/OrahDEX/tree/Main">Repository</a></p>
+  </footer>
+
+</main>
+
+</body>
+</html>

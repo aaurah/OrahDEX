@@ -269,6 +269,11 @@ router.get(["/trading/readiness", "/order-engine/status"], async (req, res) => {
         matcherEnabled,
         escrowEnabled,
         relayerGasReady,
+        relayerReason: escrowConfig.available
+          ? null
+          : "reason" in escrowConfig
+            ? escrowConfig.reason
+            : "escrow_not_verified",
         relayerStatus: escrowConfig.relayerStatus,
         mainnetRpcVerified: ethereumRpcVerified,
         escrowInterfaceVerified: deployedEscrow.available,

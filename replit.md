@@ -82,6 +82,7 @@ lib/
 - EVM HTLC swaps are chain-specific; a contract address in a manifest does not by itself enable settlement.
 - `OrahDEXOrderbookEscrow` is the same-chain orderbook contract. Ethereum mainnet is recorded at `0x50ca6cebad36bddc73752ad4f0ab6401a1625ed9` with a 10 bps immutable fee recipient of `0x67C7f23eE49B6417661748F23F743C0B274039e2`. Other EVM orderbook chains remain disabled until a wallet-signed deployment and on-chain verification.
 - The generic `OrahDEXEscrow` is separate from orderbook escrow. Existing deployments record relayer `0x5A391a3A2d6d885C412FE24be624126694de08dA`; do not claim those contracts are wallet-owned or enable them as orderbook routes.
+- Historical Ethereum fill discovery is disabled by default. `EVM_ORDERBOOK_SETTLEMENT_DISCOVERY_ENABLED=true` explicitly opts into bounded receipt-only backfill for existing local order pairs; obtain separate approval before enabling production data repair. It never broadcasts transactions or imports unknown wallets' orders.
 - BSV and other non-EVM settlement paths must be verified independently; provider quotes do not count as wallet-to-wallet escrow.
 - CopyVault ERC4626-style copy trading
 - AMM liquidity pools (OrahPair/Factory/Router on Sepolia)

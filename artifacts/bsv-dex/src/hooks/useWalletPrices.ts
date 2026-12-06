@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
+import { API_BASE } from "@/lib/api";
 
-const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
 export interface TokenPrice {
   usd: number;
@@ -56,7 +56,7 @@ export function useWalletPrices(refreshMs = 60_000) {
 
     async function load() {
       try {
-        const res = await fetch(`${BASE}/api/dex/prices`);
+        const res = await fetch(`${API_BASE}/dex/prices`);
         if (!res.ok) throw new Error("price fetch failed");
         const data = await res.json();
         if (alive) {

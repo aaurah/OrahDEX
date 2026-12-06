@@ -42,7 +42,9 @@ test("settlement and readiness normalize key whitespace consistently without cha
   const start = escrowSource.indexOf("function getRelayerAccount()");
   const end = escrowSource.indexOf("type RelayerPreflightAccount", start);
   const account = escrowSource.slice(start, end);
-  assert.match(account, /\?\?\s*""\)\.trim\(\)/);
+  assert.match(account, /EVM_ORDERBOOK_RELAYER_KEY\?\.trim\(\)/);
+  assert.match(account, /EVM_WALLET_SECRET\?\.trim\(\)/);
+  assert.match(account, /primary \|\| fallback \|\| ""/);
   assert.match(account, /privateKeyToAccount\(key\)/);
   const config = escrowSource.slice(
     escrowSource.indexOf("export async function getEvmOrderbookEscrowConfig"),
@@ -89,4 +91,16 @@ test("production relayer diagnostics run independently of the matcher flag", () 
   assert.match(diagnostic, /const matcherEnabled = process\.env\.EVM_ORDERBOOK_MATCHING_ENABLED === "true"/);
   assert.match(diagnostic, /if \(process\.env\.NODE_ENV === "production"\)[\s\S]*inspectRelayerKey/);
   assert.doesNotMatch(diagnostic, /matcherEnabled && process\.env\.NODE_ENV === "production"/);
+});
+
+test("escrow config names the exact relayer blocker and trims pasted secrets", () => {
+  assert.match(escrowSource, /reason: "relayer_not_configured" as const/);
+  assert.match(escrowSource, /reason: "relayer_gas_low" as const/);
+  assert.match(escrowSource, /reason: "escrow_not_verified" as const/);
+  const fnStart = escrowSource.indexOf("function getRelayerAccount()");
+  const fnEnd = escrowSource.indexOf("type RelayerPreflightAccount", fnStart);
+  const relayerAccount = escrowSource.slice(fnStart, fnEnd);
+  assert.match(relayerAccount, /process\.env\.EVM_ORDERBOOK_RELAYER_KEY\?\.trim\(\)/);
+  assert.match(relayerAccount, /process\.env\.EVM_WALLET_SECRET\?\.trim\(\)/);
+  assert.match(relayerAccount, /primary \|\| fallback/);
 });

@@ -20,12 +20,18 @@ import {
 } from "../lib/orderMatchingAmounts.js";
 import { isSameChainExternalEvmCounterOrder } from "../lib/evmOrderMatching.js";
 import { initiateEvmHtlcSession, EVM_CHAINS } from "../lib/evmHtlc.js";
-import { settleEscrowMatch, isEscrowChain, findEscrowChain, ESCROW_ADDRESSES } from "../lib/escrowRelayer.js";
+import {
+  settleEscrowMatch,
+  isEscrowChain,
+  findEscrowDeposits,
+  checkEscrowLegDeposit,
+  ESCROW_ADDRESSES,
+} from "../lib/escrowRelayer.js";
 import type { WalletSource }     from "../lib/orderIntent.js";
 import { BSV_NET } from "../lib/bsvNetworkConfig.js";
 import { recordPlatformFee } from "../lib/feeCollector.js";
 import { BoundedMap } from "../lib/boundedMap.js";
-import { TOKEN_REGISTRY } from "../lib/tokenRegistry.js";
+import { TOKEN_REGISTRY, getTokenInfo, isNativeAsset } from "../lib/tokenRegistry.js";
 import {
   EVM_ORDERBOOK_RECOVERY_CURSOR_RETENTION_MS,
   getEvmOrderbookEscrowConfig,
@@ -1063,7 +1069,12 @@ router.post("/orders", async (req, res) => {
       // decimal for both limit and triggered-stop price filtering.
       const hasIncomingPriceLimit = isLimit || isStopTriggered;
       const incomingLimitPriceText = hasIncomingPriceLimit ? priceText : undefined;
-      const requiresDefiWalletToWallet = walletSource === "external" && networkType === "evm";
+      // An order funded from the internal ledger (`ledger:` fundingRef) settles
+      // in the ledger, so it must not be restricted to wallet-settled
+      // counterparties — that pairing could never settle (see below).
+      const incomingLedgerFunded = (fundingRef ?? "").startsWith("ledger:");
+      const requiresDefiWalletToWallet =
+        walletSource === "external" && networkType === "evm" && !incomingLedgerFunded;
       const walletToWalletCandidateConditions = requiresDefiWalletToWallet
         ? [
             ...(chainId == null ? [sql`false`] : [eq(ordersTable.chainId, chainId)]),
@@ -1151,7 +1162,8 @@ router.post("/orders", async (req, res) => {
       const [baseAsset, quoteAsset = "USDT"] = symbol.split("/");
 
       for (const match of eligibleMatches) {
-        if (remainingQty <= 0.000001) break;
+        // Exact 18-decimal remainder — a dust remainder is not "filled".
+        if (remainingQtyRawTotal === 0n) break;
 
         // Use remainingQuantity directly — it is always kept up-to-date by
         // prior partial fills, so we must NOT subtract filledQuantity again
@@ -1222,7 +1234,13 @@ router.post("/orders", async (req, res) => {
         //   • match.fundingRef starts with "evm-sig:" or "evm-balance:"  (counter-order)
         //     OR the counter-order's address is 0x-prefixed with no internal fundingRef
         // Bot orders always use the internal ledger and are never EVM-HTLC candidates.
-        const incomingIsEvmExternal = walletSource === "external" && networkType === "evm";
+        // An order funded from the internal ledger (`ledger:` fundingRef) settles
+        // in the ledger, never on-chain: taking the on-chain branch for it would
+        // skip `settleTrade` and strand its locked ledger balance.
+        const incomingIsEvmExternal =
+          walletSource === "external" &&
+          networkType === "evm" &&
+          !incomingLedgerFunded;
         const matchFundingRef0 = match.fundingRef ?? "";
         const matchIsEvmExternal = !isBot && (
           matchFundingRef0.startsWith("evm-sig:") ||
@@ -1256,12 +1274,83 @@ router.post("/orders", async (req, res) => {
           try {
             const buyerOrderId  = side === "buy"  ? id : match.id;
             const sellerOrderId = side === "sell" ? id : match.id;
-            [prefetchedBuyerChain, prefetchedSellerChain] = await Promise.all([
-              findEscrowChain(buyerOrderId),
-              findEscrowChain(sellerOrderId),
+            const [buyerDeposits, sellerDeposits] = await Promise.all([
+              findEscrowDeposits(buyerOrderId),
+              findEscrowDeposits(sellerOrderId),
             ]);
+
+            // ── Ambiguous deposit: the same order locked on 2+ chains ────
+            // The contract holds one deposit per orderId per chain, so a
+            // user who locked on two chains would get one released and the
+            // other stranded with no record. Refuse this match outright;
+            // the user cancels to refund both locks.
+            if (buyerDeposits.length > 1 || sellerDeposits.length > 1) {
+              const which = [
+                sellerDeposits.length > 1 ? `seller (${sellerDeposits.length} chains)` : null,
+                buyerDeposits.length > 1 ? `buyer (${buyerDeposits.length} chains)` : null,
+              ].filter(Boolean).join(" and ");
+              for (const addr of [buyerAddress, sellerAddress]) {
+                pushNotification(addr, {
+                  type:  "settlement_skipped",
+                  title: "Match needs review",
+                  body:  "Your order is locked in escrow on more than one network. Cancel the order to refund every lock, then re-place it on a single network.",
+                  pair:  symbol,
+                });
+              }
+              req.log.warn(
+                { incomingId: id, matchId: match.id, which },
+                "orders: escrow precheck — deposits on multiple chains, skipping match",
+              );
+              continue;
+            }
+
+            prefetchedBuyerChain  = buyerDeposits[0]?.chainId ?? null;
+            prefetchedSellerChain = sellerDeposits[0]?.chainId ?? null;
             escrowAnyDeposit =
               prefetchedBuyerChain !== null || prefetchedSellerChain !== null;
+
+            // ── Deposit amount must cover the leg it releases ────────────
+            // `release(orderId, recipient)` pays out the WHOLE deposit, so a
+            // party who locked far less than their order — a dust amount, or a
+            // token with different decimals — would still receive the
+            // counterparty's full leg. Compare the deposit with the amount
+            // this fill needs before anything is released.
+            const legProblems: string[] = [];
+            const buyerDep = buyerDeposits[0];
+            if (buyerDep) {
+              const check = checkEscrowLegDeposit({
+                chainId:      buyerDep.chainId,
+                deposit:      buyerDep.deposit,
+                asset:        quoteAsset,
+                ledgerAmount: fillValueStr,
+              });
+              if (!check.ok) legProblems.push(`buyer ${check.reason}`);
+            }
+            const sellerDep = sellerDeposits[0];
+            if (sellerDep) {
+              const check = checkEscrowLegDeposit({
+                chainId:      sellerDep.chainId,
+                deposit:      sellerDep.deposit,
+                asset:        baseAsset!,
+                ledgerAmount: fillQtyStr,
+              });
+              if (!check.ok) legProblems.push(`seller ${check.reason}`);
+            }
+            if (legProblems.length > 0) {
+              for (const addr of [buyerAddress, sellerAddress]) {
+                pushNotification(addr, {
+                  type:  "settlement_skipped",
+                  title: "Escrow lock doesn't match this fill",
+                  body:  "The amount or asset locked in escrow does not cover this match. Your funds are safe in escrow — cancel the order to refund, then lock the full order amount.",
+                  pair:  symbol,
+                });
+              }
+              req.log.warn(
+                { incomingId: id, matchId: match.id, fillQty: fillQtyStr, fillValue: fillValueStr, legProblems },
+                "orders: escrow precheck — deposit does not cover the fill, skipping match",
+              );
+              continue;
+            }
           } catch (err: any) {
             // Fail-closed: if we can't read any escrow chain, assume the
             // worst (deposit might exist) and gate the trade. Better to
@@ -1274,8 +1363,11 @@ router.post("/orders", async (req, res) => {
           }
 
           if (escrowAnyDeposit) {
-            const incomingFullyConsumed = (remainingQty - fillQty) <= 0.000001;
-            const matchFullyConsumed    = (matchAvail   - fillQty) <= 0.000001;
+            // Exact 18-decimal remainders: `release()` drains the WHOLE
+            // deposit, so only a fill that consumes BOTH orders completely may
+            // settle on-chain. No float epsilon here.
+            const incomingFullyConsumed = remainingQtyRawTotal - fillQtyRaw === 0n;
+            const matchFullyConsumed    = matchAvailRaw - fillQtyRaw === 0n;
             if (!incomingFullyConsumed || !matchFullyConsumed) {
               // Locked funds + partial fill → skip THIS match entirely.
               // Order remains open; another match attempt may succeed.
@@ -1439,6 +1531,19 @@ router.post("/orders", async (req, res) => {
               });
             }
           }
+          // Internal-ledger funding against a wallet-settled counterparty: the
+          // ledger lock cannot cover a counterparty whose balance was never
+          // locked in the ledger, so the fill is refused before any funds move.
+          if (String(fillErr?.message ?? "").startsWith("SETTLEMENT_INSUFFICIENT_LOCK")) {
+            for (const addr of [buyerAddress, sellerAddress]) {
+              pushNotification(addr, {
+                type:  "settlement_skipped",
+                title: "Match skipped",
+                body:  "The match could not settle: exchange-balance funds and wallet-settled funds cannot be mixed in one fill. Your order stays open and your funds are unlocked — cancel to refund.",
+                pair:  symbol,
+              });
+            }
+          }
           continue;
         }
 
@@ -1555,12 +1660,13 @@ router.post("/orders", async (req, res) => {
           // fully. Otherwise the first partial fill would send the entire
           // locked amount to one counterparty — direct funds-loss bug.
           //
-          // NOTE: `remainingQty` was already decremented at line ~513
-          // (`remainingQty -= fillQty`). So the post-fill remainder for the
-          // incoming order IS `remainingQty` itself — do NOT subtract fillQty
-          // again or you double-count and let partial fills slip through.
-          const epsilon = 0.000001;
-          const isIncomingFullyFilled = remainingQty <= epsilon;
+          // NOTE: `remainingQtyRawTotal` was already decremented above
+          // (`remainingQtyRawTotal -= fillQtyRaw`). So the post-fill remainder
+          // for the incoming order IS `remainingQtyRawTotal` itself — do NOT
+          // subtract fillQty again or you double-count and let partial fills
+          // slip through. Exact 18-decimal comparison: no float epsilon, so a
+          // dust remainder is never treated as a completed fill.
+          const isIncomingFullyFilled = remainingQtyRawTotal === 0n;
           const isFullMatchFill       = isMatchFullyFilled && isIncomingFullyFilled;
 
           if (anyEscrowDeposit && !isFullMatchFill) {
@@ -1626,7 +1732,9 @@ router.post("/orders", async (req, res) => {
                 }
                 const friendly = result.skipReason.includes("cross-chain")
                   ? "Match found across different chains. Your funds are safe in escrow — cancel to refund and re-place matching your counterparty's chain."
-                  : result.skipReason.includes("seller did not")
+                  : result.skipReason.includes("more than one chain")
+                    ? "Your order is locked in escrow on more than one network. Cancel to refund every lock, then re-place it on a single network."
+                    : result.skipReason.includes("seller did not")
                     ? "Counterparty (seller) didn't complete on-chain lock. If you locked, your funds are safe — cancel to refund."
                     : result.skipReason.includes("buyer did not")
                       ? "Counterparty (buyer) didn't complete on-chain lock. If you locked, your funds are safe — cancel to refund."
@@ -1666,8 +1774,10 @@ router.post("/orders", async (req, res) => {
                 });
               }
               // If BOTH legs released, we have a complete on-chain settlement
-              // and the HTLC fallback must be suppressed.
-              if (result.baseLeg.ok && result.quoteLeg.ok) {
+              // and the HTLC fallback must be suppressed. `bothReleased` —
+              // never `bothLocked` — is what means the trade fully settled:
+              // both sides can have locked and still leave a leg unreleased.
+              if (result.bothReleased) {
                 escrowSettled = true;
               }
               // ── Single-leg release: still suppress HTLC ─────────────────
@@ -1696,6 +1806,43 @@ router.post("/orders", async (req, res) => {
                     body:  "One side of the trade settled on-chain but the other failed. Support has been notified — your funds are not at risk. Please contact support if not resolved within 1 hour.",
                     pair:  symbol,
                   });
+                }
+                // ── Durable record of the half-settled state ────────────────
+                // The in-process retry above is not durable: a restart loses
+                // it, and the side whose leg did not release stays short
+                // until an operator intervenes. Persist an execution event for
+                // BOTH orders so the unsettled leg is visible in the tracker
+                // and a release() retry can be driven from it.
+                for (const [subjectId, ownerAddress] of [
+                  [id, body.walletAddress],
+                  [match.id, match.walletAddress],
+                ] as const) {
+                  try {
+                    await appendTradeExecutionEvent({
+                      subjectType: "order",
+                      subjectId,
+                      ownerAddress,
+                      event: {
+                        stage: "escrow_half_settled",
+                        status: "failed",
+                        title: "On-chain settlement is incomplete",
+                        detail:
+                          `Counter-order ${subjectId === id ? match.id : id}: ` +
+                          `base leg ${result.baseLeg.ok ? "released" : `failed (${result.baseLeg.reason ?? "unknown"})`}, ` +
+                          `quote leg ${result.quoteLeg.ok ? "released" : `failed (${result.quoteLeg.reason ?? "unknown"})`}. ` +
+                          "One leg of this trade is still locked in escrow and needs a release retry.",
+                        source: "chain_receipt",
+                        chainId: result.resolvedChainId ?? null,
+                        txHash:
+                          (result.baseLeg.ok ? result.baseLeg.txHash : result.quoteLeg.txHash) ?? null,
+                      },
+                    });
+                  } catch (eventError) {
+                    req.log.error(
+                      { err: eventError, orderId: subjectId, tradeId },
+                      "orders: half-settled execution record could not be persisted",
+                    );
+                  }
                 }
               }
               if (result.baseLeg.ok || result.quoteLeg.ok) {
@@ -2128,6 +2275,67 @@ router.post("/orders", async (req, res) => {
   }
 });
 
+// ── GET /orders/escrow-locked ────────────────────────────────────────────────
+// Live escrow deposits held on-chain for this wallet's open orders, per asset.
+//
+// Those coins/tokens have already LEFT the wallet — they sit in the escrow
+// contract — so they are not part of the free balance the trade form shows as
+// Available. Reporting them separately is what keeps "available for trade"
+// honest: the trade form shows what can still be spent, and this shows what is
+// already reserved for an open order. Must be declared before /orders/:orderId.
+router.get("/orders/escrow-locked", async (req, res) => {
+  const walletAddress = String(req.query.walletAddress ?? "").trim();
+  if (!walletAddress) {
+    res.status(400).json({ error: "walletAddress is required" });
+    return;
+  }
+  try {
+    // Only orders funded by an on-chain escrow lock can hold a deposit.
+    const { rows } = await pool.query<{ id: string; symbol: string; side: string }>(
+      `SELECT id, symbol, side FROM orders
+        WHERE LOWER(wallet_address) = LOWER($1)
+          AND status IN ('open', 'pending', 'processing', 'partial')
+          AND funding_ref LIKE 'evm-order:%'
+        ORDER BY created_at DESC
+        LIMIT 25`,
+      [walletAddress],
+    );
+
+    const totals: Record<string, number> = {};
+    const deposits: Array<{ orderId: string; chainId: number; asset: string; amount: string }> = [];
+    for (const row of rows) {
+      const found = await findEscrowDeposits(row.id);
+      const [base, quote = "USDT"] = String(row.symbol ?? "").split("/");
+      // A buy order locks the quote asset; a sell order locks the base asset.
+      const asset = String(row.side) === "buy" ? quote : base;
+      const native = found.length > 0 && isNativeAsset(found[0]!.chainId, asset);
+      const decimals = found.length === 0
+        ? 18
+        : native
+          ? 18
+          : getTokenInfo(found[0]!.chainId, asset)?.decimals ?? 18;
+      for (const f of found) {
+        const amount = formatUnits(f.deposit.amount, decimals);
+        const value = parseFloat(amount);
+        if (!Number.isFinite(value) || value <= 0) continue;
+        totals[asset] = (totals[asset] ?? 0) + value;
+        deposits.push({ orderId: row.id, chainId: f.chainId, asset, amount });
+      }
+    }
+
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ walletAddress, deposits, totals });
+  } catch (err: any) {
+    // Fail closed: an unreadable escrow balance is reported as unavailable,
+    // never as zero, so the trade form cannot present locked funds as free.
+    req.log.error({ err: err?.message, walletAddress }, "Failed to read escrow-locked balances");
+    res.status(503).json({
+      error: "Escrow balances could not be read right now. No balance was changed.",
+      code: "ESCROW_BALANCE_UNAVAILABLE",
+    });
+  }
+});
+
 // ── GET /orders/:orderId ──────────────────────────────────────────────────────
 router.get("/orders/:orderId", async (req, res) => {
   try {
@@ -2491,7 +2699,15 @@ router.delete("/orders/:orderId", async (req, res) => {
         lockPrice = mktRows[0] ? parseFloat(mktRows[0].last_price) : 0;
       }
 
-      const lockAmount = side === "buy" ? lockPrice * remaining : remaining;
+      // The placement lock mirrors POST /orders: a market buy reserves
+      // qty * price * 1.005 (the 0.5% slippage buffer), every other order
+      // reserves qty * price (buy) or qty (sell). Unlocking only the
+      // un-buffered amount left the buffer locked forever, so the available
+      // balance never fully came back for the next trade. The LEAST/ GREATEST
+      // clamp below still caps the release at what is actually locked.
+      const reservationFactor =
+        side === "buy" && String(orderRow.type ?? "") === "market" ? 1.005 : 1;
+      const lockAmount = (side === "buy" ? lockPrice * remaining : remaining) * reservationFactor;
 
       // Step 3: Unlock reserved balance in the same transaction
       if (lockAmount > 0 && lockAsset) {
