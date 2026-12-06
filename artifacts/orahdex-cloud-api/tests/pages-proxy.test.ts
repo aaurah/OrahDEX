@@ -395,3 +395,142 @@ test("Pages proxy enforces the request-body size limit", async () => {
   assert.equal(response.status, 413);
   assert.equal(upstreamCalled, false);
 });
+
+test("Pages proxy forwards HandCash wallet reads to the active API", async () => {
+  const forwarded: string[] = [];
+  globalThis.fetch = async (input) => {
+    forwarded.push(String(input));
+    return Response.json({ url: "https://app.handcash.io/#/authorizeApp?appId=abc" });
+  };
+
+  const routes = [
+    "/api/handcash/auth-url",
+    "/api/handcash/profile?authToken=user-token",
+    "/api/handcash/balance?authToken=user-token",
+    "/api/handcash/resolve-handle?handle=satoshi",
+  ];
+
+  for (const route of routes) {
+    const response = await onRequest({
+      request: new Request(`https://orahdex-preview.pages.dev${route}`),
+    });
+    assert.equal(response.status, 200, route);
+  }
+
+  assert.equal(forwarded.length, routes.length);
+  routes.forEach((route, index) => {
+    const upstream = new URL(forwarded[index]);
+    assert.equal(upstream.origin, "https://orah-dex.replit.app", route);
+    assert.equal(upstream.pathname + upstream.search, route, route);
+  });
+});
+
+test("Pages proxy forwards a HandCash payment with its body", async () => {
+  let capturedMethod = "";
+  let capturedPath = "";
+  let capturedOrigin = "";
+  let capturedBody = "";
+  globalThis.fetch = async (input, init) => {
+    capturedMethod = String(init?.method);
+    capturedOrigin = new URL(String(input)).origin;
+    capturedPath = new URL(String(input)).pathname;
+    capturedBody = await new Response(init?.body).text();
+    return Response.json({ txid: "abc", status: "success" });
+  };
+
+  const response = await onRequest({
+    request: new Request("https://orahdex.example/api/handcash/pay", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ authToken: "user-token", destination: "satoshi", amount: 0.001 }),
+    }),
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(capturedMethod, "POST");
+  assert.equal(capturedOrigin, "https://orah-dex.replit.app");
+  assert.equal(capturedPath, "/api/handcash/pay");
+  assert.deepEqual(JSON.parse(capturedBody), {
+    authToken: "user-token",
+    destination: "satoshi",
+    amount: 0.001,
+  });
+});
+
+test("Pages proxy keeps HandCash payment POST-only", async () => {
+  let upstreamCalled = false;
+  globalThis.fetch = async () => {
+    upstreamCalled = true;
+    return new Response("unexpected");
+  };
+
+  const getPayment = await onRequest({
+    request: new Request("https://orahdex.example/api/handcash/pay"),
+  });
+  const deletePayment = await onRequest({
+    request: new Request("https://orahdex.example/api/handcash/pay", { method: "DELETE" }),
+  });
+  const postAuthUrl = await onRequest({
+    request: new Request("https://orahdex.example/api/handcash/auth-url", {
+      method: "POST",
+      body: "{}",
+    }),
+  });
+
+  assert.equal(getPayment.status, 405);
+  assert.equal(deletePayment.status, 405);
+  assert.equal(postAuthUrl.status, 405);
+  assert.equal(upstreamCalled, false);
+});
+
+test("Pages proxy rejects unlisted HandCash routes", async () => {
+  let upstreamCalled = false;
+  globalThis.fetch = async () => {
+    upstreamCalled = true;
+    return new Response("unexpected");
+  };
+
+  for (const route of ["/api/handcash/payout", "/api/handcash/pay/confirm"]) {
+    const response = await onRequest({
+      request: new Request(`https://orahdex.example${route}`),
+    });
+    assert.equal(response.status, 403, route);
+  }
+  assert.equal(upstreamCalled, false);
+});
+
+test("Pages proxy enforces the body limit on HandCash payments", async () => {
+  let upstreamCalled = false;
+  globalThis.fetch = async () => {
+    upstreamCalled = true;
+    return new Response("unexpected");
+  };
+  const response = await onRequest({
+    request: new Request("https://orahdex.example/api/handcash/pay", {
+      method: "POST",
+      body: "x".repeat(64 * 1024 + 1),
+    }),
+  });
+  assert.equal(response.status, 413);
+  assert.equal(upstreamCalled, false);
+});
+
+test("Pages proxy passes the unconfigured HandCash 503 through unchanged", async () => {
+  const body = {
+    error:
+      "HandCash is not configured: HANDCASH_APP_ID and HANDCASH_APP_SECRET are not set. " +
+      "Add them to the server environment and restart the API process — secrets are loaded only at startup, so a running server keeps returning this until it restarts.",
+  };
+  globalThis.fetch = async () =>
+    new Response(JSON.stringify(body), {
+      status: 503,
+      headers: { "content-type": "application/json" },
+    });
+
+  const response = await onRequest({
+    request: new Request("https://orahdex.example/api/handcash/auth-url"),
+  });
+
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), body);
+});
