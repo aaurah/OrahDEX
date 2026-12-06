@@ -43,6 +43,16 @@ export const onRequest = async (
     incoming.pathname === "/api/letsexchange/exchange";
   const isSwapPostRoute =
     isSwapEstimateRoute || isSwapRouteCheck || isSwapExecutionRoute;
+  // HandCash wallet bridge. The reads resolve a public profile or the user's own
+  // spendable balance; the only write is a BSV payment the user authorises with
+  // their HandCash authToken. The proxy forwards these calls, it never signs
+  // them, and HANDCASH_APP_ID / HANDCASH_APP_SECRET stay on the API server.
+  const isHandCashReadRoute =
+    incoming.pathname === "/api/handcash/auth-url" ||
+    incoming.pathname === "/api/handcash/profile" ||
+    incoming.pathname === "/api/handcash/balance" ||
+    incoming.pathname === "/api/handcash/resolve-handle";
+  const isHandCashPayRoute = incoming.pathname === "/api/handcash/pay";
 
   // Serve live, read-only market data from the active app API. Keep the
   // separately staged escrow order API isolated and fail-closed. Provider
@@ -58,7 +68,9 @@ export const onRequest = async (
     isSimpleSwapCatalogRoute ||
     isSwapCurrenciesRoute ||
     isSwapStatusRoute ||
-    isSwapPostRoute;
+    isSwapPostRoute ||
+    isHandCashReadRoute ||
+    isHandCashPayRoute;
 
   if (!allowed) {
     return new Response(
@@ -73,11 +85,12 @@ export const onRequest = async (
   const method = context.request.method.toUpperCase();
   const orderIdRoute = /^\/api\/orders\/[^/]+$/.test(incoming.pathname);
   const methodAllowed =
-    (method === "GET" && !isSwapPostRoute) ||
+    (method === "GET" && !isSwapPostRoute && !isHandCashPayRoute) ||
     (method === "POST" &&
       (incoming.pathname === "/api/orders" ||
         incoming.pathname === "/api/orders/recover-evm" ||
-        isSwapPostRoute)) ||
+        isSwapPostRoute ||
+        isHandCashPayRoute)) ||
     (method === "DELETE" && orderIdRoute);
 
   if (!methodAllowed) {

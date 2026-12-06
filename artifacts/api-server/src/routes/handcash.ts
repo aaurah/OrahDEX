@@ -1,39 +1,79 @@
 import { Router } from "express";
 import { logger } from "../lib/logger.js";
+import { getHandCashCredentials } from "../lib/handcashCredentials.js";
 
 const router = Router();
 
 let sdkInstance: any        = null;
-let sdkImportAttempted      = false;
+let sdkInstanceKey          = "";
+let sdkImportFailed         = false;
 
 async function getSDK(): Promise<any> {
-  if (sdkInstance)        return sdkInstance;
-  if (sdkImportAttempted) return null;
-  sdkImportAttempted = true;
-  /* Read from process.env at call time — not at module load — so secrets
-     injected after the binary was built are always picked up correctly. */
-  const appId     = process.env.HANDCASH_APP_ID;
-  const appSecret = process.env.HANDCASH_APP_SECRET;
+  /* Credentials come from the environment first, then the admin panel, and are
+     read at call time rather than module load. The "not configured" case is
+     never cached: a process that answered 503 once must not stay broken after
+     the operator saves the values. */
+  const { appId, appSecret } = await getHandCashCredentials();
   if (!appId || !appSecret) {
-    logger.warn("HandCash: HANDCASH_APP_ID / HANDCASH_APP_SECRET not set");
+    logger.warn("HandCash: app ID / secret not configured (admin panel or environment)");
     return null;
   }
+  if (sdkImportFailed) return null;
+  // Key the cached client on the credentials so a rotated app ID or secret is
+  // never served from a stale instance when a supervisor injects a new env into
+  // the running process.
+  const key = `${appId}:${appSecret}`;
+  if (sdkInstance && sdkInstanceKey === key) return sdkInstance;
   try {
     const { getInstance } = await import("@handcash/sdk");
-    sdkInstance = getInstance({ appId, appSecret });
+    sdkInstance    = getInstance({ appId, appSecret });
+    sdkInstanceKey = key;
     return sdkInstance;
   } catch (err) {
+    sdkImportFailed = true;
     logger.warn({ err }, "HandCash SDK import failed — is @handcash/sdk installed?");
     return null;
   }
 }
 
+/* Which credential is missing, so an operator sees the exact field instead of a
+   generic "not configured". */
+async function missingHandCashCredentials(): Promise<string[]> {
+  const { appId, appSecret } = await getHandCashCredentials();
+  const missing: string[] = [];
+  if (!appId)     missing.push("the HandCash App ID");
+  if (!appSecret) missing.push("the HandCash App Secret");
+  return missing;
+}
+
+/* 503 body for an unusable HandCash client. It names what is missing and both
+   ways to fix it: the admin panel applies immediately, while environment
+   secrets are only read at process start. */
+async function sendHandCashUnavailable(res: any) {
+  const { appId, appSecret } = await getHandCashCredentials();
+  if (appId && appSecret) {
+    return void res.status(503).json({
+      error:
+        "HandCash SDK failed to load on this server (@handcash/sdk import error); the app ID and secret are set.",
+    });
+  }
+  const missing = await missingHandCashCredentials();
+  const names = missing.join(" and ");
+  return void res.status(503).json({
+    error:
+      `HandCash is not configured: ${names} ${missing.length > 1 ? "are" : "is"} missing. ` +
+      `Set ${missing.length > 1 ? "them" : "it"} in Admin → Integrations, which applies immediately, ` +
+      "or in the server environment (HANDCASH_APP_ID / HANDCASH_APP_SECRET), which needs an API restart.",
+  });
+}
+
 // ─── GET /api/handcash/auth-url ───────────────────────────────────────────────
 // Returns the HandCash OAuth redirect URL for this app.
 router.get("/handcash/auth-url", async (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   try {
     const sdk = await getSDK();
-    if (!sdk) return void res.status(503).json({ error: "HandCash not configured — add HANDCASH_APP_ID and HANDCASH_APP_SECRET" });
+    if (!sdk) return sendHandCashUnavailable(res);
     const url = sdk.getRedirectionUrl();
     res.json({ url });
   } catch (err: any) {
@@ -44,49 +84,62 @@ router.get("/handcash/auth-url", async (_req, res) => {
 
 // ─── GET /api/handcash/profile?authToken=... ─────────────────────────────────
 // Returns the connected user's profile (handle, displayName, avatarUrl).
-router.get("/handcash/profile", async (req, res) => {
-  const { authToken } = req.query;
+router.route("/handcash/profile").all(async (req, res, next) => {
+  if (req.method !== "GET" && req.method !== "POST") return next();
+  res.setHeader("Cache-Control", "no-store");
+  const authToken = req.method === "POST" ? req.body?.authToken : req.query.authToken;
   if (!authToken || typeof authToken !== "string") {
     return void res.status(400).json({ error: "authToken required" });
   }
   try {
     const sdk = await getSDK();
-    if (!sdk) return void res.status(503).json({ error: "HandCash not configured" });
+    if (!sdk) return sendHandCashUnavailable(res);
     const { Connect } = await import("@handcash/sdk");
     const client  = sdk.getAccountClient(authToken);
-    const result  = await Connect.getCurrentUserProfile({ client });
-    const pub     = (result as any)?.data?.publicProfile ?? {};
+    const result  = await Connect.getCurrentUserProfile({ client, throwOnError: true });
+    const pub     = (result as any)?.data?.publicProfile;
+    if (!pub || typeof pub.handle !== "string" || !pub.handle.trim()) {
+      throw new Error("Invalid HandCash profile");
+    }
     res.json({
       handle:      pub.handle      ?? "",
       displayName: pub.displayName ?? pub.handle ?? "",
       avatarUrl:   pub.avatarUrl   ?? null,
-      paymail:     `${pub.handle}@handcash.io`,
+      paymail:     pub.paymail ?? `${pub.handle}@handcash.io`,
     });
-  } catch (err: any) {
-    logger.error({ err }, "HandCash profile error");
-    res.status(400).json({ error: err?.message ?? "Failed to get profile" });
+  } catch {
+    // SDK errors can include request headers containing app-secret/auth tokens.
+    logger.warn("HandCash profile authorization failed");
+    res.status(400).json({ error: "HandCash authorization failed. Reconnect and allow public profile access in HandCash." });
   }
 });
 
 // ─── GET /api/handcash/balance?authToken=... ─────────────────────────────────
 // Returns the user's spendable BSV balance.
-router.get("/handcash/balance", async (req, res) => {
-  const { authToken } = req.query;
+router.route("/handcash/balance").all(async (req, res, next) => {
+  if (req.method !== "GET" && req.method !== "POST") return next();
+  res.setHeader("Cache-Control", "no-store");
+  const authToken = req.method === "POST" ? req.body?.authToken : req.query.authToken;
   if (!authToken || typeof authToken !== "string") {
     return void res.status(400).json({ error: "authToken required" });
   }
   try {
     const sdk = await getSDK();
-    if (!sdk) return void res.status(503).json({ error: "HandCash not configured" });
+    if (!sdk) return sendHandCashUnavailable(res);
     const { Connect } = await import("@handcash/sdk");
     const client  = sdk.getAccountClient(authToken);
-    const result  = await Connect.getSpendableBalances({ client });
-    const items   = (result as any)?.data?.items ?? [];
+    const result  = await Connect.getSpendableBalances({ client, throwOnError: true });
+    const items   = (result as any)?.data?.items;
+    if (!Array.isArray(items)) throw new Error("Invalid HandCash balances");
     const bsvItem = items.find((i: any) => i.currencyCode === "BSV");
-    res.json({ bsv: bsvItem?.amount ?? 0, items });
-  } catch (err: any) {
-    logger.error({ err }, "HandCash balance error");
-    res.status(400).json({ error: err?.message ?? "Failed to get balance" });
+    const bsv = bsvItem?.spendableBalance;
+    if (typeof bsv !== "number" || !Number.isFinite(bsv) || bsv < 0) {
+      throw new Error("BSV spendable balance unavailable");
+    }
+    res.json({ bsv, items });
+  } catch {
+    logger.warn("HandCash balance request failed");
+    res.status(400).json({ error: "Could not read HandCash spendable BSV balance. Check balance permissions in HandCash." });
   }
 });
 
@@ -104,7 +157,7 @@ router.post("/handcash/pay", async (req, res) => {
   }
   try {
     const sdk = await getSDK();
-    if (!sdk) return void res.status(503).json({ error: "HandCash not configured" });
+    if (!sdk) return sendHandCashUnavailable(res);
     const { Connect } = await import("@handcash/sdk");
     const client = sdk.getAccountClient(authToken);
     const result = await Connect.pay({
