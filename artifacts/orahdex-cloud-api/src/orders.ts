@@ -1087,6 +1087,39 @@ export async function handleOrderRequest(
   const url = new URL(request.url);
   const method = request.method.toUpperCase();
 
+  if (url.pathname === "/api/trading/readiness") {
+    if (method !== "GET") return json({ error: "Method not allowed" }, 405);
+    const symbol = (url.searchParams.get("symbol") ?? "").trim().toUpperCase();
+    if (!/^[A-Z0-9._-]{1,40}\/[A-Z0-9._-]{1,40}$/.test(symbol)) return json({ error: "Invalid symbol" }, 400);
+    const config = await getOrderbookConfig(env);
+    const supported = symbol === SYMBOL;
+    const walletCompatible = url.searchParams.get("walletChainId") === "1";
+    let activePricedPair = false;
+    let canonicalTokenContractsAndDecimals = false;
+    if (supported && config.available) {
+      try {
+        const market = await env.DB.prepare("SELECT enabled, status, last_price FROM markets WHERE symbol = ? LIMIT 1").bind(symbol).first<{enabled: number; status: string; last_price: string}>();
+        activePricedPair = market?.enabled === 1 && market.status === "active" && Number.isFinite(Number(market.last_price)) && Number(market.last_price) > 0;
+        const decimals = await publicClient(env).readContract({address: A8_ADDRESS, abi: parseAbi(["function decimals() view returns (uint8)"]), functionName: "decimals"});
+        canonicalTokenContractsAndDecimals = Number(decimals) === 18;
+      } catch { /* fail closed */ }
+    }
+    const available = config.available && supported && activePricedPair && canonicalTokenContractsAndDecimals;
+    const assets = supported ? [{symbol:"A8",address:A8_ADDRESS,decimals:18},{symbol:"ETH",address:null,decimals:18}] : [];
+    const reason = available ? "Verified Cloudflare Ethereum limit-order route." : config.reason ?? "Pair or token verification unavailable on Cloudflare.";
+    return json({
+      symbol,
+      pairIdentity:{state:canonicalTokenContractsAndDecimals ? "verified" : "unresolved",canonicalNetwork:canonicalTokenContractsAndDecimals ? {family:"evm",chainId:1,name:"Ethereum"} : null,assets,reason},
+      activation:{matcherEnabled:config.available,escrowEnabled:config.available,relayerGasReady:config.available,mainnetRpcVerified:config.available,escrowInterfaceVerified:config.available},
+      routes:{
+        ethereumWalletOrderbook:{available,walletCompatible,reason,checks:{activePricedPair,canonicalTokenContractsAndDecimals},canPlaceLimit:available && walletCompatible,immediateLiquidity:false,immediateLiquidityNote:"Immediate execution not verified.",feeBps:config.feeBps ?? null,assets},
+        walletToWalletOrderbook:{available,route:available ? "ethereum-wallet-orderbook" : null,chainId:available ? 1 : null,feeBps:config.feeBps ?? null,reason},
+        orderbook:{state:"unavailable",eligibleOrderCount:0,note:"Eligible depth not verified by this endpoint."}
+      },
+      networkCoverage:{evm:[{chainId:1,name:"Ethereum",orderbook:available ? "available" : "unavailable",reason}],nonEvm:[]}
+    });
+  }
+
   if (url.pathname === "/api/orders/evm-settlement/config") {
     if (method !== "GET") return json({ error: "Method not allowed" }, 405);
     return json(await getOrderbookConfig(env));
