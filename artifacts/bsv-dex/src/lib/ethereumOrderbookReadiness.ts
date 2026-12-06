@@ -60,31 +60,31 @@ export function getEthereumOrderbookBlockerMessage(
   }
 
   const activation = readiness.activation;
-  if (!activation) {
+  if (!activation || !readiness.pairIdentity || !readiness.routes?.ethereumWalletOrderbook?.checks) {
     return "Ethereum orderbook readiness could not be verified. New wallet-funded orders are disabled.";
   }
-  if (!activation.matcherEnabled) {
+  if (activation.matcherEnabled !== true) {
     return "Ethereum wallet order matching is disabled or paused by admin.";
   }
-  if (!activation.escrowEnabled) {
+  if (activation.escrowEnabled !== true) {
     return "Ethereum wallet escrow is disabled or paused by admin.";
   }
-  if (!activation.mainnetRpcVerified || !activation.escrowInterfaceVerified) {
+  if (activation.mainnetRpcVerified !== true || activation.escrowInterfaceVerified !== true) {
     return "Ethereum Mainnet RPC or escrow contract interface verification failed.";
   }
-  if (!activation.relayerGasReady) {
+  if (activation.relayerGasReady !== true) {
     return "Ethereum relayer or gas reserve readiness check did not pass.";
   }
 
   const route = readiness.routes.ethereumWalletOrderbook;
   if (
     readiness.pairIdentity.state !== "verified" ||
-    route.checks.activePricedPair === false ||
-    route.checks.canonicalTokenContractsAndDecimals === false
+    route.checks.activePricedPair !== true ||
+    route.checks.canonicalTokenContractsAndDecimals !== true
   ) {
     return "No verified wallet-orderbook escrow settlement and refund/recovery path for this pair or network.";
   }
-  if (!route.available || !route.walletCompatible) {
+  if (route.available !== true || route.walletCompatible !== true || route.canPlaceLimit !== true) {
     return route.reason || "No verified wallet-orderbook escrow settlement and refund/recovery path for this pair or network.";
   }
   return null;
