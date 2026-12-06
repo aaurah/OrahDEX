@@ -1,8 +1,19 @@
 import "./index.css";
+import { githubPreviewLiveUrl } from "./lib/githubPreviewRoute";
 
 const STAGING = import.meta.env.VITE_ORAHDEX_STAGING_CATALOG === "true";
 
 async function start() {
+  const liveUrl = githubPreviewLiveUrl(
+    window.location.hostname,
+    window.location.pathname,
+    import.meta.env.BASE_URL,
+  );
+  if (liveUrl) {
+    window.location.replace(liveUrl);
+    return;
+  }
+
   if (STAGING) {
     const [{ createElement }, { createRoot }, { default: App }] =
       await Promise.all([

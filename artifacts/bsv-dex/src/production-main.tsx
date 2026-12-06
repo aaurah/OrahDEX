@@ -7,6 +7,12 @@ import "./lib/fetchRetry";
 import { applyStoredTheme } from "./store/useThemeStore";
 import { migrateStaleDerivedAddresses } from "./lib/walletPin";
 import { wagmiAdapter } from "./lib/reown-appkit";
+import { setBaseUrl } from "@workspace/api-client-react";
+import { API_BASE } from "./lib/api";
+
+// Generated API hooks use /api paths. GitHub Pages serves only static files,
+// so route those hooks to the same configured API as direct fetch calls.
+if (/^https?:\/\//.test(API_BASE)) setBaseUrl(new URL(API_BASE).origin);
 
 applyStoredTheme();
 migrateStaleDerivedAddresses();

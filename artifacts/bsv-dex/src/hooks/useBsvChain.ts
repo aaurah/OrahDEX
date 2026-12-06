@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
+import { API_BASE } from "@/lib/api";
 
-const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
 export interface BsvChainStatus {
   online: boolean;
@@ -38,7 +38,7 @@ export function useBsvChain() {
   return useQuery<BsvChainStatus>({
     queryKey: ["bsv-chain-status"],
     queryFn: async () => {
-      const r = await fetch(`${BASE}/api/bsv-status`, { cache: "no-store" });
+      const r = await fetch(`${API_BASE}/bsv-status`, { cache: "no-store" });
       if (!r.ok) return FALLBACK;
       return r.json();
     },

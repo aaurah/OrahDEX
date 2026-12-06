@@ -23,6 +23,7 @@ import { getLastTradeRoute } from "@/lib/lastTradeRoute";
 import { getNavigationDestination, rememberAppPage } from "@/lib/navigationMemory";
 import { resolveReownAccountSync } from "@/lib/reown-account-sync";
 import { toast } from "@/hooks/use-toast";
+import { githubPreviewLiveUrl } from "@/lib/githubPreviewRoute";
 
 const AdminLayout  = lazy(() => import("@/components/AdminLayout").then(m => ({ default: m.AdminLayout })));
 const MobileLayout = lazy(() => import("@/components/mobile/MobileLayout").then(m => ({ default: m.MobileLayout })));
@@ -681,7 +682,7 @@ function AppContent() {
   return (
     <>
       <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, "")}>
-        <Router />
+        <GithubPreviewRouter />
       </WouterRouter>
       <Toaster />
       <PinPromptModal />
@@ -691,6 +692,16 @@ function AppContent() {
       <OrahWalletDialogGlobal />
     </>
   );
+}
+
+function GithubPreviewRouter() {
+  const [location] = useLocation();
+  const base = import.meta.env.BASE_URL.replace(/\/$/, "");
+  const liveUrl = githubPreviewLiveUrl(window.location.hostname, `${base}${location}`, import.meta.env.BASE_URL);
+  useEffect(() => {
+    if (liveUrl) window.location.replace(liveUrl);
+  }, [liveUrl]);
+  return liveUrl ? null : <Router />;
 }
 
 function OrahWalletDialogGlobal() {

@@ -87,8 +87,8 @@ test("API installs the boundary before normal CORS; status no longer uses partia
 test("GitHub Pages builds share one API origin and legacy Jekyll cannot race on push", async () => {
   const workflow = await readFile(new URL("../../../.github/workflows/jekyll-gh-pages.yml", import.meta.url), "utf8");
   const legacy = await readFile(new URL("../../../.github/workflows/jekyll-gh-pages-agaim.yml", import.meta.url), "utf8");
-  assert.match(workflow, /VITE_API_BASE: \$\{\{ vars\.VITE_API_BASE \|\| 'https:\/\/orahdex\.com\/api' \}\}/);
-  assert.match(workflow, /VITE_STATUS_API_BASE: \$\{\{ vars\.VITE_API_BASE \|\| 'https:\/\/orahdex\.com\/api' \}\}/);
+  assert.match(workflow, /VITE_API_BASE: https:\/\/orahdex-github-markets\.orahdex\.workers\.dev\/api/);
+  assert.match(workflow, /VITE_STATUS_API_BASE: https:\/\/orahdex-github-markets\.orahdex\.workers\.dev\/api/);
   assert.doesNotMatch(legacy, /^\s*push:/m);
   assert.match(legacy, /workflow_dispatch:/);
 });

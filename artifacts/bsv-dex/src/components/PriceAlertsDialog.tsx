@@ -5,8 +5,8 @@ import {
 } from "@/components/ui/dialog";
 import { usePriceAlertsStore, type AlertCondition } from "@/store/usePriceAlertsStore";
 import { cn } from "@/lib/utils";
+import { API_BASE } from "@/lib/api";
 
-const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
 const POPULAR_SYMBOLS = ["BSV", "BTC", "ETH", "BNB", "SOL", "XRP", "DOGE", "ADA", "AVAX", "MATIC", "LINK", "DOT"];
 
@@ -30,7 +30,7 @@ export function PriceAlertsDialog({ open, onOpenChange }: { open: boolean; onOpe
     let cancelled = false;
     (async () => {
       try {
-        const r = await fetch(`${BASE}/api/prices`, { cache: "no-store" });
+        const r = await fetch(`${API_BASE}/prices`, { cache: "no-store" });
         if (!r.ok) return;
         const data = (await r.json()) as Record<string, number>;
         if (!cancelled) setPrices(data);
