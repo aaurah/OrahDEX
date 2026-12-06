@@ -22,42 +22,30 @@ jobs:
         with:
           node-version: '24'
       - run: pnpm install --frozen-lockfile
-      - name: Build original landing page only
-        working-directory: artifacts/bsv-dex
+      - name: Build full OrahDEX application
         env:
           BASE_PATH: /OrahDEX/
           VITE_API_BASE: https://orahdex.com/api
+          VITE_REOWN_PROJECT_ID: ${{ vars.VITE_REOWN_PROJECT_ID }}
+          NODE_OPTIONS: --max-old-space-size=4096
         run: |
-          cat > index.html <<'HTML'
-          <!doctype html><html lang="en" class="amoled"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OrahDEX — Trade Means DEX</title></head><body><div id="root"></div><script type="module" src="/src/github-pages-preview.tsx"></script></body></html>
-          HTML
-          cat > src/github-pages-preview.tsx <<'TSX'
-          import "./index.css";
-          import { createRoot } from "react-dom/client";
-          import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-          import { LandingPage } from "./pages/Landing";
-          import { applyStoredTheme } from "./store/useThemeStore";
-          applyStoredTheme();
-          document.addEventListener("click", (event) => {
-            const anchor = (event.target as Element)?.closest?.("a");
-            if (!anchor) return;
-            const href = anchor.getAttribute("href");
-            if (!href || !href.startsWith("/") || href.startsWith("//")) return;
-            event.preventDefault();
-            event.stopPropagation();
-            window.location.assign(new URL(href, "https://orahdex.com").href);
-          }, true);
-          createRoot(document.getElementById("root")!).render(
-            <QueryClientProvider client={new QueryClient()}>
-              <div style={{padding: "8px", textAlign: "center", background: "#101810", color: "#a7f3b0", fontSize: 12}}>GitHub preview · Trading opens on orahdex.com</div>
-              <LandingPage />
-            </QueryClientProvider>
-          );
-          TSX
-          rm -rf dist/public
-          pnpm exec vite build --config vite.config.ts
-          test -f dist/public/index.html
-          touch dist/public/.nojekyll
+          rm -rf artifacts/bsv-dex/dist/public
+          pnpm --filter @workspace/bsv-dex build
+          cd artifacts/bsv-dex/dist/public
+          test -f index.html
+          grep -q '/OrahDEX/assets/' index.html
+          cp index.html 404.html
+          touch .nojekyll
+          rm -f manifest.json sw.js service-worker.js
+          python3 - <<'PY'
+          from pathlib import Path
+          for name in ('index.html', '404.html'):
+              p = Path(name)
+              s = p.read_text()
+              s = s.replace('<head>', '<head><meta name="robots" content="noindex"><style>body{padding-top:28px}#github-preview-notice{position:fixed;top:0;left:0;right:0;z-index:2147483647;background:#14251a;color:#c9f7d2;text-align:center;font:12px system-ui;padding:6px}</style>', 1)
+              s = s.replace('<body>', '<body><div id="github-preview-notice">GitHub preview — wallet and trading operations are not verified</div>', 1)
+              p.write_text(s)
+          PY
       - uses: actions/upload-pages-artifact@v3
         with:
           path: artifacts/bsv-dex/dist/public
