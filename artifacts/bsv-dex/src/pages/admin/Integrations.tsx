@@ -44,6 +44,8 @@ interface IntegrationSettings {
   changenow_api_key: string;
   swapzone_api_key: string;
   sumsub_api_key: string;
+  handcash_app_id: string;
+  handcash_app_secret: string;
 }
 
 type IntegrationKey = keyof IntegrationSettings;
@@ -67,6 +69,7 @@ const SECRET_FIELD_KEYS: IntegrationKey[] = [
   "changenow_api_key",
   "swapzone_api_key",
   "sumsub_api_key",
+  "handcash_app_secret",
 ];
 const SECRET_FIELD_SET = new Set<IntegrationKey>(SECRET_FIELD_KEYS);
 
@@ -116,6 +119,8 @@ const DEFAULTS: IntegrationSettings = {
   changenow_api_key: "",
   swapzone_api_key: "",
   sumsub_api_key: "",
+  handcash_app_id: "",
+  handcash_app_secret: "",
 };
 
 const fetchIntegrations = (): Promise<IntegrationsResponse> =>
@@ -1102,6 +1107,38 @@ export function AdminIntegrations() {
         <div className="p-3 bg-yellow-400/5 border border-yellow-400/15 rounded-xl text-xs text-yellow-200 space-y-1">
           <p className="font-semibold">Once saved, Swapzone (OrahPro) joins the quote competition on every cross-chain swap. Users automatically get the best rate across all venues.</p>
           <p className="text-yellow-200/70">No restart required — the key is picked up within 60 seconds. Sign up at swapzone.io/partners for a free partner account and earn referral revenue on every swap.</p>
+        </div>
+      </Section>
+
+      {/* ── HandCash Connect ── */}
+      <Section
+        icon={<Wallet className="w-4 h-4" />}
+        title="HandCash Connect"
+        description="Powers the HandCash wallet: $handle sign-in, BSV balance and handle-to-handle payments. Values saved here take effect on the next request — no server restart needed."
+        badge="BSV"
+        badgeColor="bg-green-400/10 text-green-400 border-green-400/20"
+        configuredCount={countSet("handcash_app_id", "handcash_app_secret")}
+        totalCount={2}
+      >
+        <MaskedField
+          label="App ID"
+          type="text"
+          value={form.handcash_app_id}
+          onChange={set("handcash_app_id")}
+          placeholder="your-handcash-app-id"
+          hint="HandCash developer dashboard → your app → App ID. This one is public: it appears in the HandCash authorise URL."
+        />
+        <MaskedField
+          {...secretFieldProps("handcash_app_secret")}
+          label="App Secret"
+          value={form.handcash_app_secret}
+          onChange={set("handcash_app_secret")}
+          placeholder="your-handcash-app-secret"
+          hint="HandCash developer dashboard → your app → App Secret. Stored server-side and never returned to the browser."
+        />
+        <div className="p-3 bg-green-400/5 border border-green-400/15 rounded-xl text-xs text-green-300 space-y-1">
+          <p className="font-semibold">The wallet reads these on the next request, so a save here is live immediately.</p>
+          <p className="text-green-300/70">In the HandCash dashboard, set the app's redirect URL to this site's origin, otherwise $handle sign-in returns to the wrong place.</p>
         </div>
       </Section>
 

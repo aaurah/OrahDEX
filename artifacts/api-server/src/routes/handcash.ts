@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { logger } from "../lib/logger.js";
+import { getHandCashCredentials } from "../lib/handcashCredentials.js";
 
 const router = Router();
 
@@ -8,14 +9,13 @@ let sdkInstanceKey          = "";
 let sdkImportFailed         = false;
 
 async function getSDK(): Promise<any> {
-  /* Read from process.env at call time — not at module load — so the client is
-     built from whatever the process was started with. The "not configured"
-     case is never cached: a process that answered 503 once must not stay broken
-     after a restart that does provide the credentials. */
-  const appId     = process.env.HANDCASH_APP_ID;
-  const appSecret = process.env.HANDCASH_APP_SECRET;
+  /* Credentials come from the environment first, then the admin panel, and are
+     read at call time rather than module load. The "not configured" case is
+     never cached: a process that answered 503 once must not stay broken after
+     the operator saves the values. */
+  const { appId, appSecret } = await getHandCashCredentials();
   if (!appId || !appSecret) {
-    logger.warn("HandCash: HANDCASH_APP_ID / HANDCASH_APP_SECRET not set");
+    logger.warn("HandCash: app ID / secret not configured (admin panel or environment)");
     return null;
   }
   if (sdkImportFailed) return null;
@@ -36,32 +36,34 @@ async function getSDK(): Promise<any> {
   }
 }
 
-/* Which credential is missing, so an operator sees the exact name instead of a
+/* Which credential is missing, so an operator sees the exact field instead of a
    generic "not configured". */
-function missingHandCashCredentials(): string[] {
+async function missingHandCashCredentials(): Promise<string[]> {
+  const { appId, appSecret } = await getHandCashCredentials();
   const missing: string[] = [];
-  if (!process.env.HANDCASH_APP_ID)     missing.push("HANDCASH_APP_ID");
-  if (!process.env.HANDCASH_APP_SECRET) missing.push("HANDCASH_APP_SECRET");
+  if (!appId)     missing.push("the HandCash App ID");
+  if (!appSecret) missing.push("the HandCash App Secret");
   return missing;
 }
 
-/* 503 body for an unusable HandCash client. Hosts (Replit included) inject
-   secrets only when the process starts, so the message has to say that a
-   restart — not just saving the value — is what makes it take effect. */
-function sendHandCashUnavailable(res: any) {
-  const missing = missingHandCashCredentials();
-  if (missing.length === 0) {
+/* 503 body for an unusable HandCash client. It names what is missing and both
+   ways to fix it: the admin panel applies immediately, while environment
+   secrets are only read at process start. */
+async function sendHandCashUnavailable(res: any) {
+  const { appId, appSecret } = await getHandCashCredentials();
+  if (appId && appSecret) {
     return void res.status(503).json({
       error:
         "HandCash SDK failed to load on this server (@handcash/sdk import error); the app ID and secret are set.",
     });
   }
+  const missing = await missingHandCashCredentials();
   const names = missing.join(" and ");
   return void res.status(503).json({
     error:
-      `HandCash is not configured: ${names} ${missing.length > 1 ? "are" : "is"} not set. ` +
-      `Add ${missing.length > 1 ? "them" : "it"} to the server environment and restart the API process — ` +
-      "secrets are loaded only at startup, so a running server keeps returning this until it restarts.",
+      `HandCash is not configured: ${names} ${missing.length > 1 ? "are" : "is"} missing. ` +
+      `Set ${missing.length > 1 ? "them" : "it"} in Admin → Integrations, which applies immediately, ` +
+      "or in the server environment (HANDCASH_APP_ID / HANDCASH_APP_SECRET), which needs an API restart.",
   });
 }
 

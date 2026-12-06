@@ -518,8 +518,8 @@ test("Pages proxy enforces the body limit on HandCash payments", async () => {
 test("Pages proxy passes the unconfigured HandCash 503 through unchanged", async () => {
   const body = {
     error:
-      "HandCash is not configured: HANDCASH_APP_ID and HANDCASH_APP_SECRET are not set. " +
-      "Add them to the server environment and restart the API process — secrets are loaded only at startup, so a running server keeps returning this until it restarts.",
+      "HandCash is not configured: the HandCash App ID and the HandCash App Secret are missing. " +
+      "Set them in Admin → Integrations, which applies immediately, or in the server environment (HANDCASH_APP_ID / HANDCASH_APP_SECRET), which needs an API restart.",
   };
   globalThis.fetch = async () =>
     new Response(JSON.stringify(body), {
