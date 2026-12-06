@@ -684,6 +684,7 @@ const ENVIRONMENT_SECRET_CATALOG = [
   { name: "WOC_API_KEY", category: "Provider access" },
   { name: "ARC_API_KEY", category: "Provider access" },
   { name: "COINBASE_CDP_KEY_SECRET", category: "Provider access" },
+  { name: "HANDCASH_APP_ID", category: "Provider access" },
   { name: "HANDCASH_APP_SECRET", category: "Provider access" },
   { name: "LND_MACAROON", category: "Provider access" },
   { name: "POSTMARK_SERVER_TOKEN", category: "Provider access" },

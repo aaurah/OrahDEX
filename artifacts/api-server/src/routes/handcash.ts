@@ -4,25 +4,28 @@ import { logger } from "../lib/logger.js";
 const router = Router();
 
 let sdkInstance: any        = null;
-let sdkImportAttempted      = false;
+let sdkImportFailed         = false;
 
 async function getSDK(): Promise<any> {
-  if (sdkInstance)        return sdkInstance;
-  if (sdkImportAttempted) return null;
-  sdkImportAttempted = true;
+  if (sdkInstance)  return sdkInstance;
   /* Read from process.env at call time — not at module load — so secrets
-     injected after the binary was built are always picked up correctly. */
+     injected after the binary was built are always picked up correctly. The
+     "not configured" case is never cached: an operator who adds or rotates
+     HANDCASH_APP_ID / HANDCASH_APP_SECRET must not need a process restart to
+     recover from an earlier unconfigured call. */
   const appId     = process.env.HANDCASH_APP_ID;
   const appSecret = process.env.HANDCASH_APP_SECRET;
   if (!appId || !appSecret) {
     logger.warn("HandCash: HANDCASH_APP_ID / HANDCASH_APP_SECRET not set");
     return null;
   }
+  if (sdkImportFailed) return null;
   try {
     const { getInstance } = await import("@handcash/sdk");
     sdkInstance = getInstance({ appId, appSecret });
     return sdkInstance;
   } catch (err) {
+    sdkImportFailed = true;
     logger.warn({ err }, "HandCash SDK import failed — is @handcash/sdk installed?");
     return null;
   }
