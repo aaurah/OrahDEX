@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { logger } from "../lib/logger.js";
 import { getHandCashCredentials } from "../lib/handcashCredentials.js";
+import { handCashConnectionError } from "../lib/handcashConnectionError.js";
 
 const router = Router();
 
@@ -91,11 +92,21 @@ router.route("/handcash/profile").all(async (req, res, next) => {
   if (!authToken || typeof authToken !== "string") {
     return void res.status(400).json({ error: "authToken required" });
   }
+  let upstreamStatus: number | undefined;
   try {
     const sdk = await getSDK();
     if (!sdk) return sendHandCashUnavailable(res);
     const { Connect } = await import("@handcash/sdk");
     const client  = sdk.getAccountClient(authToken);
+    // Capture only the HTTP status, never request URLs, headers or provider bodies.
+    // The SDK otherwise throws the body alone, discarding the response status.
+    client.interceptors.response.use((response: Response) => {
+      upstreamStatus = response.status;
+      return response;
+    });
+    const timedFetch: typeof fetch = (input, init) =>
+      fetch(input, { ...init, signal: AbortSignal.timeout(15_000) });
+    client.setConfig({ fetch: timedFetch });
     const result  = await Connect.getCurrentUserProfile({ client, throwOnError: true });
     const pub     = (result as any)?.data?.publicProfile;
     if (!pub || typeof pub.handle !== "string" || !pub.handle.trim()) {
@@ -108,9 +119,9 @@ router.route("/handcash/profile").all(async (req, res, next) => {
       paymail:     pub.paymail ?? `${pub.handle}@handcash.io`,
     });
   } catch {
-    // SDK errors can include request headers containing app-secret/auth tokens.
-    logger.warn("HandCash profile authorization failed");
-    res.status(400).json({ error: "HandCash authorization failed. Reconnect and allow public profile access in HandCash." });
+    const diagnostic = handCashConnectionError(upstreamStatus);
+    logger.warn({ code: diagnostic.code, upstreamStatus }, "HandCash profile connection failed");
+    res.status(diagnostic.status).json({ code: diagnostic.code, error: diagnostic.error });
   }
 });
 

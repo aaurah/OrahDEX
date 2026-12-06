@@ -462,7 +462,22 @@ function Router() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ authToken: hcToken }),
         });
-        if (!res.ok) throw new Error("HandCash did not authorize the connection. Please reconnect and approve profile access.");
+        if (!res.ok) {
+          const failure = await res.json().catch(() => null);
+          // Show only server-owned connection messages, not arbitrary provider errors.
+          const knownCodes = [
+            "HANDCASH_ACCESS_REJECTED", "HANDCASH_RATE_LIMITED",
+            "HANDCASH_PROVIDER_UNAVAILABLE", "HANDCASH_PROFILE_INVALID",
+            "HANDCASH_CONNECTION_FAILED",
+          ];
+          throw new Error(
+            knownCodes.includes(failure?.code) && typeof failure?.error === "string"
+              ? failure.error
+              : res.status === 503
+                ? "HandCash is not configured or available on this server. The server app ID and secret need checking."
+                : "Could not verify your HandCash connection. The server returned an error; this does not mean you declined approval.",
+          );
+        }
         if (res.ok) {
           const profile = await res.json();
           useHandCashStore.getState().setAuth(hcToken, profile);
