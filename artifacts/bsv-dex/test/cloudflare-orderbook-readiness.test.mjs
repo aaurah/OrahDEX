@@ -7,10 +7,17 @@ import {
   verifyCloudflareOrderbookBeforeLock,
 } from "../src/lib/ethereumOrderbookReadiness.ts";
 
-const mobileSource = await readFile(
-  new URL("../src/pages/mobile/MobileTrade.tsx", import.meta.url),
-  "utf8",
-);
+const tradeUiSources = new Map(await Promise.all(
+  [
+    "../src/components/trading/PairRouteExplorer.tsx",
+    "../src/components/trading/ProviderQuoteDepth.tsx",
+    "../src/components/trading/TradingRouteReadiness.tsx",
+    "../src/components/trading/OrderForm.tsx",
+    "../src/pages/mobile/MobileTrade.tsx",
+    "../src/pages/Spot.tsx",
+  ].map(async (path) => [path, await readFile(new URL(path, import.meta.url), "utf8")]),
+));
+const mobileSource = tradeUiSources.get("../src/pages/mobile/MobileTrade.tsx");
 
 const symbol = "A8/ETH";
 const address = "0x1111111111111111111111111111111111111111";
@@ -54,6 +61,28 @@ test("relayer reason codes are never rendered as raw UI text", () => {
 
 test("mobile escrow fallback formats codes instead of printing them", () => {
   assert.match(mobileSource, /formatOrderbookReason\(\s*evmOrderbookConfig\?\.reason/);
+});
+
+test("trade UI never renders a raw backend reason", () => {
+  const formattedFields = [
+    ["../src/components/trading/PairRouteExplorer.tsx", /formatOrderbookReason\(\s*route\.reason/],
+    ["../src/components/trading/ProviderQuoteDepth.tsx", /formatOrderbookReason\(\s*failure\.reason/],
+    ["../src/components/trading/ProviderQuoteDepth.tsx", /formatOrderbookReason\(\s*provider\.reason/],
+    ["../src/components/trading/ProviderQuoteDepth.tsx", /formatOrderbookReason\(\s*quote\.executionReason/],
+  ];
+
+  for (const [path, source] of tradeUiSources) {
+    // Remove formatted calls first; anything left rendering a reason field is a leak.
+    const unwrapped = source.replace(/formatOrderbookReason\([\s\S]*?\)/g, "formattedReason");
+    assert.doesNotMatch(unwrapped, />\{[^}]*\.reason\b[^}]*\}</, `${path} renders a raw backend reason`);
+    assert.doesNotMatch(unwrapped, /\{[^}]*\brelayerReason\b[^}]*\}/, `${path} renders a raw relayer reason code`);
+  }
+
+  for (const [path, pattern] of formattedFields) {
+    const source = tradeUiSources.get(path);
+    assert.ok(source, `missing audited trade UI file ${path}`);
+    assert.match(source, pattern, `${path} must format this backend reason field`);
+  }
 });
 
 test("a fresh backend check stops a lock when readiness is lost or escrow changes", async () => {
