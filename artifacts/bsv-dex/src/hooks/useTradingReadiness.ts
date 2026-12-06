@@ -14,7 +14,7 @@ export function useTradingReadiness(
   refetchIntervalMs = 5_000,
 ) {
   return useQuery({
-    queryKey: ["trading-route-readiness", symbol, walletChainId ?? null],
+    queryKey: ["trading-route-readiness", apiBase.replace(/\/$/, ""), symbol, walletChainId ?? null],
     queryFn: async (): Promise<TradingReadinessResponse> => {
       const params = new URLSearchParams({ symbol });
       if (walletChainId != null) params.set("walletChainId", String(walletChainId));
