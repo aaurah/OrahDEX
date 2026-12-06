@@ -8,29 +8,42 @@ const source = await readFile(new URL("../src/routes/handcash.ts", import.meta.u
 const { code } = await transform(source.replaceAll('import("@handcash/sdk")', "Promise.resolve(mockSDK)"), {
   loader: "ts", format: "cjs",
 });
+const diagnosticSource = await readFile(new URL("../src/lib/handcashConnectionError.ts", import.meta.url), "utf8");
+const diagnosticCode = await transform(diagnosticSource, { loader: "ts", format: "esm" });
+const diagnostic = await import(`data:text/javascript;base64,${Buffer.from(diagnosticCode.code).toString("base64")}`);
 
 function harness() {
   const handlers = new Map();
   const state = { configured: true, profile: { data: { publicProfile: { handle: "test-user", paymail: "custom@example.com" } } },
-    balances: { data: { items: [{ currencyCode: "BSV", spendableBalance: 0.125 }] } }, calls: [] };
+    balances: { data: { items: [{ currencyCode: "BSV", spendableBalance: 0.125 }] } }, calls: [],
+    upstreamStatus: undefined, responseInterceptor: undefined };
   const router = {
     get: (path, fn) => handlers.set(path, fn),
     post: (path, fn) => handlers.set(path, fn),
     route: (path) => ({ all: fn => handlers.set(path, fn) }),
   };
   const Connect = {
-    getCurrentUserProfile: async opts => { state.calls.push(opts); return state.profile; },
+    getCurrentUserProfile: async opts => {
+      state.calls.push(opts);
+      if (state.upstreamStatus !== undefined) state.responseInterceptor?.({ status: state.upstreamStatus });
+      if (state.upstreamStatus >= 400) throw { secret: "do-not-log-provider-body" };
+      return state.profile;
+    },
     getSpendableBalances: async opts => { state.calls.push(opts); return state.balances; },
   };
   vm.runInNewContext(code, {
     module: { exports: {} }, exports: {}, Promise,
     mockSDK: { Connect, getInstance: () => ({
       getRedirectionUrl: () => "https://app.handcash.io/#/authorizeApp?appId=test",
-      getAccountClient: () => ({}),
+      getAccountClient: () => ({
+        interceptors: { response: { use: fn => { state.responseInterceptor = fn; } } },
+        setConfig() {},
+      }),
     }) },
     require: name => {
       if (name === "express") return { Router: () => router };
       if (name.includes("logger")) return { logger: { warn() {}, error() {} } };
+      if (name.includes("handcashConnectionError")) return diagnostic;
       if (name.includes("handcashCredentials")) return {
         getHandCashCredentials: async () => state.configured ? { appId: "test-id", appSecret: "test-secret" } : {},
       };
@@ -70,7 +83,8 @@ test("upstream rejection cannot connect an empty profile or expose SDK errors", 
   const h = harness();
   h.state.profile = { error: { headers: { "app-secret": "private-fixture" } } };
   const res = await h.call("/handcash/profile");
-  assert.equal(res.statusCode, 400);
+  assert.equal(res.statusCode, 502);
+  assert.equal(res.body.code, "HANDCASH_CONNECTION_FAILED");
   assert.doesNotMatch(JSON.stringify(res.body), /private-fixture/);
 });
 
@@ -114,4 +128,50 @@ test("frontend sends tokens in POST bodies and removes the callback token before
   const callback = app.slice(app.indexOf('const hcToken = params.get("authToken")'));
   assert.ok(callback.indexOf("window.history.replaceState") < callback.indexOf("await fetch"));
   assert.match(callback, /HandCash connection failed/);
+  assert.doesNotMatch(callback, /HandCash did not authorize the connection/);
+  assert.match(callback, /knownCodes\.includes/);
+});
+
+for (const [upstream, expected, code] of [
+  [401, 401, "HANDCASH_ACCESS_REJECTED"],
+  [403, 401, "HANDCASH_ACCESS_REJECTED"],
+  [429, 503, "HANDCASH_RATE_LIMITED"],
+  [503, 502, "HANDCASH_PROVIDER_UNAVAILABLE"],
+]) {
+  test(`provider HTTP ${upstream} returns sanitized ${code}`, async () => {
+    const h = harness();
+    h.state.upstreamStatus = upstream;
+    const res = await h.call("/handcash/profile");
+    assert.equal(res.statusCode, expected);
+    assert.equal(res.body.code, code);
+    assert.doesNotMatch(JSON.stringify(res.body), /do-not-log|test-secret/);
+  });
+}
+
+test("a successful HTTP response with no public profile is distinguished from denied access", async () => {
+  const h = harness();
+  h.state.upstreamStatus = 200;
+  h.state.profile = { data: {} };
+  const res = await h.call("/handcash/profile");
+  assert.equal(res.body.code, "HANDCASH_PROFILE_INVALID");
+  assert.equal(res.statusCode, 502);
+});
+
+test("actual installed HandCash SDK signs synthetic tokens and exposes safe response status", async () => {
+  const { getInstance, Connect } = await import("@handcash/sdk");
+  const sdk = getInstance({ appId: "synthetic-id", appSecret: "synthetic-secret" });
+  const client = sdk.getAccountClient("1".repeat(64));
+  let observedStatus;
+  let signed = false;
+  client.interceptors.response.use(response => { observedStatus = response.status; return response; });
+  client.setConfig({ fetch: async request => {
+    signed = request.headers.has("oauth-signature");
+    return new Response(JSON.stringify({ message: "private-provider-body" }), {
+      status: 403, headers: { "Content-Type": "application/json" },
+    });
+  } });
+  await assert.rejects(Connect.getCurrentUserProfile({ client, throwOnError: true }));
+  assert.equal(signed, true);
+  assert.equal(observedStatus, 403);
+  assert.equal(diagnostic.handCashConnectionError(observedStatus).code, "HANDCASH_ACCESS_REJECTED");
 });
