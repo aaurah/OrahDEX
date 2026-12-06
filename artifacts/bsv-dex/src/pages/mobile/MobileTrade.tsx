@@ -20,7 +20,7 @@ import { getEvmBalanceTokensForSymbols, useEvmBalances } from "@/hooks/useEvmBal
 import { useTradeWalletBalances } from "@/hooks/useTradeWalletBalances";
 import { useOrderbookMax } from "@/hooks/useOrderbookMax";
 import { getEthereumOrderbookBlockerMessage, useTradingReadiness } from "@/hooks/useTradingReadiness";
-import { getCloudflareOrderbookBlockerMessage, verifyCloudflareOrderbookBeforeLock, type CloudflareOrderbookConfig } from "@/lib/ethereumOrderbookReadiness";
+import { formatOrderbookReason, getCloudflareOrderbookBlockerMessage, verifyCloudflareOrderbookBeforeLock, type CloudflareOrderbookConfig } from "@/lib/ethereumOrderbookReadiness";
 import { useNotificationStore } from "@/store/useNotificationStore";
 import { useToast } from "@/hooks/use-toast";
 import { useWalletPrices } from "@/hooks/useWalletPrices";
@@ -486,8 +486,10 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       : isCloudflareOrderbook
         ? cloudflareBlocker ?? "Cloudflare orderbook readiness could not be verified. New wallet-funded orders are disabled."
         : tradingReadinessBlocker ??
-          (evmOrderbookConfig?.reason ??
-            "Ethereum wallet escrow configuration could not be verified. New wallet-funded orders are disabled.")
+          formatOrderbookReason(
+            evmOrderbookConfig?.reason,
+            "Ethereum wallet escrow configuration could not be verified. New wallet-funded orders are disabled.",
+          )
     : "No verified wallet-orderbook escrow settlement and refund/recovery path for this pair or network.";
   const externalWalletOrderbookUnavailable =
     !!address &&

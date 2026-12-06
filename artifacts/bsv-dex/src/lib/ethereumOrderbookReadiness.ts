@@ -61,6 +61,29 @@ export interface CloudflareOrderbookConfig {
   reason?: string;
 }
 
+const ORDERBOOK_REASON_LABELS: Record<string, string> = {
+  matching_disabled: "Ethereum wallet order matching is disabled or paused by admin.",
+  escrow_not_verified: "The Ethereum escrow contract could not be verified on Mainnet.",
+  relayer_not_configured: "The Ethereum settlement relayer signing key is not configured on the server.",
+  relayer_gas_low: "The Ethereum settlement relayer wallet has too little ETH for gas.",
+  relayer_check_failed: "Ethereum relayer readiness could not be checked.",
+};
+
+/**
+ * Backends describe disabled routes with machine codes and with plain
+ * sentences. Never render a code as UI copy: known codes become sentences,
+ * unknown code-shaped values fall back, and ordinary sentences pass through.
+ */
+export function formatOrderbookReason(reason: unknown, fallback: string): string {
+  if (typeof reason !== "string") return fallback;
+  const text = reason.trim();
+  if (!text) return fallback;
+  const label = ORDERBOOK_REASON_LABELS[text];
+  if (label) return label;
+  if (/^[a-z][a-z0-9_]*$/.test(text)) return fallback;
+  return text;
+}
+
 /** The Pages order API is a separate venue; its own escrow config is the gate. */
 export function getCloudflareOrderbookBlockerMessage(
   config: CloudflareOrderbookConfig | undefined,
@@ -75,7 +98,10 @@ export function getCloudflareOrderbookBlockerMessage(
     return "Cloudflare orderbook readiness could not be verified. New wallet-funded orders are disabled.";
   }
   if (config.available !== true || config.chainId !== 1) {
-    return config.reason || "Cloudflare Ethereum escrow is disabled or not configured. New wallet-funded orders are disabled.";
+    return formatOrderbookReason(
+      config.reason,
+      "Cloudflare Ethereum escrow is disabled or not configured. New wallet-funded orders are disabled.",
+    );
   }
   if (!/^0x[0-9a-fA-F]{40}$/.test(config.address ?? "") || /^0x0{40}$/i.test(config.address ?? "") ||
       !Number.isInteger(config.feeBps) || config.feeBps! < 0 || config.feeBps! > 200 ||
@@ -157,7 +183,10 @@ export function getEthereumOrderbookBlockerMessage(
     return "No verified wallet-orderbook escrow settlement and refund/recovery path for this pair or network.";
   }
   if (!route.available || !route.walletCompatible) {
-    return route.reason || "No verified wallet-orderbook escrow settlement and refund/recovery path for this pair or network.";
+    return formatOrderbookReason(
+      route.reason,
+      "No verified wallet-orderbook escrow settlement and refund/recovery path for this pair or network.",
+    );
   }
   return null;
 }
