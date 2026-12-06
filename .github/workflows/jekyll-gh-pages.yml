@@ -2,8 +2,6 @@ name: OrahDEX GitHub Pages
 on:
   push:
     branches: [Main]
-    paths:
-      - '.github/workflows/jekyll-gh-pages.yml'
   workflow_dispatch:
 concurrency:
   group: github-pages
