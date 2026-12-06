@@ -1509,7 +1509,9 @@ export function OrderForm({
             {isEvm ? (
               <>
                 <Wallet className="w-3 h-3 text-emerald-400/70" />
-                {walletOrderbookViewOnly || (availableAmt <= 0 && walletAvailable > 0)
+                {shouldUseEthereumOrderbookEscrow && tradingReadinessQuery.data?.activation?.relayerGasReady === false
+                  ? "Wallet Balance · Trading Paused"
+                  : walletOrderbookViewOnly || (availableAmt <= 0 && walletAvailable > 0)
                   ? "Wallet Balance · View Only"
                   : usesApiBalance ? "Trading Balance" : "Wallet Balance"}
               </>

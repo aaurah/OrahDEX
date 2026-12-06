@@ -20,6 +20,40 @@ const diagnosticModule = await import(
   `data:text/javascript;base64,${Buffer.from(transformed.code).toString("base64")}`
 );
 
+test("live relayer probe distinguishes funding, RPC and invalid gas without exposing values", async () => {
+  const probe = diagnosticModule.checkOrderbookRelayerGasReserve;
+  const gas = 123_456_789_123_456_789n;
+  const minimum = 2_000_000n * gas;
+  assert.equal(await probe(async () => minimum, async () => gas), "ready");
+  assert.equal(await probe(async () => minimum - 1n, async () => gas), "insufficient_gas");
+  assert.equal(await probe(async () => minimum + 1n, async () => gas), "ready");
+  assert.equal(await probe(async () => 0n, async () => 1n), "insufficient_gas");
+  for (const invalidGas of [0n, -1n]) {
+    assert.equal(await probe(async () => minimum, async () => invalidGas), "gas_price_unreadable");
+  }
+  const fail = () => { throw new Error("offline fixture private upstream detail"); };
+  assert.equal(await probe(fail, async () => gas), "balance_unreadable");
+  assert.equal(await probe(async () => minimum, fail), "gas_price_unreadable");
+  assert.equal(await probe(fail, fail), "balance_unreadable");
+  assert.equal(await probe(async () => -1n, async () => gas), "balance_unreadable");
+});
+
+test("settlement and readiness normalize key whitespace consistently without changing keys", () => {
+  const start = escrowSource.indexOf("function getRelayerAccount()");
+  const end = escrowSource.indexOf("type RelayerPreflightAccount", start);
+  const account = escrowSource.slice(start, end);
+  assert.match(account, /\?\?\s*""\)\.trim\(\)/);
+  assert.match(account, /privateKeyToAccount\(key\)/);
+  const config = escrowSource.slice(
+    escrowSource.indexOf("export async function getEvmOrderbookEscrowConfig"),
+    escrowSource.indexOf("export async function verifyEvmOrderLock"),
+  );
+  assert.match(config, /checkOrderbookRelayerGasReserve/);
+  assert.match(config, /relayerStatus !== "ready"/);
+  assert.match(config, /available: false/);
+  assert.doesNotMatch(config, /sendTransaction|writeContract|sendRawTransaction/);
+});
+
 test("relayer reserve diagnostic uses the same two-million-gas threshold", () => {
   const { hasOrderbookRelayerGasReserve } = diagnosticModule;
   assert.equal(hasOrderbookRelayerGasReserve("2000000000000000", 1_000_000_000n), true);

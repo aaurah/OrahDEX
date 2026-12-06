@@ -24,7 +24,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { getTokenInfo, isNativeAsset } from "./tokenRegistry.js";
 import { BoundedMap } from "./boundedMap.js";
 import { serializedSettlementSubmission } from "./evmSettlementSubmission.js";
-import { hasOrderbookRelayerGasReserve } from "./evmOrderbookDiagnostics.js";
+import { hasOrderbookRelayerGasReserve, checkOrderbookRelayerGasReserve } from "./evmOrderbookDiagnostics.js";
 
 const CHAIN_ID = 1;
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000" as Address;
@@ -315,23 +315,23 @@ export async function getDeployedOrderbookEscrowConfig() {
 
 export async function getEvmOrderbookEscrowConfig() {
   if (process.env.EVM_ORDERBOOK_MATCHING_ENABLED !== "true") {
-    return { chainId: CHAIN_ID, available: false as const };
+    return { chainId: CHAIN_ID, available: false as const, relayerStatus: "not_checked" as const };
   }
   const deployed = await getDeployedOrderbookEscrowConfig();
-  if (!deployed.available) return deployed;
+  if (!deployed.available) return { ...deployed, relayerStatus: "not_checked" as const };
   try {
     const account = getRelayerAccount();
     const client = publicClient();
-    const [balance, gasPrice] = await Promise.all([
-      client.getBalance({ address: account.address }),
-      client.getGasPrice(),
-    ]);
-    if (balance < gasPrice * 2_000_000n) {
-      return { chainId: CHAIN_ID, available: false as const };
+    const relayerStatus = await checkOrderbookRelayerGasReserve(
+      () => client.getBalance({ address: account.address }),
+      () => client.getGasPrice(),
+    );
+    if (relayerStatus !== "ready") {
+      return { chainId: CHAIN_ID, available: false as const, relayerStatus };
     }
-    return deployed;
+    return { ...deployed, relayerStatus };
   } catch {
-    return { chainId: CHAIN_ID, available: false as const };
+    return { chainId: CHAIN_ID, available: false as const, relayerStatus: "relayer_unavailable" as const };
   }
 }
 
@@ -728,9 +728,9 @@ export async function findActiveEvmOrderbookOrders(
 }
 
 function getRelayerAccount() {
-  const raw = process.env.EVM_ORDERBOOK_RELAYER_KEY ??
+  const raw = (process.env.EVM_ORDERBOOK_RELAYER_KEY ??
     process.env.EVM_WALLET_SECRET ??
-    "";
+    "").trim();
   const key = (raw.startsWith("0x") ? raw : `0x${raw}`) as Hex;
   if (!/^0x[0-9a-fA-F]{64}$/.test(key)) {
     throw new Error("EVM order settlement relayer is not configured");
