@@ -1,0 +1,59 @@
+name: OrahDEX Full Audit - GitHub Preview Gate
+
+on:
+  push:
+    branches:
+      - fix/orahdex-full-audit-deployment
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: orahdex-full-audit-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/fix/orahdex-full-audit-deployment'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.26.1
+          run_install: false
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify production deploy remains explicitly gated
+        run: node --test scripts/cloudflare-deployment-gate.test.mjs
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Validate Cloudflare Worker
+        run: |
+          pnpm --filter orahdex-cloud-api check
+          pnpm --filter orahdex-cloud-api test
+          pnpm --filter orahdex-cloud-api exec wrangler deploy --dry-run --outdir "${RUNNER_TEMP}/orahdex-worker-dry-run"
+      - name: Validate frontend TypeScript
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: pnpm --filter @workspace/bsv-dex typecheck
+      - name: Build isolated read-only staging app
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+          VITE_ORAHDEX_STAGING_CATALOG: 'true'
+          VITE_API_BASE: '/api'
+        run: pnpm --filter @workspace/bsv-dex exec vite build --config vite.staging.config.ts
+      - name: Verify preview does not include trading or wallet actions
+        run: node scripts/verify-staging-bundle.mjs
+      - name: Upload preview artifact only
+        uses: actions/upload-artifact@v4
+        with:
+          name: orahdex-full-audit-readonly-preview
+          path: artifacts/bsv-dex/dist/public/
+          retention-days: 7
