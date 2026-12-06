@@ -350,8 +350,33 @@ const _allowedOrigins: (string | RegExp)[] = process.env["ALLOWED_ORIGINS"]
       /^https?:\/\/127\.0\.0\.1(:\d+)?$/,
     ];
 
-app.use(cors({
-  origin: _allowedOrigins,
+// GitHub Pages is a shared account origin. Expose only explicitly public
+// status endpoints, without credentialed CORS or financial mutations.
+const githubPreviewOrigin = "https://aaurah.github.io";
+const githubPreviewPublicPaths = new Set([
+  "/api/health", "/api/healthz", "/api/bsv-status",
+  "/api/letsexchange/pairs/count",
+]);
+const githubPreviewCors = cors({
+  origin: githubPreviewOrigin,
+  methods: ["GET", "HEAD", "OPTIONS"],
+  credentials: false,
+  allowedHeaders: ["Content-Type"],
+});
+app.use((req, res, next) => {
+  if (req.headers.origin !== githubPreviewOrigin) return next();
+  res.vary("Origin");
+  const method = req.method === "OPTIONS"
+    ? req.headers["access-control-request-method"] : req.method;
+  if (!githubPreviewPublicPaths.has(req.path) ||
+      (method !== "GET" && method !== "HEAD")) {
+    return res.status(403).json({ error: "GitHub preview permits public status reads only" });
+  }
+  return githubPreviewCors(req, res, next);
+});
+
+const standardCors = cors({
+  origin: _allowedOrigins.filter(origin => origin !== githubPreviewOrigin),
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   allowedHeaders: [
     "Content-Type",
@@ -363,7 +388,9 @@ app.use(cors({
     "x-orahdex-webhook-secret",
   ],
   credentials: true,
-}));
+});
+app.use((req, res, next) => req.headers.origin === githubPreviewOrigin
+  ? next() : standardCors(req, res, next));
 
 /* ── EVM webhook — registered BEFORE express.json() ──────────────────────────
    HMAC-SHA256 signature verification requires the raw request body (Buffer).

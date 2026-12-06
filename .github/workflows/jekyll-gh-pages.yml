@@ -1,0 +1,62 @@
+name: OrahDEX GitHub Pages
+on:
+  push:
+    branches: [Main]
+  workflow_dispatch:
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.26.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: pnpm install --frozen-lockfile
+      - name: Build full OrahDEX application
+        env:
+          BASE_PATH: /OrahDEX/
+          VITE_API_BASE: ${{ vars.VITE_API_BASE || 'https://orahdex.com/api' }}
+          VITE_REOWN_PROJECT_ID: ${{ vars.VITE_REOWN_PROJECT_ID }}
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: |
+          rm -rf artifacts/bsv-dex/dist/public
+          pnpm --filter @workspace/bsv-dex build
+          cd artifacts/bsv-dex/dist/public
+          test -f index.html
+          grep -q '/OrahDEX/assets/' index.html
+          cp index.html 404.html
+          touch .nojekyll
+          rm -f manifest.json sw.js service-worker.js
+          python3 - <<'PY'
+          from pathlib import Path
+          for name in ('index.html', '404.html'):
+              p = Path(name)
+              s = p.read_text()
+              s = s.replace('<head>', '<head><meta name="robots" content="noindex"><style>body{padding-top:28px}#github-preview-notice{position:fixed;top:0;left:0;right:0;z-index:2147483647;background:#14251a;color:#c9f7d2;text-align:center;font:12px system-ui;padding:6px}</style>', 1)
+              s = s.replace('<body>', '<body><div id="github-preview-notice">GitHub preview — wallet and trading operations are not verified</div>', 1)
+              p.write_text(s)
+          PY
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: artifacts/bsv-dex/dist/public
+  deploy:
+    needs: build
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
