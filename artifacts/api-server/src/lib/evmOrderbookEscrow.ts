@@ -92,7 +92,7 @@ function getEscrowAddress(): Address | null {
   return address && isAddress(address) ? address : null;
 }
 
-function getDeploymentBlock(): bigint | null {
+export function getDeploymentBlock(): bigint | null {
   const value = process.env.EVM_ORDERBOOK_ESCROW_ETH_DEPLOY_BLOCK?.trim();
   return value && /^\d{1,12}$/.test(value) ? BigInt(value) : null;
 }

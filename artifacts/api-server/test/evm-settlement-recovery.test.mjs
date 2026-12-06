@@ -42,7 +42,9 @@ function harness() {
     rows: [row("buy", "buy", buyer, buyKey, "374.08"), row("sell", "sell", seller, sellKey, "374.08020941")],
     calls: [], trades: new Set(), confirms: 3n, receiptStatus: "success", missing: false, failSave: false,
     badKey: false, active: true, backward: false, sendingFails: false, waitingFails: false,
-    wasSettled: false,
+    wasSettled: false, chainId: 1, fillBase: base, fillQuote: quote,
+    limitPrice: viem.parseUnits("0.00000105", 18), feeBps: 25n, failInsert: false,
+    eventBuyer: buyer, destination: escrow, extraEvents: false,
   };
   let snapshot;
   const connection = {
@@ -60,7 +62,10 @@ function harness() {
         const r = setup.rows.find(r => r.id === params[4]);
         [r.quantity, r.filled_quantity, r.remaining_quantity, r.status] = params;
       }
-      if (sql.includes("INSERT INTO trades")) setup.trades.add(params[0]);
+      if (sql.includes("INSERT INTO trades")) {
+        if (setup.failInsert) throw Error("Trade insert failed");
+        setup.trades.add(params[0]);
+      }
       return { rows: [] };
     },
     release() {},
@@ -71,9 +76,10 @@ function harness() {
       args: { settlementId, buyOrderId: setup.badKey ? hash("9") : buyKey, sellOrderId: sellKey } }),
     data: viem.encodeAbiParameters([
       { type: "address" }, { type: "address" }, { type: "uint256" }, { type: "uint256" }, { type: "uint256" },
-    ], [buyer, seller, base, quote, quote * 25n / 10_000n]),
+    ], [setup.eventBuyer, seller, setup.fillBase, setup.fillQuote, setup.fillQuote * setup.feeBps / 10_000n]),
   });
   const client = {
+    getChainId: async () => setup.chainId,
     readContract: async () => setup.wasSettled,
     async waitForTransactionReceipt() {
       setup.calls.push(["wait"]);
@@ -82,9 +88,10 @@ function harness() {
     },
     async getTransactionReceipt() {
       if (setup.missing) throw Error("Receipt not found");
-      return { status: setup.receiptStatus, blockNumber: 100n, logs: setup.receiptStatus === "success" ? [event()] : [] };
+      return { status: setup.receiptStatus, blockNumber: 100n,
+        logs: setup.receiptStatus === "success" ? setup.extraEvents ? [event(), event()] : [event()] : [] };
     },
-    getTransaction: async () => ({ to: escrow, input: viem.encodeFunctionData({
+    getTransaction: async () => ({ to: setup.destination, input: viem.encodeFunctionData({
       abi, functionName: "settle", args: [settlementId, buyKey, sellKey, base, quote],
     }) }),
     getBlockNumber: async () => 99n + setup.confirms,
@@ -93,7 +100,8 @@ function harness() {
   const funding = ref => { const parts = ref.split(":"); return { address: parts[2], key: parts[3] }; };
   const recovery = evaluate(recoverySource, {
     "@workspace/db": { pool: { connect: async () => connection, query: async () => ({
-      rows: setup.rows.filter(r => r.status === "processing").map(r => ({ id: r.id, txid: r.txid })),
+      rows: setup.rows.filter(r => ["processing", "settlement_pending"].includes(r.status))
+        .map(r => ({ id: r.id, txid: r.txid })),
     }) } },
     viem,
     "./evmOrderbookEscrow.js": { ORDERBOOK_ESCROW_ABI: abi, publicClient: () => client,
@@ -101,12 +109,16 @@ function harness() {
     "./evmOrderRetry.js": {
       retryFunding: funding,
       readRetryOrder: async (_address, key) => {
-        const buy = key === buyKey, original = buy ? base : sellBase;
+        const buy = key === buyKey;
+        const original = viem.parseUnits(setup.rows.find(r => r.side === (buy ? "buy" : "sell")).quantity, 18);
         return { maker: buy ? buyer : seller, original,
-          remaining: setup.backward || setup.receiptStatus === "reverted" ? original : original - base,
-          active: setup.active };
+          remaining: setup.backward || setup.receiptStatus === "reverted" ? original : original - setup.fillBase,
+          price: setup.limitPrice, active: setup.active };
       },
-      validateRetryOrder: (row, state) => assert.equal(row.walletAddress, state.maker),
+      validateRetryOrder: (row, state) => {
+        assert.equal(row.walletAddress, state.maker);
+        assert.equal(row.chainId, 1);
+      },
     },
     "./money.js": { formatUnits: viem.formatUnits, parseUnits: viem.parseUnits },
   });
@@ -248,6 +260,101 @@ test("submission nonce queue remains serialized after a failed submission", asyn
   await assert.rejects(first);
   assert.equal(await second, 2);
   assert.deepEqual(order, ["first", "second"]);
+});
+
+test("a lost callback for the exact 375 A8 fill is recovered with integer amounts and its original block time", async () => {
+  const h = harness();
+  h.setup.fillBase = viem.parseUnits("375", 18);
+  h.setup.fillQuote = viem.parseUnits("0.0001875", 18);
+  h.setup.limitPrice = viem.parseUnits("0.0000005", 18);
+  h.setup.feeBps = 10n;
+  h.setup.rows.forEach(row => {
+    row.quantity = row.remaining_quantity = "375"; row.status = "open";
+    row.txid = hash("f");
+  });
+  const invalidated = [];
+  const options = { discover: true, onReconciled: symbol => invalidated.push(symbol) };
+  assert.equal(await h.recovery.reconcileSettlementProof(txHash, options), true);
+  assert.ok(h.setup.rows.every(row => row.status === "filled" && row.remaining_quantity === "0"));
+  const params = h.setup.calls.find(([sql]) => sql.includes("INSERT INTO trades"))[1];
+  assert.deepEqual(Array.from(params.slice(3, 9)), ["0.0000005", "375", "0.0001875", "0.0000001875", "ETH", txHash]);
+  assert.equal(params[9].getTime(), 1_800_000_000_000);
+  assert.equal(await h.recovery.reconcileSettlementProof(txHash, options), true);
+  assert.equal(h.setup.trades.size, 1);
+  assert.deepEqual(invalidated, ["A8/ETH", "A8/ETH"]);
+  assert.ok(h.setup.calls.some(([sql]) => sql.includes("ORDER BY id LIMIT 3 FOR UPDATE")));
+  assert.ok(h.setup.calls.some(([sql]) => sql.includes("WHERE NOT EXISTS") && sql.includes("ON CONFLICT(id)")));
+  assert.ok(!h.setup.calls.some(([sql]) => sql === "broadcast"));
+});
+
+test("discovery can restore missing history for filled rows without replacing a newer proof", async () => {
+  const h = harness();
+  h.setup.rows.forEach(row => { row.status = "filled"; row.txid = hash("e"); row.matched_order_id = "newer-link"; });
+  assert.equal(await h.recovery.reconcileSettlementProof(txHash, { discover: true }), true);
+  assert.equal(h.setup.trades.size, 1);
+  assert.ok(h.setup.rows.every(row => row.txid === hash("e") && row.matched_order_id === "newer-link"));
+});
+
+test("discovered historical partial fills do not reopen cancelled residuals", async () => {
+  const h = harness();
+  h.setup.active = false;
+  h.setup.rows.forEach(row => { row.status = row.side === "sell" ? "cancelled" : "filled"; });
+  assert.equal(await h.recovery.reconcileSettlementProof(txHash, { discover: true }), true);
+  assert.equal(h.setup.rows.find(row => row.side === "sell").status, "cancelled");
+  assert.equal(h.setup.trades.size, 1);
+});
+
+test("failed canonical insert rolls back order updates and does not invalidate successful-fill caches", async () => {
+  const h = harness(); h.setup.failInsert = true;
+  h.setup.rows.forEach(row => { row.status = "open"; });
+  let invalidated = false;
+  await assert.rejects(() => h.recovery.reconcileSettlementProof(txHash, {
+    discover: true, onReconciled: () => { invalidated = true; },
+  }), /Trade insert failed/);
+  assert.ok(h.setup.rows.every(row => row.status === "open" && row.filled_quantity === "0"));
+  assert.equal(h.setup.trades.size, 0);
+  assert.equal(invalidated, false);
+});
+
+test("discovery rejects wrong chain, owner, limits and foreign in-flight claims without recording a fill", async () => {
+  for (const issue of ["rpc-chain", "order-chain", "maker", "recipient", "destination", "ambiguous",
+    "fee", "buy-limit", "sell-limit", "claim", "pending", "unconfirmed"]) {
+    const h = harness(); h.setup.rows.forEach(row => { row.status = "open"; });
+    if (issue === "rpc-chain") h.setup.chainId = 11155111;
+    if (issue === "order-chain") h.setup.rows[0].chain_id = 11155111;
+    if (issue === "maker") h.setup.rows[0].wallet_address = address("9");
+    if (issue === "recipient") h.setup.eventBuyer = address("9");
+    if (issue === "destination") h.setup.destination = address("9");
+    if (issue === "ambiguous") h.setup.extraEvents = true;
+    if (issue === "fee") h.setup.feeBps = 10_001n;
+    if (issue === "buy-limit") h.setup.limitPrice -= 1n;
+    if (issue === "sell-limit") h.setup.limitPrice += 1n;
+    if (issue === "claim") { h.setup.rows[0].status = "processing"; h.setup.rows[0].txid = hash("9"); }
+    if (issue === "pending") h.setup.rows[0].status = "pending";
+    if (issue === "unconfirmed") h.setup.confirms = 2n;
+    if (issue === "unconfirmed") assert.equal(await h.recovery.reconcileSettlementProof(txHash, { discover: true }), false);
+    else await assert.rejects(() => h.recovery.reconcileSettlementProof(txHash, { discover: true }), undefined, issue);
+    assert.equal(h.setup.trades.size, 0, issue);
+  }
+});
+
+test("discovery remains recipient-bound for a wallet-requested sync", async () => {
+  const h = harness(); h.setup.rows.forEach(row => { row.status = "open"; });
+  await assert.rejects(() => h.recovery.reconcileSettlementProof(txHash, {
+    discover: true, orderId: "buy", walletAddress: seller,
+  }), /does not belong/);
+  assert.equal(h.setup.trades.size, 0);
+});
+
+test("the receipt worker includes settlement_pending proofs and refreshes market caches before discovery", async () => {
+  const h = harness(); await h.recovery.retainSettlementProof("buy", "sell", txHash);
+  h.setup.rows.forEach(row => { row.status = "settlement_pending"; });
+  const sequence = [];
+  await h.recovery.recoverPendingSettlements({ warn: (...args) => assert.fail(JSON.stringify(args)) },
+    symbol => sequence.push(symbol), async () => { sequence.push("discovery"); });
+  assert.deepEqual(sequence, ["A8/ETH", "discovery"]);
+  assert.equal(h.setup.trades.size, 1);
+  assert.ok(h.setup.calls.every(([sql]) => sql !== "broadcast"));
 });
 
 test("matcher retains processing claims on uncertain outcomes and uses deterministic trade history IDs", async () => {

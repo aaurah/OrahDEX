@@ -20,6 +20,7 @@ function responseHeaders() {
     "Access-Control-Allow-Origin": PREVIEW_ORIGIN,
     "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type",
+    "Access-Control-Expose-Headers": "X-Candle-Source",
     "Cache-Control": "no-store",
     "Content-Type": "application/json; charset=utf-8",
     Vary: "Origin",
@@ -60,9 +61,12 @@ export async function handleRequest(request, fetchUpstream = fetch) {
     });
     if (upstream.status >= 300 && upstream.status < 400) return error("Upstream redirect rejected", 502);
     if (!upstream.headers.get("Content-Type")?.includes("application/json")) return error("Invalid upstream response", 502);
+    const headers = responseHeaders();
+    const candleSource = upstream.headers.get("X-Candle-Source");
+    if (candleSource) headers["X-Candle-Source"] = candleSource;
     return new Response(request.method === "HEAD" ? null : upstream.body, {
       status: upstream.status,
-      headers: responseHeaders(),
+      headers,
     });
   } catch {
     return error("Market API unavailable", 502);

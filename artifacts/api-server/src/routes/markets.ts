@@ -19,6 +19,7 @@ import { BoundedMap } from "../lib/boundedMap.js";
 import { SingleFlight } from "../lib/singleFlight.js";
 import { fetchExecutedCandleRanges, mergeExecutedCandleRanges } from "../lib/executedCandleRanges.js";
 import { aggregateExactOrderbookLevels } from "../lib/orderMatchingAmounts.js";
+import { getOrderbookChartTicker } from "../lib/orderbookChartSource.js";
 
 const router: IRouter = Router();
 
@@ -792,6 +793,7 @@ async function resolveOrderbookPrice(symbol: string): Promise<number> {
 
 router.get("/markets/:symbol/ticker", async (req, res) => {
   try {
+    res.setHeader("Cache-Control", "no-store");
     const symbol = normSymbol(req.params.symbol);
     const cached = tickerCache.get(symbol);
     if (cached) { res.json(cached); return; }
@@ -805,6 +807,14 @@ router.get("/markets/:symbol/ticker", async (req, res) => {
     } catch (dbErr) {
       logger.warn({ err: dbErr, symbol }, "markets: DB lookup failed, using FALLBACK_PRICES");
       market = undefined;
+    }
+
+    const confirmedTicker = market ? await getOrderbookChartTicker(symbol) : null;
+    if (confirmedTicker) {
+      const ticker = { ...confirmedTicker, type: market?.type ?? "spot", isBridgePair: false };
+      tickerCache.set(symbol, ticker);
+      res.json(ticker);
+      return;
     }
 
     let lastPrice: number;
@@ -873,6 +883,7 @@ router.get("/markets/:symbol/ticker", async (req, res) => {
         priceChangePercent24h: pctChange,
       }),
       priceChangeSource,
+      priceSource: "online-reference",
       type:         market?.type ?? "spot",
       isBridgePair,
     };
@@ -897,6 +908,14 @@ router.get("/markets/:symbol/history", async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     const symbol   = normSymbol(req.params.symbol!);
     const resample = (req.query.interval as string) || "";
+    if (await getOrderbookChartTicker(symbol)) {
+      const executions = await fetchExecutedCandleRanges(symbol, "1d", 1500);
+      res.setHeader("X-Candle-Source", "orahdex-confirmed-fills");
+      res.json(resample === "1w" || resample === "1M"
+        ? resampleCandles(executions, resample) : executions);
+      return;
+    }
+    res.setHeader("X-Candle-Source", "online-reference");
 
     let price = 0;
     try {
@@ -931,6 +950,12 @@ router.get("/markets/:symbol/candles", async (req, res) => {
     const symbol   = normSymbol(req.params.symbol);
     const interval = (req.query.interval as string) || "1h";
     const limit    = Math.max(1, Math.min(parseInt(req.query.limit as string) || 200, 1500));
+    if (await getOrderbookChartTicker(symbol)) {
+      const executions = await fetchExecutedCandleRanges(symbol, interval, limit);
+      res.setHeader("X-Candle-Source", "orahdex-confirmed-fills");
+      res.json(executions);
+      return;
+    }
 
     // Wrap DB lookup so a transient DB failure falls through to FALLBACK_PRICES
     let market: (typeof marketsTable.$inferSelect) | undefined;
@@ -971,7 +996,7 @@ router.get("/markets/:symbol/candles", async (req, res) => {
       "X-Candle-Source",
       executions.length
         ? (candles.length && candleSource !== "orahdex-trades" ? `${candleSource}+orahdex-trades` : "orahdex-trades")
-        : candleSource,
+        : `online-reference:${candleSource}`,
     );
     res.json(mergeExecutedCandleRanges(candles, executions, interval, chartPrice, limit));
   } catch (err) {

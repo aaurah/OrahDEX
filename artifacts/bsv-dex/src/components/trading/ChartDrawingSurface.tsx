@@ -488,6 +488,9 @@ export function ChartDrawingSurface({
       if (frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
+        // An empty candle response can dispose/recreate the chart before this
+        // queued measurement runs. Never inspect a detached chart or pane.
+        if (chartRef.current !== chart || chart.panes().length === 0) return;
         const size = chart.paneSize();
         setPaneSize(previous =>
           previous.width === size.width && previous.height === size.height

@@ -134,6 +134,15 @@ test("malformed Worker status cannot become ready", async () => {
   assert.equal((await run(request("/api/order-engine/status"))).status, 502);
 });
 
+test("Pages preserves the market candle source without changing the order venue", async () => {
+  const run = proxy(async url => {
+    assert.equal(url, `${live}/api/markets/A8%2FETH/candles?interval=1h`);
+    return Response.json([], { headers: { "X-Candle-Source": "orahdex-confirmed-fills" } });
+  });
+  const response = await run(request("/api/markets/A8%2FETH/candles?interval=1h"));
+  assert.equal(response.headers.get("X-Candle-Source"), "orahdex-confirmed-fills");
+});
+
 test("query strings cannot select a different upstream origin", async () => {
   const run = proxy(async url => {
     assert.equal(new URL(url).origin, live);

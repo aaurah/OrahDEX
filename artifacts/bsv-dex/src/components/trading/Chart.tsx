@@ -9,7 +9,7 @@ import {
 import type { Candle } from '@workspace/api-client-react';
 import { useThemeStore } from '@/store/useThemeStore';
 import { useSettingsStore } from '@/store/useSettingsStore';
-import { CANDLE_INTERVALS, chartFetchPlan, mergeLivePriceCandle, visibleChartRange, type ChartRange } from "@/lib/chartTimeframes";
+import { CANDLE_INTERVALS, chartFetchPlan, chartCandlesForSource, visibleChartRange, type ChartRange } from "@/lib/chartTimeframes";
 import { ChartTimeControls } from "./ChartTimeControls";
 import {
   Maximize2, ZoomIn, ZoomOut, AlignCenter,
@@ -44,6 +44,7 @@ interface ChartProps {
   subIndicator?: SubIndicator;
   externalDataOnly?: boolean;
   externalDataLoading?: boolean;
+  confirmedTradesOnly?: boolean;
   dataSourceLabel?: string;
   dataSourceTitle?: string;
   disableAutoInterval?: boolean;
@@ -354,6 +355,7 @@ function OrahChart({
   data: fallbackData,
   externalDataOnly = false,
   externalDataLoading = false,
+  confirmedTradesOnly = false,
   dataSourceLabel,
   dataSourceTitle,
   disableAutoInterval = true,
@@ -463,7 +465,8 @@ function OrahChart({
   } = useChartDrawings(symbol);
   const [hoverInfo, setHoverInfo] = useState<{ o:number;h:number;l:number;c:number;v:number;t:number } | null>(null);
   const [candleStepPulse, setCandleStepPulse] = useState(false);
-  const [ticker, setTicker]       = useState<{ last: number; change: number; high: number; low: number; vol: number } | null>(null);
+  const [ticker, setTicker]       = useState<{ last: number; change: number; high: number; low: number; vol: number; confirmed: boolean } | null>(null);
+  const [candlePriceSource, setCandlePriceSource] = useState("");
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const getCandleAudioContext = () => {
@@ -608,7 +611,8 @@ function OrahChart({
       if (requestVersion !== candleRequestVersionRef.current) return;
       const arr = Array.isArray(raw) ? raw : raw?.candles;
       const sorted = normalizeCandleRows(arr);
-      if (sorted.length) setCandles(sorted);
+      setCandlePriceSource(res.headers.get("X-Candle-Source") ?? "");
+      setCandles(sorted);
     } catch (_) {}
     finally {
       if (requestVersion === candleRequestVersionRef.current) setLoading(false);
@@ -632,6 +636,7 @@ function OrahChart({
         : Number.isFinite(open) && open > 0 ? ((last - open) / open) * 100 : 0;
       setTicker({
         last,
+        confirmed: t?.priceSource === "orahdex-confirmed-fills",
         change: Number.isFinite(change) ? change : 0,
         high: Number.isFinite(rawHigh) && rawHigh > 0 ? rawHigh : last,
         low: Number.isFinite(rawLow) && rawLow > 0 ? rawLow : last,
@@ -657,7 +662,7 @@ function OrahChart({
       if (requestVersion !== candleRequestVersionRef.current) return;
       const arr = Array.isArray(raw) ? raw : raw?.candles;
       const sorted = normalizeCandleRows(arr);
-      if (!sorted.length) return;
+      setCandlePriceSource(res.headers.get("X-Candle-Source") ?? "");
       /* Mark that the next updatePriceSeries should restore range, not fitContent */
       zoomRangeRef.current  = restoreRange;
       autoIntervalRef.current = true;
@@ -668,6 +673,7 @@ function OrahChart({
 
   useEffect(() => {
     setTicker(null); setHoverInfo(null);
+    setCandlePriceSource("");
     if (timerRef.current) clearInterval(timerRef.current);
     if (!externalDataOnly) {
       setLoading(true);
@@ -701,7 +707,7 @@ function OrahChart({
   );
   const externalCandlesReady = useMemo(() => {
     if (!externalDataOnly) return true;
-    if (externalDataLoading || normalizedExternalCandles.length < 2 ||
+    if (externalDataLoading || normalizedExternalCandles.length < 1 ||
         candles.length !== normalizedExternalCandles.length) return false;
     const currentFirst = Number(candles[0]?.time);
     const currentLast = Number(candles[candles.length - 1]?.time);
@@ -717,7 +723,7 @@ function OrahChart({
       return;
     }
     const next = normalizedExternalCandles;
-    if (next.length >= 2) {
+    if (next.length >= 1) {
       setCandles(current => sameCandleRows(current, next) ? current : next);
     } else {
       setCandles(current => current.length === 0 ? current : []);
@@ -727,24 +733,25 @@ function OrahChart({
 
   /* When the API fetch completes with no data, fall back to the provided candles */
   useEffect(() => {
-    if (!externalDataOnly && !loading && candles.length === 0 && fallbackData && fallbackData.length > 0) {
+    if (!externalDataOnly && candlePriceSource !== "orahdex-confirmed-fills" && !loading && candles.length === 0 && fallbackData && fallbackData.length > 0) {
       const normalized = normalizeCandleRows(fallbackData);
       if (normalized.length) setCandles(normalized);
     }
-  }, [externalDataOnly, loading, candles.length, fallbackData]);
+  }, [externalDataOnly, candlePriceSource, loading, candles.length, fallbackData]);
 
   /* Keep candlesRef always current so crosshair callback is never stale */
   useEffect(() => { candlesRef.current = candles; }, [candles]);
 
   /* ── Computed indicator data ────────────────────────────────────────── */
-  const livePrice = Number.isFinite(livePriceProp) && Number(livePriceProp) > 0
+  const executionOnly = confirmedTradesOnly || (!externalDataOnly && candlePriceSource === "orahdex-confirmed-fills");
+  const livePrice = executionOnly
+    ? candles[candles.length - 1]?.close ?? (ticker?.confirmed ? ticker.last : 0)
+    : Number.isFinite(livePriceProp) && Number(livePriceProp) > 0
     ? Number(livePriceProp)
     : ticker?.last ?? 0;
   const chartCandles = useMemo(
-    () => livePrice > 0
-      ? mergeLivePriceCandle(candles, livePrice, effectiveInterval)
-      : candles,
-    [candles, livePrice, effectiveInterval],
+    () => chartCandlesForSource(candles, livePrice, effectiveInterval, executionOnly),
+    [candles, livePrice, effectiveInterval, executionOnly],
   );
   const closes  = useMemo(() => chartCandles.map(c => c.close), [chartCandles]);
   const indicatorData = useMemo(() => {
@@ -1509,7 +1516,11 @@ function OrahChart({
       }}
     >
       {/* ── TOP STATS BAR ── */}
-      <div data-testid="chart-market-summary" className="flex items-center gap-2 px-3 py-1.5 border-b shrink-0 overflow-x-auto scrollbar-hide" style={{ borderColor: col.grid }}>
+      <div data-testid="chart-market-summary"
+        data-price-source={executionOnly ? "orahdex-confirmed-fills" : "online-reference"}
+        data-last-candle-close={chartCandles[chartCandles.length - 1]?.close ?? ""}
+        data-candle-count={chartCandles.length}
+        className="flex items-center gap-2 px-3 py-1.5 border-b shrink-0 overflow-x-auto scrollbar-hide" style={{ borderColor: col.grid }}>
         <span className="text-xs font-black text-green-400 shrink-0">{symbol.replace(/-PERP/i, '')}</span>
         {lastP > 0 && (
           <>
@@ -1531,10 +1542,13 @@ function OrahChart({
         <div className="ml-auto flex items-center gap-1 shrink-0">
           <span
             className={`text-[10px] font-mono ${dataSourceLabel ? 'text-amber-300/80' : 'text-green-400/70'}`}
-            title={dataSourceTitle ?? (dataSourceLabel ? "External reference history; these are not OrahDEX trade fills." : "Live OrahDEX market data")}
+            title={dataSourceTitle ?? (executionOnly
+              ? "Confirmed OrahDEX fills only. Open orders and online quotes do not change these candles."
+              : "Online reference prices. Any confirmed OrahDEX fills are retained in their historical candle ranges.")}
             data-testid="text-chart-data-source"
           >
-            {dataSourceLabel ?? "OrahDEX Live"}
+            {dataSourceLabel ?? (executionOnly ? "OrahDEX confirmed fills"
+              : candlePriceSource.includes("orahdex-trades") ? "Online reference + fills" : "Online reference")}
           </span>
           {useLogPriceScale && (
             <span
