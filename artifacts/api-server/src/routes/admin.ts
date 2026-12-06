@@ -5,6 +5,7 @@ import { db, pool } from "@workspace/db";
 import { getWatcherState, getWatcherSummary } from "../lib/errorWatcher.js";
 
 import { generateAdminToken, revokeAdminToken, revokeAllAdminTokens, requireAdminToken } from "../middleware/adminAuth.js";
+import { invalidateHandCashCredentialCache } from "../lib/handcashCredentials.js";
 import { marketsTable, platformSettingsTable, adminEmailsTable, ordersTable, tradesTable, walletsTable, leSwapsTable, routingProfilesTable, keeperEarningsTable } from "@workspace/db/schema";
 import { invalidatePairConfigCache } from "../lib/hybridRouter.js";
 import { invalidateCnKeyCache } from "../lib/changenow.js";
@@ -2001,6 +2002,8 @@ const INTEGRATION_KEYS = [
   "changenow_api_key",
   "swapzone_api_key",
   "sumsub_api_key",
+  "handcash_app_id",
+  "handcash_app_secret",
 ];
 
 // These values can be returned to the admin UI. Every other integration value
@@ -2017,6 +2020,7 @@ const PUBLIC_KEYS = new Set([
   "google_analytics_id",
   "intercom_app_id",
   "telegram_chat_id",
+  "handcash_app_id",
 ]);
 const SECRET_INTEGRATION_KEYS = new Set(INTEGRATION_KEYS.filter(key => !PUBLIC_KEYS.has(key)));
 
@@ -2071,6 +2075,10 @@ router.put("/integrations", async (req, res) => {
     if ("changenow_api_key" in updates || clearKeys.includes("changenow_api_key")) invalidateCnKeyCache();
     if ("swapzone_api_key" in updates || clearKeys.includes("swapzone_api_key")) invalidateSzKeyCache();
     if ("letsexchange_api_key" in updates || clearKeys.includes("letsexchange_api_key")) invalidateLetsExchangeCredentialCache();
+    if ("handcash_app_id" in updates || "handcash_app_secret" in updates ||
+        clearKeys.includes("handcash_app_id") || clearKeys.includes("handcash_app_secret")) {
+      invalidateHandCashCredentialCache();
+    }
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: "Failed to save integrations" });

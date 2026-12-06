@@ -99,6 +99,41 @@ test("wallet pricing does not forward browser cookies or authorization credentia
   } }));
 });
 
+test("Order Engine status uses only the order-owning Worker and preserves its disabled state", async () => {
+  const run = proxy(async (url, options) => {
+    assert.equal(url, `${worker}/api/orders/evm-settlement/config`);
+    assert.equal(options.method, "GET");
+    return Response.json({ chainId: 1, available: false, supportedPairs: [],
+      privateFixture: "must-not-forward" });
+  });
+  const response = await run(request("/api/order-engine/status?symbol=A8%2FETH&walletChainId=1"));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await response.json(), {
+    backend: "cloudflare-orderbook", chainId: 1, available: false, supportedPairs: [],
+  });
+});
+
+test("Order Engine status is read-only and never falls back to a ready Replit venue", async () => {
+  let count = 0;
+  const run = proxy(async url => {
+    count++;
+    assert.equal(new URL(url).origin, worker);
+    return Response.json({ error: "Worker unavailable" }, { status: 503 });
+  });
+  for (const method of ["POST", "PUT", "DELETE"]) {
+    assert.equal((await run(request("/api/order-engine/status", { method }))).status, 405);
+  }
+  assert.equal(count, 0);
+  assert.equal((await run(request("/api/order-engine/status"))).status, 503);
+  assert.equal(count, 1);
+});
+
+test("malformed Worker status cannot become ready", async () => {
+  const run = proxy(async () => Response.json({ available: true, chainId: 8453, supportedPairs: ["A8/ETH"] }));
+  assert.equal((await run(request("/api/order-engine/status"))).status, 502);
+});
+
 test("query strings cannot select a different upstream origin", async () => {
   const run = proxy(async url => {
     assert.equal(new URL(url).origin, live);

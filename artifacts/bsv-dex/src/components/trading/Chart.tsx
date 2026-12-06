@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useChartDrawings } from "./useChartDrawings";
 import { ChartDrawingSurface } from "./ChartDrawingSurface";
+import { API_BASE } from "@/lib/api";
 import {
   CHART_DRAWING_COLORS,
   CHART_DRAWING_TOOLS,
@@ -25,7 +26,6 @@ import {
   type ChartDrawingTool,
 } from "./chartDrawingTypes";
 
-const BASE_URL = import.meta.env.BASE_URL?.replace(/\/$/, '') ?? '';
 
 /* ── Types ──────────────────────────────────────────────────────────────── */
 type ChartType = 'candle' | 'heikinashi' | 'bar' | 'line' | 'area' | 'baseline';
@@ -601,7 +601,7 @@ function OrahChart({
       const limit = plan.limit;
       // Use the same candle feed for all chart presets. The separate history
       // endpoint can return a shorter range than the regular 1M candles feed.
-      const url = `${BASE_URL}/api/markets/${encodeURIComponent(candleSymbol)}/candles?interval=${apiInterval}&limit=${limit}`;
+      const url = `${API_BASE}/markets/${encodeURIComponent(candleSymbol)}/candles?interval=${apiInterval}&limit=${limit}`;
       const res = await fetch(url);
       if (!res.ok) return;
       const raw = await res.json();
@@ -617,7 +617,7 @@ function OrahChart({
 
   const fetchTicker = useCallback(async () => {
     try {
-      const r = await fetch(`${BASE_URL}/api/markets/${encodeURIComponent(candleSymbol)}/ticker`);
+      const r = await fetch(`${API_BASE}/markets/${encodeURIComponent(candleSymbol)}/ticker`);
       if (!r.ok) return;
       const t = await r.json();
       const last = Number(t?.lastPrice);
@@ -650,7 +650,7 @@ function OrahChart({
       const preset = RANGE_PRESET_MAP[iv];
       const apiIv  = preset ? preset.apiInterval : iv;
       const lim    = preset ? preset.limit : ['1d','3d','1w','1M'].includes(iv) ? 300 : 500;
-      const url = `${BASE_URL}/api/markets/${encodeURIComponent(candleSymbol)}/candles?interval=${apiIv}&limit=${lim}`;
+      const url = `${API_BASE}/markets/${encodeURIComponent(candleSymbol)}/candles?interval=${apiIv}&limit=${lim}`;
       const res = await fetch(url);
       if (!res.ok) return;
       const raw = await res.json();

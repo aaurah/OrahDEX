@@ -22,6 +22,8 @@ import { usePageMeta } from "@/hooks/usePageMeta";
 import { getLastTradeRoute } from "@/lib/lastTradeRoute";
 import { getNavigationDestination, rememberAppPage } from "@/lib/navigationMemory";
 import { resolveReownAccountSync } from "@/lib/reown-account-sync";
+import { toast } from "@/hooks/use-toast";
+import { githubPreviewLiveUrl } from "@/lib/githubPreviewRoute";
 
 const AdminLayout  = lazy(() => import("@/components/AdminLayout").then(m => ({ default: m.AdminLayout })));
 const MobileLayout = lazy(() => import("@/components/mobile/MobileLayout").then(m => ({ default: m.MobileLayout })));
@@ -450,11 +452,35 @@ function Router() {
     const params = new URLSearchParams(window.location.search);
     const hcToken = params.get("authToken");
     if (!hcToken) return;
+    // Remove the credential before any API call or navigation can expose it.
+    const callbackUrl = new URL(window.location.href);
+    callbackUrl.searchParams.delete("authToken");
+    window.history.replaceState({}, "", callbackUrl.toString());
 
     (async () => {
       try {
         const { API_BASE } = await import("@/lib/api");
-        const res = await fetch(`${API_BASE}/handcash/profile?authToken=${encodeURIComponent(hcToken)}`);
+        const res = await fetch(`${API_BASE}/handcash/profile`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ authToken: hcToken }),
+        });
+        if (!res.ok) {
+          const failure = await res.json().catch(() => null);
+          // Show only server-owned connection messages, not arbitrary provider errors.
+          const knownCodes = [
+            "HANDCASH_ACCESS_REJECTED", "HANDCASH_RATE_LIMITED",
+            "HANDCASH_PROVIDER_UNAVAILABLE", "HANDCASH_PROFILE_INVALID",
+            "HANDCASH_CONNECTION_FAILED",
+          ];
+          throw new Error(
+            knownCodes.includes(failure?.code) && typeof failure?.error === "string"
+              ? failure.error
+              : res.status === 503
+                ? "HandCash is not configured or available on this server. The server app ID and secret need checking."
+                : "Could not verify your HandCash connection. The server returned an error; this does not mean you declined approval.",
+          );
+        }
         if (res.ok) {
           const profile = await res.json();
           useHandCashStore.getState().setAuth(hcToken, profile);
@@ -475,7 +501,13 @@ function Router() {
           // Kick off balance fetch in background
           useHandCashStore.getState().fetchBalance();
         }
-      } catch { /* non-fatal — user can re-connect */ }
+      } catch (error) {
+        toast({
+          title: "HandCash connection failed",
+          description: error instanceof Error ? error.message : "Please reconnect to HandCash.",
+          variant: "destructive",
+        });
+      }
 
       // Clean the authToken param from the URL
       const url = new URL(window.location.href);
@@ -658,7 +690,7 @@ function AppContent() {
   return (
     <>
       <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, "")}>
-        <Router />
+        <GithubPreviewRouter />
       </WouterRouter>
       <Toaster />
       <PinPromptModal />
@@ -668,6 +700,16 @@ function AppContent() {
       <OrahWalletDialogGlobal />
     </>
   );
+}
+
+function GithubPreviewRouter() {
+  const [location] = useLocation();
+  const base = import.meta.env.BASE_URL.replace(/\/$/, "");
+  const liveUrl = githubPreviewLiveUrl(window.location.hostname, `${base}${location}`, import.meta.env.BASE_URL);
+  useEffect(() => {
+    if (liveUrl) window.location.replace(liveUrl);
+  }, [liveUrl]);
+  return liveUrl ? null : <Router />;
 }
 
 function OrahWalletDialogGlobal() {

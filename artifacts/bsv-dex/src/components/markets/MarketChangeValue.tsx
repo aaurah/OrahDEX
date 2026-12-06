@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
 import { parsePercentChange } from "@/lib/marketChange";
+import { API_BASE } from "@/lib/api";
 
-const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 const visibilityCallbacks = new Map<Element, (visible: boolean) => void>();
 let sharedObserver: IntersectionObserver | null = null;
 
@@ -72,7 +72,7 @@ export function useVisibleMarketTicker<T extends HTMLElement>(symbol: string) {
   const { data, isFetching } = useQuery<VisibleMarketTicker | null>({
     queryKey: ["visible-market-change", symbol],
     queryFn: async () => {
-      const response = await fetch(`${BASE}/api/markets/${encodeURIComponent(symbol)}/ticker`);
+      const response = await fetch(`${API_BASE}/markets/${encodeURIComponent(symbol)}/ticker`);
       if (!response.ok) return null;
       return response.json();
     },

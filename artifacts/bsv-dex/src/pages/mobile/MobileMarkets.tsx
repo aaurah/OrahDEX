@@ -27,6 +27,7 @@ import {
   UNISWAP_MARKETS, PANCAKE_MARKETS,
 } from "@/lib/mock-data";
 import { useLetsExchangePairs } from "@/hooks/useLetsExchangePairs";
+import { API_BASE } from "@/lib/api";
 import { useMarketSearch } from "@/hooks/useStagedMarkets";
 import { useGeckoTerminalPools } from "@/hooks/useGeckoTerminalPools";
 import { useZoraCoins } from "@/hooks/useZoraCoins";
@@ -37,7 +38,6 @@ import { hasCategory } from "@/lib/market-categories";
 import { TopMovers } from "@/components/markets/TopMovers";
 import { useVisibleMarketChange } from "@/components/markets/MarketChangeValue";
 
-const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
 function fmt(p: number): string {
   if (!p && p !== 0) return "—";
@@ -326,7 +326,7 @@ export function MobileMarkets({ active = true }: { active?: boolean }) {
   const { data: apiData, isLoading: marketsLoading } = useQuery({
     queryKey: ["markets"],
     queryFn: async () => {
-      const r = await fetch(`${BASE}/api/markets?pricedOnly=true`);
+      const r = await fetch(`${API_BASE}/markets?pricedOnly=true`);
       if (!r.ok) throw new Error("Failed");
       return r.json();
     },

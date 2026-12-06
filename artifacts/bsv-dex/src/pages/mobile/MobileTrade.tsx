@@ -20,6 +20,7 @@ import { getEvmBalanceTokensForSymbols, useEvmBalances } from "@/hooks/useEvmBal
 import { useTradeWalletBalances } from "@/hooks/useTradeWalletBalances";
 import { useOrderbookMax } from "@/hooks/useOrderbookMax";
 import { getEthereumOrderbookBlockerMessage, useTradingReadiness } from "@/hooks/useTradingReadiness";
+import { formatOrderbookReason, getCloudflareOrderbookBlockerMessage, verifyCloudflareOrderbookBeforeLock, type CloudflareOrderbookConfig } from "@/lib/ethereumOrderbookReadiness";
 import { useNotificationStore } from "@/store/useNotificationStore";
 import { useToast } from "@/hooks/use-toast";
 import { useWalletPrices } from "@/hooks/useWalletPrices";
@@ -427,8 +428,8 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     queryKey: ["evm-orderbook-settlement-config", walletChainId],
     queryFn: async () => {
       const response = await fetch(`${BASE}/api/orders/evm-settlement/config`, { cache: "no-store" });
-      if (!response.ok) return { available: false, chainId: 1 };
-      return response.json();
+      if (!response.ok) throw new Error("Ethereum order escrow status could not be checked");
+      return await response.json() as CloudflareOrderbookConfig;
     },
     enabled: isEvm && !!address && (walletChainId == null || walletChainId === 1),
     staleTime: 60_000,
@@ -449,6 +450,10 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     walletChainId,
     tradingReadinessQuery.isError,
   );
+  const isCloudflareOrderbook = evmOrderbookConfig?.backend === "cloudflare-orderbook";
+  const cloudflareBlocker = isCloudflareOrderbook
+    ? getCloudflareOrderbookBlockerMessage(evmOrderbookConfig, symbol, walletChainId)
+    : null;
   const walletOrderbookAvailable =
     isEvm &&
     walletChainId === 1 &&
@@ -458,10 +463,12 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     isVerifiedPairSupported(evmOrderbookConfig?.supportedPairs, `${base}/${quote}`) &&
     evmOrderbookConfig?.available === true &&
     !evmOrderbookConfigQuery.isError &&
-    !tradingReadinessQuery.isError &&
-    tradingReadinessQuery.data?.routes.ethereumWalletOrderbook.available === true &&
-    tradingReadinessQuery.data.routes.ethereumWalletOrderbook.walletCompatible === true &&
-    tradingReadinessBlocker === null;
+    (isCloudflareOrderbook
+      ? cloudflareBlocker === null
+      : !tradingReadinessQuery.isError &&
+        tradingReadinessQuery.data?.routes.ethereumWalletOrderbook.available === true &&
+        tradingReadinessQuery.data.routes.ethereumWalletOrderbook.walletCompatible === true &&
+        tradingReadinessBlocker === null);
   const walletOrderbookViewOnly =
     canCheckEthereumOrderbook && !walletOrderbookAvailable;
   const walletOrderbookNetworkPending =
@@ -471,11 +478,18 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   const walletOrderbookReadinessPending =
     canCheckEthereumOrderbook &&
     walletChainId === 1 &&
-    (tradingReadinessQuery.isPending || evmOrderbookConfigQuery.isPending);
+    (evmOrderbookConfigQuery.isPending ||
+      (!isCloudflareOrderbook && tradingReadinessQuery.isPending));
   const walletOrderbookFailureMessage = canCheckEthereumOrderbook
-    ? tradingReadinessBlocker ??
-      (evmOrderbookConfig?.reason ??
-        "Ethereum wallet escrow configuration could not be verified. New wallet-funded orders are disabled.")
+    ? evmOrderbookConfigQuery.isError
+      ? "Orderbook escrow configuration could not be verified. New wallet-funded orders are disabled."
+      : isCloudflareOrderbook
+        ? cloudflareBlocker ?? "Cloudflare orderbook readiness could not be verified. New wallet-funded orders are disabled."
+        : tradingReadinessBlocker ??
+          formatOrderbookReason(
+            evmOrderbookConfig?.reason,
+            "Ethereum wallet escrow configuration could not be verified. New wallet-funded orders are disabled.",
+          )
     : "No verified wallet-orderbook escrow settlement and refund/recovery path for this pair or network.";
   const externalWalletOrderbookUnavailable =
     !!address &&
@@ -1885,6 +1899,9 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
         const escrowAddress = evmOrderbookConfig?.address;
         if (!escrowAddress || !orderNonce || !usePrice || walletChainId !== 1) {
           throw new Error("Ethereum order escrow configuration or limit price is missing");
+        }
+        if (isCloudflareOrderbook) {
+          await verifyCloudflareOrderbookBeforeLock(`${BASE}/api`, symbol, walletChainId, evmOrderbookConfig!);
         }
         orderbookExpiresAt = Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60;
         const lock = await lockOrderbookOrder({

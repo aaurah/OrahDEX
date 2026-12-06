@@ -4,8 +4,11 @@ import {
   ChevronDown, ChevronUp, Clock, Timer, AlertCircle, Server, Cpu, Wifi, Layers,
 } from "lucide-react";
 import { API_BASE } from "@/lib/api";
+const STATUS_API_BASE = (import.meta.env.VITE_STATUS_API_BASE ?? "").trim().replace(/\/$/, "") || API_BASE;
 import { BrandLogo } from "@/components/BrandLogo";
 import { cn } from "@/lib/utils";
+import { getOrderEngineStatus, ORDER_ENGINE_STATUS_QUERY } from "@/lib/orderEngineStatus";
+import type { OrderEngineReadiness } from "@/lib/orderEngineStatus";
 
 interface HealthService {
   name: string;
@@ -29,7 +32,7 @@ interface DisplayService {
   id: string;
   name: string;
   group: string;
-  currentStatus: "operational" | "degraded" | "outage" | "starting" | "unknown";
+  currentStatus: "operational" | "degraded" | "outage" | "starting" | "unknown" | "ready" | "disabled";
   detail?: string;
   raw?: HealthService;
 }
@@ -46,11 +49,12 @@ function svcStatus(svc: HealthService | undefined): "operational" | "degraded" |
 function buildServices(
   health: HealthData | null,
   bsvChain: { online: boolean; blockHeight: number } | null,
+  readiness: OrderEngineReadiness | null,
 ): DisplayService[] {
   const find = (name: string) => health?.services?.find(s => s.name === name);
   const make = (
     id: string, name: string, group: string,
-    status: "operational" | "degraded" | "outage" | "starting" | "unknown",
+    status: DisplayService["currentStatus"],
     detail?: string, raw?: HealthService,
   ): DisplayService => ({ id, name, group, currentStatus: status, detail, raw });
 
@@ -65,12 +69,13 @@ function buildServices(
     bsvChain?.online === true  ? "operational"
     : bsvChain?.online === false ? "outage"
     : "unknown";
+  const orderEngine = getOrderEngineStatus(readiness);
 
   return [
     make("platform", "OrahDEX Platform", "Core Platform", platformStatus),
     make("api",      "REST API",         "Core Platform",  apiStatus,
       health ? `Instance up ${Math.floor((health.uptime ?? 0) / 60)} min` : undefined),
-    make("order-engine", "Order Engine", "Trading Engine", svcStatus(find("liquidity-bot")),   undefined, find("liquidity-bot")),
+    make("order-engine", "Order Engine", "Trading Engine", orderEngine.status, orderEngine.detail),
     make("price-feed",   "Price Feed",   "Trading Engine", svcStatus(find("price-updater")),   undefined, find("price-updater")),
     make("arb-engine",   "Arb Engine",   "Trading Engine", svcStatus(find("ArbBot")),          undefined, find("ArbBot")),
 
@@ -92,7 +97,7 @@ const GROUP_ICONS: Record<string, React.ReactNode> = {
 };
 
 function CurrentStatusTrack({ status }: { status: DisplayService["currentStatus"] }) {
-  const color = status === "operational" ? "bg-emerald-400"
+  const color = status === "operational" || status === "ready" ? "bg-emerald-400"
     : status === "degraded" ? "bg-yellow-400"
     : status === "outage" ? "bg-red-400"
     : status === "starting" ? "bg-sky-400"
@@ -107,7 +112,12 @@ function CurrentStatusTrack({ status }: { status: DisplayService["currentStatus"
   );
 }
 
-function StatusBadge({ status }: { status: "operational" | "degraded" | "outage" | "starting" | "unknown" }) {
+function StatusBadge({ status }: { status: DisplayService["currentStatus"] }) {
+  if (status === "disabled") return (
+    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted-foreground bg-muted/30 border border-border rounded-full px-2.5 py-1">
+      <span className="w-1.5 h-1.5 rounded-full bg-muted-foreground" />Disabled
+    </span>
+  );
   if (status === "operational") return (
     <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400 bg-emerald-400/10 border border-emerald-400/20 rounded-full px-2.5 py-1">
       <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />Operational
@@ -200,13 +210,13 @@ function ServiceRow({ svc }: { svc: DisplayService }) {
   const hasMetrics = !!svc.raw;
 
   return (
-    <div className="py-4">
+    <div className="py-4" data-testid={`status-${svc.id}`}>
       <div
         className={cn("flex items-center justify-between mb-2.5", hasMetrics && "cursor-pointer group")}
         onClick={() => hasMetrics && setExpanded(e => !e)}
       >
         <div className="flex items-center gap-2.5">
-          {svc.currentStatus === "operational" ? (
+          {svc.currentStatus === "operational" || svc.currentStatus === "ready" ? (
             <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
           ) : svc.currentStatus === "degraded" ? (
             <AlertTriangle className="w-4 h-4 text-yellow-400 shrink-0" />
@@ -218,20 +228,19 @@ function ServiceRow({ svc }: { svc: DisplayService }) {
             <div className="w-4 h-4 rounded-full border border-muted-foreground shrink-0" />
           )}
           <span className="text-sm font-medium text-foreground">{svc.name}</span>
-          {svc.detail && (
-            <span className="text-xs text-muted-foreground hidden sm:inline">· {svc.detail}</span>
-          )}
         </div>
         <div className="flex items-center gap-2">
           <span className={cn(
             "text-sm font-semibold",
-            svc.currentStatus === "operational" ? "text-[#4F63EF]"
+            svc.currentStatus === "operational" || svc.currentStatus === "ready" ? "text-[#4F63EF]"
             : svc.currentStatus === "degraded"  ? "text-yellow-400"
             : svc.currentStatus === "starting"  ? "text-sky-400"
-            : svc.currentStatus === "unknown"    ? "text-muted-foreground"
+            : svc.currentStatus === "unknown" || svc.currentStatus === "disabled" ? "text-muted-foreground"
             : "text-red-400"
           )}>
             {svc.currentStatus === "operational" ? "Operational"
+              : svc.currentStatus === "ready" ? "Ready"
+              : svc.currentStatus === "disabled" ? "Disabled"
               : svc.currentStatus === "degraded" ? "Degraded"
               : svc.currentStatus === "outage" ? "Outage"
               : svc.currentStatus === "starting" ? "Starting"
@@ -245,6 +254,7 @@ function ServiceRow({ svc }: { svc: DisplayService }) {
         </div>
       </div>
 
+      {svc.detail && <p className="text-xs text-muted-foreground mb-2.5 leading-relaxed">{svc.detail}</p>}
       <CurrentStatusTrack status={svc.currentStatus} />
 
       {expanded && svc.raw && (
@@ -341,17 +351,19 @@ function InternalMonitorRow({ svc }: { svc: HealthService }) {
 
 export function StatusPage() {
   const [health, setHealth]     = useState<HealthData | null>(null);
+  const [tradingReadiness, setTradingReadiness] = useState<OrderEngineReadiness | null>(null);
   const [bsvChain, setBsvChain] = useState<{ online: boolean; blockHeight: number } | null>(null);
   const [loading, setLoading]   = useState(true);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [refreshing, setRefreshing]   = useState(false);
+  const [statusRefreshKey, setStatusRefreshKey] = useState(0);
   const [pairCounts, setPairCounts] = useState<{ active: number; total: number } | null>(null);
   const [pairCountsLoading, setPairCountsLoading] = useState(true);
 
   const fetchHealth = useCallback(async (showRefresh = false) => {
     if (showRefresh) setRefreshing(true);
     try {
-      const r = await fetch(`${API_BASE}/health`, { cache: "no-store" });
+      const r = await fetch(`${STATUS_API_BASE}/health`, { cache: "no-store" });
       if (r.ok) {
         const d: HealthData = await r.json();
         setHealth(d);
@@ -375,9 +387,37 @@ export function StatusPage() {
 
   useEffect(() => {
     let cancelled = false;
+    let controller: AbortController | undefined;
+    let pending = false;
+    const fetchReadiness = async () => {
+      if (pending) return;
+      pending = true;
+      controller = new AbortController();
+      const timeout = setTimeout(() => controller?.abort(), 15_000);
+      try {
+        const response = await fetch(`${STATUS_API_BASE}/order-engine/status?${ORDER_ENGINE_STATUS_QUERY}`, {
+          cache: "no-store", signal: controller.signal,
+        });
+        if (!response.ok) throw new Error("Readiness unavailable");
+        const data: OrderEngineReadiness = await response.json();
+        if (!cancelled) setTradingReadiness(data);
+      } catch {
+        if (!cancelled) setTradingReadiness(null);
+      } finally {
+        clearTimeout(timeout);
+        pending = false;
+      }
+    };
+    void fetchReadiness();
+    const timer = setInterval(fetchReadiness, 30_000);
+    return () => { cancelled = true; clearInterval(timer); controller?.abort(); };
+  }, [statusRefreshKey]);
+
+  useEffect(() => {
+    let cancelled = false;
     const fetchBsvStatus = async () => {
       try {
-        const response = await fetch(`${API_BASE}/bsv-status`, { cache: "no-store" });
+        const response = await fetch(`${STATUS_API_BASE}/bsv-status`, { cache: "no-store" });
         if (!response.ok) throw new Error("BSV status unavailable");
         const data = await response.json();
         if (!cancelled && typeof data?.online === "boolean") {
@@ -399,7 +439,7 @@ export function StatusPage() {
     let cancelled = false;
     const fetchPairCounts = async () => {
       try {
-        const response = await fetch(`${API_BASE}/letsexchange/pairs/count?all=true`, { cache: "no-store" });
+        const response = await fetch(`${STATUS_API_BASE}/letsexchange/pairs/count?all=true`, { cache: "no-store" });
         if (!response.ok) throw new Error("Exchange pair counts unavailable");
         const data = await response.json();
         const active = Number(data?.activeExchangePairs);
@@ -427,7 +467,7 @@ export function StatusPage() {
     };
   }, []);
 
-  const services = buildServices(health, bsvChain);
+  const services = buildServices(health, bsvChain, tradingReadiness);
   const anyOutage   = services.some(s => s.currentStatus === "outage");
   const anyDegraded = services.some(s => s.currentStatus === "degraded");
   const overall: "operational" | "degraded" | "outage" | "unknown" =
@@ -528,7 +568,7 @@ export function StatusPage() {
           <div className="flex items-center gap-3 text-xs text-muted-foreground mt-1">
             <span>Updated: {relativeTime(lastUpdated)}</span>
             <button
-              onClick={() => fetchHealth(true)}
+              onClick={() => { void fetchHealth(true); setStatusRefreshKey(key => key + 1); }}
               disabled={refreshing}
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-muted/30 border border-border hover:bg-muted/60 transition-colors disabled:opacity-50"
             >
@@ -584,8 +624,9 @@ export function StatusPage() {
           const groupOutage    = known.some(s => s.currentStatus === "outage");
           const groupDegraded  = known.some(s => s.currentStatus === "degraded");
           const groupStarting  = known.some(s => s.currentStatus === "starting");
-          const groupUnknown   = known.length === 0;
-          const groupOverall   = groupOutage ? "outage" : groupDegraded ? "degraded" : groupStarting ? "starting" : groupUnknown ? "unknown" : "operational";
+          const groupDisabled  = known.some(s => s.currentStatus === "disabled");
+          const groupUnknown   = known.length === 0 || groupServices.some(s => s.id === "order-engine" && s.currentStatus === "unknown");
+          const groupOverall   = groupOutage ? "outage" : groupDegraded ? "degraded" : groupStarting ? "starting" : groupDisabled ? "disabled" : groupUnknown ? "unknown" : "operational";
 
           return (
             <div key={group} className="mb-4 rounded-2xl border border-border bg-card overflow-hidden">

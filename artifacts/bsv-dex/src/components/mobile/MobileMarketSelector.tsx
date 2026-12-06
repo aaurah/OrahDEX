@@ -23,8 +23,8 @@ import { fetchReownSwapCoins } from "@/lib/reown-appkit";
 import { buildReownOrderbookMarkets } from "@/lib/reownOrderbookMarkets";
 import { cn, marketMatchesQuery } from "@/lib/utils";
 import { getCoinInfo, getTagColor } from "@/lib/coinInfo";
+import { API_BASE } from "@/lib/api";
 
-const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
 function fmt(p: number): string {
   if (!p && p !== 0) return "—";
@@ -509,7 +509,7 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
   const { data: apiData } = useQuery({
     queryKey: ["markets"],
     queryFn: async () => {
-      const r = await fetch(`${BASE}/api/markets?pricedOnly=true`);
+      const r = await fetch(`${API_BASE}/markets?pricedOnly=true`);
       if (!r.ok) throw new Error("Failed");
       return r.json();
     },
@@ -521,7 +521,7 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
   const { data: selectedTicker } = useQuery({
     queryKey: ["ticker", tickerSymbol],
     queryFn: async () => {
-      const response = await fetch(`${BASE}/api/markets/${encodeURIComponent(tickerSymbol)}/ticker`);
+      const response = await fetch(`${API_BASE}/markets/${encodeURIComponent(tickerSymbol)}/ticker`);
       if (!response.ok) throw new Error("Selected market ticker unavailable");
       return response.json();
     },
@@ -551,7 +551,7 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
   } = useQuery({
     queryKey: ["evm-orderbook-settlement-config", 1],
     queryFn: async () => {
-      const response = await fetch(`${BASE}/api/orders/evm-settlement/config`, { cache: "no-store" });
+      const response = await fetch(`${API_BASE}/orders/evm-settlement/config`, { cache: "no-store" });
       if (!response.ok) return { available: false };
       return response.json();
     },
@@ -720,7 +720,7 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
       return {
         queryKey: ["ticker", symbol],
         queryFn: async () => {
-          const response = await fetch(`${BASE}/api/markets/${encodeURIComponent(symbol)}/ticker`);
+          const response = await fetch(`${API_BASE}/markets/${encodeURIComponent(symbol)}/ticker`);
           if (!response.ok) throw new Error(`Ticker request failed: ${response.status}`);
           return response.json();
         },

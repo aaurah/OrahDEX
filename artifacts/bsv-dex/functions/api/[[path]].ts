@@ -23,6 +23,11 @@ export const onRequest = async (
   const isCloudflareHealthRoute =
     incoming.pathname === "/api/cloudflare/health";
   const isAppHealthRoute = incoming.pathname === "/api/health";
+  // Status must describe the same venue that owns this preview's orders.
+  // Never substitute Replit's enabled matcher for this separate Worker.
+  const isOrderEngineStatusRoute = incoming.pathname === "/api/order-engine/status";
+  const isOrderbookConfigRoute = incoming.pathname === "/api/orders/evm-settlement/config";
+  const isTradingReadinessRoute = incoming.pathname === "/api/trading/readiness";
   // Wallet valuations are public reads, not ledger credits or trading funds.
   // Keep the separate order API and its escrow readiness checks unchanged.
   const isWalletPricesRoute = incoming.pathname === "/api/prices-full";
@@ -52,6 +57,11 @@ export const onRequest = async (
     incoming.pathname === "/api/handcash/profile" ||
     incoming.pathname === "/api/handcash/balance" ||
     incoming.pathname === "/api/handcash/resolve-handle";
+  // The wallet sends its HandCash auth token in a POST body so the credential
+  // never sits in a URL, query string or server access log.
+  const isHandCashTokenPostRoute =
+    incoming.pathname === "/api/handcash/profile" ||
+    incoming.pathname === "/api/handcash/balance";
   const isHandCashPayRoute = incoming.pathname === "/api/handcash/pay";
 
   // Serve live, read-only market data from the active app API. Keep the
@@ -60,6 +70,9 @@ export const onRequest = async (
   const allowed =
     isCloudflareHealthRoute ||
     isAppHealthRoute ||
+    isOrderEngineStatusRoute ||
+    isOrderbookConfigRoute ||
+    isTradingReadinessRoute ||
     isWalletPricesRoute ||
     isBsvStatusRoute ||
     isPublicMarketRoute ||
@@ -90,6 +103,7 @@ export const onRequest = async (
       (incoming.pathname === "/api/orders" ||
         incoming.pathname === "/api/orders/recover-evm" ||
         isSwapPostRoute ||
+        isHandCashTokenPostRoute ||
         isHandCashPayRoute)) ||
     (method === "DELETE" && orderIdRoute);
 
@@ -119,12 +133,12 @@ export const onRequest = async (
 
   const usesCloudflareWorker =
     isOrderRoute || isCloudflareHealthRoute || isSimpleSwapCatalogRoute ||
-    isCloudflareNativeMarketRead;
+    isCloudflareNativeMarketRead || isOrderEngineStatusRoute || isOrderbookConfigRoute;
   const upstreamPath = isCloudflareHealthRoute
     ? "/api/health"
-    : incoming.pathname;
+    : isOrderEngineStatusRoute ? "/api/orders/evm-settlement/config" : incoming.pathname;
   const upstream = new URL(
-    upstreamPath + incoming.search,
+    upstreamPath + (isOrderEngineStatusRoute ? "" : incoming.search),
     usesCloudflareWorker
       ? CLOUDFLARE_ORDER_API_ORIGIN
       : LIVE_READ_API_ORIGIN
@@ -150,6 +164,34 @@ export const onRequest = async (
         "application/octet-stream"
     );
     headers.set("cache-control", "no-store");
+
+    if ((isOrderEngineStatusRoute || isOrderbookConfigRoute) && response.ok) {
+      const config = await response.json() as {
+        chainId?: unknown; available?: unknown; supportedPairs?: unknown;
+        address?: unknown; feeBps?: unknown;
+        reason?: unknown; blockers?: Array<{ code?: unknown; message?: unknown }>;
+      };
+      if (typeof config.available !== "boolean" || config.chainId !== 1 ||
+          !Array.isArray(config.supportedPairs) || config.supportedPairs.some(pair => typeof pair !== "string")) {
+        return Response.json({ error: "Cloudflare orderbook status could not be verified" }, {
+          status: 502, headers,
+        });
+      }
+      return Response.json({
+        backend: "cloudflare-orderbook",
+        chainId: config.chainId,
+        available: config.available,
+        supportedPairs: config.supportedPairs,
+        ...(isOrderbookConfigRoute && typeof config.address === "string"
+          ? { address: config.address } : {}),
+        ...(isOrderbookConfigRoute && typeof config.feeBps === "number"
+          ? { feeBps: config.feeBps } : {}),
+        ...(typeof config.reason === "string" ? { reason: config.reason } : {}),
+        ...(Array.isArray(config.blockers) ? { blockers: config.blockers
+          .filter(item => item && typeof item.code === "string" && typeof item.message === "string")
+          .map(item => ({ code: item.code, message: item.message })) } : {}),
+      }, { headers });
+    }
 
     return new Response(response.body, {
       status: response.status,

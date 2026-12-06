@@ -109,6 +109,44 @@ test("Pages proxy keeps Worker health available on its dedicated route", async (
   assert.equal(capturedPath, "/api/health");
 });
 
+test("Pages proxy reads orderbook config from the Worker and tags its backend", async () => {
+  let upstreamUrl = "";
+  globalThis.fetch = async input => {
+    upstreamUrl = String(input);
+    return Response.json({ chainId: 1, available: false, supportedPairs: [], reason: "Escrow is not configured" });
+  };
+  const response = await onRequest({ request: new Request("https://orahdex-preview.pages.dev/api/orders/evm-settlement/config") });
+  assert.equal(response.status, 200);
+  assert.equal(new URL(upstreamUrl).origin, "https://orahdex-cloud-api.orahdex.workers.dev");
+  assert.deepEqual(await response.json(), {
+    backend: "cloudflare-orderbook", chainId: 1, available: false,
+    supportedPairs: [], reason: "Escrow is not configured",
+  });
+});
+
+test("Pages proxy preserves a verified Worker escrow address for client checks", async () => {
+  const address = "0x1111111111111111111111111111111111111111";
+  globalThis.fetch = async () => Response.json({ chainId: 1, available: true, address, feeBps: 25, supportedPairs: ["A8/ETH"] });
+  const response = await onRequest({ request: new Request("https://orahdex-preview.pages.dev/api/orders/evm-settlement/config") });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { backend: "cloudflare-orderbook", chainId: 1, available: true, address, feeBps: 25, supportedPairs: ["A8/ETH"] });
+});
+
+test("Pages proxy allows only GET readiness and preserves its query", async () => {
+  let upstreamUrl = "";
+  globalThis.fetch = async input => {
+    upstreamUrl = String(input);
+    return Response.json({ activation: { relayerGasReady: false } });
+  };
+  const endpoint = "https://orahdex-preview.pages.dev/api/trading/readiness?symbol=A8%2FETH&walletChainId=1";
+  const response = await onRequest({ request: new Request(endpoint) });
+  assert.equal(response.status, 200);
+  assert.equal(new URL(upstreamUrl).origin, "https://orah-dex.replit.app");
+  assert.equal(new URL(upstreamUrl).searchParams.get("symbol"), "A8/ETH");
+  const denied = await onRequest({ request: new Request(endpoint, { method: "POST" }) });
+  assert.equal(denied.status, 405);
+});
+
 test("Pages proxy loads exchange pair counts from the active API", async () => {
   let capturedUrl = "";
   const counts = {
@@ -457,6 +495,42 @@ test("Pages proxy forwards a HandCash payment with its body", async () => {
   });
 });
 
+test("Pages proxy accepts a HandCash token in a POST body instead of the URL", async () => {
+  const captured: Array<{ url: string; method: string; body: string }> = [];
+  globalThis.fetch = async (input, init) => {
+    captured.push({
+      url: String(input),
+      method: String(init?.method),
+      body: await new Response(init?.body).text(),
+    });
+    return Response.json({ handle: "satoshi" });
+  };
+
+  const routes = ["/api/handcash/profile", "/api/handcash/balance"];
+  for (const route of routes) {
+    const response = await onRequest({
+      request: new Request(`https://orahdex.example${route}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ authToken: "user-token" }),
+      }),
+    });
+    assert.equal(response.status, 200, route);
+  }
+
+  assert.equal(captured.length, routes.length);
+  captured.forEach((call, index) => {
+    const route = routes[index];
+    assert.equal(call.method, "POST", route);
+    const upstream = new URL(call.url);
+    assert.equal(upstream.origin, "https://orah-dex.replit.app", route);
+    // The token travels in the body only; the forwarded URL must stay clean.
+    assert.equal(upstream.pathname, route, route);
+    assert.equal(upstream.search, "", route);
+    assert.deepEqual(JSON.parse(call.body), { authToken: "user-token" });
+  });
+});
+
 test("Pages proxy keeps HandCash payment POST-only", async () => {
   let upstreamCalled = false;
   globalThis.fetch = async () => {
@@ -476,10 +550,17 @@ test("Pages proxy keeps HandCash payment POST-only", async () => {
       body: "{}",
     }),
   });
+  const postResolveHandle = await onRequest({
+    request: new Request("https://orahdex.example/api/handcash/resolve-handle", {
+      method: "POST",
+      body: "{}",
+    }),
+  });
 
   assert.equal(getPayment.status, 405);
   assert.equal(deletePayment.status, 405);
   assert.equal(postAuthUrl.status, 405);
+  assert.equal(postResolveHandle.status, 405);
   assert.equal(upstreamCalled, false);
 });
 
@@ -518,8 +599,8 @@ test("Pages proxy enforces the body limit on HandCash payments", async () => {
 test("Pages proxy passes the unconfigured HandCash 503 through unchanged", async () => {
   const body = {
     error:
-      "HandCash is not configured: HANDCASH_APP_ID and HANDCASH_APP_SECRET are not set. " +
-      "Add them to the server environment and restart the API process — secrets are loaded only at startup, so a running server keeps returning this until it restarts.",
+      "HandCash is not configured: the HandCash App ID and the HandCash App Secret are missing. " +
+      "Set them in Admin → Integrations, which applies immediately, or in the server environment (HANDCASH_APP_ID / HANDCASH_APP_SECRET), which needs an API restart.",
   };
   globalThis.fetch = async () =>
     new Response(JSON.stringify(body), {

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { API_BASE } from "@/lib/api";
+import { formatOrderbookReason } from "@/lib/ethereumOrderbookReadiness";
 import { useWalletStore } from "@/store/useWalletStore";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
 import type { NativeAmmQuote } from "@/lib/nativeAmmRoute";
@@ -204,7 +205,9 @@ export function PairRouteExplorer() {
       {result && <div className="space-y-2" aria-live="polite">
         {result.routes.map(route => <article key={route.id} className="rounded-md border border-border p-3 text-xs space-y-1">
           <h3 className="font-semibold">{route.id} · {route.kind}</h3>
-          <p className={route.eligible ? "text-emerald-400" : "text-muted-foreground"}>{route.reason}</p>
+          <p className={route.eligible ? "text-emerald-400" : "text-muted-foreground"}>
+            {formatOrderbookReason(route.reason, "This route's wallet settlement path could not be verified.")}
+          </p>
           {route.quote && <p>Provider: {route.quote.provider}. Quoted output: {route.quote.toAmountAtomic} atomic units.
             Protected minimum: {route.quote.toAmountMinAtomic}.
             {route.quote.adapter !== "ethereum-v2-native" && " Quote terms only; execution remains blocked."}</p>}

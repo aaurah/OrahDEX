@@ -123,7 +123,7 @@ function normalizeSymbol(raw: unknown): string | null {
   return symbol;
 }
 
-router.get("/trading/readiness", async (req, res) => {
+router.get(["/trading/readiness", "/order-engine/status"], async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   const symbol = normalizeSymbol(req.query.symbol);
   if (!symbol) {
@@ -262,12 +262,18 @@ router.get("/trading/readiness", async (req, res) => {
 
     const providerMarket = market?.type === "simpleswap" || market?.type === "letsexchange";
     res.json({
+      backend: "replit-orderbook",
       symbol,
       checkedAt: new Date().toISOString(),
       activation: {
         matcherEnabled,
         escrowEnabled,
         relayerGasReady,
+        relayerReason: escrowConfig.available
+          ? null
+          : "reason" in escrowConfig
+            ? escrowConfig.reason
+            : "escrow_not_verified",
         mainnetRpcVerified: ethereumRpcVerified,
         escrowInterfaceVerified: deployedEscrow.available,
       },

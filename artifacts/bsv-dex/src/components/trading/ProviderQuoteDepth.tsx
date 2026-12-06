@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Clock3, Loader2, RefreshCw, ShieldAlert } from "lucide-react";
 import { API_BASE } from "@/lib/api";
+import { formatOrderbookReason } from "@/lib/ethereumOrderbookReadiness";
 
 interface AssetRow {
   id: string;
@@ -276,7 +277,9 @@ export function ProviderQuoteDepth({
                   </p>
                 )}
                 <p className="mt-1 text-[10px] text-amber-300/80">{quote.feeDisclosure}</p>
-                <p className="mt-1 text-[10px] text-muted-foreground">{quote.executionReason}</p>
+                <p className="mt-1 text-[10px] text-muted-foreground">
+                  {formatOrderbookReason(quote.executionReason, "Execution is disabled for this route.")}
+                </p>
               </article>
             ))}
           </div>
@@ -300,7 +303,7 @@ export function ProviderQuoteDepth({
                 <li key={`${failure.providerId}-${index}`} className="text-[10px] text-muted-foreground">
                   <span className="font-medium text-foreground">{failure.providerId}</span>
                   {failure.sampleAmountAtomic && fromAsset ? ` at ${formatAmount(failure.sampleAmountAtomic, fromAsset.decimals)} ${fromSymbol}` : ""}
-                  : {failure.reason}
+                  : {formatOrderbookReason(failure.reason, "This provider did not return a usable quote for the selected amount.")}
                 </li>
               ))}
             </ul>
@@ -319,7 +322,7 @@ export function ProviderQuoteDepth({
                   {" · "}
                   {provider.quoteStatus.replaceAll("_", " ")}
                   {" · "}
-                  {provider.reason}
+                  {formatOrderbookReason(provider.reason, "This provider's quote and execution readiness could not be verified.")}
                 </li>
               ))}
             </ul>

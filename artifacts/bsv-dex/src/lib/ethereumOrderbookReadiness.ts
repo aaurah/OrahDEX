@@ -10,6 +10,13 @@ export interface TradingReadinessResponse {
     matcherEnabled: boolean;
     escrowEnabled: boolean;
     relayerGasReady: boolean;
+    relayerReason?:
+      | "matching_disabled"
+      | "escrow_not_verified"
+      | "relayer_not_configured"
+      | "relayer_gas_low"
+      | "relayer_check_failed"
+      | null;
     mainnetRpcVerified: boolean;
     escrowInterfaceVerified: boolean;
   };
@@ -44,6 +51,91 @@ export interface TradingReadinessResponse {
   };
 }
 
+export interface CloudflareOrderbookConfig {
+  backend?: string;
+  chainId?: number;
+  available?: boolean;
+  address?: string;
+  supportedPairs?: unknown;
+  feeBps?: number;
+  reason?: string;
+}
+
+const ORDERBOOK_REASON_LABELS: Record<string, string> = {
+  matching_disabled: "Ethereum wallet order matching is disabled or paused by admin.",
+  escrow_not_verified: "The Ethereum escrow contract could not be verified on Mainnet.",
+  relayer_not_configured: "The Ethereum settlement relayer signing key is not configured on the server.",
+  relayer_gas_low: "The Ethereum settlement relayer wallet has too little ETH for gas.",
+  relayer_check_failed: "Ethereum relayer readiness could not be checked.",
+};
+
+/**
+ * Backends describe disabled routes with machine codes and with plain
+ * sentences. Never render a code as UI copy: known codes become sentences,
+ * unknown code-shaped values fall back, and ordinary sentences pass through.
+ */
+export function formatOrderbookReason(reason: unknown, fallback: string): string {
+  if (typeof reason !== "string") return fallback;
+  const text = reason.trim();
+  if (!text) return fallback;
+  const label = ORDERBOOK_REASON_LABELS[text];
+  if (label) return label;
+  if (/^[a-z][a-z0-9_]*$/.test(text)) return fallback;
+  return text;
+}
+
+/** The Pages order API is a separate venue; its own escrow config is the gate. */
+export function getCloudflareOrderbookBlockerMessage(
+  config: CloudflareOrderbookConfig | undefined,
+  symbol: string,
+  walletChainId: number | null | undefined,
+  requestFailed = false,
+): string | null {
+  if (walletChainId !== 1) return walletChainId == null
+    ? "Connect and verify your wallet on Ethereum Mainnet (chain ID 1) to use this wallet-escrow market."
+    : "Switch wallet to Ethereum Mainnet (chain ID 1) to use this wallet-escrow market.";
+  if (requestFailed || !config || config.backend !== "cloudflare-orderbook") {
+    return "Cloudflare orderbook readiness could not be verified. New wallet-funded orders are disabled.";
+  }
+  if (config.available !== true || config.chainId !== 1) {
+    return formatOrderbookReason(
+      config.reason,
+      "Cloudflare Ethereum escrow is disabled or not configured. New wallet-funded orders are disabled.",
+    );
+  }
+  if (!/^0x[0-9a-fA-F]{40}$/.test(config.address ?? "") || /^0x0{40}$/i.test(config.address ?? "") ||
+      !Number.isInteger(config.feeBps) || config.feeBps! < 0 || config.feeBps! > 200 ||
+      !Array.isArray(config.supportedPairs) ||
+      !config.supportedPairs.some(pair => typeof pair === "string" && pair.toUpperCase() === symbol.toUpperCase())) {
+    return "Cloudflare escrow contract or pair support could not be verified. New wallet-funded orders are disabled.";
+  }
+  return null;
+}
+
+/** Recheck the order-owning backend immediately before requesting a wallet lock. */
+export async function verifyCloudflareOrderbookBeforeLock(
+  apiBase: string,
+  symbol: string,
+  walletChainId: number | null | undefined,
+  expected: CloudflareOrderbookConfig,
+): Promise<void> {
+  const url = `${apiBase.replace(/\/$/, "")}/orders/evm-settlement/config`;
+  let current: CloudflareOrderbookConfig;
+  try {
+    const response = await fetch(url, { cache: "no-store" });
+    if (!response.ok) throw new Error("Orderbook config request failed");
+    current = await response.json() as CloudflareOrderbookConfig;
+  } catch {
+    throw new Error("Cloudflare orderbook readiness could not be verified. No escrow lock was requested.");
+  }
+  const blocker = getCloudflareOrderbookBlockerMessage(current, symbol, walletChainId);
+  if (blocker) throw new Error(`${blocker} No escrow lock was requested.`);
+  if (current.address?.toLowerCase() !== expected.address?.toLowerCase() ||
+      current.feeBps !== expected.feeBps) {
+    throw new Error("Cloudflare escrow configuration changed. No escrow lock was requested. Refresh and try again.");
+  }
+}
+
 export function getEthereumOrderbookBlockerMessage(
   readiness: TradingReadinessResponse | undefined,
   walletChainId: number | null | undefined,
@@ -73,6 +165,12 @@ export function getEthereumOrderbookBlockerMessage(
     return "Ethereum Mainnet RPC or escrow contract interface verification failed.";
   }
   if (!activation.relayerGasReady) {
+    if (activation.relayerReason === "relayer_not_configured") {
+      return "The Ethereum settlement relayer signing key is not configured on the server. Wallet trading stays disabled until an operator sets it.";
+    }
+    if (activation.relayerReason === "relayer_gas_low") {
+      return "The Ethereum settlement relayer wallet has too little ETH for gas. Wallet trading re-enables automatically once that wallet is funded.";
+    }
     return "Ethereum relayer or gas reserve readiness check did not pass.";
   }
 
@@ -85,7 +183,10 @@ export function getEthereumOrderbookBlockerMessage(
     return "No verified wallet-orderbook escrow settlement and refund/recovery path for this pair or network.";
   }
   if (!route.available || !route.walletCompatible) {
-    return route.reason || "No verified wallet-orderbook escrow settlement and refund/recovery path for this pair or network.";
+    return formatOrderbookReason(
+      route.reason,
+      "No verified wallet-orderbook escrow settlement and refund/recovery path for this pair or network.",
+    );
   }
   return null;
 }

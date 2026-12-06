@@ -1,5 +1,7 @@
 import { Router } from "express";
 import { logger } from "../lib/logger.js";
+import { getHandCashCredentials } from "../lib/handcashCredentials.js";
+import { handCashConnectionError } from "../lib/handcashConnectionError.js";
 
 const router = Router();
 
@@ -8,14 +10,13 @@ let sdkInstanceKey          = "";
 let sdkImportFailed         = false;
 
 async function getSDK(): Promise<any> {
-  /* Read from process.env at call time — not at module load — so the client is
-     built from whatever the process was started with. The "not configured"
-     case is never cached: a process that answered 503 once must not stay broken
-     after a restart that does provide the credentials. */
-  const appId     = process.env.HANDCASH_APP_ID;
-  const appSecret = process.env.HANDCASH_APP_SECRET;
+  /* Credentials come from the environment first, then the admin panel, and are
+     read at call time rather than module load. The "not configured" case is
+     never cached: a process that answered 503 once must not stay broken after
+     the operator saves the values. */
+  const { appId, appSecret } = await getHandCashCredentials();
   if (!appId || !appSecret) {
-    logger.warn("HandCash: HANDCASH_APP_ID / HANDCASH_APP_SECRET not set");
+    logger.warn("HandCash: app ID / secret not configured (admin panel or environment)");
     return null;
   }
   if (sdkImportFailed) return null;
@@ -36,38 +37,41 @@ async function getSDK(): Promise<any> {
   }
 }
 
-/* Which credential is missing, so an operator sees the exact name instead of a
+/* Which credential is missing, so an operator sees the exact field instead of a
    generic "not configured". */
-function missingHandCashCredentials(): string[] {
+async function missingHandCashCredentials(): Promise<string[]> {
+  const { appId, appSecret } = await getHandCashCredentials();
   const missing: string[] = [];
-  if (!process.env.HANDCASH_APP_ID)     missing.push("HANDCASH_APP_ID");
-  if (!process.env.HANDCASH_APP_SECRET) missing.push("HANDCASH_APP_SECRET");
+  if (!appId)     missing.push("the HandCash App ID");
+  if (!appSecret) missing.push("the HandCash App Secret");
   return missing;
 }
 
-/* 503 body for an unusable HandCash client. Hosts (Replit included) inject
-   secrets only when the process starts, so the message has to say that a
-   restart — not just saving the value — is what makes it take effect. */
-function sendHandCashUnavailable(res: any) {
-  const missing = missingHandCashCredentials();
-  if (missing.length === 0) {
+/* 503 body for an unusable HandCash client. It names what is missing and both
+   ways to fix it: the admin panel applies immediately, while environment
+   secrets are only read at process start. */
+async function sendHandCashUnavailable(res: any) {
+  const { appId, appSecret } = await getHandCashCredentials();
+  if (appId && appSecret) {
     return void res.status(503).json({
       error:
         "HandCash SDK failed to load on this server (@handcash/sdk import error); the app ID and secret are set.",
     });
   }
+  const missing = await missingHandCashCredentials();
   const names = missing.join(" and ");
   return void res.status(503).json({
     error:
-      `HandCash is not configured: ${names} ${missing.length > 1 ? "are" : "is"} not set. ` +
-      `Add ${missing.length > 1 ? "them" : "it"} to the server environment and restart the API process — ` +
-      "secrets are loaded only at startup, so a running server keeps returning this until it restarts.",
+      `HandCash is not configured: ${names} ${missing.length > 1 ? "are" : "is"} missing. ` +
+      `Set ${missing.length > 1 ? "them" : "it"} in Admin → Integrations, which applies immediately, ` +
+      "or in the server environment (HANDCASH_APP_ID / HANDCASH_APP_SECRET), which needs an API restart.",
   });
 }
 
 // ─── GET /api/handcash/auth-url ───────────────────────────────────────────────
 // Returns the HandCash OAuth redirect URL for this app.
 router.get("/handcash/auth-url", async (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   try {
     const sdk = await getSDK();
     if (!sdk) return sendHandCashUnavailable(res);
@@ -81,34 +85,52 @@ router.get("/handcash/auth-url", async (_req, res) => {
 
 // ─── GET /api/handcash/profile?authToken=... ─────────────────────────────────
 // Returns the connected user's profile (handle, displayName, avatarUrl).
-router.get("/handcash/profile", async (req, res) => {
-  const { authToken } = req.query;
+router.route("/handcash/profile").all(async (req, res, next) => {
+  if (req.method !== "GET" && req.method !== "POST") return next();
+  res.setHeader("Cache-Control", "no-store");
+  const authToken = req.method === "POST" ? req.body?.authToken : req.query.authToken;
   if (!authToken || typeof authToken !== "string") {
     return void res.status(400).json({ error: "authToken required" });
   }
+  let upstreamStatus: number | undefined;
   try {
     const sdk = await getSDK();
     if (!sdk) return sendHandCashUnavailable(res);
     const { Connect } = await import("@handcash/sdk");
     const client  = sdk.getAccountClient(authToken);
-    const result  = await Connect.getCurrentUserProfile({ client });
-    const pub     = (result as any)?.data?.publicProfile ?? {};
+    // Capture only the HTTP status, never request URLs, headers or provider bodies.
+    // The SDK otherwise throws the body alone, discarding the response status.
+    client.interceptors.response.use((response: Response) => {
+      upstreamStatus = response.status;
+      return response;
+    });
+    const timedFetch: typeof fetch = (input, init) =>
+      fetch(input, { ...init, signal: AbortSignal.timeout(15_000) });
+    client.setConfig({ fetch: timedFetch });
+    const result  = await Connect.getCurrentUserProfile({ client, throwOnError: true });
+    const pub     = (result as any)?.data?.publicProfile;
+    if (!pub || typeof pub.handle !== "string" || !pub.handle.trim()) {
+      throw new Error("Invalid HandCash profile");
+    }
     res.json({
       handle:      pub.handle      ?? "",
       displayName: pub.displayName ?? pub.handle ?? "",
       avatarUrl:   pub.avatarUrl   ?? null,
-      paymail:     `${pub.handle}@handcash.io`,
+      paymail:     pub.paymail ?? `${pub.handle}@handcash.io`,
     });
-  } catch (err: any) {
-    logger.error({ err }, "HandCash profile error");
-    res.status(400).json({ error: err?.message ?? "Failed to get profile" });
+  } catch {
+    const diagnostic = handCashConnectionError(upstreamStatus);
+    logger.warn({ code: diagnostic.code, upstreamStatus }, "HandCash profile connection failed");
+    res.status(diagnostic.status).json({ code: diagnostic.code, error: diagnostic.error });
   }
 });
 
 // ─── GET /api/handcash/balance?authToken=... ─────────────────────────────────
 // Returns the user's spendable BSV balance.
-router.get("/handcash/balance", async (req, res) => {
-  const { authToken } = req.query;
+router.route("/handcash/balance").all(async (req, res, next) => {
+  if (req.method !== "GET" && req.method !== "POST") return next();
+  res.setHeader("Cache-Control", "no-store");
+  const authToken = req.method === "POST" ? req.body?.authToken : req.query.authToken;
   if (!authToken || typeof authToken !== "string") {
     return void res.status(400).json({ error: "authToken required" });
   }
@@ -117,13 +139,18 @@ router.get("/handcash/balance", async (req, res) => {
     if (!sdk) return sendHandCashUnavailable(res);
     const { Connect } = await import("@handcash/sdk");
     const client  = sdk.getAccountClient(authToken);
-    const result  = await Connect.getSpendableBalances({ client });
-    const items   = (result as any)?.data?.items ?? [];
+    const result  = await Connect.getSpendableBalances({ client, throwOnError: true });
+    const items   = (result as any)?.data?.items;
+    if (!Array.isArray(items)) throw new Error("Invalid HandCash balances");
     const bsvItem = items.find((i: any) => i.currencyCode === "BSV");
-    res.json({ bsv: bsvItem?.amount ?? 0, items });
-  } catch (err: any) {
-    logger.error({ err }, "HandCash balance error");
-    res.status(400).json({ error: err?.message ?? "Failed to get balance" });
+    const bsv = bsvItem?.spendableBalance;
+    if (typeof bsv !== "number" || !Number.isFinite(bsv) || bsv < 0) {
+      throw new Error("BSV spendable balance unavailable");
+    }
+    res.json({ bsv, items });
+  } catch {
+    logger.warn("HandCash balance request failed");
+    res.status(400).json({ error: "Could not read HandCash spendable BSV balance. Check balance permissions in HandCash." });
   }
 });
 
