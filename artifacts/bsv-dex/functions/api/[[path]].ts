@@ -25,6 +25,7 @@ export const onRequest = async (
   const isAppHealthRoute = incoming.pathname === "/api/health";
   // Status must describe the same venue that owns this preview's orders.
   // Never substitute Replit's enabled matcher for this separate Worker.
+  const isTradingReadinessRoute = incoming.pathname === "/api/trading/readiness";
   const isOrderEngineStatusRoute = incoming.pathname === "/api/order-engine/status";
   // Wallet valuations are public reads, not ledger credits or trading funds.
   // Keep the separate order API and its escrow readiness checks unchanged.
@@ -69,6 +70,7 @@ export const onRequest = async (
     isCloudflareHealthRoute ||
     isAppHealthRoute ||
     isOrderEngineStatusRoute ||
+    isTradingReadinessRoute ||
     isWalletPricesRoute ||
     isBsvStatusRoute ||
     isPublicMarketRoute ||
@@ -129,7 +131,7 @@ export const onRequest = async (
 
   const usesCloudflareWorker =
     isOrderRoute || isCloudflareHealthRoute || isSimpleSwapCatalogRoute ||
-    isCloudflareNativeMarketRead || isOrderEngineStatusRoute;
+    isCloudflareNativeMarketRead || isOrderEngineStatusRoute || isTradingReadinessRoute;
   const upstreamPath = isCloudflareHealthRoute
     ? "/api/health"
     : isOrderEngineStatusRoute ? "/api/orders/evm-settlement/config" : incoming.pathname;
