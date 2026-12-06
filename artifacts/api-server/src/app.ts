@@ -1,6 +1,7 @@
 import express, { type Express, type Request, type Response, type NextFunction } from "express";
 import { ANDROID_ASSET_LINKS_PATH, createAndroidAssetLinksHandler } from "./lib/androidAssetLinks";
 import cors from "cors";
+import { GITHUB_PREVIEW_ORIGIN, githubPreviewAccess } from "./lib/githubPreviewAccess.js";
 import helmet from "helmet";
 import compression from "compression";
 import cookieParser from "cookie-parser";
@@ -350,33 +351,10 @@ const _allowedOrigins: (string | RegExp)[] = process.env["ALLOWED_ORIGINS"]
       /^https?:\/\/127\.0\.0\.1(:\d+)?$/,
     ];
 
-// GitHub Pages is a shared account origin. Expose only explicitly public
-// status endpoints, without credentialed CORS or financial mutations.
-const githubPreviewOrigin = "https://aaurah.github.io";
-const githubPreviewPublicPaths = new Set([
-  "/api/health", "/api/healthz", "/api/bsv-status",
-  "/api/letsexchange/pairs/count",
-]);
-const githubPreviewCors = cors({
-  origin: githubPreviewOrigin,
-  methods: ["GET", "HEAD", "OPTIONS"],
-  credentials: false,
-  allowedHeaders: ["Content-Type"],
-});
-app.use((req, res, next) => {
-  if (req.headers.origin !== githubPreviewOrigin) return next();
-  res.vary("Origin");
-  const method = req.method === "OPTIONS"
-    ? req.headers["access-control-request-method"] : req.method;
-  if (!githubPreviewPublicPaths.has(req.path) ||
-      (method !== "GET" && method !== "HEAD")) {
-    return res.status(403).json({ error: "GitHub preview permits public status reads only" });
-  }
-  return githubPreviewCors(req, res, next);
-});
+app.use(githubPreviewAccess);
 
 const standardCors = cors({
-  origin: _allowedOrigins.filter(origin => origin !== githubPreviewOrigin),
+  origin: _allowedOrigins.filter(origin => origin !== GITHUB_PREVIEW_ORIGIN),
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   allowedHeaders: [
     "Content-Type",
@@ -389,7 +367,7 @@ const standardCors = cors({
   ],
   credentials: true,
 });
-app.use((req, res, next) => req.headers.origin === githubPreviewOrigin
+app.use((req, res, next) => req.headers.origin === GITHUB_PREVIEW_ORIGIN
   ? next() : standardCors(req, res, next));
 
 /* ── EVM webhook — registered BEFORE express.json() ──────────────────────────
