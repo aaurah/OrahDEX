@@ -70,6 +70,7 @@ async function sendHandCashUnavailable(res: any) {
 // ─── GET /api/handcash/auth-url ───────────────────────────────────────────────
 // Returns the HandCash OAuth redirect URL for this app.
 router.get("/handcash/auth-url", async (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   try {
     const sdk = await getSDK();
     if (!sdk) return sendHandCashUnavailable(res);
@@ -83,8 +84,10 @@ router.get("/handcash/auth-url", async (_req, res) => {
 
 // ─── GET /api/handcash/profile?authToken=... ─────────────────────────────────
 // Returns the connected user's profile (handle, displayName, avatarUrl).
-router.get("/handcash/profile", async (req, res) => {
-  const { authToken } = req.query;
+router.route("/handcash/profile").all(async (req, res, next) => {
+  if (req.method !== "GET" && req.method !== "POST") return next();
+  res.setHeader("Cache-Control", "no-store");
+  const authToken = req.method === "POST" ? req.body?.authToken : req.query.authToken;
   if (!authToken || typeof authToken !== "string") {
     return void res.status(400).json({ error: "authToken required" });
   }
@@ -93,24 +96,30 @@ router.get("/handcash/profile", async (req, res) => {
     if (!sdk) return sendHandCashUnavailable(res);
     const { Connect } = await import("@handcash/sdk");
     const client  = sdk.getAccountClient(authToken);
-    const result  = await Connect.getCurrentUserProfile({ client });
-    const pub     = (result as any)?.data?.publicProfile ?? {};
+    const result  = await Connect.getCurrentUserProfile({ client, throwOnError: true });
+    const pub     = (result as any)?.data?.publicProfile;
+    if (!pub || typeof pub.handle !== "string" || !pub.handle.trim()) {
+      throw new Error("Invalid HandCash profile");
+    }
     res.json({
       handle:      pub.handle      ?? "",
       displayName: pub.displayName ?? pub.handle ?? "",
       avatarUrl:   pub.avatarUrl   ?? null,
-      paymail:     `${pub.handle}@handcash.io`,
+      paymail:     pub.paymail ?? `${pub.handle}@handcash.io`,
     });
-  } catch (err: any) {
-    logger.error({ err }, "HandCash profile error");
-    res.status(400).json({ error: err?.message ?? "Failed to get profile" });
+  } catch {
+    // SDK errors can include request headers containing app-secret/auth tokens.
+    logger.warn("HandCash profile authorization failed");
+    res.status(400).json({ error: "HandCash authorization failed. Reconnect and allow public profile access in HandCash." });
   }
 });
 
 // ─── GET /api/handcash/balance?authToken=... ─────────────────────────────────
 // Returns the user's spendable BSV balance.
-router.get("/handcash/balance", async (req, res) => {
-  const { authToken } = req.query;
+router.route("/handcash/balance").all(async (req, res, next) => {
+  if (req.method !== "GET" && req.method !== "POST") return next();
+  res.setHeader("Cache-Control", "no-store");
+  const authToken = req.method === "POST" ? req.body?.authToken : req.query.authToken;
   if (!authToken || typeof authToken !== "string") {
     return void res.status(400).json({ error: "authToken required" });
   }
@@ -119,13 +128,18 @@ router.get("/handcash/balance", async (req, res) => {
     if (!sdk) return sendHandCashUnavailable(res);
     const { Connect } = await import("@handcash/sdk");
     const client  = sdk.getAccountClient(authToken);
-    const result  = await Connect.getSpendableBalances({ client });
-    const items   = (result as any)?.data?.items ?? [];
+    const result  = await Connect.getSpendableBalances({ client, throwOnError: true });
+    const items   = (result as any)?.data?.items;
+    if (!Array.isArray(items)) throw new Error("Invalid HandCash balances");
     const bsvItem = items.find((i: any) => i.currencyCode === "BSV");
-    res.json({ bsv: bsvItem?.amount ?? 0, items });
-  } catch (err: any) {
-    logger.error({ err }, "HandCash balance error");
-    res.status(400).json({ error: err?.message ?? "Failed to get balance" });
+    const bsv = bsvItem?.spendableBalance;
+    if (typeof bsv !== "number" || !Number.isFinite(bsv) || bsv < 0) {
+      throw new Error("BSV spendable balance unavailable");
+    }
+    res.json({ bsv, items });
+  } catch {
+    logger.warn("HandCash balance request failed");
+    res.status(400).json({ error: "Could not read HandCash spendable BSV balance. Check balance permissions in HandCash." });
   }
 });
 

@@ -39,11 +39,15 @@ export const useHandCashStore = create<HandCashState>()(
         const { authToken } = get();
         if (!authToken) return;
         try {
-          const res = await fetch(`${API_BASE}/handcash/balance?authToken=${encodeURIComponent(authToken)}`);
-          if (!res.ok) return;
+          const res = await fetch(`${API_BASE}/handcash/balance`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ authToken }),
+          });
+          if (!res.ok) { set({ balance: null }); return; }
           const data = await res.json();
-          set({ balance: data.bsv ?? 0 });
-        } catch { /* non-fatal */ }
+          if (get().authToken === authToken) set({ balance: data.bsv ?? null });
+        } catch { if (get().authToken === authToken) set({ balance: null }); }
       },
     }),
     { name: "orahdex-handcash-v1" },
