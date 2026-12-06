@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import ts from "typescript";
+import vm from "node:vm";
 
 const root = new URL("../src/", import.meta.url);
 const [desktopForm, mobileTrade, spotPage] = await Promise.all([
@@ -12,6 +14,38 @@ const pureReadinessSource = await readFile(
   new URL("../src/lib/ethereumOrderbookReadiness.ts", import.meta.url),
   "utf8",
 );
+const exports = {};
+vm.runInNewContext(ts.transpileModule(pureReadinessSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText, { exports });
+const { getEthereumOrderbookBlockerMessage } = exports;
+
+test("relayer blocker remains closed until actual readiness recovers", () => {
+  const readiness = {
+    activation: { matcherEnabled: true, escrowEnabled: true, mainnetRpcVerified: true,
+      escrowInterfaceVerified: true, relayerGasReady: false, relayerStatus: "insufficient_gas" },
+    pairIdentity: { state: "verified" },
+    routes: { ethereumWalletOrderbook: { available: true, walletCompatible: true, checks: {} } },
+  };
+  assert.match(getEthereumOrderbookBlockerMessage(readiness, 1), /relayer needs more Ethereum gas reserve/);
+  for (const [status, pattern] of [
+    ["relayer_unavailable", /secure configuration/],
+    ["balance_unreadable", /could not read/],
+    ["gas_price_unreadable", /valid Ethereum gas price/],
+  ]) {
+    readiness.activation.relayerStatus = status;
+    assert.match(getEthereumOrderbookBlockerMessage(readiness, 1), pattern);
+  }
+  readiness.activation.relayerStatus = "ready";
+  assert.notEqual(getEthereumOrderbookBlockerMessage(readiness, 1), null,
+    "a diagnostic enum cannot override failed readiness");
+  readiness.activation.relayerGasReady = true;
+  assert.equal(getEthereumOrderbookBlockerMessage(readiness, 1), null);
+  readiness.routes.ethereumWalletOrderbook.available = false;
+  assert.notEqual(getEthereumOrderbookBlockerMessage(readiness, 1), null);
+  assert.match(getEthereumOrderbookBlockerMessage(readiness, 8453), /Switch wallet/);
+  assert.match(getEthereumOrderbookBlockerMessage(readiness, 1, true), /could not be verified/);
+});
 
 test("Ethereum readiness fails closed on every public activation gate", () => {
   for (const field of [

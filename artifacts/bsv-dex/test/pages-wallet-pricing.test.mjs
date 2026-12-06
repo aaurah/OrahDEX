@@ -64,7 +64,7 @@ test("unavailable escrow fixture stays unavailable on the separate Cloudflare or
     return Response.json(unavailable);
   });
   const response = await run(request("/api/orders/evm-settlement/config"));
-  assert.deepEqual(await response.json(), unavailable);
+  assert.deepEqual(await response.json(), { ...unavailable, backend: "cloudflare-orderbook" });
 });
 
 test("public market reads and Cloudflare health retain their existing upstreams", async () => {

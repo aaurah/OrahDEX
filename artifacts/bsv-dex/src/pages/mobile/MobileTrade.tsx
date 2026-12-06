@@ -3185,6 +3185,8 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                 <span className="text-xs text-muted-foreground border-b border-dashed border-muted-foreground/40">
                   {walletOrderbookAvailable
                     ? "Wallet available"
+                    : canCheckEthereumOrderbook && tradingReadinessQuery.data?.activation?.relayerGasReady === false
+                      ? "Wallet balance · trading paused"
                     : walletOrderbookViewOnly || (available <= 0 && walletAvailable > 0)
                       ? "Wallet balance · view only"
                       : isEvm ? "Trading balance" : "Available"}
