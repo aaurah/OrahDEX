@@ -315,23 +315,31 @@ export async function getDeployedOrderbookEscrowConfig() {
 
 export async function getEvmOrderbookEscrowConfig() {
   if (process.env.EVM_ORDERBOOK_MATCHING_ENABLED !== "true") {
-    return { chainId: CHAIN_ID, available: false as const };
+    return { chainId: CHAIN_ID, available: false as const, reason: "matching_disabled" as const };
   }
   const deployed = await getDeployedOrderbookEscrowConfig();
-  if (!deployed.available) return deployed;
+  if (!deployed.available) {
+    return { chainId: CHAIN_ID, available: false as const, reason: "escrow_not_verified" as const };
+  }
+  let account: ReturnType<typeof getRelayerAccount>;
   try {
-    const account = getRelayerAccount();
+    account = getRelayerAccount();
+  } catch {
+    // A missing or malformed key is a configuration error, not a gas shortage.
+    return { chainId: CHAIN_ID, available: false as const, reason: "relayer_not_configured" as const };
+  }
+  try {
     const client = publicClient();
     const [balance, gasPrice] = await Promise.all([
       client.getBalance({ address: account.address }),
       client.getGasPrice(),
     ]);
     if (balance < gasPrice * 2_000_000n) {
-      return { chainId: CHAIN_ID, available: false as const };
+      return { chainId: CHAIN_ID, available: false as const, reason: "relayer_gas_low" as const };
     }
     return deployed;
   } catch {
-    return { chainId: CHAIN_ID, available: false as const };
+    return { chainId: CHAIN_ID, available: false as const, reason: "relayer_check_failed" as const };
   }
 }
 
@@ -728,9 +736,12 @@ export async function findActiveEvmOrderbookOrders(
 }
 
 function getRelayerAccount() {
-  const raw = process.env.EVM_ORDERBOOK_RELAYER_KEY ??
-    process.env.EVM_WALLET_SECRET ??
-    "";
+  // Secrets are frequently pasted with a trailing newline. Trim here exactly as
+  // the admin preflight does, and treat a blank primary value as unset so the
+  // documented EVM_WALLET_SECRET fallback still applies.
+  const primary = process.env.EVM_ORDERBOOK_RELAYER_KEY?.trim();
+  const fallback = process.env.EVM_WALLET_SECRET?.trim();
+  const raw = primary || fallback || "";
   const key = (raw.startsWith("0x") ? raw : `0x${raw}`) as Hex;
   if (!/^0x[0-9a-fA-F]{64}$/.test(key)) {
     throw new Error("EVM order settlement relayer is not configured");

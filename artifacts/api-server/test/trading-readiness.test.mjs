@@ -271,3 +271,9 @@ test("desktop and mobile trade screens display route readiness", () => {
   assert.match(spotPage, /Trade uses only actual customer orders on verified settlement routes/);
   assert.doesNotMatch(spotPage, /place first order/);
 });
+
+test("public readiness exposes a safe relayer reason without key material", () => {
+  assert.match(readinessRoute, /relayerReason: escrowConfig\.available/);
+  assert.match(readinessRoute, /escrowConfig\.reason/);
+  assert.doesNotMatch(readinessRoute, /privateKey|RELAYER_KEY/);
+});

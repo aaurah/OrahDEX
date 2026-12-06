@@ -109,6 +109,44 @@ test("Pages proxy keeps Worker health available on its dedicated route", async (
   assert.equal(capturedPath, "/api/health");
 });
 
+test("Pages proxy reads orderbook config from the Worker and tags its backend", async () => {
+  let upstreamUrl = "";
+  globalThis.fetch = async input => {
+    upstreamUrl = String(input);
+    return Response.json({ chainId: 1, available: false, supportedPairs: [], reason: "Escrow is not configured" });
+  };
+  const response = await onRequest({ request: new Request("https://orahdex-preview.pages.dev/api/orders/evm-settlement/config") });
+  assert.equal(response.status, 200);
+  assert.equal(new URL(upstreamUrl).origin, "https://orahdex-cloud-api.orahdex.workers.dev");
+  assert.deepEqual(await response.json(), {
+    backend: "cloudflare-orderbook", chainId: 1, available: false,
+    supportedPairs: [], reason: "Escrow is not configured",
+  });
+});
+
+test("Pages proxy preserves a verified Worker escrow address for client checks", async () => {
+  const address = "0x1111111111111111111111111111111111111111";
+  globalThis.fetch = async () => Response.json({ chainId: 1, available: true, address, feeBps: 25, supportedPairs: ["A8/ETH"] });
+  const response = await onRequest({ request: new Request("https://orahdex-preview.pages.dev/api/orders/evm-settlement/config") });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { backend: "cloudflare-orderbook", chainId: 1, available: true, address, feeBps: 25, supportedPairs: ["A8/ETH"] });
+});
+
+test("Pages proxy allows only GET readiness and preserves its query", async () => {
+  let upstreamUrl = "";
+  globalThis.fetch = async input => {
+    upstreamUrl = String(input);
+    return Response.json({ activation: { relayerGasReady: false } });
+  };
+  const endpoint = "https://orahdex-preview.pages.dev/api/trading/readiness?symbol=A8%2FETH&walletChainId=1";
+  const response = await onRequest({ request: new Request(endpoint) });
+  assert.equal(response.status, 200);
+  assert.equal(new URL(upstreamUrl).origin, "https://orah-dex.replit.app");
+  assert.equal(new URL(upstreamUrl).searchParams.get("symbol"), "A8/ETH");
+  const denied = await onRequest({ request: new Request(endpoint, { method: "POST" }) });
+  assert.equal(denied.status, 405);
+});
+
 test("Pages proxy loads exchange pair counts from the active API", async () => {
   let capturedUrl = "";
   const counts = {

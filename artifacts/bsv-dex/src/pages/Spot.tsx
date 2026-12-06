@@ -39,6 +39,7 @@ import { ExecutionHistoryButtons } from "@/components/trading/ExecutionHistoryBu
 import { usePairNetworkSync } from "@/hooks/usePairNetworkSync";
 import { isVerifiedPairSupported } from "@/lib/pairNetwork";
 import { getEthereumOrderbookBlockerMessage, useTradingReadiness } from "@/hooks/useTradingReadiness";
+import { getCloudflareOrderbookBlockerMessage } from "@/lib/ethereumOrderbookReadiness";
 
 type BottomTab = "open" | "history" | "trades" | "liquidity";
 // Markets-style category tabs — same structure as the Markets page
@@ -293,6 +294,8 @@ export function SpotTrading() {
       return await response.json() as {
         available: boolean;
         chainId?: number;
+        address?: string;
+        backend?: string;
         supportedPairs?: string[];
       };
     },
@@ -300,6 +303,10 @@ export function SpotTrading() {
     staleTime: 30_000,
     refetchInterval: 30_000,
   });
+  const isCloudflareOrderbook = evmOrderbookConfigQuery.data?.backend === "cloudflare-orderbook";
+  const cloudflareBlocker = isCloudflareOrderbook
+    ? getCloudflareOrderbookBlockerMessage(evmOrderbookConfigQuery.data, symbol, walletChainId)
+    : null;
   const walletEscrowPairAvailable =
     isEvmWallet &&
     !!address &&
@@ -308,12 +315,15 @@ export function SpotTrading() {
     supportsEthereumWalletOrderbookAsset(quote) &&
     evmOrderbookConfigQuery.data?.available === true &&
     evmOrderbookConfigQuery.data?.chainId === 1 &&
+    !!evmOrderbookConfigQuery.data?.address &&
     isVerifiedPairSupported(evmOrderbookConfigQuery.data.supportedPairs, `${base}/${quote}`) &&
     !evmOrderbookConfigQuery.isError &&
-    !tradingReadinessQuery.isError &&
-    tradingReadinessQuery.data?.routes.ethereumWalletOrderbook.available === true &&
-    tradingReadinessQuery.data.routes.ethereumWalletOrderbook.walletCompatible === true &&
-    tradingReadinessBlocker === null;
+    (isCloudflareOrderbook
+      ? cloudflareBlocker === null
+      : !tradingReadinessQuery.isError &&
+        tradingReadinessQuery.data?.routes.ethereumWalletOrderbook.available === true &&
+        tradingReadinessQuery.data.routes.ethereumWalletOrderbook.walletCompatible === true &&
+        tradingReadinessBlocker === null);
 
   const noStoreRequest = { cache: "no-store" as const };
   const { data: apiTicker }    = useGetTicker(encodeURIComponent(symbol), { request: noStoreRequest });

@@ -60,3 +60,10 @@ test("spot summary uses verified Ethereum mainnet readiness, not an unknown-chai
   assert.match(spotPage, /tradingReadinessQuery\.data\?\.routes\.ethereumWalletOrderbook\.available === true/);
   assert.doesNotMatch(spotPage, /\(walletChainId \?\? 1\) === 1/);
 });
+
+test("relayer failures name the actionable cause instead of a generic check", () => {
+  assert.match(pureReadinessSource, /relayerReason === "relayer_not_configured"/);
+  assert.match(pureReadinessSource, /relayerReason === "relayer_gas_low"/);
+  assert.match(pureReadinessSource, /signing key is not configured on the server/);
+  assert.match(pureReadinessSource, /too little ETH for gas/);
+});
