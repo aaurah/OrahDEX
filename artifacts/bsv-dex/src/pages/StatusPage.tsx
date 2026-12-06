@@ -4,7 +4,7 @@ import {
   ChevronDown, ChevronUp, Clock, Timer, AlertCircle, Server, Cpu, Wifi, Layers,
 } from "lucide-react";
 import { API_BASE } from "@/lib/api";
-const STATUS_API_BASE = (import.meta.env.VITE_STATUS_API_BASE ?? "").trim().replace(/\/$/, "") || (typeof window !== "undefined" && window.location.origin === "https://aaurah.github.io" ? "https://orahdex-github-status.orahdex.workers.dev/api" : API_BASE);
+const STATUS_API_BASE = (import.meta.env.VITE_STATUS_API_BASE ?? "").trim().replace(/\/$/, "") || API_BASE;
 import { BrandLogo } from "@/components/BrandLogo";
 import { cn } from "@/lib/utils";
 import { getOrderEngineStatus, ORDER_ENGINE_STATUS_QUERY } from "@/lib/orderEngineStatus";
