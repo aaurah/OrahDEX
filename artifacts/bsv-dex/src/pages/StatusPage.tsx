@@ -474,13 +474,14 @@ export function StatusPage() {
     loading || !health || health.status === "starting" || health.status === "unknown" ? "unknown"
     : anyOutage || health.status === "outage" ? "outage"
     : anyDegraded || health.status === "degraded" ? "degraded"
+    : services.some(s => s.currentStatus === "unknown" || s.currentStatus === "starting" || s.currentStatus === "disabled") ? "unknown"
     : health.status === "ok" ? "operational" : "unknown";
 
   const overallLabel =
     overall === "operational" ? "All Monitored Services Operational"
     : overall === "degraded"  ? "Partial System Degradation"
     : overall === "outage"    ? "System Outage Detected"
-    : loading ? "Checking Status…" : health ? "Checks Starting" : "Status Unavailable";
+    : loading ? "Checking Status…" : health ? "Some Checks Unavailable or Restricted" : "Status Unavailable";
 
   const groups = ["Core Platform", "Trading Engine", "Bridge Integrations", "Blockchain"];
 
@@ -561,7 +562,7 @@ export function StatusPage() {
                : overall === "degraded"  ? "Some services are experiencing issues. Our team is investigating."
                : overall === "outage"    ? "We are aware of the issue and working to restore service."
                : loading ? "Fetching live status data…"
-               : health ? "Some service checks have not completed their first run yet."
+               : health ? "Some service checks are unavailable, starting, or restricted."
                : "Live service status could not be confirmed."}
             </p>
           </div>
@@ -617,15 +618,13 @@ export function StatusPage() {
         {/* Service groups */}
         {groups.map(group => {
           const groupServices  = services.filter(s => s.group === group);
-          // "Unknown" means no check data for that component (e.g. a feature
-          // that is not configured). It must not drag the whole group into
-          // Unknown while every monitored service in it is operational.
+          // Missing evidence must not be represented as group-wide health.
           const known          = groupServices.filter(s => s.currentStatus !== "unknown");
           const groupOutage    = known.some(s => s.currentStatus === "outage");
           const groupDegraded  = known.some(s => s.currentStatus === "degraded");
           const groupStarting  = known.some(s => s.currentStatus === "starting");
           const groupDisabled  = known.some(s => s.currentStatus === "disabled");
-          const groupUnknown   = known.length === 0 || groupServices.some(s => s.id === "order-engine" && s.currentStatus === "unknown");
+          const groupUnknown   = known.length === 0 || groupServices.some(s => s.currentStatus === "unknown");
           const groupOverall   = groupOutage ? "outage" : groupDegraded ? "degraded" : groupStarting ? "starting" : groupDisabled ? "disabled" : groupUnknown ? "unknown" : "operational";
 
           return (
