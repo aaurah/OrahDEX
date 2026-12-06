@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OrahDEX — Security Audit</title>
+<style>
+  :root{
+    --bg:#07090b; --panel:#12161b; --panel-2:#171c22; --line:#232a32;
+    --ink:#e6ebf1; --mute:#93a1b1; --dim:#6b7a8a;
+    --crit:#ff5c6c; --high:#ff9f43; --med:#ffd166; --low:#7cc4ff; --ok:#4ade80;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:var(--bg);color:var(--ink)}
+  body{font:15px/1.6 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+       -webkit-text-size-adjust:100%;padding:0 0 64px}
+  .wrap{max-width:920px;margin:0 auto;padding:0 18px}
+  header.top{border-bottom:1px solid var(--line);padding:34px 0 26px;margin-bottom:28px;
+    background:radial-gradient(120% 100% at 50% -30%, #16202b 0%, var(--bg) 62%)}
+  .kicker{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--dim);font-weight:700}
+  h1{font-size:30px;line-height:1.15;margin:10px 0 6px;letter-spacing:-.02em}
+  h1 span{color:var(--crit)}
+  .meta{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:14px;font-size:12.5px;color:var(--mute)}
+  .meta b{color:var(--ink);font-weight:600}
+  .pill{display:inline-block;font-size:11px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;
+    padding:3px 9px;border-radius:999px;border:1px solid}
+  .p-crit{color:var(--crit);border-color:#4a1f26;background:#201014}
+  .p-high{color:var(--high);border-color:#4a3320;background:#20180f}
+  .p-med{color:var(--med);border-color:#4a4020;background:#1f1b0d}
+  .p-low{color:var(--low);border-color:#1f3546;background:#0e1a22}
+  .p-ok{color:var(--ok);border-color:#1e3f2b;background:#0e1c13}
+  h2{font-size:13px;letter-spacing:.12em;text-transform:uppercase;color:var(--dim);
+     margin:38px 0 14px;padding-bottom:9px;border-bottom:1px solid var(--line);font-weight:800}
+  p{margin:0 0 12px}
+  .lede{font-size:16px;color:#cfd8e3}
+  .lede b{color:#fff}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 16px 14px;margin:0 0 12px}
+  .card.crit{border-left:3px solid var(--crit)}
+  .card.high{border-left:3px solid var(--high)}
+  .card.med{border-left:3px solid var(--med)}
+  .card.low{border-left:3px solid var(--low)}
+  .card h3{margin:0 0 2px;font-size:16.5px;line-height:1.3;letter-spacing:-.01em}
+  .card .id{font-size:11.5px;font-weight:800;color:var(--dim);letter-spacing:.06em}
+  .card .rows{margin-top:10px;display:grid;gap:8px}
+  .row{display:grid;grid-template-columns:74px 1fr;gap:10px;font-size:13.6px}
+  .row dt{color:var(--dim);font-size:11px;letter-spacing:.09em;text-transform:uppercase;font-weight:800;padding-top:2px}
+  .row dd{margin:0;color:#c9d4e0}
+  code{font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    background:#0d1116;border:1px solid var(--line);border-radius:5px;padding:1px 5px;color:#b9d2e6;word-break:break-word}
+  pre{background:#0d1116;border:1px solid var(--line);border-radius:8px;padding:11px 12px;overflow:auto;margin:8px 0 0}
+  pre code{background:none;border:0;padding:0;font-size:12.2px;white-space:pre}
+  table{width:100%;border-collapse:collapse;font-size:13.4px;margin:0 0 6px}
+  th,td{text-align:left;padding:8px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--dim)}
+  td.num{white-space:nowrap;font-weight:800;font-size:12px}
+  tbody tr:last-child td{border-bottom:0}
+  .tbl-wrap{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+  ul{margin:0 0 12px;padding-left:20px}
+  li{margin:0 0 7px;color:#c9d4e0}
+  li b{color:#fff}
+  .callout{background:var(--panel-2);border:1px solid var(--line);border-left:3px solid var(--ok);
+    border-radius:12px;padding:14px 16px;margin:0 0 12px;font-size:13.8px}
+  .callout.warn{border-left-color:var(--high)}
+  .foot{margin-top:36px;padding-top:16px;border-top:1px solid var(--line);font-size:12.4px;color:var(--dim)}
+  .tag{display:inline-block;font-size:11px;color:var(--mute);border:1px solid var(--line);
+    border-radius:6px;padding:1px 7px;margin:0 6px 6px 0}
+  a{color:#8ec9ff;text-decoration:none}
+  @media (max-width:560px){
+    h1{font-size:24px}
+    .row{grid-template-columns:1fr;gap:2px}
+    .row dt{padding-top:6px}
+    th,td{padding:7px 6px}
+    .hide-sm{display:none}
+  }
+  @media print{
+    body{background:#fff;color:#111}
+    .card,.tbl-wrap,.callout,pre,code{background:#fff;border-color:#ccc}
+    h1 span{color:#b00}
+    .topnav{display:none}
+  }
+
+  /* Published report chrome: the way back, and long tokens that wrap rather
+     than widen the page (the report used to scroll sideways at phone width). */
+  .topnav{position:sticky;top:0;z-index:10;display:flex;align-items:center;gap:10px;
+    padding:12px 20px;border-bottom:1px solid var(--line);background:#07090b;
+    font-size:12.5px;font-weight:700;color:var(--mute)}
+  .topnav a{color:var(--ink)}
+  .topnav .dot{color:var(--dim)}
+  .wrap p,.card p,.row dd,li,.foot{overflow-wrap:anywhere}
+  code{overflow-wrap:anywhere}
+  pre{max-width:100%}
+
+  /* A grid child defaults to min-width:auto, so one long line inside a <pre>
+     widened the whole card and the document — the page scrolled sideways on a
+     phone. minmax(0,1fr) + min-width:0 lets the <pre> scroll inside itself
+     instead of pushing the layout. */
+  .wrap,.card,.tbl-wrap{min-width:0}
+  .row{grid-template-columns:74px minmax(0,1fr);min-width:0}
+  .row dd{min-width:0}
+  .tbl-wrap{overflow-x:auto}
+  pre{overflow:auto;-webkit-overflow-scrolling:touch}
+  @media (max-width:560px){
+    .row{grid-template-columns:minmax(0,1fr)}
+  }
+</style>
+</head>
+<body>
+
+<div class="topnav">
+  <a href="./index.html">← OrahDEX</a>
+  <span class="dot">·</span>
+  <span>Security audit</span>
+  <span class="dot" style="margin-left:auto">51c4107</span>
+</div>
+
+<header class="top">
+  <div class="wrap">
+    <div class="kicker">Security &amp; Code Audit</div>
+    <h1>OrahDEX <span>— 3 critical, 8 high</span></h1>
+    <div class="meta">
+      <span><b>Repo</b> aaurah/OrahDEX (public)</span>
+      <span><b>Branch</b> Main</span>
+      <span><b>HEAD</b> 51c4107</span>
+      <span><b>Scope</b> API · frontend · Solidity · CI · history</span>
+    </div>
+    <div class="meta" style="margin-top:10px">
+      <span class="pill p-crit">3 critical</span>
+      <span class="pill p-high">8 high</span>
+      <span class="pill p-med">10 medium</span>
+      <span class="pill p-low">13 low</span>
+      <span class="pill p-ok">13 verified sound</span>
+    </div>
+  </div>
+</header>
+
+<div class="wrap">
+
+  <h2>Verdict</h2>
+  <p class="lede">The cryptographic plumbing is better than average for a project of this size: signature recovery is compared against the claimed address, challenges are single-use with TTLs, comparisons are timing-safe, withdrawals debit inside a <code>FOR UPDATE</code> transaction, the EVM HTLC relayer re-reads every lock field on-chain before paying, and a <code>security-regressions</code> suite pins several of those behaviours.</p>
+  <p class="lede">The exposure is elsewhere: <b>one committed production database dump, three unauthenticated endpoints that leak or mint credentials, a self-custody story the code does not implement, and two divergent copies of the fund-holding HTLC contract.</b> Fix the first six this week.</p>
+
+  <h2>Summary</h2>
+  <div class="tbl-wrap">
+    <table>
+      <thead><tr><th>#</th><th class="hide-sm">Severity</th><th>Finding</th></tr></thead>
+      <tbody>
+        <tr><td class="num" style="color:var(--crit)">C1</td><td class="hide-sm"><span class="pill p-crit">Critical</span></td><td>10.5 MB production DB backup committed to a public repo, still in history</td></tr>
+        <tr><td class="num" style="color:var(--crit)">C2</td><td class="hide-sm"><span class="pill p-crit">Critical</span></td><td><code>/api/user/api-keys</code> lists, mints and revokes keys for any wallet — no ownership proof</td></tr>
+        <tr><td class="num" style="color:var(--crit)">C3</td><td class="hide-sm"><span class="pill p-crit">Critical</span></td><td>Any wallet's withdrawal history readable by spoofing <code>X-Wallet-Address</code></td></tr>
+        <tr><td class="num" style="color:var(--high)">H1</td><td class="hide-sm"><span class="pill p-high">High</span></td><td>"Users hold their own keys" contradicted by server-generated, server-encrypted keys and shared hot-wallet payouts</td></tr>
+        <tr><td class="num" style="color:var(--high)">H2</td><td class="hide-sm"><span class="pill p-high">High</span></td><td>Stripe webhook verification fails open when <code>NODE_ENV</code> is not exactly <code>production</code></td></tr>
+        <tr><td class="num" style="color:var(--high)">H3</td><td class="hide-sm"><span class="pill p-high">High</span></td><td>Admin password brute force bypassable via spoofed <code>X-Forwarded-For</code></td></tr>
+        <tr><td class="num" style="color:var(--high)">H4</td><td class="hide-sm"><span class="pill p-high">High</span></td><td>Admin access persisted by a wallet whitelist the session itself can edit — survives revocation</td></tr>
+        <tr><td class="num" style="color:var(--high)">H5</td><td class="hide-sm"><span class="pill p-high">High</span></td><td>Unauthenticated broadcast relay <code>POST /api/bsv/broadcast</code></td></tr>
+        <tr><td class="num" style="color:var(--high)">H6</td><td class="hide-sm"><span class="pill p-high">High</span></td><td>Two divergent HTLC contracts; the documented one hashes keccak256 vs the server's SHA-256, so it can never settle</td></tr>
+        <tr><td class="num" style="color:var(--high)">H7</td><td class="hide-sm"><span class="pill p-high">High</span></td><td>HTLC pairing not enforced on-chain; timelock order inverted vs reveal order → buyer can refund a leg already paid</td></tr>
+        <tr><td class="num" style="color:var(--high)">H8</td><td class="hide-sm"><span class="pill p-high">High</span></td><td>One relayer key releases any escrow deposit to any address</td></tr>
+        <tr><td class="num" style="color:var(--med)">M1</td><td class="hide-sm"><span class="pill p-med">Medium</span></td><td>Passkey transfer codes are bearer secrets in a <code>GET</code> path the request logger writes to disk</td></tr>
+        <tr><td class="num" style="color:var(--med)">M2</td><td class="hide-sm"><span class="pill p-med">Medium</span></td><td>SSRF via paymail resolution (private IP literals accepted, provider URLs followed)</td></tr>
+        <tr><td class="num" style="color:var(--med)">M3</td><td class="hide-sm"><span class="pill p-med">Medium</span></td><td>Unauthenticated inbound-email webhook feeds attacker HTML into the admin inbox</td></tr>
+        <tr><td class="num" style="color:var(--med)">M4</td><td class="hide-sm"><span class="pill p-med">Medium</span></td><td>DOM XSS in AI portfolio analysis (<code>dangerouslySetInnerHTML</code> without escaping)</td></tr>
+        <tr><td class="num" style="color:var(--med)">M5</td><td class="hide-sm"><span class="pill p-med">Medium</span></td><td>Balances keyed by asset symbol only; payout network is caller-chosen</td></tr>
+        <tr><td class="num" style="color:var(--med)">M6</td><td class="hide-sm"><span class="pill p-med">Medium</span></td><td>Client-supplied withdrawal <code>fee</code> recorded but never charged</td></tr>
+        <tr><td class="num" style="color:var(--med)">M7</td><td class="hide-sm"><span class="pill p-med">Medium</span></td><td>Security state in unbounded in-process <code>Map</code>/<code>Set</code>s</td></tr>
+        <tr><td class="num" style="color:var(--med)">M8</td><td class="hide-sm"><span class="pill p-med">Medium</span></td><td>Rate limits keyed on attacker-supplied wallet fields</td></tr>
+        <tr><td class="num" style="color:var(--med)">M9</td><td class="hide-sm"><span class="pill p-med">Medium</span></td><td>Health endpoint can never fail; public payload enumerates internals</td></tr>
+        <tr><td class="num" style="color:var(--med)">M10</td><td class="hide-sm"><span class="pill p-med">Medium</span></td><td><code>security-vault/regenerate-bsv</code> abandons the wallet's balance</td></tr>
+        <tr><td class="num" style="color:var(--low)">L1–L13</td><td class="hide-sm"><span class="pill p-low">Low</span></td><td>Public wallet registry writes, notifications, CSP off, admin token handling, misleading errors, repo hygiene</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2>Critical</h2>
+
+  <div class="card crit">
+    <div class="id">C1 · CRITICAL</div>
+    <h3>A 10.5 MB production database dump is committed to a public repository</h3>
+    <div class="rows">
+      <div class="row"><dt>Evidence</dt><dd><code>backups/orahdex_full_backup_20260701.sql.gz</code> (10.5 MB) is tracked in <code>HEAD</code> and present since the initial commit — it is in <em>history</em>, not only the tip.</dd></div>
+      <div class="row"><dt>Why</dt><dd><code>middleware/adminAuth.ts:61-77</code> persists admin sessions as <code>admin_session:&lt;token&gt;</code> with the <b>raw token</b>, so the dump holds working admin credentials for the remaining 30-day TTL — balance credit/debit, withdrawal status, hot-wallet status, API keys, wallet whitelist. It also holds <code>internal_bsv_wallets</code> ciphertexts, balances, payout recipients, admin inbox bodies, passkey blobs.</dd></div>
+      <div class="row"><dt>Impact</dt><dd>Total confidentiality loss and a complete map of users ↔ balances ↔ payout addresses — the highest-value targeting data this platform holds.</dd></div>
+      <div class="row"><dt>Fix</dt><dd>
+        <pre><code>git rm --cached backups/orahdex_full_backup_20260701.sql.gz
+printf 'backups/\n*.sql\n*.sql.gz\n*.dump\n*.bak\n' &gt;&gt; .gitignore
+git filter-repo --path backups --invert-paths   # then force-push</code></pre>
+        Then <b>rotate</b>: admin tokens + password + TOTP, clear <code>admin_wallet_whitelist</code>, <code>BSV_WALLET_SECRET</code> (re-encrypt), <code>EXCHANGE_HOT_WALLET_KEY</code>, <code>EVM_RELAYER_KEY</code>, <code>API_KEY_HMAC_SECRET</code>, exchange keys. Notify affected users. Add gitleaks over full history in CI.</dd></div>
+    </div>
+  </div>
+
+  <div class="card crit">
+    <div class="id">C2 · CRITICAL</div>
+    <h3>API keys for any wallet can be listed, minted and revoked without proof of ownership</h3>
+    <div class="rows">
+      <div class="row"><dt>Evidence</dt><dd><code>routes/index.ts:808-851</code> — <code>GET /api/user/api-keys?wallet=&lt;any&gt;</code> returns full plaintext keys; <code>POST</code> mints for any wallet; <code>DELETE /:id</code> compares a caller-supplied string.</dd></div>
+      <div class="row"><dt>Impact</dt><dd>Harvest live keys of any integrator, mint keys attributed to a victim, revoke a victim's keys. Account takeover of the API surface — and the pattern that will be copied into whatever these keys later protect.</dd></div>
+      <div class="row"><dt>Fix</dt><dd>Signed challenge on all three verbs (reuse <code>issueWithdrawChallenge</code>/<code>verifyBsvWithdrawSignature</code>, <code>lib/walletAuth.ts:128-228</code>), bound to method + path + wallet; store only <code>sha256Hex(key)</code>; return the plaintext once at creation; move the store out of the in-process <code>Map</code>.</dd></div>
+    </div>
+  </div>
+
+  <div class="card crit">
+    <div class="id">C3 · CRITICAL</div>
+    <h3>Any wallet's withdrawal history is readable by setting one header</h3>
+    <div class="rows">
+      <div class="row"><dt>Evidence</dt><dd><code>routes/withdrawals.ts:803-812</code></dd></div>
+      <div class="row"><dt>Code</dt><dd><pre><code>const callerHeader = req.headers["x-wallet-address"]?.toLowerCase();
+const isSelf = callerHeader &amp;&amp; callerHeader === paramWallet;   // ← the whole check</code></pre></dd></div>
+      <div class="row"><dt>Impact</dt><dd><code>GET /api/withdrawals/&lt;victim&gt;</code> with <code>X-Wallet-Address: &lt;victim&gt;</code> returns 100 rows: asset, amount, fee, <b>recipient</b>, txid, ARC status, notes. Payout de-anonymisation, balance reconstruction, credible phishing.</dd></div>
+      <div class="row"><dt>Fix</dt><dd>Admin token (cookie path) or a signed challenge; delete the header comparison. Same for <code>GET</code>/<code>DELETE /api/notifications</code>.</dd></div>
+    </div>
+  </div>
+
+  <h2>High</h2>
+
+  <div class="card high">
+    <div class="id">H1 · HIGH</div>
+    <h3>The self-custody claim is not what the code does</h3>
+    <div class="rows">
+      <div class="row"><dt>Evidence</dt><dd><code>README.md:3,252</code> — "users hold their own keys / never custodies". <code>lib/internalBsvWallet.ts:154-168,206-253</code> — the server generates a secp256k1 key per EVM user and stores it AES-256-GCM under <code>BSV_WALLET_SECRET</code>. <code>withdrawalProcessor.ts:11-15,294-325</code> — all payouts come from shared hot wallets across 14 EVM chains, BSV and SOL.</dd></div>
+      <div class="row"><dt>Impact</dt><dd>Users are told they are the only key holders while you custody the value: misrepresentation risk, single-env-var total loss, and money-services obligations the <code>/api/kyc/submit</code> stub does not meet.</dd></div>
+      <div class="row"><dt>Fix</dt><dd>Decide. Non-custodial: derive on-device, sign client-side, server only quotes/routes/verifies. Custodial: rewrite the README and wallet UI, move hot-wallet keys to KMS/HSM with per-chain keys and policy limits, staff KYC/AML.</dd></div>
+    </div>
+  </div>
+
+  <div class="card high">
+    <div class="id">H2 · HIGH</div>
+    <h3>Stripe webhooks are accepted unsigned outside production</h3>
+    <div class="rows">
+      <div class="row"><dt>Evidence</dt><dd><code>webhookHandlers.ts:304-331</code> — without <code>STRIPE_WEBHOOK_SECRET</code> and with <code>NODE_ENV !== "production"</code>, the body is parsed unverified and passed to <code>fulfillOrder</code>.</dd></div>
+      <div class="row"><dt>Impact</dt><dd>Any deployment that forgets one variable accepts a forged <code>payment_intent.succeeded</code> for any order.</dd></div>
+      <div class="row"><dt>Fix</dt><dd>Make the secret mandatory regardless of <code>NODE_ENV</code>; delete the unverified branch.</dd></div>
+    </div>
+  </div>
+
+  <div class="card high">
+    <div class="id">H3 · HIGH</div>
+    <h3>Admin brute force bypassed by rotating a header</h3>
+    <div class="rows">
+      <div class="row"><dt>Evidence</dt><dd><code>routes/admin.ts:132-136</code> trusts the <b>leftmost</b> <code>X-Forwarded-For</code> entry, while <code>app.ts:190</code> sets <code>trust proxy = 1</code>. <code>admin.ts:117-172</code> blocks after 5 failures per IP for 15 minutes.</dd></div>
+      <div class="row"><dt>Impact</dt><dd>Unlimited password guessing against the single <code>ADMIN_EMAIL</code>/<code>ADMIN_PASSWORD</code> pair — 5 tries, new header, repeat. Same helper guards TOTP and both wallet-login routes.</dd></div>
+      <div class="row"><dt>Fix</dt><dd>Use <code>req.ip</code> or the rightmost hop; add a per-account counter; consider WebAuthn plus an IP allowlist on <code>/api/admin</code>.</dd></div>
+    </div>
+  </div>
+
+  <div class="card high">
+    <div class="id">H4 · HIGH</div>
+    <h3>Admin access persisted by a whitelist the session itself can edit</h3>
+    <div class="rows">
+      <div class="row"><dt>Evidence</dt><dd><code>routes/admin.ts:428-469</code> grants admin access to any address in <code>admin_wallet_whitelist</code> (no password, no TOTP); <code>PUT /admin/wallet-whitelist</code> (<code>:494-504</code>) rewrites it with only <code>requireAdminToken</code>.</dd></div>
+      <div class="row"><dt>Impact</dt><dd>A stolen session adds its own wallet permanently and logs back in <b>after</b> every token is revoked and the password rotated. Revocation is not revocation.</dd></div>
+      <div class="row"><dt>Fix</dt><dd>Re-auth with password + TOTP to change the whitelist, cap its size, append-only audit log, notify on change, add "revoke all wallet admins".</dd></div>
+    </div>
+  </div>
+
+  <div class="card high">
+    <div class="id">H5 · HIGH</div>
+    <h3>Free, unauthenticated transaction relay</h3>
+    <div class="rows">
+      <div class="row"><dt>Evidence</dt><dd><code>routes/index.ts:495-512</code> — <code>POST /api/bsv/broadcast</code> broadcasts any <code>rawHex</code> from anyone via <code>arcBroadcast</code>.</dd></div>
+      <div class="row"><dt>Impact</dt><dd>Your ARC/WoC credentials and IP carry third-party traffic; a spam run gets the broadcaster limited or banned, silently stopping real withdrawal broadcasts (<code>withdrawals.ts:259-323</code> then leaves them <code>processing</code>). Free overlay indexing for arbitrary data.</dd></div>
+      <div class="row"><dt>Fix</dt><dd>Require an API key plus a per-key limit and a 100 kB cap, or restrict to internal callers and remove it publicly.</dd></div>
+    </div>
+  </div>
+
+  <div class="card high">
+    <div class="id">H6 · HIGH</div>
+    <h3>Two divergent HTLC contracts — the documented one cannot settle</h3>
+    <div class="rows">
+      <div class="row"><dt>Evidence</dt><dd>
+        <table style="margin-top:4px">
+          <thead><tr><th></th><th><code>contracts/OrahDEXHTLC.sol</code> (303 lines, README-linked)</th><th><code>orahdex-contracts/…/OrahDEXHTLC.sol</code> (172 lines, deployed)</th></tr></thead>
+          <tbody>
+            <tr><td>Secret hash</td><td><code>keccak256</code> (:235)</td><td><code>sha256</code> (:114)</td></tr>
+            <tr><td>Reentrancy guard</td><td><b>none</b></td><td><code>ReentrancyGuard</code> (:22)</td></tr>
+            <tr><td>ERC-20</td><td>raw <code>IERC20</code> (:199,247,281)</td><td><code>SafeERC20</code> (:23,91,121,141)</td></tr>
+            <tr><td>Reveal after expiry</td><td><b>allowed</b> (:230-252)</td><td>rejected (:113)</td></tr>
+            <tr><td><code>getLock</code></td><td>struct (:293)</td><td>tuple (:148-163)</td></tr>
+          </tbody>
+        </table>
+      </dd></div>
+      <div class="row"><dt>Impact</dt><dd>The server hashes with <b>SHA-256</b> (<code>lib/evmHtlc.ts:410</code>) and decodes a tuple (:747,772) — it targets the deployed copy. Against the documented copy every <code>reveal()</code> reverts on <code>WrongSecret</code> and every lock reads as "never locked". The documented copy also can't handle USDT-style tokens and lets a relayer reveal after expiry.</dd></div>
+      <div class="row"><dt>Fix</dt><dd>Delete one. Keep the deployed implementation, move it to <code>contracts/</code>, document addresses per chain, add a test that the server's <code>secretHash</code> and <code>getLock</code> ABI match the source.</dd></div>
+    </div>
+  </div>
+
+  <div class="card high">
+    <div class="id">H7 · HIGH</div>
+    <h3>HTLC pairing not enforced on-chain; timelocks ordered against the reveal order</h3>
+    <div class="rows">
+      <div class="row"><dt>Evidence</dt><dd>No contract copy knows about pairs: anyone can <code>lockETH</code>/<code>lockToken</code> with any id, recipient, secretHash (<code>OrahDEXHTLC.sol:148-214</code>); <code>reveal</code> settles one leg (:230-252). <code>lib/evmHtlc.ts:873-1010</code> reveals the <b>seller</b> leg first, then the buyer leg, parking <code>PARTIAL_REVEAL</code> on failure. The contract recommends the buyer's lock be the <em>inner</em> one (:48-54).</dd></div>
+      <div class="row"><dt>Impact</dt><dd>Once the seller's leg has paid the buyer, the buyer's own leg expires <em>first</em>. If the retry fails until then, the buyer refunds and keeps <b>both</b> legs. The seller's refund right does not help — their funds already left.</dd></div>
+      <div class="row"><dt>Fix</dt><dd>Single-lock design, or <code>revealPair(idA, idB, secret)</code> requiring one shared <code>secretHash</code> and paying both legs atomically. If two legs stay: the leg revealed first must have the <em>longer</em> counterparty timelock, and the relayer must refuse under a safety margin.</dd></div>
+    </div>
+  </div>
+
+  <div class="card high">
+    <div class="id">H8 · HIGH</div>
+    <h3>One relayer key releases any escrow deposit to any address</h3>
+    <div class="rows">
+      <div class="row"><dt>Evidence</dt><dd><code>OrahDEXEscrow.sol:130-138</code> — <code>release(orderId, recipient)</code> checks only <code>msg.sender == relayer</code>; the recipient is not bound at lock time. <code>deployments/1.json</code> shows relayer and deployer are the <b>same address</b>.</dd></div>
+      <div class="row"><dt>Impact</dt><dd>Whoever holds <code>EVM_RELAYER_KEY</code> can send every deposit anywhere; one key both deploys and settles.</dd></div>
+      <div class="row"><dt>Fix</dt><dd>Bind the expected recipient (or its hash) in the <code>Deposit</code> at <code>lock*</code> and require it in <code>release</code>; split keys; run the relayer as a small signer with per-order policy.</dd></div>
+    </div>
+  </div>
+
+  <h2>Medium</h2>
+
+  <div class="card med">
+    <div class="id">M1 · MEDIUM</div>
+    <h3>Passkey transfer codes are bearer secrets in a logged URL</h3>
+    <div class="rows">
+      <div class="row"><dt>Evidence</dt><dd><code>routes/index.ts:559-608</code> — an 8-character code, then <code>GET /api/passkey/transfer/:code</code> returns the encrypted wallet blob and deletes the row. <code>app.ts:214-232</code> logs the path, so every retrieval writes <code>/api/passkey/transfer/ABCD2345</code> to the log. <code>pk_bk:</code> rows never expire; no per-code throttle.</dd></div>
+      <div class="row"><dt>Fix</dt><dd>POST for retrieval, HMAC the code at rest, 2-minute TTL, burn after 3 attempts, delete stale backups, redact the path in pino.</dd></div>
+    </div>
+  </div>
+
+  <div class="card med">
+    <div class="id">M2 · MEDIUM</div>
+    <h3>SSRF through paymail resolution</h3>
+    <div class="rows">
+      <div class="row"><dt>Evidence</dt><dd><code>routes/index.ts:306-346</code> — the domain regex accepts <code>127.0.0.1</code>, <code>10.0.0.1</code>, <code>169.254.169.254</code>; the server then fetches <code>https://&lt;domain&gt;/.well-known/bsvalias</code> and follows a provider-supplied <code>pkiUrl</code> if it merely starts with <code>https://</code>. <code>README.md:253</code> claims a private-IP blocklist that exists only in <code>lib/erc8004.ts:381-400</code>.</dd></div>
+      <div class="row"><dt>Fix</dt><dd>One shared <code>safeFetch</code>: resolve DNS, reject private/loopback/link-local/metadata (IPv6 too), no redirects, 5 s / 2 MB caps — used by every user-influenced outbound call.</dd></div>
+    </div>
+  </div>
+
+  <div class="card med">
+    <div class="id">M3 · MEDIUM</div>
+    <h3>Unauthenticated email webhook feeds attacker HTML into the admin inbox</h3>
+    <div class="rows">
+      <div class="row"><dt>Evidence</dt><dd><code>routes/index.ts:625-708</code> accepts any POST (no shared secret, no SPF/DKIM) and stores a caller-supplied sender, subject and HTML body; <code>pages/admin/EmailInbox.tsx:900-910</code> renders it with <code>sandbox="allow-same-origin"</code>.</dd></div>
+      <div class="row"><dt>Impact</dt><dd>Scripts are blocked, but the origin is shared and meta-refresh phishing is possible; a mail "from security@orahdex.com" is the pretext that works on a lone admin.</dd></div>
+      <div class="row"><dt>Fix</dt><dd>HMAC header from the provider, verify sender domain, <code>sandbox=""</code>, banner external senders.</dd></div>
+    </div>
+  </div>
+
+  <div class="card med">
+    <div class="id">M4 · MEDIUM</div>
+    <h3>DOM XSS in AI portfolio analysis</h3>
+    <div class="rows">
+      <div class="row"><dt>Evidence</dt><dd><code>AiPortfolioAnalysis.tsx:26-31</code> builds HTML from model output with three regex replacements and no escaping, injected at <code>:170</code>. Compare <code>AiAssistant.tsx:22-24</code> (escape first) and <code>AiTradeAnalysis.tsx:124</code> (DOMPurify).</dd></div>
+      <div class="row"><dt>Impact</dt><dd>Token names come from third-party lists — a prompt-injected name runs script in a page holding a connected wallet. In a DEX, XSS is a fund-draining bug.</dd></div>
+      <div class="row"><dt>Fix</dt><dd>Use the escape-first helper or <code>DOMPurify.sanitize(parseMarkdown(...))</code>, centralised so the next AI panel can't reintroduce it.</dd></div>
+    </div>
+  </div>
+
+  <div class="card med">
+    <div class="id">M5 · MEDIUM</div>
+    <h3>Balances keyed by symbol; the payout network is chosen by the caller</h3>
+    <div class="rows">
+      <div class="row"><dt>Evidence</dt><dd><code>withdrawals.ts:89-343</code> checks <code>available − seeded</code> for <code>asset</code> only, then pays the caller's <code>network</code> and <code>recipient</code> from 14 chains' shared hot wallets (<code>withdrawalProcessor.ts:51-70</code>). <code>EVM_USE_TESTNET=1</code> silently remaps mainnet to Sepolia.</dd></div>
+      <div class="row"><dt>Fix</dt><dd>Ledger rows per <code>(asset, chainId)</code>; validate the network against chains actually held; reconcile <code>seeded</code> in-transaction; alert below N days of outflow.</dd></div>
+    </div>
+  </div>
+
+  <div class="card med">
+    <div class="id">M6 · MEDIUM</div>
+    <h3>Withdrawal <code>fee</code> is decorative</h3>
+    <div class="rows">
+      <div class="row"><dt>Evidence</dt><dd><code>withdrawals.ts:129-133</code> validates the fee; <code>:240-253</code> deducts <code>amount</code> only; the payout is <code>amount</code>. A client can send <code>fee: 0</code>.</dd></div>
+      <div class="row"><dt>Fix</dt><dd>Debit <code>amount + fee</code> and pay <code>amount</code>, or compute the fee server-side.</dd></div>
+    </div>
+  </div>
+
+  <div class="card med">
+    <div class="id">M7 · MEDIUM</div>
+    <h3>Security-relevant state in unbounded, per-process maps</h3>
+    <div class="rows">
+      <div class="row"><dt>Evidence</dt><dd><code>withdrawals.ts:29-47</code>, <code>routes/index.ts:797,810</code>, <code>admin.ts:100-110</code>, <code>middleware/apiKeyAuth.ts:77-124</code>, <code>adminAuth.ts:11-12</code>.</dd></div>
+      <div class="row"><dt>Impact</dt><dd>Restarts invalidate in-flight challenges, a second instance rejects the first's, every new wallet adds a permanent entry — in a process that already fights OOM (<code>app.ts:713-746</code>).</dd></div>
+      <div class="row"><dt>Fix</dt><dd>Postgres or Redis with TTLs and caps; expose sizes on an authenticated metrics route.</dd></div>
+    </div>
+  </div>
+
+  <div class="card med">
+    <div class="id">M8 · MEDIUM</div>
+    <h3>Rate limits keyed on attacker-controlled fields</h3>
+    <div class="rows">
+      <div class="row"><dt>Evidence</dt><dd><code>app.ts:371-403</code> keys the 30/min exchange limiter on a body <code>walletAddress</code>; <code>withdrawals.ts:33-47</code> on the wallet.</dd></div>
+      <div class="row"><dt>Fix</dt><dd>Key on <code>ip + wallet</code>, store with eviction, add per-route and per-asset caps not derived from request content.</dd></div>
+    </div>
+  </div>
+
+  <div class="card med">
+    <div class="id">M9 · MEDIUM</div>
+    <h3>Health can never fail</h3>
+    <div class="rows">
+      <div class="row"><dt>Evidence</dt><dd><code>app.ts:839-916</code> returns <code>200</code> in every branch ("the platform kills on 503"), and publishes service names and alert strings publicly.</dd></div>
+      <div class="row"><dt>Impact</dt><dd>A dead DB or price updater serves stale quotes forever; internals are enumerated to anyone.</dd></div>
+      <div class="row"><dt>Fix</dt><dd>Keep the startup grace, then <code>503</code> on critical failure; move detail to authenticated <code>/admin/health</code>.</dd></div>
+    </div>
+  </div>
+
+  <div class="card med">
+    <div class="id">M10 · MEDIUM</div>
+    <h3>Regenerating the settlement wallet abandons its balance</h3>
+    <div class="rows">
+      <div class="row"><dt>Evidence</dt><dd><code>admin.ts:524-541</code> overwrites <code>bsv_settlement_wif</code>/<code>_address</code> and deletes the override — no sweep, no zero-balance check.</dd></div>
+      <div class="row"><dt>Fix</dt><dd>Refuse while UTXOs exist, sweep first, keep retired WIFs with an explicit "funds moved" confirmation.</dd></div>
+    </div>
+  </div>
+
+  <h2>Low</h2>
+
+  <div class="card low">
+    <div class="id">L1–L13 · LOW</div>
+    <h3>Hardening and hygiene</h3>
+    <div class="rows">
+      <div class="row"><dt>L1</dt><dd><code>POST /api/users/ping</code> upserts any address into <code>wallets</code> with no proof — unbounded rows, inflated metrics.</dd></div>
+      <div class="row"><dt>L2</dt><dd><code>GET</code>/<code>DELETE /api/notifications?address=</code> — read and clear another user's notifications.</dd></div>
+      <div class="row"><dt>L3</dt><dd><code>/api/bsv/balance/:address</code> and <code>/utxos/:address</code> are open WoC read proxies.</dd></div>
+      <div class="row"><dt>L4</dt><dd>CSP disabled for the whole server (<code>app.ts:196-199</code>) — no defense in depth for M3/M4.</dd></div>
+      <div class="row"><dt>L5</dt><dd>Admin auth allowlist is a string set pinned by a test — a future <code>/admin/auth/*</code> route goes public by adding one line. Assert the complement instead.</dd></div>
+      <div class="row"><dt>L6</dt><dd>Admin tokens returned in JSON <em>and</em> set as HttpOnly cookie — the JSON copy defeats HttpOnly; no rotation or device binding.</dd></div>
+      <div class="row"><dt>L7</dt><dd><code>routes/trade.ts:669-671,756-758,816-818</code> map <code>INSUFFICIENT_FUNDS</code> to 500 "Internal server error" — clients and monitors can't tell.</dd></div>
+      <div class="row"><dt>L8</dt><dd><code>push.sh</code> commits "Security audit passed…" and pushes to <code>origin Main</code>; <code>fix-merge.sh</code>, <code>remove-agents-from-git.sh</code>, <code>update-readme.sh</code> beside it.</dd></div>
+      <div class="row"><dt>L9</dt><dd><code>.env.example</code> omits <code>API_KEY_HMAC_SECRET</code> — <code>sha256Hex</code> throws without it and <code>apiKeyAuth</code> catches as "allowing request as anonymous", so API auth silently degrades. <code>findMatch</code> still accepts a plaintext legacy key compare.</dd></div>
+      <div class="row"><dt>L10</dt><dd><code>withdrawals.ts:803-812</code> reads only the header token while the app prefers the cookie — two auth paths to keep in sync.</dd></div>
+      <div class="row"><dt>L11</dt><dd><code>LetsExchangeWidget.tsx:100</code> sandbox has <code>allow-scripts allow-same-origin</code> on a third-party origin.</dd></div>
+      <div class="row"><dt>L12</dt><dd>12 MB JSON bodies on <code>/api/social/*</code> — base64 images in the process that signs withdrawals.</dd></div>
+      <div class="row"><dt>L13</dt><dd><code>src/main.py</code>/<code>src/database.py</code> are a stray Python MCP evaluation harness importing a nonexistent <code>scripts.evaluation</code> — dead code in a financial repo.</dd></div>
+    </div>
+  </div>
+
+  <h2>Verified sound</h2>
+  <div class="callout">
+    <b>Signature verification</b> (<code>lib/walletAuth.ts:54-101,275-348</code>) recovers the signer and compares it to the claimed address for EIP-191, Bitcoin Signed Message and Ed25519; challenges are single-use, TTL-bounded and swept; comparisons are timing-safe with dummy work on length mismatch.<br><br>
+    <b>Withdrawal debit</b> runs in one transaction with <code>SELECT … FOR UPDATE</code>, rolls back on insufficient funds, and refuses to refund when a send may already have reached a node (<code>withdrawals.ts:208-343,396-541</code>).<br><br>
+    <b>Admin password auth</b> compares fixed-length digests, supports TOTP with a challenge ID and drift, and fails closed without <code>ADMIN_TOTP_SECRET</code> (<code>admin.ts:249-292,263-266</code>).<br><br>
+    <b>EVM webhook</b> rejects every request when the secret is unset and verifies with <code>timingSafeEqual</code>; it is registered before <code>express.json()</code> and the order is asserted at boot (<code>app.ts:176-186</code>).<br><br>
+    <b>EVM HTLC watcher</b> reads every lock field back on-chain, claims the reveal with a conditional <code>UPDATE</code> so two workers can't both pay, and reconciles a crashed worker from chain state — the strongest code in the repository.<br><br>
+    <b>Also:</b> explicit CORS allowlist with credentials and no wildcard; <code>notifier.ts</code> reconstructs outbound URLs; <code>erc8004.ts</code> blocks private ranges; CI uses <code>${{ secrets.* }}</code> with explicit <code>permissions:</code>; no hardcoded keys or PEM material found; lockfile committed, <code>.env*</code> ignored.
+  </div>
+
+  <h2>Remediation order</h2>
+  <div class="callout warn">
+    <b>This week</b> — C1 (delete, rewrite history, rotate admin tokens/password/TOTP, clear the wallet whitelist, rotate wallet secrets, notify users), then C2, C3, H2, H3, H4, H5.<br><br>
+    <b>Next 30 days</b> — H1 (choose custody, then fix docs <em>or</em> code), H6 (delete one HTLC), H7 (pairing + timelock order), H8 (bind escrow recipients), M1–M4.<br><br>
+    <b>Then</b> — M5–M10 and the Low list, as part of making money paths observable: per-(asset, chain) balances, authenticated health/metrics, external secret storage, audit logging on admin mutations.<br><br>
+    <b>Process that would have caught most of this</b> — gitleaks over history; a signed challenge on every route touching a wallet, balance or credential; a rule that rate-limit keys never come from the body; one <code>safeFetch</code> for outbound calls.
+  </div>
+
+  <h2>Limitations</h2>
+  <p style="font-size:13.6px;color:var(--mute)">No build, type-check, test run or dependency CVE scan was possible here — run <code>pnpm --filter @workspace/api-server run test</code>, the Hardhat suite and <code>pnpm audit</code> before relying on the "0 TS errors", "audited dependencies" or "13/13 chains verified" claims. The API server is ~70 route modules (<code>admin.ts</code> 4,146 lines, <code>orders.ts</code> 2,157): I read the auth, money-flow, webhook and settlement paths and searched patterns repository-wide, not every line. README figures don't match the code in places ("69 chains" vs 14 in <code>EVM_REGISTRY</code>). This is a static review, not a penetration test: each finding is reproducible from the cited lines, and the absence of a finding is not proof of absence.</p>
+
+  <div class="foot">
+    <span class="tag">Static review</span><span class="tag">aaurah/OrahDEX @ 51c4107</span><span class="tag">API · frontend · Solidity · CI</span>
+    <div style="margin-top:10px"><a href="./index.html">← Back to overview</a> · <a href="https://orahdex.com/whitepaper">White paper</a> · report source: <code>OrahDEX-Security-Audit.md</code></div>
+  </div>
+
+</div>
+</body>
+</html>

@@ -130,9 +130,10 @@ setInterval(() => {
 }, 5 * 60 * 1_000);
 
 function getClientIp(req: import("express").Request): string {
-  const forwarded = req.headers["x-forwarded-for"];
-  if (forwarded) return (Array.isArray(forwarded) ? forwarded[0] : forwarded.split(",")[0]).trim();
-  return req.socket?.remoteAddress ?? "unknown";
+  // app.ts sets "trust proxy", so req.ip is the hop Express itself trusts.
+  // Reading the leftmost X-Forwarded-For entry instead let a caller present a
+  // new IP on every attempt and walk past the admin lockout (audit finding H3).
+  return req.ip || req.socket?.remoteAddress || "unknown";
 }
 
 /** Returns true if the request should proceed; sends 429 and returns false if blocked. */
@@ -521,8 +522,30 @@ router.get("/security-vault", async (_req, res) => {
   } catch { res.status(500).json({ error: "Failed to load security vault" }); }
 });
 
-router.post("/security-vault/regenerate-bsv", async (_req, res) => {
+router.post("/security-vault/regenerate-bsv", async (req, res) => {
   try {
+    // Refuse to rotate a wallet that still holds funds (audit finding M10):
+    // overwriting the key abandons whatever sits on the old address.
+    const current = await getOrCreateWallet();
+    const currentBalance = await fetchWalletBalance(current.address).catch(() => null);
+    const force = String((req.query as Record<string, unknown>)?.force ?? "") === "1";
+    if (!currentBalance) {
+      res.status(409).json({
+        error: `Could not read the balance of ${current.address}. Verify it manually, then retry with ?force=1.`,
+        address: current.address,
+      });
+      return;
+    }
+    if (currentBalance.totalSatoshis > 0 && !force) {
+      res.status(409).json({
+        error: `Settlement wallet ${current.address} still holds ${currentBalance.totalSatoshis} sat. ` +
+               `Sweep it first, then retry with ?force=1 — rotating now would abandon those funds.`,
+        address: current.address,
+        satoshis: currentBalance.totalSatoshis,
+      });
+      return;
+    }
+
     const privKey = crypto.randomBytes(32);
     const wif     = privKeyToWif(privKey);
     const address = privKeyToAddress(privKey);

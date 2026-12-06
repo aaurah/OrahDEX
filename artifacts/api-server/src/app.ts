@@ -219,7 +219,9 @@ app.use(
         return {
           id: req.id,
           method: req.method,
-          url: req.url?.split("?")[0],
+          // Redact the passkey transfer code: it is a bearer credential and
+          // must never reach the log stream (audit finding M1).
+          url: (req.url?.split("?")[0] ?? "").replace(/\/passkey\/transfer\/[^/]+/i, "/passkey/transfer/:code"),
         };
       },
       res(res) {

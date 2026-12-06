@@ -492,10 +492,38 @@ router.get("/bsv/utxos/:address", async (req, res) => {
  * Mirrors signAndBroadcastBsvTx() from the reference implementation.
  * WhatsonChain returns the txid as a JSON-quoted string on success.
  */
+/* Unauthenticated broadcast relay (audit finding H5): keep it usable for the
+ * client-side wallets, but bound it per IP and by payload size so it cannot be
+ * used as free relay for arbitrary traffic on the platform's ARC/WoC quota. */
+const _broadcastRateMap = new Map<string, { count: number; resetAt: number }>();
+const BROADCAST_RATE_WINDOW_MS = 60_000;
+const BROADCAST_RATE_LIMIT = 10;
+const BROADCAST_MAX_HEX_CHARS = 400_000; // ~200 kB raw transaction
+
+function checkBroadcastRate(ip: string): boolean {
+  const now = Date.now();
+  const rec = _broadcastRateMap.get(ip) ?? { count: 0, resetAt: now + BROADCAST_RATE_WINDOW_MS };
+  if (now > rec.resetAt) {
+    _broadcastRateMap.set(ip, { count: 1, resetAt: now + BROADCAST_RATE_WINDOW_MS });
+    return true;
+  }
+  rec.count++;
+  _broadcastRateMap.set(ip, rec);
+  return rec.count <= BROADCAST_RATE_LIMIT;
+}
+
 router.post("/bsv/broadcast", async (req, res) => {
   const { rawHex } = req.body ?? {};
   if (!rawHex || typeof rawHex !== "string") {
     res.status(400).json({ error: "rawHex is required" });
+    return;
+  }
+  if (rawHex.length > BROADCAST_MAX_HEX_CHARS || !/^[0-9a-fA-F]+$/.test(rawHex)) {
+    res.status(400).json({ error: "rawHex must be hex and at most 400 000 characters" });
+    return;
+  }
+  if (!checkBroadcastRate(req.ip ?? req.socket?.remoteAddress ?? "unknown")) {
+    res.status(429).json({ error: "Too many broadcasts — try again in a minute." });
     return;
   }
   try {

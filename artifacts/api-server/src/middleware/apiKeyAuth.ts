@@ -203,7 +203,11 @@ export async function apiKeyAuth(req: Request, _res: Response, next: NextFunctio
       trackCall(match.id);
     }
   } catch (err) {
-    logger.warn({ err }, "apiKeyAuth: lookup failed (allowing request as anonymous)");
+    // A presented key that cannot be verified must not fall through as an
+    // anonymous request — that silently disables API-key auth (finding L9).
+    logger.error({ err }, "apiKeyAuth: key lookup failed — rejecting the presented key");
+    _res.status(503).json({ error: "API key verification is unavailable. Try again shortly." });
+    return;
   }
   next();
 }

@@ -67,6 +67,7 @@ const DevAIPage    = lazy(() => import("@/pages/DevAI").then(m => ({ default: m.
 const TermsOfService  = lazy(() => import("@/pages/TermsOfService").then(m => ({ default: m.TermsOfService })));
 const PrivacyPolicy   = lazy(() => import("@/pages/PrivacyPolicy").then(m => ({ default: m.PrivacyPolicy })));
 const WhitePaper      = lazy(() => import("@/pages/WhitePaper").then(m => ({ default: m.WhitePaper })));
+const SecurityAudit   = lazy(() => import("@/pages/SecurityAudit").then(m => ({ default: m.SecurityAuditPage })));
 const SupportPage     = lazy(() => import("@/pages/Support").then(m => ({ default: m.SupportPage })));
 const WebSettings     = lazy(() => import("@/pages/Settings").then(m => ({ default: m.WebSettings })));
 const StatusPage      = lazy(() => import("@/pages/StatusPage").then(m => ({ default: m.StatusPage })));
@@ -587,6 +588,9 @@ function Router() {
       </Route>
       <Route path="/whitepaper">
         <Suspense fallback={<PageSkeleton />}><WhitePaper /></Suspense>
+      </Route>
+      <Route path="/security-audit">
+        <Suspense fallback={<PageSkeleton />}><SecurityAudit /></Suspense>
       </Route>
       <Route path="/support">
         <Suspense fallback={<PageSkeleton />}><SupportPage /></Suspense>

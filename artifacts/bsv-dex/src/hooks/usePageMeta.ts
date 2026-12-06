@@ -105,6 +105,10 @@ const STATIC: Record<string, PageMeta> = {
     title: `White Paper — OrahDEX Protocol${S}`,
     description: "Read the OrahDEX technical white paper. Protocol design, BSV settlement, Genesis Liquidity Engine, and tokenomics.",
   },
+  "/security-audit": {
+    title: `Security Audit${S}`,
+    description: "Static security review of the OrahDEX codebase: findings by severity, evidence with file and line references, and the remediation plan.",
+  },
   "/support": {
     title: `Support Center${S}`,
     description: "Get help with OrahDEX. Browse FAQs, submit a support ticket, or chat with the team.",

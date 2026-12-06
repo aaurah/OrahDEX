@@ -494,6 +494,7 @@ export function SupportPage() {
             <Link href="/terms" className="hover:text-foreground transition-colors">Terms</Link>
             <Link href="/privacy" className="hover:text-foreground transition-colors">Privacy</Link>
             <Link href="/whitepaper" className="hover:text-foreground transition-colors">Whitepaper</Link>
+            <Link href="/security-audit" className="hover:text-foreground transition-colors">Security</Link>
           </div>
           <p className="text-xs text-muted-foreground">© 2026 OrahDEX. All rights reserved.</p>
         </div>

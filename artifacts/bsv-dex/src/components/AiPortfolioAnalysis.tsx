@@ -23,8 +23,21 @@ interface Props {
   totalValueUSD: number;
 }
 
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#x27;");
+}
+
 function parseMarkdown(text: string): string {
-  return text
+  // HTML-escape first (audit finding M4): this output is rendered with
+  // dangerouslySetInnerHTML, and the model's input includes third-party token
+  // names, so an unescaped "<" here is a DOM XSS in a wallet-connected page.
+  const escaped = escapeHtml(text);
+  return escaped
     .replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>")
     .replace(/\*(.*?)\*/g, "<em>$1</em>")
     .replace(/`(.*?)`/g, '<code class="bg-white/10 px-1 rounded text-[10px] font-mono">$1</code>');

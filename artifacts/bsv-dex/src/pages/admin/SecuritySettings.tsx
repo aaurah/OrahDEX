@@ -1,4 +1,5 @@
 import { adminFetch } from "@/lib/adminFetch";
+import { Link } from "wouter";
 import { useState, useEffect } from "react";
 import {
   Save, RefreshCw, Shield, Plus, Trash2, AlertTriangle, Lock,
@@ -326,6 +327,20 @@ export function AdminSecuritySettings() {
           </button>
         ))}
       </div>
+
+      <Link
+        href="/security-audit"
+        className="flex items-center gap-3 bg-card border border-border hover:border-amber-500/40 rounded-2xl px-4 py-3 transition-colors group"
+      >
+        <Shield className="w-4 h-4 text-amber-400 shrink-0" />
+        <span className="flex-1 min-w-0">
+          <span className="block text-sm font-medium text-foreground">Security audit report</span>
+          <span className="block text-xs text-muted-foreground">
+            Static review of this codebase — 3 critical, 8 high findings with evidence and fixes.
+          </span>
+        </span>
+        <span className="text-xs font-semibold text-amber-400 group-hover:translate-x-0.5 transition-transform">Open →</span>
+      </Link>
 
       <div className="bg-card border border-border rounded-2xl p-6">
         {tab === "auth" && (
