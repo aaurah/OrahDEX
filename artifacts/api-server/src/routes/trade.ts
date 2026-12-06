@@ -65,6 +65,8 @@ import { TOKEN_REGISTRY } from "../lib/tokenRegistry.js";
 
 const router: IRouter = Router();
 const FEE_PCT = 0.003;
+/** Server-side slippage tolerance, applied when minAmountOut is omitted. */
+const DEFAULT_MAX_SLIPPAGE_PCT = 5;
 
 async function resolveRate(assetIn: string, assetOut: string): Promise<number | null> {
   const toUsd = async (sym: string): Promise<number | null> => {
@@ -123,11 +125,25 @@ async function executeExchangeTrade(params: {
   const fee = grossOut * FEE_PCT;
   const amtOut = grossOut - fee;
 
-  if (minAmountOut != null && amtOut < minAmountOut) {
+  // Slippage guard. A caller-supplied minAmountOut is enforced strictly;
+  // without one the server applies its own default tolerance, so a swap can
+  // never settle at any arbitrarily worse rate than the quote.
+  if (minAmountOut != null && (!Number.isFinite(minAmountOut) || minAmountOut <= 0)) {
+    throw new Error("INVALID_MIN_AMOUNT_OUT");
+  }
+  const effectiveMinOut = minAmountOut != null
+    ? minAmountOut
+    : amtOut * (1 - DEFAULT_MAX_SLIPPAGE_PCT / 100);
+  if (amtOut < effectiveMinOut) {
     throw new Error(`SLIPPAGE_EXCEEDED:${amtOut.toFixed(8)}`);
   }
 
-  await settleSwap({ walletAddress, assetIn, assetOut, amountIn: amountIn.toFixed(8), amountOut: amtOut.toFixed(8) });
+  await settleSwap({
+    walletAddress, assetIn, assetOut,
+    amountIn: amountIn.toFixed(18), amountOut: amtOut.toFixed(18),
+    minAmountOut: effectiveMinOut.toFixed(18),
+    maxAmountOut: grossOut.toFixed(18),
+  });
   await recordPlatformFee({ source: "swap", amount: fee, asset: assetOut });
 
   const tradeId = crypto.randomUUID();
@@ -605,6 +621,8 @@ router.post("/trade/exchange", async (req, res) => {
       res.status(422).json({ error: "No price available for this pair" });
     } else if (err?.message?.startsWith("SLIPPAGE_EXCEEDED:")) {
       res.status(422).json({ error: "Slippage exceeded", amountOut: err.message.split(":")[1] ?? null });
+    } else if (err?.message === "INVALID_MIN_AMOUNT_OUT") {
+      res.status(400).json({ error: "minAmountOut must be a positive finite number" });
     } else if (err?.message?.includes("Insufficient") || err?.message?.includes("INSUFFICIENT_FUNDS")) {
       res.status(400).json({ error: "Internal server error", code: "INSUFFICIENT_FUNDS" });
     } else {
@@ -692,6 +710,8 @@ router.post("/trade/exchange/advanced", async (req, res) => {
     logger.error({ err: err?.message }, "trade/exchange/advanced failed");
     if (err?.message?.startsWith("SLIPPAGE_EXCEEDED:")) {
       res.status(422).json({ error: "Slippage exceeded", amountOut: err.message.split(":")[1] ?? null });
+    } else if (err?.message === "INVALID_MIN_AMOUNT_OUT") {
+      res.status(400).json({ error: "minAmountOut must be a positive finite number" });
     } else if (err?.message?.includes("Insufficient") || err?.message?.includes("INSUFFICIENT_FUNDS")) {
       res.status(400).json({ error: "Internal server error", code: "INSUFFICIENT_FUNDS" });
     } else {

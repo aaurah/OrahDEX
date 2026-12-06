@@ -1,0 +1,64 @@
+name: Purge exposed database dump
+
+# Manual only: this rewrites every branch and tag and force-pushes the result, so
+# every commit SHA changes. It runs only when the operator types the exact
+# confirmation below, and it never rotates a credential — see
+# docs/incident-dump-exposure.md for the rotation that must happen too.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type PURGE-AND-FORCE-PUSH to rewrite history and force-push it'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: purge-history
+  cancel-in-progress: false
+
+jobs:
+  purge:
+    if: inputs.confirm == 'PURGE-AND-FORCE-PUSH'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Remember the remote before the rewrite drops it
+        run: git remote get-url origin > "$RUNNER_TEMP/origin-url"
+
+      - name: Install git-filter-repo
+        run: pip install --quiet git-filter-repo
+
+      - name: Report what history holds
+        run: node scripts/purge-dump-history.mjs --report
+
+      - name: Rewrite history
+        run: node scripts/purge-dump-history.mjs --yes
+
+      - name: Force-push every branch and tag
+        run: |
+          origin_url="$(cat "$RUNNER_TEMP/origin-url")"
+          git push --force --all   "$origin_url"
+          git push --force --tags  "$origin_url"
+
+      - name: Verify the dump is gone from the pushed history
+        run: |
+          node scripts/purge-dump-history.mjs --report || true
+          git fetch --all --tags --prune
+          node scripts/purge-dump-history.mjs --report
+
+      - name: Remind that rotation is still required
+        if: always()
+        run: |
+          echo "::warning::History rewrite does not un-publish what was already cloned. Rotate every credential in docs/incident-dump-exposure.md."

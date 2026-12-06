@@ -38,6 +38,8 @@ import {
   unichain, unichainSepolia,
 } from "viem/chains";
 import { logger } from "./logger.js";
+import { getTokenInfo, isNativeAsset } from "./tokenRegistry.js";
+import { parseUnits, formatUnits, pow10 } from "./money.js";
 
 // ── Contract config ───────────────────────────────────────────────────────────
 
@@ -230,27 +232,110 @@ export interface EscrowDeposit {
   released:  boolean;
 }
 
+/** A live escrow deposit, together with the chain it was locked on. */
+export interface FoundEscrowDeposit {
+  chainId: number;
+  deposit: EscrowDeposit;
+}
+
 /**
- * Scan every deployed escrow contract for a deposit matching this orderId.
- * Returns the chainId where the deposit lives, or null when no chain has it.
+ * Every deployed chain that holds a live (unreleased) deposit for this orderId.
  *
- * This is what makes "auto-detect chain" work: users can lock on any chain
- * where escrow is deployed, and the relayer finds them without having to
- * trust the order metadata. Reads are parallel so total time is ~max(rpc).
+ * The contract knows nothing about the other chains, so the same orderId can be
+ * locked on more than one of them. Callers must see ALL of them: settling only
+ * the first one would release one deposit and leave the other stranded with no
+ * record that it exists.
+ *
+ * Reads are parallel so total time is ~max(rpc). Fail-closed: a per-chain RPC
+ * error throws, because the unreadable chain could be the one holding funds.
  */
-export async function findEscrowChain(orderId: string): Promise<number | null> {
+export async function findEscrowDeposits(
+  orderId: string,
+): Promise<FoundEscrowDeposit[]> {
   const chainIds = [...DEPLOYED_ESCROW_CHAINS];
-  // ── Fail-closed: any per-chain RPC error throws. ─────────────────────
-  // We intentionally do NOT use allSettled here — if even one chain we
-  // can't read, we can't tell whether the deposit is there. The caller
-  // (orders.ts precheck) catches this and skips the match.
   const results = await Promise.all(
-    chainIds.map(async (cid) => {
-      const dep = await getEscrowDeposit(orderId, cid);
-      return dep && !dep.released ? cid : null;
+    chainIds.map(async (chainId) => {
+      const dep = await getEscrowDeposit(orderId, chainId);
+      return dep && !dep.released ? { chainId, deposit: dep } : null;
     }),
   );
-  return results.find((c): c is number => c !== null) ?? null;
+  return results.filter((r): r is FoundEscrowDeposit => r !== null);
+}
+
+/**
+ * The first chain with a live deposit, or null.
+ *
+ * Use `findEscrowDeposits` where a second deposit would change the settlement
+ * decision — this single-chain form is only for callers that just need to know
+ * whether any live deposit exists.
+ */
+export async function findEscrowChain(orderId: string): Promise<number | null> {
+  const found = await findEscrowDeposits(orderId);
+  return found[0]?.chainId ?? null;
+}
+
+const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
+
+export interface EscrowLegCheck {
+  ok:     boolean;
+  reason?: string;
+}
+
+/**
+ * Verify that a live deposit actually covers the leg it is about to release.
+ *
+ * `release(orderId, recipient)` pays out the WHOLE deposit, so a deposit holding
+ * less than the fill — or the wrong token — would let a party who locked next to
+ * nothing receive the counterparty's full leg. The precheck calls this before
+ * any DB write, and refuses the match on a mismatch.
+ *
+ * @param ledgerAmount  required amount in 18-decimal ledger units
+ *                      (base quantity for the seller leg, quote value for the
+ *                      buyer leg).
+ */
+export function checkEscrowLegDeposit(params: {
+  chainId:        number;
+  deposit:        EscrowDeposit;
+  /** Asset the deposit must hold (base for the seller, quote for the buyer). */
+  asset:          string;
+  ledgerAmount:   string;
+}): EscrowLegCheck {
+  const native = isNativeAsset(params.chainId, params.asset);
+  const info   = native ? null : getTokenInfo(params.chainId, params.asset);
+  if (!native && !info) {
+    return {
+      ok:     false,
+      reason: `${params.asset} is not registered on chain ${params.chainId}`,
+    };
+  }
+
+  const expectedToken = native ? ZERO_ADDRESS : info!.address;
+  if (params.deposit.token.toLowerCase() !== expectedToken.toLowerCase()) {
+    return {
+      ok:     false,
+      reason: `deposit holds token ${params.deposit.token}, expected ${params.asset} (${expectedToken})`,
+    };
+  }
+
+  const decimals    = native ? 18 : info!.decimals;
+  const ledgerRaw   = parseUnits(params.ledgerAmount, 18);
+  // Ledger amounts are 18-decimal; the deposit is in the token's own units.
+  const requiredRaw = decimals === 18
+    ? ledgerRaw
+    : decimals > 18
+      ? ledgerRaw * pow10(decimals - 18)
+      : ledgerRaw / pow10(18 - decimals);
+  // 0.01% tolerance absorbs client-side rounding of the locked amount. A real
+  // under-deposit (dust, wrong decimals) is orders of magnitude below this.
+  const toleranceRaw = requiredRaw / 10_000n;
+  if (params.deposit.amount + toleranceRaw < requiredRaw) {
+    return {
+      ok:     false,
+      reason: `deposit of ${formatUnits(params.deposit.amount, decimals)} ${params.asset} ` +
+              `is below the ${formatUnits(requiredRaw, decimals)} ${params.asset} this fill needs`,
+    };
+  }
+  return { ok: true };
 }
 
 export async function getEscrowDeposit(
@@ -405,6 +490,13 @@ export interface SettleEscrowMatchResult {
  * thing protecting users from that, since the contract itself can't see
  * the other chain or the matching order.
  *
+ * ── RESULT SHAPE ────────────────────────────────────────────────────────
+ *   bothLocked   — both sides had a live deposit (the safety gate passed).
+ *   bothReleased — BOTH legs were actually released. Only this means the
+ *                  trade is fully settled on-chain; `bothLocked` alone does
+ *                  not, since a leg can fail after both sides locked.
+ *                  Callers must use `bothReleased`.
+ *
  * Returns `skipped` legs (with reason) when the match isn't safe to release
  * automatically. The caller should leave the user funds in escrow and
  * surface a clear message — the user can then call cancel() to recover.
@@ -419,9 +511,36 @@ export async function settleEscrowMatch(
   },
 ): Promise<SettleEscrowMatchResult & {
   bothLocked: boolean;
+  bothReleased: boolean;
   skipReason?: string;
   resolvedChainId?: number;
 }> {
+  // ── Ambiguous deposits: an order locked on more than one chain ──────────
+  // release() drains one deposit per orderId per chain, and the contract
+  // cannot see the others, so settling would leave the extra deposit
+  // stranded. Refuse the match instead; the user cancels to refund.
+  // Only runs when the caller supplied no precheck hint (the precheck is
+  // authoritative and already refuses this case).
+  if (p.prefetchedSellerChain === undefined || p.prefetchedBuyerChain === undefined) {
+    const [sellerAll, buyerAll] = await Promise.all([
+      findEscrowDeposits(p.sellerOrderId),
+      findEscrowDeposits(p.buyerOrderId),
+    ]);
+    if (sellerAll.length > 1 || buyerAll.length > 1) {
+      const which = [
+        sellerAll.length > 1 ? `seller (${sellerAll.length} chains)` : null,
+        buyerAll.length > 1 ? `buyer (${buyerAll.length} chains)` : null,
+      ].filter(Boolean).join(" and ");
+      return {
+        bothLocked:   false,
+        bothReleased: false,
+        skipReason:   `an order has live escrow deposits on more than one chain: ${which}`,
+        baseLeg:  { ok: false, reason: "safety gate: deposits on multiple chains" },
+        quoteLeg: { ok: false, reason: "safety gate: deposits on multiple chains" },
+      };
+    }
+  }
+
   // ── Auto-detect: which chain does each leg live on? ─────────────────────
   // Reuse precheck values when provided to avoid double-scanning all chains
   // (which would double the RPC cost AND can yield contradictory decisions
@@ -439,6 +558,7 @@ export async function settleEscrowMatch(
   if (sellerChain === null && buyerChain === null) {
     return {
       bothLocked: false,
+      bothReleased: false,
       skipReason: "neither side has a live escrow deposit",
       baseLeg:  { ok: false, reason: "safety gate: neither side locked" },
       quoteLeg: { ok: false, reason: "safety gate: neither side locked" },
@@ -452,6 +572,7 @@ export async function settleEscrowMatch(
     const missing = sellerChain === null ? "seller" : "buyer";
     return {
       bothLocked: false,
+      bothReleased: false,
       skipReason: `${missing} did not complete on-chain lock`,
       baseLeg:  { ok: false, reason: `safety gate: ${missing} did not lock` },
       quoteLeg: { ok: false, reason: `safety gate: ${missing} did not lock` },
@@ -478,7 +599,11 @@ export async function settleEscrowMatch(
         quoteLeg = await releaseEscrow(p.buyerOrderId,  p.sellerAddress, buyerChain);
       }
     }
-    return { bothLocked: true, baseLeg, quoteLeg, resolvedChainId: sellerChain };
+    return {
+      bothLocked: true,
+      bothReleased: baseLeg.ok && quoteLeg.ok,
+      baseLeg, quoteLeg, resolvedChainId: sellerChain,
+    };
   }
 
   // Case 4: both locked on the same chain → release base leg first, then quote.
@@ -495,5 +620,9 @@ export async function settleEscrowMatch(
       if (quoteLeg.ok) break;
     }
   }
-  return { bothLocked: true, baseLeg, quoteLeg, resolvedChainId: chainId };
+  return {
+    bothLocked: true,
+    bothReleased: baseLeg.ok && quoteLeg.ok,
+    baseLeg, quoteLeg, resolvedChainId: chainId,
+  };
 }

@@ -18,6 +18,22 @@
     <priority>0.9</priority>
   </url>
 
+  <!-- Full project audit — static report -->
+  <url>
+    <loc>https://orahdex.com/full-audit</loc>
+    <lastmod>2026-12-07</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.5</priority>
+  </url>
+
+  <!-- Trading escrow & balance audit — static report -->
+  <url>
+    <loc>https://orahdex.com/escrow-audit</loc>
+    <lastmod>2026-12-07</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.5</priority>
+  </url>
+
   <!-- Spot Trading — top pairs -->
   <url>
     <loc>https://orahdex.com/trade/BTC-USDT</loc>

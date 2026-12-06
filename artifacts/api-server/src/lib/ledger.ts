@@ -70,14 +70,20 @@ function normAddr(addr: unknown): string {
 
 /**
  * Compare two 18-decimal ledger strings exactly.
- * Invalid input fails closed instead of silently becoming NaN.
+ *
+ * Invalid input FAILS CLOSED by throwing, never by returning `false`:
+ * `false` from `lt` reads as "not less than" — i.e. "the balance is sufficient"
+ * — and `false` from `gte` reads as "the balance is not sufficient". A silent
+ * `false` from `lt` therefore let an unparsable balance satisfy a funding or
+ * withdrawal check. Callers run inside a DB transaction, so a throw rolls the
+ * attempt back and surfaces a loud error instead of moving funds.
  */
 export function gte(a: string, b: string): boolean {
   try {
     return parseUnits(a, 18) >= parseUnits(b, 18);
   } catch (err) {
-    logger.warn({ a, b, err }, "gte: invalid decimal comparison");
-    return false;
+    logger.error({ a, b, err }, "gte: invalid decimal comparison");
+    throw new Error(`INVALID_DECIMAL_COMPARISON:gte(${a},${b})`);
   }
 }
 
@@ -85,8 +91,8 @@ export function lt(a: string, b: string): boolean {
   try {
     return parseUnits(a, 18) < parseUnits(b, 18);
   } catch (err) {
-    logger.warn({ a, b, err }, "lt: invalid decimal comparison");
-    return false;
+    logger.error({ a, b, err }, "lt: invalid decimal comparison");
+    throw new Error(`INVALID_DECIMAL_COMPARISON:lt(${a},${b})`);
   }
 }
 
@@ -559,16 +565,9 @@ async function _unlockFundsImpl(params: {
 
 // ── Settle a matched trade (locked → available for both parties) ──────────────
 
-/**
- * Tolerance for accumulated floating-point rounding across multiple partial
- * fills on the same limit order. Values within 1e-9 of zero are treated as
- * sufficient — this prevents spurious INSUFFICIENT_LOCK failures caused by
- * IEEE-754 rounding errors while still catching real balance deficits.
- */
-// Absolute epsilon for floating-point rounding in toFixed(18) arithmetic.
-// Kept small — actual market-order price slippage is handled by the 0.5%
-// lock buffer added in orders.ts at order-placement time.
-const SETTLE_EPSILON = 1e-6;
+// All settlement arithmetic runs on `bigint` in 18-decimal smallest units
+// (parseUnits / mulDiv), so there is no floating-point tolerance to apply:
+// a locked balance either covers the fill exactly or the settlement is refused.
 
 export async function settleTrade(params: {
   buyerAddress:  string;
@@ -643,8 +642,7 @@ export async function settleTrade(params: {
     // Strict invariant: locked funds must cover the settlement amounts.
     // GREATEST(locked - x, 0) is explicitly prohibited here — it silently
     // creates ledger value from nothing when locked < debit amount.
-    // SETTLE_EPSILON tolerates accumulated floating-point rounding across
-    // multiple partial fills on the same limit order.
+    // No epsilon: every amount below is an exact 18-decimal bigint.
 
     if (!isBotBuyer) {
       const buyerLockedQuote = lockedOf(buyerAddress, quoteAsset);
@@ -666,6 +664,38 @@ export async function settleTrade(params: {
       }
     }
 
+    // ── Credits ─────────────────────────────────────────────────────────────
+    // A credit to the synthetic-liquidity bot is platform-owned value, not a
+    // transfer from a funded counterparty (the bot has no locked funds), so it
+    // is booked as `seeded`: usable for market making, but blocked from
+    // withdrawal — withdrawals.ts subtracts `seeded` from `available`.
+    // User credits are real transfers and stay withdrawable.
+    const credit = async (
+      ownerAddress: string,
+      asset:        string,
+      amount:       string,
+      seeded:       boolean,
+    ): Promise<void> => {
+      if (seeded) {
+        await client.query(
+          `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, seeded, updated_at)
+           VALUES ($1, $2, '0', '0', $3, now())
+           ON CONFLICT (wallet_address, asset_symbol)
+           DO UPDATE SET seeded     = COALESCE(user_balances.seeded, 0) + $3,
+                         updated_at = now()`,
+          [ownerAddress, asset, amount],
+        );
+        return;
+      }
+      await client.query(
+        `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, updated_at)
+         VALUES ($1, $2, $3, '0', now())
+         ON CONFLICT (wallet_address, asset_symbol)
+         DO UPDATE SET available = user_balances.available + $3, updated_at = now()`,
+        [ownerAddress, asset, amount],
+      );
+    };
+
     // Buyer: deduct only the fill cost from locked (not the entire locked balance).
     // Any over-locked amount (price improvement on a limit order) stays locked
     // until the order is fully filled or cancelled — the cancel handler returns
@@ -681,20 +711,13 @@ export async function settleTrade(params: {
         [cost, buyerAddress, quoteAsset],
       );
     }
-    // Always credit the buyer with the received base asset.
-    await client.query(
-      `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, updated_at)
-       VALUES ($1, $2, $3, '0', now())
-       ON CONFLICT (wallet_address, asset_symbol)
-       DO UPDATE SET available = user_balances.available + $3, updated_at = now()`,
-      [buyerAddress, baseAsset, netBase],
-    );
+    // Credit the buyer with the received base asset.
+    await credit(buyerAddress, baseAsset, netBase, isBotBuyer);
 
     // Seller: locked_base -= amount, available_quote += netQuote
     // For the bot (isBotSeller), there is no pre-locked base — skip the locked
-    // debit.  We still credit the bot's quote balance so platform revenue is
-    // tracked, but the base asset is created synthetically (the bot is the
-    // platform's own liquidity provider and does not draw from user_balances).
+    // debit. Its quote credit is booked as `seeded`: the bot is the platform's
+    // own liquidity provider, so its proceeds are platform funds.
     if (!isBotSeller) {
       await client.query(
         `UPDATE user_balances
@@ -704,13 +727,7 @@ export async function settleTrade(params: {
         [amount, sellerAddress, baseAsset],
       );
     }
-    await client.query(
-      `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, updated_at)
-       VALUES ($1, $2, $3, '0', now())
-       ON CONFLICT (wallet_address, asset_symbol)
-       DO UPDATE SET available = user_balances.available + $3, updated_at = now()`,
-      [sellerAddress, quoteAsset, netQuote],
-    );
+    await credit(sellerAddress, quoteAsset, netQuote, isBotSeller);
 
     await client.query("COMMIT");
   } catch (err) {
@@ -730,15 +747,56 @@ export async function settleSwap(params: {
   assetOut:      string;
   amountIn:      string;
   amountOut:     string;
+  /**
+   * REQUIRED. The output the user was quoted and accepted for this swap.
+   * The ledger debits `amountIn` and credits `amountOut` in one transaction, so
+   * this is the only place that can refuse an output that does not match the
+   * quote: a routing bug, a stale oracle rate or a caller that skipped the
+   * minimum-output check can no longer mint value through the ledger.
+   */
+  minAmountOut:  string;
+  /**
+   * The gross output the route computed before its fee. When supplied, the
+   * credited `amountOut` may never exceed it — no caller can credit more than
+   * the rate it actually applied.
+   */
+  maxAmountOut?: string;
 }): Promise<void> {
-  const amtIn = parseFloat(params.amountIn);
-  const amtOut = parseFloat(params.amountOut);
-  if (isNaN(amtIn) || isNaN(amtOut) || amtIn < 0 || amtOut < 0) {
-    throw new Error(`Invalid swap amounts: in=${params.amountIn}, out=${params.amountOut}`);
+  // Exact 18-decimal validation — no float parsing on this money path.
+  const amtInRaw  = parseUnits(params.amountIn, 18);
+  const amtOutRaw = parseUnits(params.amountOut, 18);
+  if (amtInRaw <= 0n) {
+    throw new Error(`Invalid swap input: in=${params.amountIn}`);
   }
-  
+  if (amtOutRaw <= 0n) {
+    throw new Error(`Invalid swap output: out=${params.amountOut}`);
+  }
+  if (params.minAmountOut == null || params.minAmountOut === "") {
+    throw new Error(`SLIPPAGE_BOUND_REQUIRED:${params.amountOut}`);
+  }
+  const minOutRaw = parseUnits(params.minAmountOut, 18);
+  if (minOutRaw <= 0n) {
+    throw new Error(`SLIPPAGE_BOUND_REQUIRED:${params.minAmountOut}`);
+  }
+  if (amtOutRaw < minOutRaw) {
+    throw new Error(
+      `SLIPPAGE_EXCEEDED:${formatUnits(amtOutRaw, 18)}:${formatUnits(minOutRaw, 18)}`,
+    );
+  }
+  if (params.maxAmountOut != null && params.maxAmountOut !== "") {
+    const maxOutRaw = parseUnits(params.maxAmountOut, 18);
+    if (amtOutRaw > maxOutRaw) {
+      throw new Error(
+        `SWAP_OUTPUT_ABOVE_QUOTE:${formatUnits(amtOutRaw, 18)}:${formatUnits(maxOutRaw, 18)}`,
+      );
+    }
+  }
+
   const walletAddress = normAddr(params.walletAddress);
-  const { assetIn, assetOut, amountIn, amountOut } = params;
+  const { assetIn, assetOut } = params;
+  // Canonical 18-decimal strings for the SQL writes.
+  const amountIn  = formatUnits(amtInRaw, 18);
+  const amountOut = formatUnits(amtOutRaw, 18);
 
   const client = await pool.connect();
   try {
