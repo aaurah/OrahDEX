@@ -1,51 +1,76 @@
-# Sample workflow for building and deploying a Jekyll site to GitHub Pages
-name: Deploy Jekyll with GitHub Pages dependencies preinstalled
-
+name: OrahDEX GitHub Pages
 on:
-  # Runs on pushes targeting the default branch
   push:
-    branches: ["Main"]
-
-  # Allows you to run this workflow manually from the Actions tab
+    branches: [Main]
+    paths:
+      - '.github/workflows/jekyll-gh-pages.yml'
   workflow_dispatch:
-
-# Sets permissions of the GITHUB_TOKEN to allow deployment to GitHub Pages
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
 permissions:
   contents: read
-  pages: write
-  id-token: write
-
-# Allow only one concurrent deployment, skipping runs queued between the run in-progress and latest queued.
-# However, do NOT cancel in-progress runs as we want to allow these production deployments to complete.
-concurrency:
-  group: "pages"
-  cancel-in-progress: false
-
 jobs:
-  # Build job
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Setup Pages
-        uses: actions/configure-pages@v5
-      - name: Build with Jekyll
-        uses: actions/jekyll-build-pages@v1
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
         with:
-          source: ./
-          destination: ./_site
-      - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
-
-  # Deployment job
+          version: 10.26.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: pnpm install --frozen-lockfile
+      - name: Build original landing page only
+        working-directory: artifacts/bsv-dex
+        env:
+          BASE_PATH: /OrahDEX/
+          VITE_API_BASE: https://orahdex.com/api
+        run: |
+          cat > index.html <<'HTML'
+          <!doctype html><html lang="en" class="amoled"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OrahDEX — Trade Means DEX</title></head><body><div id="root"></div><script type="module" src="/src/github-pages-preview.tsx"></script></body></html>
+          HTML
+          cat > src/github-pages-preview.tsx <<'TSX'
+          import "./index.css";
+          import { createRoot } from "react-dom/client";
+          import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+          import { LandingPage } from "./pages/Landing";
+          import { applyStoredTheme } from "./store/useThemeStore";
+          applyStoredTheme();
+          document.addEventListener("click", (event) => {
+            const anchor = (event.target as Element)?.closest?.("a");
+            if (!anchor) return;
+            const href = anchor.getAttribute("href");
+            if (!href || !href.startsWith("/") || href.startsWith("//")) return;
+            event.preventDefault();
+            event.stopPropagation();
+            window.location.assign(new URL(href, "https://orahdex.com").href);
+          }, true);
+          createRoot(document.getElementById("root")!).render(
+            <QueryClientProvider client={new QueryClient()}>
+              <div style={{padding: "8px", textAlign: "center", background: "#101810", color: "#a7f3b0", fontSize: 12}}>GitHub preview · Trading opens on orahdex.com</div>
+              <LandingPage />
+            </QueryClientProvider>
+          );
+          TSX
+          rm -rf dist/public
+          pnpm exec vite build --config vite.config.ts
+          test -f dist/public/index.html
+          touch dist/public/.nojekyll
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: artifacts/bsv-dex/dist/public
   deploy:
+    needs: build
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
-    needs: build
     steps:
-      - name: Deploy to GitHub Pages
+      - name: Publish GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@v4
