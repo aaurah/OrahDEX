@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   deploy-preview:
-    if: github.ref == 'refs/heads/Main'
+    if: github.ref == 'refs/heads/fix/strict-staging-preview-20261207'
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -43,9 +43,19 @@ jobs:
         run: |
           test -f artifacts/bsv-dex/dist/public/index.html
           test -f 'artifacts/bsv-dex/functions/api/[[path]].ts'
-          grep -R -l \
-            'Cross-chain catalog preview' \
-            artifacts/bsv-dex/dist/public/assets
+          node --experimental-strip-types --input-type=module <<'JS'
+          import { onRequest } from './artifacts/bsv-dex/functions/api/[[path]].ts';
+          for (const method of ['POST','PUT','PATCH','DELETE']) {
+            const r = await onRequest({request:new Request('https://preview.invalid/api/orders',{method})});
+            if (r.status !== 405) throw Error('Mutation allowed');
+          }
+          for (const path of ['/api/orders','/api/handcash/pay','/api/letsexchange/exchange']) {
+            const r = await onRequest({request:new Request('https://preview.invalid'+path)});
+            if (r.status !== 403) throw Error('Unsafe route allowed');
+          }
+          const r = await onRequest({request:new Request('https://preview.invalid/api/health')});
+          if (r.status !== 200 || (await r.json()).tradingReady !== false) throw Error('Unsafe health');
+          JS
 
       - name: Deploy isolated Pages preview
         env:
@@ -60,4 +70,4 @@ jobs:
           npx --yes wrangler@4 pages deploy \
             dist/public \
             --project-name=orahdex-preview \
-            --branch=staging-catalog
+            --branch=strict-staging
