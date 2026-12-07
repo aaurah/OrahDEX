@@ -4,6 +4,10 @@ import { githubPreviewLiveUrl } from "./lib/githubPreviewRoute";
 const STAGING = import.meta.env.VITE_ORAHDEX_STAGING_CATALOG === "true";
 
 async function start() {
+  if (import.meta.env.VITE_ORAHDEX_STRICT_PREVIEW === "true") {
+    await import("./strict-preview-main");
+    return;
+  }
   const liveUrl = githubPreviewLiveUrl(
     window.location.hostname,
     window.location.pathname,

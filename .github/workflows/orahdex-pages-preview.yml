@@ -35,7 +35,8 @@ jobs:
       - name: Build read-only frontend
         env:
           NODE_OPTIONS: --max-old-space-size=4096
-          VITE_ORAHDEX_STAGING_CATALOG: "true"
+          VITE_ORAHDEX_STAGING_CATALOG: "false"
+          VITE_ORAHDEX_STRICT_PREVIEW: "true"
           VITE_API_BASE: "/api"
         run: pnpm --filter @workspace/bsv-dex build
 
