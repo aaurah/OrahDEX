@@ -67,7 +67,7 @@ jobs:
 
           cd artifacts/bsv-dex
 
-          npx --yes wrangler@4 pages deploy \
+          pnpm dlx wrangler@4 pages deploy \
             dist/public \
             --project-name=orahdex-preview \
             --branch=strict-staging
