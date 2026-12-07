@@ -32,7 +32,6 @@ import { useBaseTokenPrices } from "@/hooks/useBaseTokenPrices";
 import { TopMovers } from "@/components/markets/TopMovers";
 import { MarketChangeValue } from "@/components/markets/MarketChangeValue";
 import { parsePercentChange, resolvePairPercentChange } from "@/lib/marketChange";
-import { READ_ONLY_PREVIEW } from "@/lib/readOnlyPreview";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -371,28 +370,6 @@ export function Markets() {
   };
 
   function getMarkets(): any[] {
-    if (READ_ONLY_PREVIEW) {
-      const verified = tradeable(raw.filter(m =>
-        m.type === "spot" && String(m.status ?? "active").toLowerCase() === "active",
-      ));
-      if (tab === "favorites") return verified.filter(m => stars.has(m.symbol));
-      if (tab === "new" || tab === "futures" || tab === "base" ||
-          tab === "linea" || tab === "zk" || tab === "scr" || tab === "mnt" ||
-          tab === "sol" || tab === "uniswap" || tab === "pancake" || tab === "brc20") return [];
-      if (tab === "usd") return verified.filter(m => m.quoteAsset === usdSub);
-      const quoteByTab: Partial<Record<Tab, string>> = {
-        btc: "BTC", eth: "ETH", bnb: "BNB", matic: "MATIC", avax: "AVAX",
-        arb: "ARB", op: "OP", ftm: "FTM", cro: "CRO", bch: "BCH", bsv: "BSV",
-      };
-      const quote = quoteByTab[tab];
-      if (quote) return verified.filter(m => m.quoteAsset === quote);
-      const categoryByTab: Partial<Record<Tab, string>> = {
-        ai: "ai", meme: "meme", defi: "defi", gaming: "gaming",
-        cosmos: "cosmos", rwa: "rwa", exchange: "exchange", depin: "depin",
-      };
-      const category = categoryByTab[tab];
-      return category ? verified.filter(m => hasCategory(m.baseAsset, category)) : [];
-    }
     switch (tab) {
       case "favorites":
         return tradeable(raw.filter(m => stars.has(m.symbol)));
@@ -601,23 +578,9 @@ export function Markets() {
 
   /* ── Cross-rate: BTC price & BSV price for every row ── */
   const { prices: liveCrossRates } = useWalletPrices();
-  const previewUsdPrice = (asset: string): number => {
-    if (asset === "USD") return 1;
-    const direct = raw.find(m =>
-      m.baseAsset === asset && m.quoteAsset === "USD" && Number(m.lastPrice) > 0,
-    );
-    if (direct) return Number(direct.lastPrice);
-    const stable = raw.find(m =>
-      m.baseAsset === "USDT" && m.quoteAsset === "USD" && Number(m.lastPrice) > 0,
-    );
-    const stableQuoted = raw.find(m =>
-      m.baseAsset === asset && m.quoteAsset === "USDT" && Number(m.lastPrice) > 0,
-    );
-    return stable && stableQuoted ? Number(stable.lastPrice) * Number(stableQuoted.lastPrice) : 0;
-  };
-  const BTC_USD = READ_ONLY_PREVIEW ? previewUsdPrice("BTC") : liveCrossRates.BTC.usd || 83000;
-  const BSV_USD = READ_ONLY_PREVIEW ? previewUsdPrice("BSV") : liveCrossRates.BSV.usd || 14;
-  const ETH_USD = READ_ONLY_PREVIEW ? previewUsdPrice("ETH") : liveCrossRates.ETH.usd || 2400;
+  const BTC_USD = liveCrossRates.BTC.usd || 83000;
+  const BSV_USD = liveCrossRates.BSV.usd || 14;
+  const ETH_USD = liveCrossRates.ETH.usd || 2400;
 
   const QUOTE_USD: Record<string, number> = {
     USDT: 1, USDC: 1, TUSD: 1, USDD: 1, FDUSD: 1,
@@ -631,15 +594,11 @@ export function Markets() {
   };
 
   function toUSD(price: number, quoteAsset: string): number {
-    if (READ_ONLY_PREVIEW) {
-      const quoteUsd = previewUsdPrice(quoteAsset);
-      return quoteUsd > 0 ? price * quoteUsd : Number.NaN;
-    }
     return price * (QUOTE_USD[quoteAsset] ?? 1);
   }
 
   function fmtBTC(usd: number): string {
-    if (!Number.isFinite(usd) || usd <= 0 || BTC_USD <= 0) return "—";
+    if (!usd) return "—";
     const v = usd / BTC_USD;
     if (v >= 1)      return v.toFixed(4);
     if (v >= 0.001)  return v.toFixed(6);
@@ -647,7 +606,7 @@ export function Markets() {
   }
 
   function fmtBSV(usd: number): string {
-    if (!Number.isFinite(usd) || usd <= 0 || BSV_USD <= 0) return "—";
+    if (!usd) return "—";
     const v = usd / BSV_USD;
     if (v >= 1000)  return v.toLocaleString(undefined, { maximumFractionDigits: 2 });
     if (v >= 1)     return v.toFixed(4);
@@ -658,7 +617,7 @@ export function Markets() {
   const meta = TAB_META.find(t => t.id === tab)!;
   const isCrossQuote = ["bsv","btc","eth","bnb","matic","avax","arb","op","ftm","cro","bch"].includes(tab);
   // Apply fiat/crypto conversion only for USD-quoted tabs (not cross-rate tabs)
-  const applyQConversion = !READ_ONLY_PREVIEW && !isCrossQuote && (isFiatTarget || isCryptoQuoteCurrency) && quoteCurrency !== "USDT" && quoteCurrency !== "USDC";
+  const applyQConversion = !isCrossQuote && (isFiatTarget || isCryptoQuoteCurrency) && quoteCurrency !== "USDT" && quoteCurrency !== "USDC";
 
   function qPrice(p: number): string {
     if (!p) return "—";

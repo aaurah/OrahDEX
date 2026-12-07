@@ -2,61 +2,210 @@ interface PagesContext {
   request: Request;
 }
 
-const READ_ONLY_MARKET_API_ORIGIN =
-  "https://orahdex-preview-market-data.orahdex.workers.dev";
-const PUBLIC_PATHS = new Set([
-  "/api/health",
-  "/api/healthz",
-  "/api/ping",
-  "/api/markets",
-]);
-const MARKET_CATALOG_PATH =
-  /^\/api\/markets\/(?:count|search|catalog)$/;
-const MARKET_PATH =
-  /^\/api\/markets\/[^/]+(?:\/(?:ticker|history|candles|trades))?$/;
-const BLOCKED_BOOK_PATH = /^\/api\/markets\/[^/]+\/orderbook$/;
+const LIVE_READ_API_ORIGIN = "https://orah-dex.replit.app";
+const CLOUDFLARE_ORDER_API_ORIGIN =
+  "https://orahdex-cloud-api.orahdex.workers.dev";
 
 export const onRequest = async (
   context: PagesContext
 ): Promise<Response> => {
   const incoming = new URL(context.request.url);
+  const isOrderRoute =
+    incoming.pathname === "/api/orders" ||
+    incoming.pathname.startsWith("/api/orders/");
+  const isPublicMarketRoute =
+    incoming.pathname === "/api/markets" ||
+    incoming.pathname.startsWith("/api/markets/");
+  // Native depth and fills must come from the backend that owns the orders,
+  // never from the separate PostgreSQL venue. Other market reads stay live.
+  const isCloudflareNativeMarketRead =
+    /^\/api\/markets\/A8(?:%2f|\/)ETH\/(?:orderbook|trades)$/i.test(incoming.pathname);
+  const isCloudflareHealthRoute =
+    incoming.pathname === "/api/cloudflare/health";
+  const isAppHealthRoute = incoming.pathname === "/api/health";
+  // Status must describe the same venue that owns this preview's orders.
+  // Never substitute Replit's enabled matcher for this separate Worker.
+  const isOrderEngineStatusRoute = incoming.pathname === "/api/order-engine/status";
+  const isOrderbookConfigRoute = incoming.pathname === "/api/orders/evm-settlement/config";
+  const isTradingReadinessRoute = incoming.pathname === "/api/trading/readiness";
+  // Wallet valuations are public reads, not ledger credits or trading funds.
+  // Keep the separate order API and its escrow readiness checks unchanged.
+  const isWalletPricesRoute = incoming.pathname === "/api/prices-full";
+  const isExchangePairCountRoute =
+    incoming.pathname === "/api/letsexchange/pairs/count";
+  const isBsvStatusRoute = incoming.pathname === "/api/bsv-status";
+  const isSimpleSwapCatalogRoute =
+    incoming.pathname === "/api/simpleswap/currencies";
+  const isSwapCurrenciesRoute =
+    incoming.pathname === "/api/letsexchange/currencies";
+  const isSwapStatusRoute =
+    /^\/api\/letsexchange\/status\/[^/]+$/.test(incoming.pathname);
+  const isSwapEstimateRoute =
+    incoming.pathname === "/api/letsexchange/estimate";
+  const isSwapRouteCheck =
+    incoming.pathname === "/api/swap/route";
+  const isSwapExecutionRoute =
+    incoming.pathname === "/api/letsexchange/exchange";
+  const isSwapPostRoute =
+    isSwapEstimateRoute || isSwapRouteCheck || isSwapExecutionRoute;
+  // HandCash wallet bridge. The reads resolve a public profile or the user's own
+  // spendable balance; the only write is a BSV payment the user authorises with
+  // their HandCash authToken. The proxy forwards these calls, it never signs
+  // them, and HANDCASH_APP_ID / HANDCASH_APP_SECRET stay on the API server.
+  const isHandCashReadRoute =
+    incoming.pathname === "/api/handcash/auth-url" ||
+    incoming.pathname === "/api/handcash/profile" ||
+    incoming.pathname === "/api/handcash/balance" ||
+    incoming.pathname === "/api/handcash/resolve-handle";
+  // The wallet sends its HandCash auth token in a POST body so the credential
+  // never sits in a URL, query string or server access log.
+  const isHandCashTokenPostRoute =
+    incoming.pathname === "/api/handcash/profile" ||
+    incoming.pathname === "/api/handcash/balance";
+  const isHandCashPayRoute = incoming.pathname === "/api/handcash/pay";
+
+  // Serve live, read-only market data from the active app API. Keep the
+  // separately staged escrow order API isolated and fail-closed. Provider
+  // swap routes are proxied to the Replit API, where provider credentials stay.
+  const allowed =
+    isCloudflareHealthRoute ||
+    isAppHealthRoute ||
+    isOrderEngineStatusRoute ||
+    isOrderbookConfigRoute ||
+    isTradingReadinessRoute ||
+    isWalletPricesRoute ||
+    isBsvStatusRoute ||
+    isPublicMarketRoute ||
+    isExchangePairCountRoute ||
+    isOrderRoute ||
+    isSimpleSwapCatalogRoute ||
+    isSwapCurrenciesRoute ||
+    isSwapStatusRoute ||
+    isSwapPostRoute ||
+    isHandCashReadRoute ||
+    isHandCashPayRoute;
+
+  if (!allowed) {
+    return new Response(
+      JSON.stringify({ error: "Preview API route disabled" }),
+      {
+        status: 403,
+        headers: { "content-type": "application/json" },
+      }
+    );
+  }
+
   const method = context.request.method.toUpperCase();
-  const isAllowed = PUBLIC_PATHS.has(incoming.pathname) ||
-    MARKET_CATALOG_PATH.test(incoming.pathname) ||
-    MARKET_PATH.test(incoming.pathname) || BLOCKED_BOOK_PATH.test(incoming.pathname);
-  if (!isAllowed || BLOCKED_BOOK_PATH.test(incoming.pathname)) {
-    return Response.json({ error: "Preview exposes public market reads only", readOnly: true }, { status: 403 });
+  const orderIdRoute = /^\/api\/orders\/[^/]+$/.test(incoming.pathname);
+  const methodAllowed =
+    (method === "GET" && !isSwapPostRoute && !isHandCashPayRoute) ||
+    (method === "POST" &&
+      (incoming.pathname === "/api/orders" ||
+        incoming.pathname === "/api/orders/recover-evm" ||
+        isSwapPostRoute ||
+        isHandCashTokenPostRoute ||
+        isHandCashPayRoute)) ||
+    (method === "DELETE" && orderIdRoute);
+
+  if (!methodAllowed) {
+    return new Response(
+      JSON.stringify({ error: "Method not allowed" }),
+      {
+        status: 405,
+        headers: { "content-type": "application/json" },
+      }
+    );
   }
+
+  let body: ArrayBuffer | undefined;
   if (method !== "GET") {
-    return Response.json({ error: "Read-only preview does not accept mutations", readOnly: true }, { status: 405 });
+    body = await context.request.arrayBuffer();
+    if (body.byteLength > 64 * 1024) {
+      return new Response(
+        JSON.stringify({ error: "Request body is too large" }),
+        {
+          status: 413,
+          headers: { "content-type": "application/json" },
+        }
+      );
+    }
   }
-  if (["authorization", "cookie", "x-api-key", "x-admin-token", "x-wallet-auth-signature"]
-    .some(header => context.request.headers.has(header))) {
-    return Response.json({ error: "Credentials are not accepted by the public preview API" }, { status: 403 });
-  }
-  const upstream = new URL(incoming.pathname + incoming.search, READ_ONLY_MARKET_API_ORIGIN);
+
+  const usesCloudflareWorker =
+    isOrderRoute || isCloudflareHealthRoute || isSimpleSwapCatalogRoute ||
+    isCloudflareNativeMarketRead || isOrderEngineStatusRoute || isOrderbookConfigRoute;
+  const upstreamPath = isCloudflareHealthRoute
+    ? "/api/health"
+    : isOrderEngineStatusRoute ? "/api/orders/evm-settlement/config" : incoming.pathname;
+  const upstream = new URL(
+    upstreamPath + (isOrderEngineStatusRoute ? "" : incoming.search),
+    usesCloudflareWorker
+      ? CLOUDFLARE_ORDER_API_ORIGIN
+      : LIVE_READ_API_ORIGIN
+  );
 
   try {
     const response = await fetch(upstream.toString(), {
       method,
-      headers: { Accept: "application/json" },
-      redirect: "error",
-      signal: AbortSignal.timeout(8_000),
+      headers: {
+        Accept: "application/json",
+        ...(context.request.headers.get("content-type")
+          ? { "Content-Type": context.request.headers.get("content-type")! }
+          : {}),
+      },
+      ...(body ? { body } : {}),
+      redirect: "manual",
     });
-    const headers = new Headers({
-      "Content-Type": response.headers.get("Content-Type") ?? "application/json; charset=utf-8",
-      "Cache-Control": "no-store",
-      "X-Content-Type-Options": "nosniff",
-    });
-    for (const name of ["X-Candle-Source", "X-Market-Source", "X-Data-As-Of"]) {
-      const value = response.headers.get(name);
-      if (value) headers.set(name, value);
+
+    const headers = new Headers();
+    headers.set(
+      "content-type",
+      response.headers.get("content-type") ||
+        "application/octet-stream"
+    );
+    headers.set("cache-control", "no-store");
+    const candleSource = response.headers.get("X-Candle-Source");
+    if (candleSource) headers.set("X-Candle-Source", candleSource);
+
+    if ((isOrderEngineStatusRoute || isOrderbookConfigRoute) && response.ok) {
+      const config = await response.json() as {
+        chainId?: unknown; available?: unknown; supportedPairs?: unknown;
+        address?: unknown; feeBps?: unknown;
+        reason?: unknown; blockers?: Array<{ code?: unknown; message?: unknown }>;
+      };
+      if (typeof config.available !== "boolean" || config.chainId !== 1 ||
+          !Array.isArray(config.supportedPairs) || config.supportedPairs.some(pair => typeof pair !== "string")) {
+        return Response.json({ error: "Cloudflare orderbook status could not be verified" }, {
+          status: 502, headers,
+        });
+      }
+      return Response.json({
+        backend: "cloudflare-orderbook",
+        chainId: config.chainId,
+        available: config.available,
+        supportedPairs: config.supportedPairs,
+        ...(isOrderbookConfigRoute && typeof config.address === "string"
+          ? { address: config.address } : {}),
+        ...(isOrderbookConfigRoute && typeof config.feeBps === "number"
+          ? { feeBps: config.feeBps } : {}),
+        ...(typeof config.reason === "string" ? { reason: config.reason } : {}),
+        ...(Array.isArray(config.blockers) ? { blockers: config.blockers
+          .filter(item => item && typeof item.code === "string" && typeof item.message === "string")
+          .map(item => ({ code: item.code, message: item.message })) } : {}),
+      }, { headers });
     }
+
     return new Response(response.body, {
       status: response.status,
       headers,
     });
   } catch {
-    return Response.json({ error: "Independent read-only market provider unavailable", readOnly: true }, { status: 502 });
+    return new Response(
+      JSON.stringify({ error: "Backend unavailable" }),
+      {
+        status: 502,
+        headers: { "content-type": "application/json" },
+      }
+    );
   }
 };

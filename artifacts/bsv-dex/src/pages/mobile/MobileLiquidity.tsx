@@ -10,7 +10,6 @@ import {
   ExternalLink, CheckCircle2, Loader2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { READ_ONLY_PREVIEW } from "@/lib/readOnlyPreview";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useWalletStore } from "@/store/useWalletStore";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
@@ -982,10 +981,10 @@ export function MobileLiquidity() {
   const openAdd    = (p: typeof POOLS[0]) => { setModalPool(enrichPool(p)); setModalMode("add"); };
   const openRemove = (p: typeof POOLS[0]) => { setModalPool(enrichPool(p)); setModalMode("remove"); };
 
-  const sorted = READ_ONLY_PREVIEW ? [] : [...POOLS].map(enrichPool)
+  const sorted = [...POOLS].map(enrichPool)
     .sort((a, b) => a.base.localeCompare(b.base) || a.quote.localeCompare(b.quote));
 
-  const myPools  = READ_ONLY_PREVIEW ? [] : POOLS
+  const myPools  = POOLS
     .filter(p => (userPositions[p.id]?.lpTokens ?? 0) > 0)
     .map(enrichPool);
 
@@ -1003,7 +1002,6 @@ export function MobileLiquidity() {
         </div>
         <div className="rounded-xl border border-yellow-500/30 bg-yellow-500/10 p-3 text-[11px] leading-relaxed text-yellow-100">
           <strong>Not connected to regular OrahDEX trading.</strong> The OrahDEX AMM is configured on Sepolia testnet. TVL, volume, and APR are not verified live data; LP farming and staking rewards are not active. Off-chain ledger records may reserve internal balances; local simulations do not.
-          {READ_ONLY_PREVIEW && <p className="mt-2 font-semibold">No verified pool or position feed is available in this preview. Sample entries and reserves are hidden.</p>}
         </div>
       </div>
 
@@ -1025,25 +1023,21 @@ export function MobileLiquidity() {
       {/* Content */}
       <div className="flex-1 overflow-y-auto overscroll-contain px-4 pt-4 pb-24">
         {tab === "pools" && (
-          READ_ONLY_PREVIEW ? (
-            <div className="rounded-xl border border-border bg-card p-5 text-center text-xs text-muted-foreground">
-              Live pool discovery is not configured. No example reserves, pool balances, or prices are shown.
-            </div>
-          ) : <>
-              <MobileAmmSimulator />
-              {sorted.map(pool => (
-                <PoolCard key={pool.id} pool={pool} onAdd={() => openAdd(pool)} onRemove={() => openRemove(pool)} />
-              ))}
-            </>
+          <>
+            {/* AMM Swap Simulator (collapsible) */}
+            <MobileAmmSimulator />
+
+            {sorted.map(pool => (
+              <PoolCard key={pool.id} pool={pool} onAdd={() => openAdd(pool)} onRemove={() => openRemove(pool)} />
+            ))}
+          </>
         )}
-        {tab === "positions" && (READ_ONLY_PREVIEW
-          ? <div className="rounded-xl border border-border bg-card p-5 text-center text-xs text-muted-foreground">Live LP-position data is unavailable in this preview; no sample positions are shown.</div>
-          : <MyPositions myPools={myPools} onAdd={openAdd} onRemove={openRemove} />)}
+        {tab === "positions" && <MyPositions myPools={myPools} onAdd={openAdd} onRemove={openRemove} />}
         {tab === "farming" && <Farming />}
       </div>
 
       {/* Modal */}
-      {!READ_ONLY_PREVIEW && modalPool && (
+      {modalPool && (
         <LiquidityModal pool={modalPool} mode={modalMode} onClose={() => setModalPool(null)} />
       )}
     </div>

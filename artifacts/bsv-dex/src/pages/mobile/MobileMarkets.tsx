@@ -37,7 +37,6 @@ import { cn } from "@/lib/utils";
 import { hasCategory } from "@/lib/market-categories";
 import { TopMovers } from "@/components/markets/TopMovers";
 import { useVisibleMarketChange } from "@/components/markets/MarketChangeValue";
-import { READ_ONLY_PREVIEW } from "@/lib/readOnlyPreview";
 
 
 function fmt(p: number): string {
@@ -159,29 +158,6 @@ function getCatRows(
   leBtcPairs: MktRow[],   // LetsExchange BTC-quoted pairs
   apiRows: MktRow[],      // All live DB pairs (normalised)
 ): MktRow[] {
-  if (READ_ONLY_PREVIEW) {
-    const verified = apiRows.filter(m => m.type === "spot" && m.price > 0);
-    if (cat === "all") return verified;
-    if (cat === "favorites") return verified.filter(m => favorites.has(m.symbol));
-    if (cat === "usd") return verified.filter(m => m.quote === usdSub);
-    if (cat === "futures" || cat === "new" || cat === "base" || cat === "zora" ||
-        cat === "vote" || cat === "linea" || cat === "zk" || cat === "scr" ||
-        cat === "mnt" || cat === "sol" || cat === "uniswap" || cat === "pancake" ||
-        cat === "brc20") return [];
-    const quoteByCategory: Partial<Record<Cat, string>> = {
-      btc: "BTC", eth: "ETH", bnb: "BNB", matic: "MATIC", avax: "AVAX",
-      arb: "ARB", op: "OP", ftm: "FTM", cro: "CRO", bch: "BCH", bsv: "BSV",
-    };
-    const quote = quoteByCategory[cat];
-    if (quote) return verified.filter(m => m.quote === quote);
-    const categoryByTab: Partial<Record<Cat, string>> = {
-      ai: "ai", meme: "meme", defi: "defi", gaming: "gaming",
-      cosmos: "cosmos", rwa: "rwa", exchange: "exchange", depin: "depin",
-    };
-    const category = categoryByTab[cat];
-    return category ? verified.filter(m => hasCategory(m.base, category)) : [];
-  }
-
   const enrich = (mock: any[]): MktRow[] =>
     mock.map(m => {
       const n = normalise(m);

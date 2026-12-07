@@ -27,7 +27,7 @@ import { useWalletPrices } from "@/hooks/useWalletPrices";
 import { useSettingsStore, convertFromUsd, getCurrencySymbol, FIAT_CURRENCIES } from "@/store/useSettingsStore";
 import { CHAIN_DISPLAY, ADDRESS_PLACEHOLDERS, getAssetNativeChain, walletCanReceive } from "@/lib/crossChain";
 import { MIN_QUICK_FILL_QTY } from "@/lib/tradeConstants";
-import { READ_ONLY_PREVIEW } from "@/lib/readOnlyPreview";
+import { generateMockOrderBook, MOCK_TICKER } from "@/lib/mock-data";
 import { useEscrow } from "@/hooks/useEscrow";
 import { LockFundsDialog } from "@/components/trading/LockFundsDialog";
 import { HtlcLockRecovery } from "@/components/trading/HtlcLockRecovery";
@@ -532,9 +532,9 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
 
   const { quoteCurrency } = useSettingsStore();
   const { prices: crossPrices } = useWalletPrices();
-  const BTC_USD_RATE = READ_ONLY_PREVIEW ? crossPrices.BTC.usd : crossPrices.BTC.usd || 83000;
-  const BSV_USD_RATE = READ_ONLY_PREVIEW ? crossPrices.BSV.usd : crossPrices.BSV.usd || 16;
-  const ETH_USD_RATE = READ_ONLY_PREVIEW ? crossPrices.ETH.usd : crossPrices.ETH.usd || 2400;
+  const BTC_USD_RATE = crossPrices.BTC.usd || 83000;
+  const BSV_USD_RATE = crossPrices.BSV.usd || 16;
+  const ETH_USD_RATE = crossPrices.ETH.usd || 2400;
   const QUOTE_TO_USD: Record<string, number> = {
     USDT: 1, USDC: 1, TUSD: 1, USDD: 1, FDUSD: 1,
     BTC: BTC_USD_RATE, ETH: ETH_USD_RATE, BSV: BSV_USD_RATE,
@@ -1402,19 +1402,17 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   useEffect(() => { localStorage.setItem('orahdex-mobile-interval', interval); }, [interval]);
 
   // Quote-currency and cross-rate computations
-  const quoteToUSD    = READ_ONLY_PREVIEW
-    ? quote === "USD" ? 1 : (crossPrices[quote]?.usd ?? 0)
-    : QUOTE_TO_USD[quote] ?? 1;
+  const quoteToUSD    = QUOTE_TO_USD[quote] ?? 1;
   const priceUSD      = lastPrice * quoteToUSD;
   const isFiatTarget  = FIAT_CURRENCIES.some(c => c.code === quoteCurrency);
   const isStableQuote = ["USDT","USDC","TUSD","USDD","FDUSD"].includes(quote);
   const showConverted = isStableQuote && (isFiatTarget || ["BTC","ETH","BNB","SOL","BSV"].includes(quoteCurrency));
-  const convertedPrice = showConverted && priceUSD > 0 ? convertFromUsd(priceUSD, quoteCurrency) : null;
+  const convertedPrice = showConverted ? convertFromUsd(priceUSD, quoteCurrency) : null;
   const quoteSym       = showConverted ? getCurrencySymbol(quoteCurrency) : null;
   const isBTCBase = base === "BTC";
   const isBSVBase = base === "BSV";
-  const crossBTC  = isBTCBase ? 1 : priceUSD > 0 && BTC_USD_RATE > 0 ? priceUSD / BTC_USD_RATE : 0;
-  const crossBSV  = isBSVBase ? 1 : priceUSD > 0 && BSV_USD_RATE > 0 ? priceUSD / BSV_USD_RATE : 0;
+  const crossBTC  = isBTCBase ? 1 : priceUSD > 0 ? priceUSD / BTC_USD_RATE : 0;
+  const crossBSV  = isBSVBase ? 1 : priceUSD > 0 ? priceUSD / BSV_USD_RATE : 0;
 
   const asks = (effectiveOrderBook?.asks ?? []).slice(0, 8).reverse();
   const bids = (effectiveOrderBook?.bids ?? []).slice(0, 8);
@@ -2083,13 +2081,11 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
         <div className="px-4 pt-3 pb-2">
           <div className="flex items-baseline gap-3">
             <span className={cn("text-3xl font-bold tabular-nums", change >= 0 ? "text-green-500" : "text-red-500")}>
-              {lastPrice > 0 ? fmt(lastPrice) : "—"}
+              {fmt(lastPrice)}
             </span>
-            {lastPrice > 0 && (
-              <span className={cn("text-sm font-semibold", change >= 0 ? "text-green-500" : "text-red-500")}>
-                {change >= 0 ? "+" : ""}{change.toFixed(2)}%
-              </span>
-            )}
+            <span className={cn("text-sm font-semibold", change >= 0 ? "text-green-500" : "text-red-500")}>
+              {change >= 0 ? "+" : ""}{change.toFixed(2)}%
+            </span>
           </div>
           {/* Quote currency + cross rates — spot only */}
           {!isFutures && (
@@ -2097,9 +2093,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
               <p className="text-xs text-muted-foreground">
                 {convertedPrice !== null
                   ? `≈${quoteSym}${fmt(convertedPrice)}`
-                  : READ_ONLY_PREVIEW && quoteToUSD <= 0
-                    ? "USD reference unavailable"
-                    : `≈$${fmt(priceUSD)}`}
+                  : `≈$${fmt(priceUSD)}`}
               </p>
               {crossBTC > 0 && !isBTCBase && (
                 <span className="text-[11px] text-orange-400 tabular-nums font-medium">
@@ -2374,15 +2368,11 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   "text-sm font-bold tabular-nums",
                   change >= 0 ? "text-green-400" : "text-red-400"
                 )}>
-                  {lastPrice > 0 ? `${change >= 0 ? "▲" : "▼"} ${fmt(lastPrice)}` : "—"}
+                  {change >= 0 ? "▲" : "▼"} {fmt(lastPrice)}
                 </span>
                 <span className="text-[11px] text-muted-foreground">≈</span>
                 <span className="text-[11px] text-muted-foreground tabular-nums">
-                  {convertedPrice !== null
-                    ? `${quoteSym}${fmt(convertedPrice)}`
-                    : READ_ONLY_PREVIEW && quoteToUSD <= 0
-                      ? "USD reference unavailable"
-                      : `$${fmt(priceUSD)}`}
+                  {convertedPrice !== null ? `${quoteSym}${fmt(convertedPrice)}` : `$${fmt(priceUSD)}`}
                 </span>
                 {!isBTCBase && crossBTC > 0 && (
                   <span className="text-[10px] text-orange-400 tabular-nums font-medium">

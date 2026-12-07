@@ -18,7 +18,6 @@ import { BrandLogo, OrahInline, OrahO } from "@/components/BrandLogo";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { useBsvChain, fmtHashrate, fmtDifficulty, fmtMempoolMb, fmtBlockAge } from "@/hooks/useBsvChain";
 import { useSettingsStore, convertFromUsd, getCurrencySymbol, formatQuoteAmount } from "@/store/useSettingsStore";
-import { READ_ONLY_PREVIEW } from "@/lib/readOnlyPreview";
 const Chart = lazy(() => import("@/components/trading/Chart").then(m => ({ default: m.Chart })));
 
 /* ── Known token contracts: symbol → { contract, chain } ── */
@@ -580,7 +579,6 @@ export function DexHub() {
 
   const { data, isLoading, refetch, isFetching } = useQuery({
     queryKey: ["exchanges-all"],
-    enabled: !READ_ONLY_PREVIEW,
     queryFn: async () => {
       const r = await fetch(`${BASE}/api/dex/exchanges`);
       if (!r.ok) throw new Error("Failed");
@@ -590,12 +588,11 @@ export function DexHub() {
     refetchInterval: 5 * 60 * 1000,
   });
 
-  const allExchanges: any[] = READ_ONLY_PREVIEW ? [] : data?.exchanges ?? [];
+  const allExchanges: any[] = data?.exchanges ?? [];
 
   /* ── All coins — merged from OrahDB, Swap Network, Bridge Coins ── */
   const { data: coinsRaw, isLoading: coinsLoading } = useQuery({
     queryKey: ["coins-all-sources"],
-    enabled: !READ_ONLY_PREVIEW,
     queryFn: async () => {
       const r = await fetch(`${BASE}/api/coins/all-sources`);
       if (!r.ok) throw new Error("Failed");
@@ -606,7 +603,7 @@ export function DexHub() {
   });
 
   const allCoins: any[] = useMemo(() => {
-    const rows: any[] = !READ_ONLY_PREVIEW && Array.isArray(coinsRaw) ? coinsRaw : [];
+    const rows: any[] = Array.isArray(coinsRaw) ? coinsRaw : [];
     return rows.map((coin) => {
       const overrideKey = `${String(coin.symbol ?? "").trim().toUpperCase()}:${String(coin.name ?? "").trim().toLowerCase()}`;
       const override = coinMarketOverrides[overrideKey];
@@ -789,7 +786,7 @@ export function DexHub() {
       if (!r.ok) return null;
       return r.json();
     },
-    enabled: !READ_ONLY_PREVIEW && !!selectedCoin,
+    enabled: !!selectedCoin,
     staleTime: 20_000,
     refetchInterval: 30_000,
   });
@@ -830,7 +827,7 @@ export function DexHub() {
 
   const { data: coinDetail, isLoading: detailLoading } = useQuery({
     queryKey: ["coin-detail", selectedCoin?.symbol],
-    enabled: !READ_ONLY_PREVIEW && !!selectedCoin?.symbol,
+    enabled: !!selectedCoin?.symbol,
     staleTime: 10 * 60 * 1000,
     queryFn: async () => {
       const r = await fetch(`${BASE}/api/coins/${encodeURIComponent(selectedCoin!.symbol)}/detail`);
@@ -847,7 +844,7 @@ export function DexHub() {
       if (!r.ok) throw new Error("Failed");
       return r.json();
     },
-    enabled: !READ_ONLY_PREVIEW && !!selectedCoin,
+    enabled: !!selectedCoin,
     staleTime: 5 * 60 * 1000,
   });
 
@@ -963,17 +960,9 @@ export function DexHub() {
           All Exchanges — CEX &amp; DEX
         </h1>
         <p className="text-muted-foreground text-sm lg:text-base max-w-3xl">
-          {READ_ONLY_PREVIEW
-            ? "Explore the complete OrahDEX market hub layout. Exchange rankings and token catalogs require the separate production data engine and are not included in this read-only preview."
-            : "Every centralised and decentralised exchange ranked by volume &amp; market cap — sovereign data from the OrahDEX price engine. Trade any pair with on-chain BSV settlement."}
+          Every centralised and decentralised exchange ranked by volume &amp; market cap — sovereign data from the OrahDEX price engine. Trade any pair with on-chain BSV settlement.
         </p>
       </div>
-
-      {READ_ONLY_PREVIEW && (
-        <div className="mb-6 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-100">
-          The verified Kraken spot catalog is available on Markets. This page’s exchange rankings, token catalog, and BSV network feed are not available in the preview.
-        </div>
-      )}
 
       {/* ── L1 / L2 / L3 Architecture strip ── */}
       <div className="grid grid-cols-3 gap-3 mb-6">
@@ -1028,9 +1017,7 @@ export function DexHub() {
           <div className="flex items-center gap-2">
             <span className={cn("w-2 h-2 rounded-full", bsvChain?.online ? "bg-green-400 animate-pulse" : "bg-zinc-500")} />
             <span className="text-xs font-bold text-green-400 uppercase tracking-wider">BSV Mainnet</span>
-            <span className="text-[10px] text-muted-foreground">
-              {READ_ONLY_PREVIEW ? "· live BSV statistics unavailable in preview" : "· Settlement Layer · WhatsOnChain live data"}
-            </span>
+            <span className="text-[10px] text-muted-foreground">· Settlement Layer · WhatsOnChain live data</span>
           </div>
           {bsvChain?.explorerUrl && (
             <a href={bsvChain.explorerUrl} target="_blank" rel="noopener noreferrer"
@@ -1044,8 +1031,8 @@ export function DexHub() {
             { icon: Layers,   label: "Block Height",  value: bsvChain?.blockHeight ? `#${bsvChain.blockHeight.toLocaleString()}` : "—", color: "text-green-400" },
             { icon: Cpu,      label: "Hashrate",      value: fmtHashrate(bsvChain?.hashrateEHs ?? 0),                                 color: "text-sky-400"   },
             { icon: Gauge,    label: "Difficulty",    value: fmtDifficulty(bsvChain?.difficulty ?? 0),                                color: "text-yellow-400"},
-            { icon: Zap,      label: "Fee Rate",      value: READ_ONLY_PREVIEW || bsvChain?.feeRateSatPerByte == null ? "—" : `${bsvChain.feeRateSatPerByte} sat/B`, color: "text-orange-400"},
-            { icon: Waves,    label: "Mempool",       value: READ_ONLY_PREVIEW || bsvChain?.mempoolBytes == null ? "—" : fmtMempoolMb(bsvChain.mempoolBytes), color: "text-violet-400"},
+            { icon: Zap,      label: "Fee Rate",      value: `${bsvChain?.feeRateSatPerByte ?? 1} sat/B`,                            color: "text-orange-400"},
+            { icon: Waves,    label: "Mempool",       value: fmtMempoolMb(bsvChain?.mempoolBytes ?? 0),                              color: "text-violet-400"},
             { icon: Activity, label: "Mempool TXs",   value: bsvChain?.mempoolTxCount ? bsvChain.mempoolTxCount.toLocaleString() : "—", color: "text-blue-400"},
           ].map(({ icon: Icon, label, value, color }) => (
             <div key={label} className="text-center">
@@ -1136,7 +1123,7 @@ export function DexHub() {
             <TrendingUp className="w-4 h-4 text-green-500" />
             {exType === "cex" ? "CEX" : exType === "dex" ? "DEX" : "Total"} Volume 24h
           </div>
-          {READ_ONLY_PREVIEW ? <div className="text-sm text-muted-foreground">Not available</div> : isLoading ? <div className="h-8 w-32 bg-muted animate-pulse rounded" /> : (
+          {isLoading ? <div className="h-8 w-32 bg-muted animate-pulse rounded" /> : (
             <>
               <div className="text-xl lg:text-2xl font-mono font-bold">{fmtUsd(statVolumeUsd)}</div>
               <div className="text-xs text-muted-foreground mt-1">{fmtBtc(statVolumeBtc)}</div>
@@ -1149,7 +1136,7 @@ export function DexHub() {
             <Coins className="w-4 h-4 text-violet-400" />
             {exType === "cex" ? "CEX" : exType === "dex" ? "DEX" : "Combined"} Market Cap
           </div>
-          {READ_ONLY_PREVIEW ? <div className="text-sm text-muted-foreground">Not available</div> : isLoading ? <div className="h-8 w-28 bg-muted animate-pulse rounded" /> : (
+          {isLoading ? <div className="h-8 w-28 bg-muted animate-pulse rounded" /> : (
             <>
               <div className="text-xl lg:text-2xl font-mono font-bold">{fmtUsd(statMarketCap)}</div>
               <div className="text-xs text-muted-foreground mt-1 flex gap-2">
@@ -1165,7 +1152,7 @@ export function DexHub() {
             <Globe className="w-4 h-4 text-blue-400" />
             {exType === "cex" ? "CEX" : exType === "dex" ? "DEX" : "Exchanges"} Tracked
           </div>
-          {READ_ONLY_PREVIEW ? <div className="text-sm text-muted-foreground">Not available</div> : isLoading ? <div className="h-8 w-16 bg-muted animate-pulse rounded" /> : (
+          {isLoading ? <div className="h-8 w-16 bg-muted animate-pulse rounded" /> : (
             <>
               <div className="text-xl lg:text-2xl font-mono font-bold">{statCount}</div>
               <div className="text-xs text-muted-foreground mt-1 flex gap-3">
@@ -1181,7 +1168,7 @@ export function DexHub() {
             <ShieldCheck className="w-4 h-4 text-green-400" />
             BTC Price (live)
           </div>
-          {READ_ONLY_PREVIEW ? <div className="text-sm text-muted-foreground">Not available</div> : isLoading ? <div className="h-8 w-24 bg-muted animate-pulse rounded" /> : (
+          {isLoading ? <div className="h-8 w-24 bg-muted animate-pulse rounded" /> : (
             <>
               <div className="text-xl lg:text-2xl font-mono font-bold">${btcPrice.toLocaleString()}</div>
               <div className="text-xs text-muted-foreground mt-1">via sovereign engine</div>
@@ -2043,7 +2030,7 @@ export function DexHub() {
               {!isLoading && filtered.length === 0 && (
                 <tr>
                   <td colSpan={7} className="px-4 py-12 text-center text-muted-foreground">
-                    {READ_ONLY_PREVIEW ? "Exchange rankings are unavailable in this preview." : "No exchanges found matching your filters."}
+                    No exchanges found matching your filters.
                   </td>
                 </tr>
               )}

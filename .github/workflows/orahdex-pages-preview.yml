@@ -1,4 +1,4 @@
-name: OrahDEX GitHub Pages preview artifact
+name: OrahDEX Pages Staging Preview
 
 on:
   workflow_dispatch:
@@ -7,36 +7,57 @@ permissions:
   contents: read
 
 jobs:
-  build-preview-artifact:
-    if: github.ref == 'refs/heads/preview/independent-full-app'
+  deploy-preview:
+    if: github.ref == 'refs/heads/Main'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Checkout staging source
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10.26.1
-          run_install: false
-      - run: pnpm install --frozen-lockfile
-      - name: Build full read-only GitHub Pages app
+
+      - name: Install dependencies
+        run: pnpm install --no-frozen-lockfile
+
+      - name: Validate staging Worker
+        run: pnpm --filter orahdex-cloud-api check
+
+      - name: Build read-only frontend
         env:
-          BASE_PATH: /OrahDEX/
-          VITE_API_BASE: https://orahdex-preview-market-data.orahdex.workers.dev/api
-          VITE_ORAHDEX_READ_ONLY: "true"
           NODE_OPTIONS: --max-old-space-size=4096
+          VITE_ORAHDEX_STAGING_CATALOG: "true"
+          VITE_API_BASE: "/api"
         run: pnpm --filter @workspace/bsv-dex build
-      - name: Verify preview bundle
-        run: node scripts/verify-staging-bundle.mjs
-      - name: Add static-host SPA fallback
+
+      - name: Verify staging bundle
         run: |
-          cp artifacts/bsv-dex/dist/public/index.html artifacts/bsv-dex/dist/public/404.html
-          touch artifacts/bsv-dex/dist/public/.nojekyll
-      - name: Upload preview artifact without publishing Pages
-        uses: actions/upload-artifact@v4
-        with:
-          name: orahdex-github-pages-readonly-preview
-          path: artifacts/bsv-dex/dist/public/
-          retention-days: 7
+          test -f artifacts/bsv-dex/dist/public/index.html
+          test -f 'artifacts/bsv-dex/functions/api/[[path]].ts'
+          grep -R -l \
+            'Cross-chain catalog preview' \
+            artifacts/bsv-dex/dist/public/assets
+
+      - name: Deploy isolated Pages preview
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          test -n "$CLOUDFLARE_API_TOKEN"
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+
+          cd artifacts/bsv-dex
+
+          npx --yes wrangler@4 pages deploy \
+            dist/public \
+            --project-name=orahdex-preview \
+            --branch=staging-catalog

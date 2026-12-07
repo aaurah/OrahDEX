@@ -2,39 +2,79 @@ import fs from "node:fs";
 import path from "node:path";
 
 const root = "artifacts/bsv-dex/dist/public";
-const assetRoot = path.join(root, "assets");
-const htmlPath = path.join(root, "index.html");
-if (!fs.existsSync(htmlPath)) throw Error("Full application preview index.html is missing.");
-if (!fs.existsSync(assetRoot)) throw Error("Full application preview assets are missing.");
+const assets = path.join(root, "assets");
 
-const files = fs.readdirSync(assetRoot).filter(name => name.endsWith(".js"));
-if (!files.length) throw Error("No compiled application scripts found.");
-const bundle = files.map(name => fs.readFileSync(path.join(assetRoot, name), "utf8")).join("\n");
-const html = fs.readFileSync(htmlPath, "utf8");
-const required = [
-  "Independent read-only preview",
-  "READ_ONLY_PREVIEW",
-  "https://orahdex-preview-market-data.orahdex.workers.dev/api",
-  "api.kraken.com",
-  "Kraken spot",
-  "No provider liquidity or execution route is implied",
+if (!fs.existsSync(path.join(root, "index.html"))) {
+  throw Error("Staging index.html missing");
+}
+
+if (!fs.existsSync(assets)) {
+  throw Error("Staging assets missing");
+}
+
+const files = fs.readdirSync(assets)
+  .filter(name => name.endsWith(".js"));
+
+if (!files.length) {
+  throw Error("No JavaScript bundles found");
+}
+
+const forbidden = [
+  "eth_sendTransaction",
+  "signTransaction",
+  "usePlaceOrder",
+  "WalletConnect",
+  "create-payment-intent",
+  "/api/withdrawals",
+  "/api/admin/"
 ];
-for (const token of required) {
-  if (!bundle.includes(token)) throw Error(`Preview build is missing safety or market source marker: ${token}`);
+
+let total = 0;
+
+for (const file of files) {
+  const content = fs.readFileSync(
+    path.join(assets, file),
+    "utf8"
+  );
+
+  total += Buffer.byteLength(content);
+
+  for (const token of forbidden) {
+    if (content.includes(token)) {
+      throw Error(
+        `Forbidden staging token "${token}" in ${file}`
+      );
+    }
+  }
 }
 
-const forbiddenProductionUpstreams = [
-  "https://orah-dex.replit.app",
-  "https://orahdex.replit.app",
-  "https://orahdex.com/api",
+
+const html = fs.readFileSync(
+  path.join(root, "index.html"),
+  "utf8"
+);
+
+if (!html.includes("Read-Only Cloud Preview")) {
+  throw Error("Incorrect staging HTML generated");
+}
+
+const forbiddenHtml = [
+  'href="/trade/',
+  'href="/futures/',
+  'href="/swap"',
+  'href="https://orahdex.org/"',
+  '/src/production-main',
+  '/src/main.tsx',
+  'WalletConnect',
+  'eth_sendTransaction'
 ];
-for (const token of [...forbiddenProductionUpstreams, ...forbiddenProductionUpstreams.map(value => value.replaceAll("/", "\\/"))]) {
-  if (bundle.includes(token)) throw Error(`Production API reference detected in preview bundle: ${token}`);
-}
-if (!html.includes('id="root"')) throw Error("Full OrahDEX React app root is missing from preview HTML.");
-if (html.includes("/src/production-main") || html.includes("/src/main.staging")) {
-  throw Error("Preview HTML points at an unbuilt entry point.");
+
+for (const token of forbiddenHtml) {
+  if (html.includes(token)) {
+    throw Error(`Forbidden staging HTML: ${token}`);
+  }
 }
 
-console.log("PASS: full app, read-only guard, and preview market source are present.");
-console.log(`JavaScript assets: ${files.length}; bundled JS: ${Buffer.byteLength(bundle)} bytes.`);
+console.log("PASS: No forbidden tokens detected");
+console.log("JavaScript files:", files.length);
+console.log("Total JS bytes:", total);

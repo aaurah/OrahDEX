@@ -10,7 +10,6 @@ import { WalletOptionsDropdown } from "./WalletOptionsDropdown";
 import { BrandLogo } from "./BrandLogo";
 import { TxStatusBar } from "./TxStatusBar";
 import { cn } from "@/lib/utils";
-import { READ_ONLY_PREVIEW } from "@/lib/readOnlyPreview";
 import { useQuery } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
 import { useBsvChain, fmtHashrate, fmtDifficulty, fmtMempoolMb, fmtBlockAge } from "@/hooks/useBsvChain";
@@ -218,7 +217,6 @@ export function Layout({ children }: { children: ReactNode }) {
 
   /* Sync AppKit modal theme to OrahDEX active theme (dark/amoled/light/system) */
   useEffect(() => {
-    if (import.meta.env.VITE_ORAHDEX_READ_ONLY === "true") return;
     import("@/lib/reown-appkit").then(({ syncReownTheme }) => {
       syncReownTheme(theme as "dark" | "light" | "amoled" | "system");
     }).catch(() => {});
@@ -887,11 +885,7 @@ export function Layout({ children }: { children: ReactNode }) {
             </div>
           )}
 
-          {READ_ONLY_PREVIEW ? (
-            <span className="rounded-lg border border-primary/30 px-2.5 py-1.5 text-xs font-semibold text-primary">
-              Read-only preview
-            </span>
-          ) : address ? (
+          {address ? (
             <WalletOptionsDropdown />
           ) : (
             <button
@@ -1008,7 +1002,7 @@ export function Layout({ children }: { children: ReactNode }) {
                 <Settings className="w-5 h-5 shrink-0" />
                 <span className="text-sm">Settings</span>
               </Link>
-              {!READ_ONLY_PREVIEW && !address && (
+              {!address && (
                 <button
                   onClick={() => { openWalletModal(); setIsMobileMenuOpen(false); }}
                   className="mt-1 w-full flex items-center justify-center gap-2 bg-gradient-to-r from-red-500 to-primary text-white px-4 py-2.5 rounded-xl font-bold text-sm shadow-lg shadow-primary/30 hover:brightness-110 transition-all"

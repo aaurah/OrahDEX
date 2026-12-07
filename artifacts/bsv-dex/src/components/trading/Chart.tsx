@@ -10,7 +10,6 @@ import type { Candle } from '@workspace/api-client-react';
 import { useThemeStore } from '@/store/useThemeStore';
 import { useSettingsStore } from '@/store/useSettingsStore';
 import { CANDLE_INTERVALS, chartFetchPlan, chartCandlesForSource, visibleChartRange, type ChartRange } from "@/lib/chartTimeframes";
-import { READ_ONLY_PREVIEW } from "@/lib/readOnlyPreview";
 import { ChartTimeControls } from "./ChartTimeControls";
 import {
   Maximize2, ZoomIn, ZoomOut, AlignCenter,
@@ -734,7 +733,7 @@ function OrahChart({
 
   /* When the API fetch completes with no data, fall back to the provided candles */
   useEffect(() => {
-    if (!READ_ONLY_PREVIEW && !externalDataOnly && candlePriceSource !== "orahdex-confirmed-fills" && !loading && candles.length === 0 && fallbackData && fallbackData.length > 0) {
+    if (!externalDataOnly && candlePriceSource !== "orahdex-confirmed-fills" && !loading && candles.length === 0 && fallbackData && fallbackData.length > 0) {
       const normalized = normalizeCandleRows(fallbackData);
       if (normalized.length) setCandles(normalized);
     }
@@ -751,12 +750,7 @@ function OrahChart({
     ? Number(livePriceProp)
     : ticker?.last ?? 0;
   const chartCandles = useMemo(
-    () => chartCandlesForSource(
-      candles,
-      READ_ONLY_PREVIEW ? 0 : livePrice,
-      effectiveInterval,
-      executionOnly || READ_ONLY_PREVIEW,
-    ),
+    () => chartCandlesForSource(candles, livePrice, effectiveInterval, executionOnly),
     [candles, livePrice, effectiveInterval, executionOnly],
   );
   const closes  = useMemo(() => chartCandles.map(c => c.close), [chartCandles]);

@@ -11,8 +11,7 @@
  */
 
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { Link, useLocation, useSearch } from "wouter";
+import { useLocation, useSearch } from "wouter";
 import { useSEO } from "@/hooks/useSEO";
 import {
   ArrowUpDown, Settings2, ChevronDown, Loader2,
@@ -44,7 +43,6 @@ import { FiatBuySellPanel } from "@/components/FiatBuySellPanel";
 import { SorRouteDisplay } from "@/components/SorRouteDisplay";
 import { makeSorQuoteDebouncer } from "@/lib/sorClient";
 import type { SorQuoteResponse } from "@/lib/sorClient";
-import { READ_ONLY_PREVIEW } from "@/lib/readOnlyPreview";
 
 // ─── Chain config ────────────────────────────────────────────────────────────
 
@@ -1102,10 +1100,8 @@ const EXCHANGE_PAIRS: { base: string; quote: string; symbol: string }[] = (() =>
 // Searchable pair picker — shows all defined trading pairs, sets both From & To
 function ExchangePairPicker({
   onSelect,
-  pairs = EXCHANGE_PAIRS,
 }: {
   onSelect: (base: string, quote: string) => void;
-  pairs?: { base: string; quote: string; symbol: string }[];
 }) {
   const [open, setOpen]       = useState(false);
   const [search, setSearch]   = useState("");
@@ -1113,13 +1109,13 @@ function ExchangePairPicker({
 
   const filtered = useMemo(() => {
     const q = search.toUpperCase().replace(/[-/ ]/g, "");
-    if (!q) return pairs;
-    return pairs.filter(p =>
+    if (!q) return EXCHANGE_PAIRS;
+    return EXCHANGE_PAIRS.filter(p =>
       p.symbol.replace("/", "").includes(q) ||
       p.base.includes(q) ||
       p.quote.includes(q),
     );
-  }, [pairs, search]);
+  }, [search]);
 
   useEffect(() => {
     if (open) setTimeout(() => inputRef.current?.focus(), 50);
@@ -1133,7 +1129,7 @@ function ExchangePairPicker({
         className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-border/50 bg-muted/30 hover:bg-muted/60 text-xs font-semibold text-muted-foreground hover:text-foreground transition-colors"
       >
         <ArrowUpDown className="w-3.5 h-3.5" />
-        <span>Browse {pairs.length} {READ_ONLY_PREVIEW ? "verified spot pairs" : "pairs"}</span>
+        <span>Browse {EXCHANGE_PAIRS.length} pairs</span>
         <ChevronDown className="w-3 h-3 ml-0.5" />
       </button>
 
@@ -1150,7 +1146,7 @@ function ExchangePairPicker({
             />
             <input
               ref={inputRef}
-              placeholder={`Search ${pairs.length} pairs…`}
+              placeholder={`Search ${EXCHANGE_PAIRS.length} pairs…`}
               value={search}
               onChange={e => setSearch(e.target.value)}
               className="flex-1 bg-transparent text-xs outline-none placeholder:text-muted-foreground/60"
@@ -1185,7 +1181,7 @@ function ExchangePairPicker({
 
           {/* Footer count */}
           <div className="px-3 py-1.5 border-t border-border/40 text-[10px] text-muted-foreground/60 text-center">
-            {filtered.length} of {pairs.length} pairs
+            {filtered.length} of {EXCHANGE_PAIRS.length} pairs
           </div>
         </div>
       )}
@@ -1284,28 +1280,6 @@ function ExchangeSwapPanel({
   onOpenWallet: () => void;
 }) {
   const { toast } = useToast();
-  const { data: previewMarketRows = [] } = useQuery({
-    queryKey: ["read-only-preview-swap-market-pairs"],
-    queryFn: async () => {
-      const response = await fetch(`${API_BASE}/markets?limit=1000`, { cache: "no-store" });
-      if (!response.ok) throw new Error("Verified market list unavailable.");
-      const rows = await response.json();
-      if (!Array.isArray(rows)) throw new Error("Invalid market list.");
-      return rows;
-    },
-    enabled: READ_ONLY_PREVIEW,
-    staleTime: 15_000,
-    retry: false,
-  });
-  const visibleExchangePairs = useMemo(() => READ_ONLY_PREVIEW
-    ? previewMarketRows
-        .filter((row: any) => row.type === "spot" && row.status === "active")
-        .map((row: any) => {
-          const [base = "", quote = ""] = String(row.symbol ?? "").split("/");
-          return { base, quote, symbol: `${base}/${quote}` };
-        })
-        .filter((row: any) => row.base && row.quote)
-    : EXCHANGE_PAIRS, [previewMarketRows]);
   // Use the wallet's actual connected chainId (not the on-chain DEX chain picker)
   const { chainId: walletChainId, provider } = useWalletStore();
   const [fromAsset, setFromAsset] = useState("ETH");
@@ -1502,11 +1476,6 @@ function ExchangeSwapPanel({
 
   return (
     <div className="rounded-2xl border border-border bg-card shadow-lg space-y-3 p-4">
-      {READ_ONLY_PREVIEW && (
-        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-          Swap quotes, provider purchases, wallet signing and settlement are unavailable in this read-only preview. Pair discovery shows only listed Kraken spot markets.
-        </div>
-      )}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2 text-sm font-bold">
           <RefreshCw className="w-4 h-4 text-primary" />
@@ -1516,7 +1485,6 @@ function ExchangeSwapPanel({
 
       {/* Quick pair selector */}
       <ExchangePairPicker
-        pairs={visibleExchangePairs}
         onSelect={(base, quote) => {
           setFromAsset(base);
           setToAsset(quote);
@@ -2261,18 +2229,6 @@ function getExchangeTab(value: string | null): ExchangeTab {
   return value === "buy" || value === "bridge" || value === "dex" ? value : "swap";
 }
 
-function ReadOnlyRouteUnavailable({ title, detail }: { title: string; detail: string }) {
-  return (
-    <div className="rounded-2xl border border-border bg-card px-5 py-6 text-center space-y-2">
-      <h2 className="text-sm font-bold text-foreground">{title} is unavailable in this preview</h2>
-      <p className="mx-auto max-w-md text-xs leading-relaxed text-muted-foreground">{detail}</p>
-      <Link href="/markets" className="inline-flex pt-1 text-xs font-semibold text-primary hover:underline">
-        Browse verified Kraken spot markets
-      </Link>
-    </div>
-  );
-}
-
 // ─── Main component ───────────────────────────────────────────────────────────
 
 export function Swap() {
@@ -2315,7 +2271,6 @@ export function Swap() {
 
   // Fetch Uniswap + PancakeSwap token lists once on mount
   useEffect(() => {
-    if (READ_ONLY_PREVIEW) return;
     loadDexTokenList().then(setFetchedTokens).catch(() => {});
   }, []);
 
@@ -2574,17 +2529,8 @@ export function Swap() {
           <h1 className="text-2xl font-black tracking-tight text-foreground">
             Buy · Swap · Bridge · DEX
           </h1>
-          <p className="text-xs text-muted-foreground">
-            {READ_ONLY_PREVIEW
-              ? "Read-only preview · Kraken spot references only"
-              : "Secure · Multiple route types · Best rates · 6,000+ coins"}
-          </p>
+          <p className="text-xs text-muted-foreground">Secure · Multiple route types · Best rates · 6,000+ coins</p>
         </div>
-        {READ_ONLY_PREVIEW && (
-          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-            Buy, swap, bridge quotes, wallet signing and settlement are unavailable. No provider liquidity or execution route is implied by the asset catalogue.
-          </div>
-        )}
 
         {/* ─── Tab bar — LetsExchange segment-control style ─── */}
         <div className="flex items-center gap-0.5 p-1 bg-muted/20 rounded-2xl border border-border/30">
@@ -2610,45 +2556,27 @@ export function Swap() {
         </div>
 
         {/* ═══════════════ BUY TAB ═══════════════ */}
-        {activeTab === "buy" && (READ_ONLY_PREVIEW
-          ? <ReadOnlyRouteUnavailable
-              title="Provider purchases"
-              detail="Fiat and third-party purchase routes are not queried or executed in the isolated preview."
-            />
-          : <FiatBuySellPanel />
-        )}
+        {activeTab === "buy" && <FiatBuySellPanel />}
 
         {/* ═══════════════ SWAP TAB ═══════════════ */}
-        {activeTab === "swap" && (READ_ONLY_PREVIEW
-          ? <ReadOnlyRouteUnavailable
-              title="Cross-chain swaps"
-              detail="No swap provider is enabled in this preview, so no quotes, liquidity or settlement are shown."
-            />
-          : <LetsExchangePanel
-              walletAddress={address}
-              onConnectWallet={openWalletModal}
-              initialFrom={leFrom}
-              initialTo={leTo}
-            />
+        {activeTab === "swap" && (
+          <LetsExchangePanel
+            walletAddress={address}
+            onConnectWallet={openWalletModal}
+            initialFrom={leFrom}
+            initialTo={leTo}
+          />
         )}
 
         {/* ═══════════════ BRIDGE TAB ═══════════════ */}
-        {activeTab === "bridge" && (READ_ONLY_PREVIEW
-          ? <ReadOnlyRouteUnavailable
-              title="Bridge routes"
-              detail="Bridge quotes and cross-chain settlement are disabled because no verified preview provider is configured."
-            />
-          : <div className="space-y-3"><BridgeAggPanel walletAddress={address ?? undefined} /></div>
+        {activeTab === "bridge" && (
+          <div className="space-y-3">
+            <BridgeAggPanel walletAddress={address ?? undefined} />
+          </div>
         )}
 
         {/* ═══════════════ DEX TAB (on-chain Uniswap V3 / PancakeSwap) ═══════════════ */}
-        {activeTab === "dex" && READ_ONLY_PREVIEW && (
-          <ReadOnlyRouteUnavailable
-            title="On-chain DEX swaps"
-            detail="Wallet connectors, RPC quote requests, approvals and transaction signing are disabled. No AMM liquidity is implied."
-          />
-        )}
-        {activeTab === "dex" && !READ_ONLY_PREVIEW && (<>
+        {activeTab === "dex" && (<>
 
         <>
             {/* ── Protocol selector ── */}

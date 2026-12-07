@@ -24,7 +24,6 @@ import { buildReownOrderbookMarkets } from "@/lib/reownOrderbookMarkets";
 import { cn, marketMatchesQuery } from "@/lib/utils";
 import { getCoinInfo, getTagColor } from "@/lib/coinInfo";
 import { API_BASE } from "@/lib/api";
-import { READ_ONLY_PREVIEW } from "@/lib/readOnlyPreview";
 
 
 function fmt(p: number): string {
@@ -225,19 +224,6 @@ function getRows(
   apiRows: NormRow[],    // all DB pairs normalised
   reownRows: NormRow[],
 ) {
-  if (READ_ONLY_PREVIEW) {
-    const verified = apiRows.filter(m => m.type === "spot" && m.price > 0);
-    if (cat === "all") return verified;
-    if (cat === "favorites") return verified.filter(m => favorites.has(m.symbol));
-    if (cat === "usd") return verified.filter(m => m.quote === usdSub);
-    const quoteByCategory: Partial<Record<Cat, string>> = {
-      btc: "BTC", eth: "ETH", bnb: "BNB", matic: "MATIC", avax: "AVAX",
-      arb: "ARB", op: "OP", ftm: "FTM", cro: "CRO", bch: "BCH", bsv: "BSV",
-    };
-    const quote = quoteByCategory[cat];
-    return quote ? verified.filter(m => m.quote === quote) : [];
-  }
-
   const enrich = (mock: any[]): NormRow[] =>
     mock.map(m => {
       const n = normalise(m);
@@ -637,17 +623,16 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
   // Used for search AND favorites so any starred symbol — even if it's not
   // the "best quote" for its base — can always be found.
   const fullPool = useMemo<NormRow[]>(() => {
-    if (READ_ONLY_PREVIEW) return rawApiRows;
     const merged = new Map<string, NormRow>();
     for (const m of apiRows) merged.set(m.symbol, m);
     for (const p of aosPairs) {
       if (!merged.has(p.symbol)) merged.set(p.symbol, p);
     }
     return Array.from(merged.values());
-  }, [apiRows, aosPairs, rawApiRows]);
+  }, [apiRows, aosPairs]);
 
   // Alias kept for search path (same data, no extra cost)
-  const globalRows = READ_ONLY_PREVIEW ? rawApiRows : fullPool;
+  const globalRows = fullPool;
 
   // Live on-chain data from GeckoTerminal (chain tabs only, cached 90s)
   const { data: geckoRows } = useGeckoTerminalPools(cat);
