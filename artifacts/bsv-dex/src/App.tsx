@@ -70,6 +70,8 @@ const NotFound     = lazy(() => import("@/pages/not-found"));
 const TermsOfService  = lazy(() => import("@/pages/TermsOfService").then(m => ({ default: m.TermsOfService })));
 const PrivacyPolicy   = lazy(() => import("@/pages/PrivacyPolicy").then(m => ({ default: m.PrivacyPolicy })));
 const WhitePaper      = lazy(() => import("@/pages/WhitePaper").then(m => ({ default: m.WhitePaper })));
+const FullAudit        = lazy(() => import("@/pages/FullAudit").then(m => ({ default: m.FullAudit })));
+const EscrowAudit      = lazy(() => import("@/pages/EscrowAudit").then(m => ({ default: m.EscrowAudit })));
 const SupportPage     = lazy(() => import("@/pages/Support").then(m => ({ default: m.SupportPage })));
 const TutorialsPage   = lazy(() => import("@/pages/Tutorials").then(m => ({ default: m.TutorialsPage })));
 const WebSettings     = lazy(() => import("@/pages/Settings").then(m => ({ default: m.WebSettings })));
@@ -605,6 +607,12 @@ function Router() {
       </Route>
       <Route path="/whitepaper">
         <Suspense fallback={<PageSkeleton />}><WhitePaper /></Suspense>
+      </Route>
+      <Route path="/full-audit">
+        <Suspense fallback={<PageSkeleton />}><FullAudit /></Suspense>
+      </Route>
+      <Route path="/escrow-audit">
+        <Suspense fallback={<PageSkeleton />}><EscrowAudit /></Suspense>
       </Route>
       <Route path="/support">
         <Suspense fallback={<PageSkeleton />}><SupportPage /></Suspense>

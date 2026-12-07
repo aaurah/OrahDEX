@@ -1133,6 +1133,8 @@ export function LandingPage() {
               { href: "/markets", label: "Markets" },
               { href: "/nft", label: "NFT" },
               { href: "/whitepaper", label: "Whitepaper" },
+              { href: "/full-audit", label: "Audit" },
+              { href: "/escrow-audit", label: "Escrow" },
               { href: "/p2p", label: "P2P" },
               { href: "/swap", label: "Bridge" },
               { href: "/terms", label: "Terms" },

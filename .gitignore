@@ -80,3 +80,7 @@ secure-recovery/
 *.sql.gz
 *.dump
 *.bak
+
+# Android builds — distributed from the GitHub release assets the app downloads
+# from, never committed and never published as site files.
+*.apk

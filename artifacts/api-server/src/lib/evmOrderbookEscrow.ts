@@ -24,7 +24,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { getTokenInfo, isNativeAsset } from "./tokenRegistry.js";
 import { BoundedMap } from "./boundedMap.js";
 import { serializedSettlementSubmission } from "./evmSettlementSubmission.js";
-import { hasOrderbookRelayerGasReserve } from "./evmOrderbookDiagnostics.js";
+import { hasOrderbookRelayerGasReserve, checkOrderbookRelayerGasReserve } from "./evmOrderbookDiagnostics.js";
 
 const CHAIN_ID = 1;
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000" as Address;
@@ -315,31 +315,34 @@ export async function getDeployedOrderbookEscrowConfig() {
 
 export async function getEvmOrderbookEscrowConfig() {
   if (process.env.EVM_ORDERBOOK_MATCHING_ENABLED !== "true") {
-    return { chainId: CHAIN_ID, available: false as const, reason: "matching_disabled" as const };
+    return { chainId: CHAIN_ID, available: false as const, relayerStatus: "not_checked" as const, reason: "matching_disabled" as const };
   }
   const deployed = await getDeployedOrderbookEscrowConfig();
   if (!deployed.available) {
-    return { chainId: CHAIN_ID, available: false as const, reason: "escrow_not_verified" as const };
+    return { chainId: CHAIN_ID, available: false as const, relayerStatus: "not_checked" as const, reason: "escrow_not_verified" as const };
   }
   let account: ReturnType<typeof getRelayerAccount>;
   try {
     account = getRelayerAccount();
   } catch {
     // A missing or malformed key is a configuration error, not a gas shortage.
-    return { chainId: CHAIN_ID, available: false as const, reason: "relayer_not_configured" as const };
+    return { chainId: CHAIN_ID, available: false as const, relayerStatus: "relayer_unavailable" as const, reason: "relayer_not_configured" as const };
   }
   try {
     const client = publicClient();
-    const [balance, gasPrice] = await Promise.all([
-      client.getBalance({ address: account.address }),
-      client.getGasPrice(),
-    ]);
-    if (balance < gasPrice * 2_000_000n) {
-      return { chainId: CHAIN_ID, available: false as const, reason: "relayer_gas_low" as const };
+    const relayerStatus = await checkOrderbookRelayerGasReserve(
+      () => client.getBalance({ address: account.address }),
+      () => client.getGasPrice(),
+    );
+    if (relayerStatus === "insufficient_gas") {
+      return { chainId: CHAIN_ID, available: false as const, relayerStatus, reason: "relayer_gas_low" as const };
     }
-    return deployed;
+    if (relayerStatus !== "ready") {
+      return { chainId: CHAIN_ID, available: false as const, relayerStatus, reason: "relayer_check_failed" as const };
+    }
+    return { ...deployed, relayerStatus };
   } catch {
-    return { chainId: CHAIN_ID, available: false as const, reason: "relayer_check_failed" as const };
+    return { chainId: CHAIN_ID, available: false as const, relayerStatus: "relayer_unavailable" as const, reason: "relayer_check_failed" as const };
   }
 }
 
