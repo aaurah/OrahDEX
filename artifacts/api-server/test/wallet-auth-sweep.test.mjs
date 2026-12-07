@@ -80,3 +80,49 @@ test("bounded-capacity cache cleanup terminates and retains replay protection", 
   assert.equal(h.api.isOrderNonceConsumed("wallet-0", "nonce-0"), false);
   assert.equal(h.api.isOrderNonceConsumed("wallet-10004", "nonce-10004"), true);
 });
+
+test("withdrawal challenges bind the account, asset, amount, network and recipient", () => {
+  const h = harness();
+  const fields = {
+    account: "0x2222222222222222222222222222222222222222",
+    asset: "a8",
+    amount: "12.5",
+    network: "eth",
+    recipient: "0x1111111111111111111111111111111111111111",
+  };
+
+  const challenge = h.api.issueWithdrawChallenge("0x2222222222222222222222222222222222222222", fields);
+  assert.match(challenge.message, /Account: 0x2222222222222222222222222222222222222222\n/);
+  assert.match(challenge.message, /Asset: A8\n/);
+  assert.match(challenge.message, /Amount: 12\.5\n/);
+  assert.match(challenge.message, /Network: ETH\n/);
+  assert.match(challenge.message, /Recipient: 0x1111111111111111111111111111111111111111\n/);
+  assert.match(h.api.issueBsvWithdrawChallenge("1BoatSLRHtKNngkdXEeobR76b53LETtpyT", fields).message,
+    /Authorize OrahDEX BSV withdrawal/);
+  assert.match(h.api.issueSolWithdrawChallenge("11111111111111111111111111111111", fields).message,
+    /Recipient: 0x1111111111111111111111111111111111111111\n/);
+
+  assert.doesNotThrow(() =>
+    h.api.assertWithdrawChallengeFields(fields, { ...fields, asset: "A8", network: "ETH" }));
+  for (const [field, value] of [
+    ["account", "0x4444444444444444444444444444444444444444"],
+    ["asset", "ETH"],
+    ["amount", "12.50"],
+    ["network", "BTC"],
+    ["recipient", "0x3333333333333333333333333333333333333333"],
+  ]) {
+    assert.throws(
+      () => h.api.assertWithdrawChallengeFields(fields, { ...fields, [field]: value }),
+      new RegExp(`Withdrawal ${field} does not match the signed challenge`),
+    );
+  }
+
+  assert.throws(
+    () => h.api.verifyWithdrawSignature(
+      "0x2222222222222222222222222222222222222222",
+      "0x00",
+      { ...fields, recipient: "0x3333333333333333333333333333333333333333" },
+    ),
+    /does not match the signed challenge/,
+  );
+});
