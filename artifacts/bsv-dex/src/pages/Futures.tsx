@@ -17,6 +17,7 @@ import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { useToast } from "@/hooks/use-toast";
 import { API_BASE } from "@/lib/api";
 import { useFuturesMargin } from "@/hooks/useFuturesMargin";
+import { READ_ONLY_PREVIEW } from "@/lib/readOnlyPreview";
 
 const LEVERAGE_OPTIONS = [2, 3, 5, 10, 20, 25, 50, 75, 100, 125];
 
@@ -246,7 +247,7 @@ export function FuturesTrading() {
       .then(data => { if (Array.isArray(data) && data.length > 0) setLiveMarkets(data); })
       .catch(() => {});
   }, []);
-  const futuresMarketList = liveMarkets.length > 0 ? liveMarkets : FUTURES_MARKETS;
+  const futuresMarketList = READ_ONLY_PREVIEW ? [] : liveMarkets.length > 0 ? liveMarkets : FUTURES_MARKETS;
 
   const fetchPositions = useCallback(async () => {
     if (!address) { setPositions([]); return; }
@@ -391,9 +392,11 @@ export function FuturesTrading() {
     }
   };
 
-  const ticker = (apiTicker?.lastPrice && apiTicker.lastPrice > 0 ? apiTicker : null)
-    ?? MOCK_TICKER[rawSymbol]
-    ?? MOCK_TICKER["BSV-USDT"];
+  const ticker = READ_ONLY_PREVIEW
+    ? apiTicker ?? { symbol: rawSymbol, lastPrice: 0, priceChangePercent: 0, highPrice: 0, lowPrice: 0, volume: 0 }
+    : (apiTicker?.lastPrice && apiTicker.lastPrice > 0 ? apiTicker : null)
+      ?? MOCK_TICKER[rawSymbol]
+      ?? MOCK_TICKER["BSV-USDT"];
   const isPositive = ticker.priceChangePercent >= 0;
 
   function toEntries(raw: number[][], descending: boolean) {
@@ -405,7 +408,9 @@ export function FuturesTrading() {
   const hasRealOB = rawOB?.bids?.length > 0 || rawOB?.asks?.length > 0;
   const orderBook = (hasRealOB && Array.isArray(rawOB.bids[0])
     ? { bids: toEntries(rawOB.bids, true), asks: toEntries(rawOB.asks, false) }
-    : (hasRealOB ? apiOrderBook : generateMockOrderBook(ticker.lastPrice))) as import("@workspace/api-client-react").OrderBook;
+    : (hasRealOB ? apiOrderBook : READ_ONLY_PREVIEW
+      ? { bids: [], asks: [] }
+      : generateMockOrderBook(ticker.lastPrice))) as import("@workspace/api-client-react").OrderBook;
 
   const base = symbol.split("/")[0];
   const quote = symbol.split("/")[1]?.replace("-PERP", "") ?? "USDT";
@@ -430,6 +435,11 @@ export function FuturesTrading() {
       )}
 
       <div className="flex flex-col h-[calc(100vh-4rem)] bg-background overflow-hidden">
+        {READ_ONLY_PREVIEW && (
+          <div className="shrink-0 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-200">
+            No verified perpetual-market data provider is connected to this read-only preview. Prices, depth, positions, and futures orders are unavailable here.
+          </div>
+        )}
 
         {/* ── Ticker header ── */}
         <div className="flex items-center gap-6 px-4 py-2.5 border-b border-border bg-card shrink-0 overflow-x-auto">
@@ -448,10 +458,12 @@ export function FuturesTrading() {
                 <span className="px-1.5 py-0.5 bg-primary/20 text-primary text-[10px] font-black rounded">PERP</span>
               </div>
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <span className="font-mono text-primary">Funding {countdown}</span>
-                <span>· Rate: <span className={cn("font-mono", ((ticker as any).fundingRatePct ?? 0.01) >= 0 ? "text-green-400" : "text-red-400")}>
-                  {((ticker as any).fundingRatePct ?? 0.0100) >= 0 ? "+" : ""}{((ticker as any).fundingRatePct ?? 0.0100).toFixed(4)}%
-                </span></span>
+                {READ_ONLY_PREVIEW ? <span>Funding unavailable</span> : <>
+                  <span className="font-mono text-primary">Funding {countdown}</span>
+                  <span>· Rate: <span className={cn("font-mono", ((ticker as any).fundingRatePct ?? 0.01) >= 0 ? "text-green-400" : "text-red-400")}>
+                    {((ticker as any).fundingRatePct ?? 0.0100) >= 0 ? "+" : ""}{((ticker as any).fundingRatePct ?? 0.0100).toFixed(4)}%
+                  </span></span>
+                </>}
               </div>
             </button>
 
@@ -526,20 +538,22 @@ export function FuturesTrading() {
 
           <div className="flex flex-col shrink-0 border-l border-border pl-5">
             <span className={cn("text-xl font-mono font-bold", isPositive ? "text-green-500" : "text-red-500")}>
-              {formatPrice(ticker.lastPrice)}
+              {ticker.lastPrice > 0 ? formatPrice(ticker.lastPrice) : "—"}
             </span>
-            <span className={cn("text-xs font-mono", isPositive ? "text-green-500" : "text-red-500")}>
-              {isPositive ? "+" : ""}{formatPercent(ticker.priceChangePercent)}
-            </span>
+            {ticker.lastPrice > 0 && (
+              <span className={cn("text-xs font-mono", isPositive ? "text-green-500" : "text-red-500")}>
+                {isPositive ? "+" : ""}{formatPercent(ticker.priceChangePercent)}
+              </span>
+            )}
           </div>
 
           {[
-            { label: "Mark Price", val: formatPrice((ticker as any).markPrice ?? ticker.lastPrice) },
-            { label: "Index Price", val: formatPrice((ticker as any).indexPrice ?? ticker.lastPrice) },
-            { label: "24h High", val: formatPrice((ticker as any).high24h ?? ticker.highPrice ?? ticker.lastPrice * 1.02) },
-            { label: "24h Low", val: formatPrice((ticker as any).low24h ?? ticker.lowPrice ?? ticker.lastPrice * 0.98) },
+            { label: "Mark Price", val: (ticker as any).markPrice || ticker.lastPrice ? formatPrice((ticker as any).markPrice ?? ticker.lastPrice) : "—" },
+            { label: "Index Price", val: (ticker as any).indexPrice || ticker.lastPrice ? formatPrice((ticker as any).indexPrice ?? ticker.lastPrice) : "—" },
+            { label: "24h High", val: (ticker as any).high24h || ticker.highPrice ? formatPrice((ticker as any).high24h ?? ticker.highPrice) : "—" },
+            { label: "24h Low", val: (ticker as any).low24h || ticker.lowPrice ? formatPrice((ticker as any).low24h ?? ticker.lowPrice) : "—" },
             { label: "24h Volume", val: (() => { const v = (ticker as any).volume24h ?? ticker.volume; return v ? `${(v / 1e6).toFixed(1)}M` : "—"; })() },
-            { label: "Open Interest", val: (() => { const oi = (ticker as any).openInterest; return oi ? `$${(oi / 1e6).toFixed(1)}M` : `$${(ticker.lastPrice * 4200 / 1e6).toFixed(1)}M`; })() },
+            { label: "Open Interest", val: (() => { const oi = (ticker as any).openInterest; return oi ? `$${(oi / 1e6).toFixed(1)}M` : "—"; })() },
           ].map((s) => (
             <div key={s.label} className="flex flex-col shrink-0">
               <span className="text-[10px] text-muted-foreground">{s.label}</span>

@@ -9,6 +9,7 @@ import { WalletOptionsDropdown } from "@/components/WalletOptionsDropdown";
 import { useThemeStore, type Theme } from "@/store/useThemeStore";
 import { ChatWidget } from "@/components/ChatWidget";
 import { getNavigationDestination } from "@/lib/navigationMemory";
+import { READ_ONLY_PREVIEW } from "@/lib/readOnlyPreview";
 
 const NAV_TABS = [
   { path: "/swap",                       matchPrefix: "/swap",       label: "Exchange",   Icon: Waves },
@@ -53,6 +54,7 @@ export function MobileLayout({ children }: { children: React.ReactNode }) {
 
   /* Sync Reown AppKit modal theme whenever OrahDEX theme changes on mobile */
   useEffect(() => {
+    if (import.meta.env.VITE_ORAHDEX_READ_ONLY === "true") return;
     import("@/lib/reown-appkit").then(({ syncReownTheme }) => {
       syncReownTheme(theme as "dark" | "light" | "amoled" | "system");
     }).catch(() => {});
@@ -113,7 +115,11 @@ export function MobileLayout({ children }: { children: React.ReactNode }) {
           </button>
 
           <div className="shrink-0 pr-3">
-            {address ? (
+            {READ_ONLY_PREVIEW ? (
+              <span className="block rounded-lg border border-primary/30 px-2.5 py-[7px] text-[11px] font-semibold text-primary">
+                Read-only
+              </span>
+            ) : address ? (
               <WalletOptionsDropdown compact />
             ) : (
               <button

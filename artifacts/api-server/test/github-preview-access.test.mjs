@@ -84,11 +84,17 @@ test("API installs the boundary before normal CORS; status no longer uses partia
   assert.match(page, /VITE_STATUS_API_BASE/);
 });
 
-test("GitHub Pages builds share one API origin and legacy Jekyll cannot race on push", async () => {
+test("GitHub Pages production remains separate from the branch preview artifact", async () => {
   const workflow = await readFile(new URL("../../../.github/workflows/jekyll-gh-pages.yml", import.meta.url), "utf8");
+  const preview = await readFile(new URL("../../../.github/workflows/orahdex-pages-preview.yml", import.meta.url), "utf8");
   const legacy = await readFile(new URL("../../../.github/workflows/jekyll-gh-pages-agaim.yml", import.meta.url), "utf8");
+  assert.match(workflow, /branches: \[Main\]/);
   assert.match(workflow, /VITE_API_BASE: https:\/\/orahdex-github-markets\.orahdex\.workers\.dev\/api/);
-  assert.match(workflow, /VITE_STATUS_API_BASE: https:\/\/orahdex-github-markets\.orahdex\.workers\.dev\/api/);
+  assert.doesNotMatch(workflow, /VITE_ORAHDEX_READ_ONLY/);
+  assert.match(preview, /refs\/heads\/preview\/independent-full-app/);
+  assert.match(preview, /VITE_API_BASE: https:\/\/orahdex-preview-market-data\.orahdex\.workers\.dev\/api/);
+  assert.match(preview, /actions\/upload-artifact@v4/);
+  assert.doesNotMatch(preview, /deploy-pages|pages deploy/i);
   assert.doesNotMatch(legacy, /^\s*push:/m);
   assert.match(legacy, /workflow_dispatch:/);
 });

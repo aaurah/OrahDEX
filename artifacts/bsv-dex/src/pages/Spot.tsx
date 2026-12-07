@@ -14,6 +14,7 @@ import type { ExternalFlash } from "@/components/trading/OrderBook";
 import { OrderForm } from "@/components/trading/OrderForm";
 import { TradingRouteReadiness } from "@/components/trading/TradingRouteReadiness";
 import { ALL_SPOT_MOCK } from "@/lib/mock-data";
+import { READ_ONLY_PREVIEW } from "@/lib/readOnlyPreview";
 import { formatPrice, formatPercent, cn, formatVolume, marketMatchesQuery } from "@/lib/utils";
 import { useWalletStore } from "@/store/useWalletStore";
 import { useToast } from "@/hooks/use-toast";
@@ -391,13 +392,15 @@ export function SpotTrading() {
     AVAX: 18, ARB: 0.42, OP: 0.70, FTM: 0.51, CRO: 0.085, TRX: 0.24,
   };
   const isStableQuote  = STABLES.has(quote);
-  const quoteMultiplier = QUOTE_TO_USD[quote] ?? 1;
+  const quoteMultiplier = READ_ONLY_PREVIEW
+    ? quote === "USD" ? 1 : (crossRates[quote]?.usd ?? 0)
+    : QUOTE_TO_USD[quote] ?? 1;
   const priceInUsd     = ticker.lastPrice * quoteMultiplier;
   /* For stablecoin pairs the price IS the USD price, so just show $price.
      For cross-rate pairs show the approximate USD equivalent. */
-  const usdEquivalent  = isStableQuote
-    ? `$${formatPrice(ticker.lastPrice)}`
-    : `≈$${formatPrice(priceInUsd)}`;
+  const usdEquivalent  = READ_ONLY_PREVIEW
+    ? quoteMultiplier > 0 ? `≈$${formatPrice(priceInUsd)}` : "USD reference unavailable"
+    : isStableQuote ? `$${formatPrice(ticker.lastPrice)}` : `≈$${formatPrice(priceInUsd)}`;
 
   /* ── SEO + live browser-tab title (price in title so it updates as price changes) ── */
   const seoJsonLd = useMemo(() => ({
@@ -565,6 +568,7 @@ export function SpotTrading() {
     const apiNorm = ((apiMarkets && (apiMarkets as any[]).length > 0) ? (apiMarkets as any[]) : [])
       .map(normalise)
       .filter(m => m.type === "spot");
+    if (READ_ONLY_PREVIEW) return apiNorm;
     const mockNorm = ALL_SPOT_MOCK.map(normalise);
     // deduplicate: API wins on price, mock fills the rest.
     // If API returns exactly 0 change (unseeded pair), prefer the mock's realistic change.
@@ -821,7 +825,9 @@ export function SpotTrading() {
                   dropFiltered.map(m => {
                     const urlSymbol = m.symbol.replace('/', '-');
                     const isActive = m.symbol === symbol;
-                    const isUp = m.priceChangePercent24h >= 0;
+                    const change = Number(m.priceChangePercent24h);
+                    const hasChange = Number.isFinite(change);
+                    const isUp = hasChange && change >= 0;
                     const isLEPair  = (m as any).leSource  === true || (m as any).type === "letsexchange";
                     const isSsPair  = (m as any).ssSource  === true || (m as any).type === "simpleswap";
                     const isBridge  = !isLEPair && !isSsPair
@@ -861,7 +867,7 @@ export function SpotTrading() {
                           "w-14 text-right text-[10px] font-bold tabular-nums",
                           isUp ? "text-buy" : "text-sell"
                         )}>
-                          {isExternal && m.priceChangePercent24h === 0 ? "—" : `${isUp ? "+" : ""}${m.priceChangePercent24h.toFixed(2)}%`}
+                          {!hasChange || (isExternal && change === 0) ? "—" : `${isUp ? "+" : ""}${change.toFixed(2)}%`}
                         </span>
                       </Link>
                     );
@@ -973,7 +979,9 @@ export function SpotTrading() {
               filteredMarkets.map(m => {
                 const urlSym = m.symbol.replace('/', '-');
                 const isActive = m.symbol === symbol;
-                const isUp = m.priceChangePercent24h >= 0;
+                const change = Number(m.priceChangePercent24h);
+                const hasChange = Number.isFinite(change);
+                const isUp = hasChange && change >= 0;
                 const isBase = String((m as any).network ?? "") === "base-network";
                 const isZora = String((m as any).network ?? "") === "zora-network";
                 return (
@@ -999,8 +1007,8 @@ export function SpotTrading() {
                         {m.lastPrice > 0 ? formatPrice(m.lastPrice) : "—"}
                       </div>
                       <div className={cn("text-[8px] font-bold tabular-nums", isUp ? "text-buy" : "text-sell")}>
-                        {m.priceChangePercent24h !== 0
-                          ? `${isUp ? "+" : ""}${m.priceChangePercent24h.toFixed(1)}%`
+                        {hasChange && change !== 0
+                          ? `${isUp ? "+" : ""}${change.toFixed(1)}%`
                           : "—"}
                       </div>
                     </div>

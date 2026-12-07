@@ -12,6 +12,9 @@ import {
   bitcoin, bitcoinTestnet,
 } from "@reown/appkit/networks";
 import { useThemeStore } from "../store/useThemeStore";
+import { previewWagmiConfig } from "./previewWagmiConfig";
+
+const READ_ONLY_PREVIEW = import.meta.env.VITE_ORAHDEX_READ_ONLY === "true";
 
 const projectId =
   (import.meta.env.VITE_REOWN_PROJECT_ID as string | undefined) ||
@@ -70,11 +73,22 @@ const evmNetworks = [
   linea, zkSync, scroll, sepolia,
 ] as const;
 
-export const wagmiAdapter  = new WagmiAdapter({ projectId, networks: [...evmNetworks] });
-export const solanaAdapter  = new SolanaAdapter();
-export const bitcoinAdapter = new BitcoinAdapter();
+export const wagmiAdapter = READ_ONLY_PREVIEW
+  ? { wagmiConfig: previewWagmiConfig } as unknown as WagmiAdapter
+  : new WagmiAdapter({ projectId, networks: [...evmNetworks] });
+export const solanaAdapter = READ_ONLY_PREVIEW ? null as unknown as SolanaAdapter : new SolanaAdapter();
+export const bitcoinAdapter = READ_ONLY_PREVIEW ? null as unknown as BitcoinAdapter : new BitcoinAdapter();
 
-const appKit = createAppKit({
+const appKit = READ_ONLY_PREVIEW
+  ? {
+      getAccount: () => ({}),
+      ready: () => Promise.resolve(false),
+      open: () => Promise.resolve(),
+      disconnect: () => Promise.resolve(),
+      setThemeMode: () => undefined,
+      subscribeAccount: () => () => undefined,
+    } as unknown as ReturnType<typeof createAppKit>
+  : createAppKit({
   adapters: [wagmiAdapter, solanaAdapter, bitcoinAdapter],
   projectId,
   networks: [...networks],
@@ -109,7 +123,7 @@ const appKit = createAppKit({
     "--w3m-font-family":          "Inter, system-ui, sans-serif",
     "--w3m-z-index":              9999,
   } as any,
-});
+    });
 
 /** Prevents the account subscription from re-connecting after intentional disconnect. */
 let _suppressNextConnect = false;
@@ -477,6 +491,7 @@ export function getAppKitWagmiConfig() {
 }
 
 export async function openReownModal(namespace?: "eip155" | "solana" | "bip122"): Promise<boolean> {
+  if (READ_ONLY_PREVIEW) return false;
   // Sync theme right before opening — guarantees the modal always opens in the
   // current OrahDEX theme even if the Zustand subscription hasn't fired yet
   // (e.g. the module just loaded for the first time after a theme change).
@@ -490,6 +505,7 @@ export async function openReownModal(namespace?: "eip155" | "solana" | "bip122")
 }
 
 export async function openReownOnRamp(namespace: "eip155" | "solana"): Promise<boolean> {
+  if (READ_ONLY_PREVIEW) return false;
   try { syncReownTheme(readStoredOrahTheme()); } catch {}
   try {
     await appKit.open({ view: "OnRampProviders", namespace });

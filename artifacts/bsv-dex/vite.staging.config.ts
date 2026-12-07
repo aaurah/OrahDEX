@@ -1,55 +1,13 @@
-import { defineConfig } from "vite";
-import react from "@vitejs/plugin-react";
-import tailwindcss from "@tailwindcss/vite";
-import path from "node:path";
-import fs from "node:fs";
+import { defineConfig, mergeConfig } from "vite";
+import appConfig from "./vite.config";
 
-const root = import.meta.dirname;
-const output = path.resolve(root, "dist/public");
-
-export default defineConfig({
-  root,
-  base: "/",
-
-  plugins: [
-    react(),
-    tailwindcss(),
-
-    {
-      name: "orahdex-staging-html",
-      apply: "build",
-      enforce: "post",
-
-      generateBundle(_, bundle) {
-        const entry = bundle["staging.html"];
-
-        if (!entry || entry.type !== "asset") {
-          throw new Error(
-            "Staging HTML output not found"
-          );
-        }
-
-        delete bundle["staging.html"];
-
-        this.emitFile({
-          type: "asset",
-          fileName: "index.html",
-          source: entry.source,
-        });
-      },
-    },
-  ],
-
+/** Kept for existing manual preview builds; now compiles the full application. */
+export default mergeConfig(appConfig, defineConfig({
+  base: process.env.BASE_PATH ?? "/",
   build: {
-    outDir: output,
     emptyOutDir: true,
     rollupOptions: {
-      input: path.resolve(root, "staging.html"),
+      input: new URL("./index.html", import.meta.url).pathname,
     },
   },
-
-  define: {
-    "import.meta.env.VITE_API_BASE":
-      JSON.stringify("/api"),
-  },
-});
+}));

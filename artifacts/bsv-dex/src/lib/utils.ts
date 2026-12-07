@@ -5,9 +5,17 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
-export function formatPrice(price: number, decimals?: number): string {
-  if (!isFinite(price) || price === 0) return "0.00";
-  const abs = Math.abs(price);
+function numericValue(value: unknown): number {
+  if (typeof value === "number") return value;
+  if (typeof value === "string" && value.trim() !== "") return Number(value);
+  return Number.NaN;
+}
+
+export function formatPrice(price: number | string, decimals?: number): string {
+  const value = numericValue(price);
+  if (!Number.isFinite(value)) return "—";
+  if (value === 0) return "0.00";
+  const abs = Math.abs(value);
   let d = decimals ?? (
     abs >= 1000  ? 2 :
     abs >= 1     ? 2 :
@@ -19,19 +27,23 @@ export function formatPrice(price: number, decimals?: number): string {
   return new Intl.NumberFormat("en-US", {
     minimumFractionDigits: d,
     maximumFractionDigits: d,
-  }).format(price);
+  }).format(value);
 }
 
-export function formatVolume(volume: number): string {
-  if (volume >= 1e9) return (volume / 1e9).toFixed(2) + "B";
-  if (volume >= 1e6) return (volume / 1e6).toFixed(2) + "M";
-  if (volume >= 1e3) return (volume / 1e3).toFixed(2) + "K";
-  return volume.toFixed(2);
+export function formatVolume(volume: number | string): string {
+  const value = numericValue(volume);
+  if (!Number.isFinite(value)) return "—";
+  if (value >= 1e9) return (value / 1e9).toFixed(2) + "B";
+  if (value >= 1e6) return (value / 1e6).toFixed(2) + "M";
+  if (value >= 1e3) return (value / 1e3).toFixed(2) + "K";
+  return value.toFixed(2);
 }
 
-export function formatPercent(percent: number): string {
-  const sign = percent > 0 ? "+" : "";
-  return `${sign}${percent.toFixed(2)}%`;
+export function formatPercent(percent: number | string): string {
+  const value = numericValue(percent);
+  if (!Number.isFinite(value)) return "—";
+  const sign = value > 0 ? "+" : "";
+  return `${sign}${value.toFixed(2)}%`;
 }
 
 export function shortenAddress(address: string): string {
