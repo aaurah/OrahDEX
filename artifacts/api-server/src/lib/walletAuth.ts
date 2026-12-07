@@ -107,65 +107,6 @@ interface WithdrawNonce {
   nonce:     string;
   message:   string;
   expiresAt: number;
-  fields?:   WithdrawChallengeFields;
-}
-
-export interface WithdrawChallengeFields {
-  account:   string;
-  asset:     string;
-  amount:    string;
-  network:   string;
-  recipient: string;
-}
-
-function normalizeWithdrawFields(fields: WithdrawChallengeFields): WithdrawChallengeFields {
-  const account = String(fields.account ?? "").trim();
-  return {
-    account:   /^0x[0-9a-fA-F]{40}$/.test(account) ? account.toLowerCase() : account,
-    asset:     String(fields.asset ?? "").trim().toUpperCase(),
-    amount:    String(fields.amount ?? "").trim(),
-    network:   String(fields.network ?? "").trim().toUpperCase(),
-    recipient: String(fields.recipient ?? "").trim(),
-  };
-}
-
-/** The signed message must describe exactly what the withdrawal will move. */
-export function buildWithdrawChallengeMessage(
-  title: string,
-  walletAddress: string,
-  fields: WithdrawChallengeFields,
-  nonce: string,
-  timestamp: string,
-): string {
-  const f = normalizeWithdrawFields(fields);
-  return (
-    `Authorize OrahDEX ${title}\n\n` +
-    `Account: ${f.account}\n` +
-    `Wallet: ${walletAddress}\n` +
-    `Asset: ${f.asset}\n` +
-    `Amount: ${f.amount}\n` +
-    `Network: ${f.network}\n` +
-    `Recipient: ${f.recipient}\n` +
-    `Nonce: ${nonce}\n` +
-    `Timestamp: ${timestamp}\n\n` +
-    `This request will not trigger a blockchain transaction.`
-  );
-}
-
-/** Refuse a withdrawal whose fields differ from the challenge that was signed. */
-export function assertWithdrawChallengeFields(
-  signed: WithdrawChallengeFields,
-  submitted: WithdrawChallengeFields,
-): void {
-  const a = normalizeWithdrawFields(signed);
-  const b = normalizeWithdrawFields(submitted);
-  for (const field of ["account", "asset", "amount", "network", "recipient"] as const) {
-    if (!timingSafeStringEqual(a[field], b[field])) {
-      throw new Error(
-        `Withdrawal ${field} does not match the signed challenge. Request a fresh challenge.`,
-      );
-    }
-  }
 }
 
 const withdrawNonces = new BoundedMap<string, WithdrawNonce>(10_000);
@@ -187,18 +128,20 @@ setInterval(() => {
  */
 export function issueWithdrawChallenge(
   walletAddress: string,
-  fields: WithdrawChallengeFields,
 ): { nonce: string; message: string } {
-  const nonce      = crypto.randomBytes(16).toString("hex");
-  const ts         = new Date().toISOString();
-  const normalized = normalizeWithdrawFields(fields);
-  const message    = buildWithdrawChallengeMessage("withdrawal", walletAddress, normalized, nonce, ts);
+  const nonce   = crypto.randomBytes(16).toString("hex");
+  const ts      = new Date().toISOString();
+  const message =
+    `Authorize OrahDEX withdrawal\n\n` +
+    `Wallet: ${walletAddress}\n` +
+    `Nonce: ${nonce}\n` +
+    `Timestamp: ${ts}\n\n` +
+    `This request will not trigger a blockchain transaction.`;
 
   withdrawNonces.set(walletAddress.toLowerCase(), {
     nonce,
     message,
     expiresAt: Date.now() + WITHDRAW_NONCE_TTL_MS,
-    fields: normalized,
   });
 
   return { nonce, message };
@@ -212,7 +155,6 @@ export function issueWithdrawChallenge(
 export function verifyWithdrawSignature(
   walletAddress: string,
   signature:     string,
-  fields:        WithdrawChallengeFields,
 ): void {
   const addr   = walletAddress.toLowerCase();
   const stored = withdrawNonces.get(addr);
@@ -223,11 +165,6 @@ export function verifyWithdrawSignature(
       "Request a fresh challenge via POST /withdraw/challenge.",
     );
   }
-
-  if (!stored.fields) {
-    throw new Error("Withdrawal challenge is missing its signed request fields. Request a fresh challenge.");
-  }
-  assertWithdrawChallengeFields(stored.fields, fields);
 
   // verifyEvmSignature throws on mismatch
   verifyEvmSignature(walletAddress, stored.message, signature);
@@ -246,18 +183,20 @@ export function verifyWithdrawSignature(
  */
 export function issueBsvWithdrawChallenge(
   walletAddress: string,
-  fields: WithdrawChallengeFields,
 ): { nonce: string; message: string } {
-  const nonce      = crypto.randomBytes(16).toString("hex");
-  const ts         = new Date().toISOString();
-  const normalized = normalizeWithdrawFields(fields);
-  const message    = buildWithdrawChallengeMessage("BSV withdrawal", walletAddress, normalized, nonce, ts);
+  const nonce   = crypto.randomBytes(16).toString("hex");
+  const ts      = new Date().toISOString();
+  const message =
+    `Authorize OrahDEX BSV withdrawal\n\n` +
+    `Wallet: ${walletAddress}\n` +
+    `Nonce: ${nonce}\n` +
+    `Timestamp: ${ts}\n\n` +
+    `This request will not trigger a blockchain transaction.`;
 
   withdrawNonces.set(`bsv:${walletAddress}`, {
     nonce,
     message,
     expiresAt: Date.now() + WITHDRAW_NONCE_TTL_MS,
-    fields: normalized,
   });
 
   return { nonce, message };
@@ -273,7 +212,6 @@ export function issueBsvWithdrawChallenge(
 export function verifyBsvWithdrawSignature(
   walletAddress: string,
   signatureBase64: string,
-  fields: WithdrawChallengeFields,
 ): void {
   const key    = `bsv:${walletAddress}`;
   const stored = withdrawNonces.get(key);
@@ -285,10 +223,6 @@ export function verifyBsvWithdrawSignature(
     );
   }
 
-  if (!stored.fields) {
-    throw new Error("BSV withdrawal challenge is missing its signed request fields. Request a fresh challenge.");
-  }
-  assertWithdrawChallengeFields(stored.fields, fields);
   verifyBsvMessageSignature(walletAddress, stored.message, signatureBase64);
 
   withdrawNonces.delete(key);
@@ -433,18 +367,20 @@ function base58Encode(buf: Buffer): string {
  */
 export function issueSolWithdrawChallenge(
   walletAddress: string,
-  fields: WithdrawChallengeFields,
 ): { nonce: string; message: string } {
-  const nonce      = crypto.randomBytes(16).toString("hex");
-  const ts         = new Date().toISOString();
-  const normalized = normalizeWithdrawFields(fields);
-  const message    = buildWithdrawChallengeMessage("Solana withdrawal", walletAddress, normalized, nonce, ts);
+  const nonce   = crypto.randomBytes(16).toString("hex");
+  const ts      = new Date().toISOString();
+  const message =
+    `Authorize OrahDEX Solana withdrawal\n\n` +
+    `Wallet: ${walletAddress}\n` +
+    `Nonce: ${nonce}\n` +
+    `Timestamp: ${ts}\n\n` +
+    `This request will not trigger a blockchain transaction.`;
 
   withdrawNonces.set(`sol:${walletAddress}`, {
     nonce,
     message,
     expiresAt: Date.now() + WITHDRAW_NONCE_TTL_MS,
-    fields: normalized,
   });
 
   return { nonce, message };
@@ -460,7 +396,6 @@ export function issueSolWithdrawChallenge(
 export function verifySolWithdrawSignature(
   walletAddress: string,
   signatureHexOrBase64: string,
-  fields: WithdrawChallengeFields,
 ): void {
   const key    = `sol:${walletAddress}`;
   const stored = withdrawNonces.get(key);
@@ -472,10 +407,6 @@ export function verifySolWithdrawSignature(
     );
   }
 
-  if (!stored.fields) {
-    throw new Error("Solana withdrawal challenge is missing its signed request fields. Request a fresh challenge.");
-  }
-  assertWithdrawChallengeFields(stored.fields, fields);
   verifySolanaSignature(walletAddress, stored.message, signatureHexOrBase64);
 
   withdrawNonces.delete(key);

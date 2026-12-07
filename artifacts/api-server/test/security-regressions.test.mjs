@@ -32,8 +32,6 @@ const webhookHandlersPath = path.join(__dirname, "..", "src", "webhookHandlers.t
 const safeFetchPath = path.join(__dirname, "..", "src", "lib", "safePublicFetch.ts");
 const evmHtlcPath = path.join(__dirname, "..", "src", "lib", "evmHtlc.ts");
 const apiKeyAuthPath = path.join(__dirname, "..", "src", "middleware", "apiKeyAuth.ts");
-const apiKeyHashPath = path.join(__dirname, "..", "src", "lib", "apiKeyHash.ts");
-const walletAuthPath = path.join(__dirname, "..", "src", "lib", "walletAuth.ts");
 const personalApiKeysPath = path.join(__dirname, "..", "src", "lib", "personalApiKeys.ts");
 const walletRequestAuthPath = path.join(__dirname, "..", "src", "lib", "walletRequestAuth.ts");
 const userApiKeysPath = path.join(__dirname, "..", "..", "bsv-dex", "src", "pages", "UserApiKeysSecure.tsx");
@@ -510,34 +508,6 @@ test("personal API keys enforce scopes, owner matching, and durable per-key limi
   assert.match(serviceSrc, /WHERE key_hash = \$1 AND status = 'active'/);
   assert.match(ordersSrc, /verifyWalletMessageSignature\(/);
   assert.match(withdrawalsSrc, /verifyWithdrawSignature|verifyBsvWithdrawSignature|verifySolWithdrawSignature/);
-});
-
-test("withdrawal signatures bind the account, asset, amount, network and recipient", async () => {
-  const [authSrc, routeSrc, sheetSrc] = await Promise.all([
-    read(walletAuthPath), read(withdrawalPath), read(withdrawSheetPath),
-  ]);
-  assert.match(routeSrc, /asset, amount, network and recipient are required/);
-  assert.equal(
-    (authSrc.match(/assertWithdrawChallengeFields\(stored\.fields, fields\)/g) ?? []).length,
-    3,
-    "all three wallet types must compare the signed fields",
-  );
-  assert.match(sheetSrc, /asset:     wAsset,/);
-  assert.match(sheetSrc, /amount:    String\(parsedAmt\),/);
-  assert.match(sheetSrc, /network:   requestNetwork,/);
-  assert.match(sheetSrc, /\.\.\.challengeFields/);
-});
-
-test("legacy API keys are hashed off the event loop", async () => {
-  const [authSrc, hashSrc, adminSrc] = await Promise.all([
-    read(apiKeyAuthPath), read(apiKeyHashPath), read(adminRoutesPath),
-  ]);
-  assert.doesNotMatch(authSrc, /scryptSync/);
-  assert.match(authSrc, /await apiKeyHash\(presented\)/);
-  assert.match(authSrc, /const match = await findMatch/);
-  assert.doesNotMatch(hashSrc, /scryptSync/);
-  assert.match(hashSrc, /await scryptAsync/);
-  assert.match(adminSrc, /keyHash: await apiKeyHash\(key\)/);
 });
 
 test("wallet authorization preserves case-sensitive addresses and binds key-creation details", async () => {

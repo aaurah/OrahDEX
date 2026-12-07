@@ -53,43 +53,24 @@ function checkWithdrawRateLimit(req: import("express").Request, res: import("exp
 // POST /withdrawals. The signed challenge proves the caller owns the wallet.
 // Supports EVM (0x…), BSV (1…/3…), and Solana (base58) addresses.
 router.post("/withdraw/challenge", (req, res) => {
-  const { walletAddress, bsvAddress, asset, amount, network, recipient } = req.body as {
-    walletAddress?: string;
-    bsvAddress?: string;
-    asset?: string;
-    amount?: string | number;
-    network?: string;
-    recipient?: string;
-  };
+  const { walletAddress, bsvAddress } = req.body as { walletAddress?: string; bsvAddress?: string };
   if (!walletAddress) {
     res.status(400).json({ error: "walletAddress is required" });
     return;
   }
-  if (
-    typeof asset !== "string" || !asset.trim() ||
-    amount == null || !String(amount).trim() ||
-    typeof network !== "string" || !network.trim() ||
-    typeof recipient !== "string" || !recipient.trim()
-  ) {
-    res.status(400).json({
-      error: "asset, amount, network and recipient are required to issue a withdrawal challenge",
-    });
-    return;
-  }
-  const fields = { account: walletAddress, asset, amount: String(amount), network, recipient };
   if (/^0x[0-9a-fA-F]{40}$/.test(walletAddress)) {
     // Passkey wallets doing a BSV withdrawal supply bsvAddress so the challenge is
     // keyed on the BSV address (verified via Bitcoin message signature) while the
     // internal DEX balance remains tracked under the EVM address.
     if (bsvAddress && isBsvSignableAddress(bsvAddress)) {
-      res.json(issueBsvWithdrawChallenge(bsvAddress, fields));
+      res.json(issueBsvWithdrawChallenge(bsvAddress));
     } else {
-      res.json(issueWithdrawChallenge(walletAddress, fields));
+      res.json(issueWithdrawChallenge(walletAddress));
     }
   } else if (isBsvSignableAddress(walletAddress)) {
-    res.json(issueBsvWithdrawChallenge(walletAddress, fields));
+    res.json(issueBsvWithdrawChallenge(walletAddress));
   } else if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(walletAddress)) {
-    res.json(issueSolWithdrawChallenge(walletAddress, fields));
+    res.json(issueSolWithdrawChallenge(walletAddress));
   } else {
     res.status(400).json({ error: "Unsupported wallet address format. Supported: EVM (0x…), BSV (1…/3…), Solana (base58)." });
   }
@@ -151,12 +132,6 @@ router.post("/withdrawals", async (req, res) => {
   // Do not trust or record client fee amounts; until a server-side fee schedule
   // is configured, withdrawals have a zero platform fee and debit exactly amount.
 
-  // The signed challenge must name the account and the exact asset, amount, network and recipient.
-  const signedFields = {
-    account: String(walletAddress),
-    asset: String(asset), amount: String(amount), network: String(network), recipient: String(recipient),
-  };
-
   // Require wallet ownership proof for all external wallet types.
   if (walletAddress.startsWith("0x")) {
     // EVM wallet.
@@ -178,14 +153,14 @@ router.post("/withdrawals", async (req, res) => {
       isBsvSignableAddress(bsvSignerAddress);
     if (isBsvWithdrawal) {
       try {
-        verifyBsvWithdrawSignature(bsvSignerAddress, signature, signedFields);
+        verifyBsvWithdrawSignature(bsvSignerAddress, signature);
       } catch (authErr: any) {
         res.status(401).json({ error: authErr.message });
         return;
       }
     } else {
       try {
-        verifyWithdrawSignature(walletAddress, signature, signedFields);
+        verifyWithdrawSignature(walletAddress, signature);
       } catch (authErr: any) {
         res.status(401).json({ error: authErr.message });
         return;
@@ -202,7 +177,7 @@ router.post("/withdrawals", async (req, res) => {
       return;
     }
     try {
-      verifyBsvWithdrawSignature(walletAddress, signature, signedFields);
+      verifyBsvWithdrawSignature(walletAddress, signature);
     } catch (authErr: any) {
       res.status(401).json({ error: authErr.message });
       return;
@@ -218,7 +193,7 @@ router.post("/withdrawals", async (req, res) => {
       return;
     }
     try {
-      verifySolWithdrawSignature(walletAddress, signature, signedFields);
+      verifySolWithdrawSignature(walletAddress, signature);
     } catch (authErr: any) {
       res.status(401).json({ error: authErr.message });
       return;

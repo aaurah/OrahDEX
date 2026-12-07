@@ -59,13 +59,7 @@ export function WithdrawSheet({ visible, onClose, initialAsset }: Props) {
       const challengeRes = await fetch(`${BASE_URL}/api/withdraw/challenge`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          walletAddress: wallet.address,
-          asset: asset.asset,
-          amount: amountNum.toString(),
-          network: wallet.network,
-          recipient: recipient.trim(),
-        }),
+        body: JSON.stringify({ walletAddress: wallet.address }),
       });
       const challengeData = await challengeRes.json();
       if (!challengeRes.ok) {
