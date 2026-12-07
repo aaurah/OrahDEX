@@ -164,6 +164,8 @@ export const onRequest = async (
         "application/octet-stream"
     );
     headers.set("cache-control", "no-store");
+    const candleSource = response.headers.get("X-Candle-Source");
+    if (candleSource) headers.set("X-Candle-Source", candleSource);
 
     if ((isOrderEngineStatusRoute || isOrderbookConfigRoute) && response.ok) {
       const config = await response.json() as {

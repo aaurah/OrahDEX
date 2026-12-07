@@ -58,3 +58,11 @@ test("order engine status uses the equivalent readiness route on older Replit de
   assert.equal(response.status, 200);
   assert.equal(target, "https://orah-dex.replit.app/api/trading/readiness?symbol=A8%2FETH&walletChainId=1");
 });
+
+test("confirmed candle provenance survives the public read-only gateway", async () => {
+  const response = await handleRequest(request("/api/markets/A8%2FETH/candles"), () =>
+    Response.json([], { headers: { "X-Candle-Source": "orahdex-confirmed-fills" } }));
+  assert.equal(response.headers.get("X-Candle-Source"), "orahdex-confirmed-fills");
+  assert.equal(response.headers.get("Access-Control-Expose-Headers"), "X-Candle-Source");
+  assert.equal(response.headers.get("Access-Control-Allow-Credentials"), null);
+});

@@ -1,6 +1,46 @@
 import { pool } from "@workspace/db";
 
 export type ExecutionCandle = { time: number; open: number; high: number; low: number; close: number; volume: number };
+// The canonical trades ledger is populated after settlement, not from open orders.
+const completedFill = "price > 0 AND quantity > 0 AND txid IS NOT NULL AND txid <> '' AND txid NOT LIKE 'htlc-pending-%'";
+
+/** Latest completed fill plus actual 24-hour trade statistics, never quote data. */
+export async function fetchConfirmedTradeTicker(symbol: string, now = Math.floor(Date.now() / 1000)) {
+  const { rows } = await pool.query(
+    `SELECT latest.price, latest.timestamp, stats.high, stats.low, stats.volume, stats.quote_volume,
+       (SELECT price FROM trades WHERE symbol=$1 AND ${completedFill}
+        AND timestamp >= (to_timestamp($2-86400) AT TIME ZONE 'UTC')
+        AND timestamp <= (to_timestamp($2) AT TIME ZONE 'UTC')
+        ORDER BY timestamp,id LIMIT 1) AS open
+     FROM (
+       SELECT price,timestamp FROM trades WHERE symbol=$1 AND ${completedFill}
+       AND timestamp <= (to_timestamp($2) AT TIME ZONE 'UTC')
+       ORDER BY timestamp DESC,id DESC LIMIT 1
+     ) latest CROSS JOIN LATERAL (
+       SELECT MAX(price) AS high, MIN(price) AS low, SUM(quantity) AS volume, SUM(total) AS quote_volume
+       FROM trades WHERE symbol=$1 AND ${completedFill}
+       AND timestamp >= (to_timestamp($2-86400) AT TIME ZONE 'UTC')
+       AND timestamp <= (to_timestamp($2) AT TIME ZONE 'UTC')
+     ) stats`, [symbol, now],
+  );
+  const row = rows[0];
+  if (!row) return null;
+  const last = Number(row.price);
+  if (!(Number.isFinite(last) && last > 0)) throw new Error("Invalid confirmed trade price");
+  const open = row.open == null ? null : Number(row.open);
+  const change = open != null && open > 0 ? last - open : null;
+  return {
+    symbol, lastPrice: last, lastPriceExact: String(row.price),
+    lastTradeAt: row.timestamp, priceSource: "orahdex-confirmed-fills" as const,
+    openPrice: open, highPrice: row.high == null ? null : Number(row.high),
+    lowPrice: row.low == null ? null : Number(row.low),
+    volume: Number(row.volume ?? 0), volume24h: Number(row.volume ?? 0),
+    quoteVolume: Number(row.quote_volume ?? 0),
+    priceChange: change,
+    priceChangePercent: change != null && open ? change / open * 100 : null,
+    priceChangeSource: open ? "orahdex-confirmed-fills" : null,
+  };
+}
 export const candleSeconds: Record<string, number> = {
   "1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800,
   "1h": 3600, "2h": 7200, "4h": 14400, "6h": 21600, "12h": 43200,
@@ -38,8 +78,7 @@ export async function fetchExecutedCandleRanges(
        WHERE symbol = $1
          AND timestamp >= (to_timestamp($2) AT TIME ZONE 'UTC')
          AND timestamp <= (to_timestamp($3) AT TIME ZONE 'UTC')
-         AND price > 0 AND quantity > 0
-         AND txid IS NOT NULL AND txid <> '' AND txid NOT LIKE 'htlc-pending-%'
+         AND ${completedFill}
      ), ranked AS (
        SELECT *, ROW_NUMBER() OVER (PARTITION BY bucket_sec ORDER BY timestamp,id) AS first_fill,
                  ROW_NUMBER() OVER (PARTITION BY bucket_sec ORDER BY timestamp DESC,id DESC) AS last_fill

@@ -1365,10 +1365,13 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   const candleSource = candleResponse.source?.toLowerCase() ?? "";
   const hasQuoteSnapshots = candleSource.includes("orderbook-snapshots");
   const hasExecutedCandleTrades = candleSource.includes("orahdex-trades");
-  const chartDataSourceLabel = hasQuoteSnapshots
+  const confirmedTradesOnly = candleSource === "orahdex-confirmed-fills";
+  const chartDataSourceLabel = confirmedTradesOnly ? "OrahDEX confirmed fills" : hasQuoteSnapshots
     ? hasExecutedCandleTrades ? "Trades + quotes" : "Quote snapshots · 0 trades"
-    : isFutures ? "SPOT REFERENCE" : undefined;
-  const chartDataSourceTitle = hasQuoteSnapshots
+    : isFutures ? "SPOT REFERENCE" : hasExecutedCandleTrades ? "Online reference + fills" : "Online reference";
+  const chartDataSourceTitle = confirmedTradesOnly
+    ? "Candles contain only confirmed OrahDEX fills. Online quotes and open orders do not change these candles."
+    : hasQuoteSnapshots
     ? hasExecutedCandleTrades
       ? "Contains completed OrahDEX fills plus zero-volume order-book quote observations; quotes are not trades."
       : "Sparse best-bid/ask observations from verified open orders. These are not executed trades; candle volume is zero."
@@ -2163,6 +2166,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
             livePrice={chartPrice}
             liveChangePercent={change}
             externalDataOnly={true}
+            confirmedTradesOnly={confirmedTradesOnly}
             externalDataLoading={candlesLoading}
             dataSourceLabel={chartDataSourceLabel}
             dataSourceTitle={chartDataSourceTitle}

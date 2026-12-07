@@ -53,6 +53,8 @@ import { startErrorWatcher } from "./lib/errorWatcher.js";
 import { pool } from "@workspace/db";
 import { BoundedMap } from "./lib/boundedMap.js";
 import { startSettlementRecovery } from "./lib/evmSettlementRecovery.js";
+import { discoverConfirmedSettlements } from "./lib/evmSettlementDiscovery.js";
+import { invalidateMarketOrderCaches } from "./routes/markets.js";
 
 // Run the chain_id column migration at startup (idempotent — IF NOT EXISTS).
 pool.query(`
@@ -354,6 +356,7 @@ const _allowedOrigins: (string | RegExp)[] = process.env["ALLOWED_ORIGINS"]
 app.use(githubPreviewAccess);
 
 const standardCors = cors({
+  exposedHeaders: ["X-Candle-Source"],
   origin: _allowedOrigins.filter(origin => origin !== GITHUB_PREVIEW_ORIGIN),
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   allowedHeaders: [
@@ -761,7 +764,10 @@ const _s = (ms: number, fn: () => void, label: string) =>
 // Hook logger.error / logger.warn immediately so all service errors are captured.
 startErrorWatcher();
 // Read-only Ethereum receipts and idempotent DB reconciliation; never rebroadcast.
-if (process.env.NODE_ENV === "production") startSettlementRecovery(logger);
+if (process.env.NODE_ENV === "production") {
+  startSettlementRecovery(logger, invalidateMarketOrderCaches,
+    () => discoverConfirmedSettlements(invalidateMarketOrderCaches));
+}
 
 // ── Process-level crash guards ────────────────────────────────────────────────
 // Node.js 18+ terminates the process on unhandled rejections. Catch them here

@@ -13,6 +13,20 @@ vm.runInNewContext(ts.transpileModule(source, {
 const plain = value => JSON.parse(JSON.stringify(value));
 const now = Date.parse("2026-11-29T08:00:00Z") / 1000;
 
+test("confirmed execution candles never take an online close or invent a current candle", () => {
+  const fills = [{ time: now - 7200, open: 0.0000005, high: 0.0000005,
+    low: 0.0000005, close: 0.0000005, volume: 375 }];
+  const result = api.chartCandlesForSource(fills, 0.00000167, "1h", true, now);
+  assert.equal(result, fills);
+  assert.equal(result.length, 1);
+  assert.equal(result[0].close, 0.0000005);
+  assert.equal(result[0].volume, 375);
+  assert.equal(api.chartCandlesForSource([], 0.00000167, "1h", true, now).length, 0);
+  const reference = api.chartCandlesForSource(fills, 0.00000167, "1h", false, now);
+  assert.equal(reference.at(-1).close, 0.00000167);
+  assert.equal(fills[0].close, 0.0000005);
+});
+
 test("new charts start with independent one-hour candles and a one-day view", () => {
   assert.deepEqual(plain(api.readChartPreferences(null, null)), { interval: "1h", range: "1D" });
 });

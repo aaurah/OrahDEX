@@ -48,11 +48,23 @@ export async function retainSettlementProof(incomingId: string, counterId: strin
 }
 
 /** Receipt-only recovery. Missing, ambiguous and unconfirmed proofs stay held. */
-export async function reconcileSettlementProof(txHash: Hex): Promise<boolean> {
+export interface SettlementReconciliationOptions {
+  /** Discover a wallet-submitted proof; never submit or release an in-flight claim. */
+  discover?: boolean;
+  orderId?: string;
+  walletAddress?: string;
+  onReconciled?: (symbol: string) => void;
+}
+
+export async function reconcileSettlementProof(
+  txHash: Hex,
+  options: SettlementReconciliationOptions = {},
+): Promise<boolean> {
   if (!hashPattern.test(txHash)) throw new Error("Invalid settlement transaction hash.");
   const config = await getDeployedOrderbookEscrowConfig();
   if (!config.available) return false;
   const client = publicClient();
+  if (await client.getChainId() !== 1) throw new Error("Unexpected settlement chain.");
   const receipt = await client.getTransactionReceipt({ hash: txHash });
   const latest = await client.getBlockNumber();
   if (latest < receipt.blockNumber + 2n) return false;
@@ -66,7 +78,9 @@ export async function reconcileSettlementProof(txHash: Hex): Promise<boolean> {
     });
   if (receipt.status === "success" && events.length !== 1) throw new Error("Missing unique confirmed settlement event.");
   const event = events[0];
-  if (receipt.status === "success" && (!event || event.baseAmount <= 0n || event.grossQuoteAmount <= 0n)) {
+  if (receipt.status === "success" && (!event || event.baseAmount <= 0n ||
+      event.grossQuoteAmount <= 0n || event.feeAmount > event.grossQuoteAmount ||
+      event.buyOrderId.toLowerCase() === event.sellOrderId.toLowerCase())) {
     throw new Error("Invalid confirmed settlement amounts.");
   }
   let buyKey: Hex, sellKey: Hex;
@@ -79,6 +93,7 @@ export async function reconcileSettlementProof(txHash: Hex): Promise<boolean> {
   }
   const block = await client.getBlock({ blockNumber: receipt.blockNumber });
   const connection = await pool.connect();
+  let reconciledSymbol: string | undefined;
   try {
     await connection.query("BEGIN");
     await connection.query("SET LOCAL lock_timeout = '2s'");
@@ -90,10 +105,16 @@ export async function reconcileSettlementProof(txHash: Hex): Promise<boolean> {
        `evm-order:1:${config.address.toLowerCase()}:${sellKey.toLowerCase()}:%`],
     );
     const pendingStatuses = ["processing", "settlement_pending"];
+    const retainedProof = rows.some(row =>
+      pendingStatuses.includes(row.status) && row.txid?.toLowerCase() === txHash.toLowerCase());
     if (rows.length !== 2 || rows.some(row => owners.has(row.id)) ||
-        !rows.some(row => pendingStatuses.includes(row.status) && row.txid?.toLowerCase() === txHash.toLowerCase())) {
+        (!retainedProof && !(options.discover && receipt.status === "success"))) {
       await connection.query("ROLLBACK");
       return false;
+    }
+    if (options.orderId && !rows.some(row => row.id === options.orderId &&
+        row.wallet_address.toLowerCase() === options.walletAddress?.toLowerCase())) {
+      throw new Error("Settlement does not belong to this wallet's order.");
     }
     if (rows.some(row => !["processing", "settlement_pending", "open", "filled", "cancelled"].includes(row.status) ||
         (pendingStatuses.includes(row.status) && (row.txid?.toLowerCase() !== txHash.toLowerCase() ||
@@ -117,7 +138,7 @@ export async function reconcileSettlementProof(txHash: Hex): Promise<boolean> {
       if (state.remaining > state.original || state.original - state.remaining < parseUnits(String(row.filled_quantity), 18)) {
         throw new Error("Confirmed state would decrease a recorded fill.");
       }
-      if (!state.active && state.remaining > 0n) {
+      if (!state.active && state.remaining > 0n && row.status !== "cancelled") {
         throw new Error("Inactive escrow requires verified cancellation recovery; settlement proof retained.");
       }
       if (receipt.status === "success") {
@@ -128,18 +149,28 @@ export async function reconcileSettlementProof(txHash: Hex): Promise<boolean> {
             state.original - state.remaining < event!.baseAmount) {
           throw new Error("Receipt does not match the funded orders.");
         }
+        const paidQuoteX18 = event!.grossQuoteAmount * 10n ** 18n;
+        const limitQuoteX18 = event!.baseAmount * state.price;
+        if ((row.side === "buy" && paidQuoteX18 > limitQuoteX18) ||
+            (row.side === "sell" && paidQuoteX18 < limitQuoteX18)) {
+          throw new Error("Settlement price violates a funded order's limit.");
+        }
       }
       return state;
     }));
     for (const [index, row] of rows.entries()) {
       // Another confirmed fill may already have advanced the counter-order.
       // Recover our own proof without replacing that newer transaction/link.
-      if (row.txid?.toLowerCase() !== txHash.toLowerCase()) continue;
+      const ownProof = row.txid?.toLowerCase() === txHash.toLowerCase();
+      if (!ownProof && !options.discover) continue;
       const state = states[index]!;
+      // A cancelled order can have prior partial fills. Never infer or erase a
+      // cancellation from a settlement receipt; its refund needs separate proof.
+      if (row.status === "cancelled") continue;
       const status = state.remaining === 0n ? "filled" : "open";
       await connection.query(
-        `UPDATE orders SET quantity=$1,filled_quantity=$2,remaining_quantity=$3,status=$4,updated_at=NOW()
-         WHERE id=$5 AND lower(txid)=lower($6)`,
+        `UPDATE orders SET quantity=$1,filled_quantity=$2,remaining_quantity=$3,status=$4,
+           txid=COALESCE(txid,$6),updated_at=NOW() WHERE id=$5`,
         [formatUnits(state.original, 18), formatUnits(state.original - state.remaining, 18),
          formatUnits(state.remaining, 18), status, row.id, txHash],
       );
@@ -158,21 +189,27 @@ export async function reconcileSettlementProof(txHash: Hex): Promise<boolean> {
       );
     }
     await connection.query("COMMIT");
-    return true;
+    reconciledSymbol = rows[0].symbol;
   } catch (error) {
     await connection.query("ROLLBACK").catch(() => {});
     throw error;
   } finally { connection.release(); }
+  options.onReconciled?.(reconciledSymbol!);
+  return true;
 }
 
 let running = false;
 let cursor: { updatedAt: Date; id: string } | null = null;
-export async function recoverPendingSettlements(log: { warn: (...args: any[]) => void }) {
+export async function recoverPendingSettlements(
+  log: { warn: (...args: any[]) => void },
+  onReconciled?: (symbol: string) => void,
+  discover?: () => Promise<void>,
+) {
   if (running) return;
   running = true;
   try {
     const { rows } = await pool.query(
-      `SELECT id,txid,updated_at FROM orders WHERE status='processing' AND funding_ref LIKE 'evm-order:1:%'
+      `SELECT id,txid,updated_at FROM orders WHERE status IN ('processing','settlement_pending') AND funding_ref LIKE 'evm-order:1:%'
        AND txid ~ '^0x[0-9a-fA-F]{64}$' AND updated_at < NOW()-INTERVAL '30 seconds'
        AND ($1::timestamp IS NULL OR (updated_at,id)>($1::timestamp,$2::text))
        ORDER BY updated_at,id LIMIT 10`, [cursor?.updatedAt ?? null, cursor?.id ?? ""],
@@ -184,17 +221,22 @@ export async function recoverPendingSettlements(log: { warn: (...args: any[]) =>
     for (const row of rows) {
       if (owners.has(row.id) || seen.has(row.txid.toLowerCase())) continue;
       seen.add(row.txid.toLowerCase());
-      try { await reconcileSettlementProof(row.txid); }
+      try { await reconcileSettlementProof(row.txid, { onReconciled }); }
       catch (error: any) {
         log.warn({ orderId: row.id, txHash: row.txid, reason: String(error?.shortMessage ?? error?.message).slice(0, 250) },
           "Ethereum settlement proof retained; reconciliation will retry without sending a transaction");
       }
     }
+    await discover?.();
   } finally { running = false; }
 }
 
-export function startSettlementRecovery(log: { warn: (...args: any[]) => void }) {
-  const tick = () => void recoverPendingSettlements(log).catch(error =>
+export function startSettlementRecovery(
+  log: { warn: (...args: any[]) => void },
+  onReconciled?: (symbol: string) => void,
+  discover?: () => Promise<void>,
+) {
+  const tick = () => void recoverPendingSettlements(log, onReconciled, discover).catch(error =>
     log.warn({ reason: String(error?.message).slice(0, 250) }, "Ethereum receipt recovery unavailable"));
   const timer = setInterval(tick, 15_000);
   timer.unref();

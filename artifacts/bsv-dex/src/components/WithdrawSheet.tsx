@@ -1206,25 +1206,10 @@ export function WithdrawSheet({
 
       // ── Exchange withdrawal path (fallback for any remaining chains) ─────────
       if (isBitcoinForkChain) {
-        const wAsset = activeChain.startsWith("bsv") ? "BSV" : withdrawChainMode.toUpperCase();
-        const requestNetwork =
-          activeChain === "bsv" && network.toLowerCase() === "bsv-test"
-            ? "bsv-test"
-            : withdrawChainMode;
-        const challengeFields = {
-          asset:     wAsset,
-          amount:    String(parsedAmt),
-          network:   requestNetwork,
-          recipient: nonEvmSendRecipient.trim(),
-        };
         const challengeRes = await fetch(`${API_BASE}/withdraw/challenge`, {
           method:  "POST",
           headers: { "Content-Type": "application/json" },
-          body:    JSON.stringify({
-            walletAddress,
-            ...challengeFields,
-            ...(chainAddress ? { bsvAddress: chainAddress } : {}),
-          }),
+          body:    JSON.stringify({ walletAddress, ...(chainAddress ? { bsvAddress: chainAddress } : {}) }),
         });
         if (!challengeRes.ok) {
           const err = await challengeRes.json().catch(() => ({}));
@@ -1232,12 +1217,18 @@ export function WithdrawSheet({
         }
         const { message } = await challengeRes.json();
         const signature = await signBsvChallengeFromAddress(resolvedSigningEvmAddress, message);
+        const wAsset = activeChain.startsWith("bsv") ? "BSV" : withdrawChainMode.toUpperCase();
+        const requestNetwork =
+          activeChain === "bsv" && network.toLowerCase() === "bsv-test"
+            ? "bsv-test"
+            : withdrawChainMode;
         const withdrawRes = await fetch(`${API_BASE}/withdrawals`, {
           method:  "POST",
           headers: { "Content-Type": "application/json" },
           body:    JSON.stringify({
-            walletAddress, ...challengeFields,
-            networkLabel: requestNetwork.toUpperCase(), signature,
+            walletAddress, asset: wAsset, amount: parsedAmt,
+            network: requestNetwork, networkLabel: requestNetwork.toUpperCase(),
+            recipient: nonEvmSendRecipient.trim(), signature,
             ...(chainAddress ? { bsvSignerAddress: chainAddress } : {}),
           }),
         });

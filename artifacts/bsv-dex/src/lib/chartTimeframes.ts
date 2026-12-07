@@ -118,6 +118,14 @@ export function mergeLivePriceCandle<T extends LivePriceCandle>(
   ];
 }
 
+/** Execution-only series must not acquire quote prices or invented empty bars. */
+export function chartCandlesForSource<T extends LivePriceCandle>(
+  candles: T[], livePrice: number, interval: string, confirmedTradesOnly: boolean,
+  now = Date.now() / 1000,
+): T[] {
+  return confirmedTradesOnly ? candles : mergeLivePriceCandle(candles, livePrice, interval, now);
+}
+
 export function visibleChartRange(times: number[], range: ChartRange, now = Date.now() / 1000) {
   const bounds = chartRangeBounds(range, now);
   if (!bounds || times.length < 2) return null;
