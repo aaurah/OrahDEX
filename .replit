@@ -31,7 +31,7 @@ artifactId = "artifacts/bsv-dex"
 
 [[workflows.workflow.tasks]]
 task = "shell.exec"
-args = "node serve-static.mjs"
+args = "pnpm --filter @workspace/bsv-dex run dev"
 cwd = "./artifacts/bsv-dex"
 waitForPort = 20180
 ensurePreviewReachable = "/"
@@ -90,7 +90,11 @@ author = "agent"
 
 [[workflows.workflow.tasks]]
 task = "workflow.run"
-args = "OrahDEX native preview"
+args = "artifacts/api-server: API Server"
+
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "artifacts/bsv-dex: web"
 
 [[workflows.workflow]]
 name = "OrahDEX native preview"
