@@ -1,6 +1,6 @@
 import type { Request, Response, NextFunction } from "express";
-import crypto from "node:crypto";
 import { db, pool } from "@workspace/db";
+import { apiKeyHash } from "../lib/apiKeyHash.js";
 import { platformSettingsTable } from "@workspace/db/schema";
 import { eq } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
@@ -25,17 +25,6 @@ export interface StoredApiKey {
   key?: string;
   calls24h?: number;
   lastUsedAt?: string | null;
-}
-
-export function sha256Hex(s: string): string {
-  // Use scrypt (a memory-hard KDF) so the key hash has meaningful computational cost.
-  // A server-side pepper (API_KEY_HMAC_SECRET) is used as the salt, which ensures
-  // that leaked hashes from the database cannot be attacked without the server secret.
-  const pepper = process.env["API_KEY_HMAC_SECRET"];
-  if (!pepper) {
-    throw new Error("API_KEY_HMAC_SECRET environment variable is required but not set");
-  }
-  return crypto.scryptSync(s, Buffer.from(pepper), 32, { N: 32768, r: 8, p: 1 }).toString("hex");
 }
 
 export async function loadStoredApiKeys(): Promise<StoredApiKey[]> {
@@ -151,8 +140,8 @@ export function invalidateApiKeyCache(): void {
   cache = null;
 }
 
-function findMatch(keys: StoredApiKey[], presented: string): StoredApiKey | null {
-  const presentedHash = sha256Hex(presented);
+async function findMatch(keys: StoredApiKey[], presented: string): Promise<StoredApiKey | null> {
+  const presentedHash = await apiKeyHash(presented);
   for (const k of keys) {
     if (k.status !== "active") continue;
     if (k.keyHash && k.keyHash === presentedHash) return k;
@@ -334,7 +323,7 @@ export async function apiKeyAuth(req: Request, res: Response, next: NextFunction
 
   try {
     const keys = await getCachedKeys();
-    const match = findMatch(keys, presented);
+    const match = await findMatch(keys, presented);
     if (match) {
       if (!trackCall(match.id)) {
         res.status(503).json({ error: "API key usage tracking is at capacity. Retry shortly." });
