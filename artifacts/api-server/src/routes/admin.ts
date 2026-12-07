@@ -918,9 +918,9 @@ import {
   loadStoredApiKeys as loadApiKeys,
   withApiKeysLock,
   invalidateApiKeyCache,
-  sha256Hex,
   type StoredApiKey,
 } from "../middleware/apiKeyAuth.js";
+import { apiKeyHash } from "../lib/apiKeyHash.js";
 
 function makeKeyPreview(key: string): string {
   return key.length > 16 ? `${key.slice(0, 12)}…${key.slice(-4)}` : key;
@@ -1553,7 +1553,7 @@ router.post("/api-keys", async (req, res) => {
         name,
         type,
         rateLimit,
-        keyHash: sha256Hex(key),
+        keyHash: await apiKeyHash(key),
         keyPreview: makeKeyPreview(key),
         calls24h: 0,
         status: "active",
