@@ -43,7 +43,6 @@ import {
 import {
   buildOrderAuthMessage, verifyEvmSignature, isOrderNonceConsumed, recordConsumedOrderNonce,
   buildOrderActionAuthMessage, verifyWalletMessageSignature,
-  verifyBsvWithdrawSignature, verifySolWithdrawSignature,
   issueBsvOrderChallenge, verifyBsvOrderSignature,
   issueSolOrderChallenge, verifySolOrderSignature,
 } from "../lib/walletAuth.js";
