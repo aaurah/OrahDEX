@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { API_BASE } from "@/lib/api";
+import { READ_ONLY_PREVIEW } from "@/lib/readOnlyPreview";
 
 
 export interface TokenPrice {
@@ -22,8 +23,15 @@ const FALLBACK: WalletPrices = {
   USDT: { usd: 1,     change24h: 0 },
 };
 
+const EMPTY_PRICES: WalletPrices = {
+  BTC: { usd: 0, change24h: 0 },
+  ETH: { usd: 0, change24h: 0 },
+  BSV: { usd: 0, change24h: 0 },
+  USDT: { usd: 0, change24h: 0 },
+};
+
 function normalizePrices(data: unknown): WalletPrices {
-  const merged: WalletPrices = { ...FALLBACK };
+  const merged: WalletPrices = { ...(READ_ONLY_PREVIEW ? EMPTY_PRICES : FALLBACK) };
   if (!data || typeof data !== "object") return merged;
 
   for (const [symbol, value] of Object.entries(data as Record<string, unknown>)) {
@@ -43,18 +51,22 @@ function normalizePrices(data: unknown): WalletPrices {
     }
   }
 
-  merged.USDT = { usd: 1, change24h: 0 };
+  if (!READ_ONLY_PREVIEW) merged.USDT = { usd: 1, change24h: 0 };
   return merged;
 }
 
 export function useWalletPrices(refreshMs = 60_000) {
-  const [prices, setPrices] = useState<WalletPrices>(FALLBACK);
+   const [prices, setPrices] = useState<WalletPrices>(READ_ONLY_PREVIEW ? EMPTY_PRICES : FALLBACK);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let alive = true;
 
     async function load() {
+      if (READ_ONLY_PREVIEW) {
+        setLoading(false);
+        return;
+      }
       try {
         const res = await fetch(`${API_BASE}/dex/prices`);
         if (!res.ok) throw new Error("price fetch failed");

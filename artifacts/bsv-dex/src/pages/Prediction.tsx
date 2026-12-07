@@ -13,6 +13,7 @@ import {
   Check, X, Timer, DollarSign, Shield, Target, ArrowRightLeft,
 } from "lucide-react";
 import { generateMockCandles, MOCK_TICKER } from "@/lib/mock-data";
+import { READ_ONLY_PREVIEW } from "@/lib/readOnlyPreview";
 
 const Chart = lazy(() => import("@/components/trading/Chart").then(m => ({ default: m.Chart })));
 
@@ -403,7 +404,7 @@ export function PredictionTrading() {
                 "text-xs lg:text-sm font-bold",
                 currentPrice > 0 ? "text-foreground" : "text-muted-foreground",
               )}>
-                ${formatPrice(currentPrice)}
+                {currentPrice > 0 ? `$${formatPrice(currentPrice)}` : "—"}
               </span>
             </div>
             <p className="text-[10px] text-muted-foreground">Prediction — 5-min rounds</p>
@@ -460,7 +461,7 @@ export function PredictionTrading() {
                   interval={candleInterval}
                   onIntervalChange={setCandleInterval}
                   disableAutoInterval
-                  data={currentPrice > 0 ? undefined : generateMockCandles(MOCK_TICKER[symbol]?.lastPrice ?? 14.35)}
+                  data={READ_ONLY_PREVIEW ? undefined : currentPrice > 0 ? undefined : generateMockCandles(MOCK_TICKER[symbol]?.lastPrice ?? 14.35)}
                 />
               </Suspense>
             </div>

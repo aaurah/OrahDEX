@@ -1,133 +1,77 @@
-name: OrahDEX Staging Validation
+name: OrahDEX independent preview validation
 
 on:
+  push:
+    branches:
+      - preview/independent-full-app
+  pull_request:
+    branches:
+      - fix/confirmed-fill-charts-and-recovery
   workflow_dispatch:
-    inputs:
-      deploy_preview:
-        description: "Deploy isolated Cloudflare Pages preview"
-        required: true
-        type: boolean
-        default: false
 
 permissions:
   contents: read
 
+concurrency:
+  group: independent-preview-validation-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   validate:
+    if: >-
+      github.ref == 'refs/heads/preview/independent-full-app' ||
+      github.event.pull_request.head.ref == 'preview/independent-full-app'
     runs-on: ubuntu-latest
-
+    timeout-minutes: 45
     steps:
-      - name: Checkout staging branch
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: "24"
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v4
         with:
           version: 10.26.1
           run_install: false
 
-      - name: Install dependencies
+      - name: Install locked dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Validate Worker TypeScript
-        run: pnpm --filter orahdex-cloud-api check
+      - name: Test the public market gateway
+        run: node --test artifacts/github-market-gateway/worker.test.mjs
 
-      - name: Validate Worker bundle
-        working-directory: artifacts/orahdex-cloud-api
-        run: |
-          npx wrangler deploy --dry-run --outdir /tmp/orahdex-worker-bundle
-          test -n "$(find /tmp/orahdex-worker-bundle -type f -print -quit)"
+      - name: Test local read-only API and database isolation
+        run: node --test artifacts/api-server/test/preview-readonly.test.mjs
 
-      - name: Audit frontend TypeScript
+      - name: Test preview routing stays independent
+        run: pnpm --filter @workspace/bsv-dex exec tsx --test test/github-preview-route.test.mjs
+
+      - name: Test real provider number formatting
+        run: pnpm --filter @workspace/bsv-dex exec tsx --test test/preview-market-format.test.mjs
+
+      - name: Test API preview allowlists
+        run: node --test artifacts/api-server/test/github-preview-access.test.mjs
+
+      - name: Typecheck full OrahDEX frontend
         env:
           NODE_OPTIONS: --max-old-space-size=4096
         run: pnpm --filter @workspace/bsv-dex typecheck
 
-      - name: Build read-only staging frontend
+      - name: Build full GitHub Pages preview
         env:
+          BASE_PATH: /OrahDEX/
+          VITE_API_BASE: https://orahdex-preview-market-data.orahdex.workers.dev/api
+          VITE_ORAHDEX_READ_ONLY: "true"
           NODE_OPTIONS: --max-old-space-size=4096
-          VITE_ORAHDEX_STAGING_CATALOG: "true"
-          VITE_API_BASE: "/api"
-        run: pnpm --filter @workspace/bsv-dex exec vite build --config vite.staging.config.ts
+        run: pnpm --filter @workspace/bsv-dex build
 
-      - name: Verify staging bundle safety
+      - name: Verify full-app read-only bundle
         run: node scripts/verify-staging-bundle.mjs
 
-      - name: Verify build output
-        run: |
-          test -f artifacts/bsv-dex/dist/public/index.html
-          grep -R -l \
-            "Read-only cross-chain currency catalog" \
-            artifacts/bsv-dex/dist/public/assets
-
-      - name: Upload staging build artifact
+      - name: Upload static preview artifact only
         uses: actions/upload-artifact@v4
         with:
-          name: orahdex-staging-frontend
+          name: orahdex-full-app-readonly-preview
           path: artifacts/bsv-dex/dist/public/
-          retention-days: 3
-
-  deploy-preview:
-    name: Deploy isolated Pages preview
-    needs: validate
-    if: >-
-      github.event_name == 'workflow_dispatch' &&
-      github.ref == 'refs/heads/Main' &&
-      inputs.deploy_preview == true
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-
-    steps:
-      - name: Checkout staging branch
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          run_install: false
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build read-only staging frontend
-        env:
-          NODE_OPTIONS: --max-old-space-size=4096
-          VITE_ORAHDEX_STAGING_CATALOG: "true"
-          VITE_API_BASE: "/api"
-        run: pnpm --filter @workspace/bsv-dex exec vite build --config vite.staging.config.ts
-
-      - name: Verify staging bundle safety
-        run: node scripts/verify-staging-bundle.mjs
-
-      - name: Verify isolated deployment
-        run: |
-          test -f artifacts/bsv-dex/dist/public/index.html
-          test -f 'artifacts/bsv-dex/functions/api/[[path]].ts'
-
-          if grep -Fq '"https://orahdex.com"'             'artifacts/bsv-dex/functions/api/[[path]].ts'; then
-            echo "Production API upstream detected"
-            exit 1
-          fi
-
-          grep -R -q             'Read-only cross-chain currency catalog'             artifacts/bsv-dex/dist/public/assets
-
-      - name: Deploy Cloudflare Pages staging
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        working-directory: artifacts/bsv-dex
-        run: |
-          test -n "$CLOUDFLARE_API_TOKEN"
-          test -n "$CLOUDFLARE_ACCOUNT_ID"
-
-          pnpm dlx wrangler@4 pages deploy dist/public --project-name=orahdex-preview --branch=staging-catalog
+          retention-days: 7

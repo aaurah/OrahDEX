@@ -2,10 +2,7 @@ import { useEffect, useRef, ReactNode, lazy, Suspense, Component } from "react";
 import { Switch, Route, Router as WouterRouter, useLocation, useSearch } from "wouter";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
-import { PinPromptModal } from "@/components/PinPromptModal";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { WalletChooserDialog } from "@/components/WalletChooserDialog";
-import { OrahWalletDialog } from "@/components/OrahWalletDialog";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
 
 import { useAdminAuthStore } from "@/store/useAdminAuthStore";
@@ -23,9 +20,14 @@ import { getLastTradeRoute } from "@/lib/lastTradeRoute";
 import { getNavigationDestination, rememberAppPage } from "@/lib/navigationMemory";
 import { resolveReownAccountSync } from "@/lib/reown-account-sync";
 import { toast } from "@/hooks/use-toast";
-import { githubPreviewLiveUrl } from "@/lib/githubPreviewRoute";
+import { ReadOnlyPreviewBanner } from "@/components/ReadOnlyPreviewBanner";
+
+const READ_ONLY_PREVIEW = import.meta.env.VITE_ORAHDEX_READ_ONLY === "true";
 
 const AdminLayout  = lazy(() => import("@/components/AdminLayout").then(m => ({ default: m.AdminLayout })));
+const PinPromptModal = lazy(() => import("@/components/PinPromptModal").then(m => ({ default: m.PinPromptModal })));
+const WalletChooserDialog = lazy(() => import("@/components/WalletChooserDialog").then(m => ({ default: m.WalletChooserDialog })));
+const OrahWalletDialog = lazy(() => import("@/components/OrahWalletDialog").then(m => ({ default: m.OrahWalletDialog })));
 const MobileLayout = lazy(() => import("@/components/mobile/MobileLayout").then(m => ({ default: m.MobileLayout })));
 const MobileTabKeeper = lazy(() => import("@/components/mobile/MobileTabKeeper").then(m => ({ default: m.MobileTabKeeper })));
 const Layout = lazy(() => import("@/components/Layout").then(m => ({ default: m.Layout })));
@@ -299,6 +301,7 @@ function Router() {
   }, [balanceRefreshKey, refreshBsvBalance]);
 
   useEffect(() => {
+    if (READ_ONLY_PREVIEW) return;
     applyStoredTheme();
 
     const eth = (window as any).ethereum;
@@ -381,6 +384,7 @@ function Router() {
 
   // Single Reown account subscription — syncs AppKit connected wallet to walletStore
   useEffect(() => {
+    if (READ_ONLY_PREVIEW) return;
     let unsub: (() => void) | undefined;
 
     import("@/lib/reown-appkit").then(({ subscribeReownAccount }) => {
@@ -426,6 +430,7 @@ function Router() {
   // ── Restore HandCash as a primary wallet or linked BSV address ────────────
   // Keep the EVM connection selected when HandCash was linked from the BSV row.
   useEffect(() => {
+    if (READ_ONLY_PREVIEW) return;
     const hc = useHandCashStore.getState();
     if (hc.authToken && hc.profile) {
       const wallet = useWalletStore.getState();
@@ -449,6 +454,16 @@ function Router() {
   // HandCash redirects back to the app with ?authToken=<token> after the user
   // authorises.  We read it, fetch the profile, store it, then clean the URL.
   useEffect(() => {
+    if (READ_ONLY_PREVIEW) {
+      const params = new URLSearchParams(window.location.search);
+      if (params.has("authToken")) {
+        params.delete("authToken");
+        const callbackUrl = new URL(window.location.href);
+        callbackUrl.search = params.toString();
+        window.history.replaceState({}, "", callbackUrl.toString());
+      }
+      return;
+    }
     const params = new URLSearchParams(window.location.search);
     const hcToken = params.get("authToken");
     if (!hcToken) return;
@@ -684,38 +699,31 @@ function Router() {
 }
 
 function AppContent() {
-  useInternalEvmWallet();
-  useInternalBsvWallet();
-
   return (
     <>
+      {READ_ONLY_PREVIEW && <ReadOnlyPreviewBanner />}
       <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, "")}>
-        <GithubPreviewRouter />
+        <Router />
       </WouterRouter>
       <Toaster />
-      <PinPromptModal />
-      {/* Wallet chooser — always mounted so it works across all layouts */}
-      <WalletChooserDialog />
-      {/* OrahWallet passkey dialog — opens after social/email login */}
-      <OrahWalletDialogGlobal />
+      {!READ_ONLY_PREVIEW && <WalletProvisioningEffects />}
+      {!READ_ONLY_PREVIEW && <Suspense fallback={null}><PinPromptModal /></Suspense>}
+      {!READ_ONLY_PREVIEW && <Suspense fallback={null}><WalletChooserDialog /></Suspense>}
+      {!READ_ONLY_PREVIEW && <OrahWalletDialogGlobal />}
     </>
   );
 }
 
-function GithubPreviewRouter() {
-  const [location] = useLocation();
-  const base = import.meta.env.BASE_URL.replace(/\/$/, "");
-  const liveUrl = githubPreviewLiveUrl(window.location.hostname, `${base}${location}`, import.meta.env.BASE_URL);
-  useEffect(() => {
-    if (liveUrl) window.location.replace(liveUrl);
-  }, [liveUrl]);
-  return liveUrl ? null : <Router />;
+function WalletProvisioningEffects() {
+  useInternalEvmWallet();
+  useInternalBsvWallet();
+  return null;
 }
 
 function OrahWalletDialogGlobal() {
   const isOpen = useWalletModalStore((s) => s.isOrahWalletOpen);
   const close  = useWalletModalStore((s) => s.closeOrahWallet);
-  return <OrahWalletDialog open={isOpen} onClose={close} />;
+  return <Suspense fallback={null}><OrahWalletDialog open={isOpen} onClose={close} /></Suspense>;
 }
 
 function App() {

@@ -138,13 +138,17 @@ function GridBackground() {
 
 /* ── Live terminal card (right side of hero) ────────────────────────────── */
 function LiveTerminalCard({ markets, animated, loading }: { markets: any[]; animated: boolean; loading: boolean }) {
-  const fmtPrice = (p: number) => {
+  const fmtPrice = (value: number | string) => {
+    const p = Number(value);
+    if (!Number.isFinite(p) || p <= 0) return "—";
     if (p >= 10000) return "$" + p.toLocaleString("en-US", { maximumFractionDigits: 0 });
     if (p >= 1)     return "$" + p.toFixed(2);
     if (p >= 0.001) return "$" + p.toPrecision(4);
     return "$" + p.toExponential(2);
   };
-  const fmtVol = (v: number) => {
+  const fmtVol = (value: number | string) => {
+    const v = Number(value);
+    if (!Number.isFinite(v) || v <= 0) return "—";
     if (v >= 1e9) return "$" + (v / 1e9).toFixed(1) + "B";
     if (v >= 1e6) return "$" + (v / 1e6).toFixed(1) + "M";
     return "$" + (v / 1e3).toFixed(0) + "K";
@@ -164,6 +168,10 @@ function LiveTerminalCard({ markets, animated, loading }: { markets: any[]; anim
       .slice(0, 6);
     return live;
   }, [markets]);
+  const latestUpdate = markets.reduce((latest, market) => {
+    const time = Date.parse(String(market.updatedAt ?? ""));
+    return Number.isFinite(time) ? Math.max(latest, time) : latest;
+  }, 0);
 
   return (
     <div className="relative">
@@ -193,6 +201,12 @@ function LiveTerminalCard({ markets, animated, loading }: { markets: any[]; anim
             <span data-testid="status-live-market-data" className={`text-[10px] font-black uppercase tracking-widest ${loading && !rows.length ? "text-muted-foreground" : rows.length ? "text-green-400" : "text-amber-400"}`}>
               {loading && !rows.length ? "Loading" : rows.length ? "Data available" : "Unavailable"}
             </span>
+            {rows.length > 0 && (
+              <span className="ml-2 text-[9px] font-medium text-muted-foreground/60">
+                {markets[0]?.source === "kraken-spot-24h" ? "Kraken spot" : markets[0]?.source ?? "Public spot"}
+                {latestUpdate ? ` · ${new Date(latestUpdate).toLocaleTimeString()}` : " · update time unavailable"}
+              </span>
+            )}
           </div>
         </div>
 
@@ -214,7 +228,11 @@ function LiveTerminalCard({ markets, animated, loading }: { markets: any[]; anim
               Live market data is unavailable. Sample prices are not shown.
             </p>
           ) : rows.map((m, i) => {
-            const up = (m.priceChangePercent24h ?? 0) >= 0;
+            const change = m.priceChangePercent24h === null || m.priceChangePercent24h === undefined || m.priceChangePercent24h === ""
+              ? Number.NaN
+              : Number(m.priceChangePercent24h);
+            const hasChange = Number.isFinite(change);
+            const up = hasChange && change >= 0;
             return (
               <Link
                 key={m.symbol ?? i}
@@ -229,8 +247,8 @@ function LiveTerminalCard({ markets, animated, loading }: { markets: any[]; anim
                   </div>
                 </div>
                 <span className="text-sm font-black text-foreground font-mono tabular-nums">{fmtPrice(m.lastPrice ?? 0)}</span>
-                <span className={`text-xs font-black w-14 text-right tabular-nums px-2 py-0.5 rounded-md ${up ? "text-green-500 bg-green-500/10" : "text-red-500 bg-red-500/10"}`}>
-                  {up ? "+" : ""}{(m.priceChangePercent24h ?? 0).toFixed(2)}%
+                <span className={`text-xs font-black w-14 text-right tabular-nums px-2 py-0.5 rounded-md ${!hasChange ? "text-muted-foreground" : up ? "text-green-500 bg-green-500/10" : "text-red-500 bg-red-500/10"}`}>
+                  {hasChange ? `${up ? "+" : ""}${change.toFixed(2)}%` : "—"}
                 </span>
               </Link>
             );
@@ -391,11 +409,14 @@ function TickerStrip({ markets, animated = true }: { markets: any[]; animated?: 
 
   if (items.length === 0) return null;
 
-  const fp = (p: number) =>
-    p >= 10000 ? "$" + p.toLocaleString("en-US", { maximumFractionDigits: 0 })
-    : p >= 1   ? "$" + p.toFixed(2)
-    : p >= 0.001 ? "$" + p.toPrecision(3)
-    : "$" + p.toExponential(2);
+  const fp = (input: number | string) => {
+    const p = Number(input);
+    if (!Number.isFinite(p) || p <= 0) return "—";
+    return p >= 10000 ? "$" + p.toLocaleString("en-US", { maximumFractionDigits: 0 })
+      : p >= 1   ? "$" + p.toFixed(2)
+      : p >= 0.001 ? "$" + p.toPrecision(3)
+      : "$" + p.toExponential(2);
+  };
 
   const handleTickerKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (animated) return;
@@ -421,7 +442,9 @@ function TickerStrip({ markets, animated = true }: { markets: any[]; animated?: 
         style={{ animation: animated ? "orah-ticker 80s linear infinite" : undefined, width: "max-content" }}
       >
         {(animated ? [...items, ...items] : items).map((m, i) => {
-          const up = m.priceChangePercent24h >= 0;
+          const change = Number(m.priceChangePercent24h);
+          const hasChange = Number.isFinite(change);
+          const up = hasChange && change >= 0;
           return (
             <Link
               key={i}
@@ -431,9 +454,11 @@ function TickerStrip({ markets, animated = true }: { markets: any[]; animated?: 
               <CoinAvatar symbol={m.baseAsset} size={16} />
               <span className="text-[11px] font-bold text-foreground/80 whitespace-nowrap">{m.symbol}</span>
               <span className="text-[11px] font-mono text-foreground/55 whitespace-nowrap">{fp(m.lastPrice)}</span>
-              <span className={`text-[10px] font-bold whitespace-nowrap ${up ? "text-green-400" : "text-red-400"}`}>
-                {up ? "▲" : "▼"}{Math.abs(m.priceChangePercent24h).toFixed(2)}%
-              </span>
+              {hasChange && (
+                <span className={`text-[10px] font-bold whitespace-nowrap ${up ? "text-green-400" : "text-red-400"}`}>
+                  {up ? "▲" : "▼"}{Math.abs(change).toFixed(2)}%
+                </span>
+              )}
             </Link>
           );
         })}
@@ -484,14 +509,18 @@ function FeaturedMarkets({ markets, loading }: { markets: any[]; loading: boolea
     return [...seen.values()].sort((a, b) => b.volume24h - a.volume24h).slice(0, 24);
   }, [markets, tab]);
 
-  const fmtPrice = (p: number) => {
+  const fmtPrice = (input: number | string) => {
+    const p = Number(input);
+    if (!Number.isFinite(p) || p <= 0) return "—";
     if (p >= 10000) return "$" + p.toLocaleString("en-US", { maximumFractionDigits: 0 });
     if (p >= 1)     return "$" + p.toFixed(2);
     if (p >= 0.0001) return "$" + p.toPrecision(4);
     return "$" + p.toExponential(2);
   };
 
-  const fmtVol = (v: number) => {
+  const fmtVol = (input: number | string) => {
+    const v = Number(input);
+    if (!Number.isFinite(v) || v <= 0) return "—";
     if (v >= 1e9) return "$" + (v / 1e9).toFixed(1) + "B";
     if (v >= 1e6) return "$" + (v / 1e6).toFixed(1) + "M";
     if (v >= 1e3) return "$" + (v / 1e3).toFixed(1) + "K";
@@ -552,7 +581,9 @@ function FeaturedMarkets({ markets, loading }: { markets: any[]; loading: boolea
               {markets.length ? "No pairs are available in this filter." : "Market data is unavailable. No sample prices are shown."}
             </div>
           ) : filtered.map(m => {
-            const up = m.priceChangePercent24h >= 0;
+            const change = Number(m.priceChangePercent24h);
+            const hasChange = Number.isFinite(change);
+            const up = hasChange && change >= 0;
             return (
               <Link
                 key={m.symbol}
@@ -573,7 +604,7 @@ function FeaturedMarkets({ markets, loading }: { markets: any[]; loading: boolea
                     <span className={`text-[10px] font-black px-1.5 py-0.5 rounded-full ${
                       up ? "bg-green-500/12 text-green-400" : "bg-red-500/12 text-red-400"
                     }`}>
-                      {up ? "+" : ""}{m.priceChangePercent24h.toFixed(2)}%
+                      {hasChange ? `${up ? "+" : ""}${change.toFixed(2)}%` : "—"}
                     </span>
                   </div>
                 </div>

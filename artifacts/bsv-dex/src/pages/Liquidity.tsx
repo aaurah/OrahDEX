@@ -22,6 +22,7 @@ import {
 } from "@/lib/onChainLiquidity";
 import { useLpBalance } from "@/hooks/useLpBalance";
 import { hasOrahAmm } from "@/lib/orahAmmAddresses";
+import { READ_ONLY_PREVIEW } from "@/lib/readOnlyPreview";
 
 const LP_BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -1345,12 +1346,12 @@ export function Liquidity() {
   const openAdd    = (p: typeof POOLS[0]) => { setModalPool(enrichPool(p)); setModalMode("add"); };
   const openRemove = (p: typeof POOLS[0]) => { setModalPool(enrichPool(p)); setModalMode("remove"); };
 
-  const sorted = [...POOLS]
+  const sorted = READ_ONLY_PREVIEW ? [] : [...POOLS]
     .filter(p => chainFilter === "all" || p.chain.toLowerCase() === chainFilter.toLowerCase())
     .map(enrichPool)
     .sort((a, b) => a.base.localeCompare(b.base) || a.quote.localeCompare(b.quote));
 
-  const myPools  = POOLS
+  const myPools  = READ_ONLY_PREVIEW ? [] : POOLS
     .filter(p => (userPositions[p.id]?.lpTokens ?? 0) > 0)
     .map(enrichPool);
 
@@ -1377,6 +1378,11 @@ export function Liquidity() {
           <p className="mt-1 text-xs leading-relaxed text-yellow-100/80">
             The OrahDEX AMM is configured on Sepolia testnet. Pool TVL, volume, and APR are not verified live data; LP farming and native staking rewards are not active. Record-only modes do not create on-chain liquidity and may reserve an internal OrahDEX ledger balance.
           </p>
+          {READ_ONLY_PREVIEW && (
+            <p className="mt-2 text-xs font-semibold text-yellow-100">
+              This preview has no verified pool or LP-position feed. Sample reserves, pool entries, and actions are hidden.
+            </p>
+          )}
         </div>
       </div>
 
@@ -1457,7 +1463,7 @@ export function Liquidity() {
       </div>
 
       {/* AMM Swap Simulator */}
-      <AmmSwapSimulator />
+      {!READ_ONLY_PREVIEW && <AmmSwapSimulator />}
 
       {/* Stats row */}
       {(() => {
@@ -1468,7 +1474,7 @@ export function Liquidity() {
               ["Verified 24h volume", "Not available", "text-muted-foreground"],
               ["OrahDEX AMM", "Sepolia testnet", "text-violet-400"],
               ["LP farming", "Not active", "text-yellow-400"],
-              ["Local position records", `${myPools.length}`, "text-primary"],
+              ["Local position records", READ_ONLY_PREVIEW ? "Not available" : `${myPools.length}`, "text-primary"],
             ].map(([l, v, cls]) => (
               <div key={l} className="bg-card border border-border rounded-xl p-4">
                 <div className="text-xs text-muted-foreground mb-1">{l}</div>
@@ -1496,6 +1502,11 @@ export function Liquidity() {
 
       {/* ── POOLS tab ── */}
       {tab === "pools" && (
+        READ_ONLY_PREVIEW ? (
+          <div className="rounded-xl border border-border bg-card p-8 text-center text-sm text-muted-foreground">
+            Live pool discovery is not configured for this preview. No sample pools, reserves, prices, liquidity, or APRs are shown.
+          </div>
+        ) : (
         <>
           <div className="flex flex-wrap items-center gap-3 mb-4">
             <span className="text-sm text-muted-foreground">Example category:</span>
@@ -1573,6 +1584,7 @@ export function Liquidity() {
             TVL, volume, and return metrics are hidden until verified live data is available. Pool availability and settlement depend on the selected network and contract.
           </p>
         </>
+        )
       )}
 
       {/* ── POSITIONS tab ── */}
@@ -1581,7 +1593,11 @@ export function Liquidity() {
           {myPools.length === 0 ? (
             <div className="flex flex-col items-center justify-center h-64 gap-4">
               <Droplets size={48} className="text-muted-foreground/30" />
-              <p className="text-muted-foreground">No saved liquidity records yet. On-chain balances must be verified in your wallet.</p>
+              <p className="text-muted-foreground">
+                {READ_ONLY_PREVIEW
+                  ? "Live LP-position data is unavailable in this preview; no sample positions are shown."
+                  : "No saved liquidity records yet. On-chain balances must be verified in your wallet."}
+              </p>
             </div>
           ) : (
             <>
@@ -1646,12 +1662,12 @@ export function Liquidity() {
       )}
 
       {/* Modal */}
-      {modalPool && (
+      {!READ_ONLY_PREVIEW && modalPool && (
         <LiquidityModal pool={modalPool} mode={modalMode} onClose={() => setModalPool(null)} />
       )}
 
       {/* ── Create Pool Modal ── */}
-      {showCreatePool && <CreatePoolModal onClose={() => setShowCreatePool(false)} />}
+      {!READ_ONLY_PREVIEW && showCreatePool && <CreatePoolModal onClose={() => setShowCreatePool(false)} />}
     </div>
   );
 }

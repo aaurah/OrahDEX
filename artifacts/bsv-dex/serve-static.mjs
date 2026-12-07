@@ -4,11 +4,26 @@ import path from "path";
 import zlib from "zlib";
 import crypto from "crypto";
 import { fileURLToPath } from "url";
-import { resolveStaticPath } from "./static-path.mjs";
+import { resolveStaticPath, stripBasePath } from "./static-path.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, "dist", "public");
+function builtBasePath() {
+  if (process.env.BASE_PATH && process.env.BASE_PATH !== "/") return process.env.BASE_PATH;
+  try {
+    const html = fs.readFileSync(path.join(ROOT, "index.html"), "utf8");
+    const assetReference = html.match(/(?:src|href)=["']([^"']*\/assets\/[^"']+)["']/)?.[1];
+    if (!assetReference) return "/";
+    const assetPath = new URL(assetReference, "http://127.0.0.1").pathname;
+    const marker = assetPath.indexOf("/assets/");
+    return marker < 0 ? "/" : assetPath.slice(0, marker + 1);
+  } catch {
+    return "/";
+  }
+}
+const BASE_PATH = builtBasePath();
 const PORT = Number(process.env.PORT ?? 3000);
+const HOST = process.env.STATIC_HOST ?? "0.0.0.0";
 const API_PORT = Number(process.env.API_PORT ?? 8080);
 let apiReady = typeof process.send !== "function";
 process.on("message", message => {
@@ -146,7 +161,7 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  let filePath = resolveStaticPath(ROOT, urlPath);
+  let filePath = resolveStaticPath(ROOT, stripBasePath(urlPath, BASE_PATH));
   if (!filePath) {
     res.writeHead(403, { "Content-Type": "text/plain", ...SECURITY_HEADERS });
     res.end("Forbidden");
@@ -227,6 +242,6 @@ server.on("error", (err) => {
   process.exit(1);
 });
 
-server.listen(PORT, "0.0.0.0", () => {
-  console.log(`OrahDEX static server running on http://0.0.0.0:${PORT} — proxying /api → localhost:${API_PORT}`);
+server.listen(PORT, HOST, () => {
+  console.log(`OrahDEX static server running on http://${HOST}:${PORT} — proxying /api → localhost:${API_PORT}`);
 });

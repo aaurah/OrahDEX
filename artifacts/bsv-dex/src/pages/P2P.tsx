@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { CoinLogo } from "@/components/CoinLogo";
 import { cn, formatPrice } from "@/lib/utils";
+import { READ_ONLY_PREVIEW } from "@/lib/readOnlyPreview";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -1109,6 +1110,7 @@ export function P2P() {
   }, [intentsQ.data, side, coin, fiat]);
 
   const filtered = useMemo(() => {
+    if (READ_ONLY_PREVIEW) return [];
     let mockList = OFFERS.filter(o => o.side === side && o.coin === coin && o.fiat === fiat);
     if (payFilter !== "All methods") mockList = mockList.filter(o => o.paymentMethods.includes(payFilter));
     if (amountFilter) {
@@ -1128,10 +1130,10 @@ export function P2P() {
   }, [side, coin, fiat, payFilter, amountFilter, liveOffers]);
 
   // stats for hero
-  const totalVolume24h = 48_900_000;
-  const activeTraders = 12_843;
-  const countries = 187;
-  const completedTrades = 2_341_092;
+  const totalVolume24h = READ_ONLY_PREVIEW ? null : 48_900_000;
+  const activeTraders = READ_ONLY_PREVIEW ? null : 12_843;
+  const countries = READ_ONLY_PREVIEW ? null : 187;
+  const completedTrades = READ_ONLY_PREVIEW ? null : 2_341_092;
 
   const allPayMethods = ["All methods", ...ALL_PAYMENT_METHODS];
 
@@ -1150,24 +1152,32 @@ export function P2P() {
                 Trade Crypto Peer-to-Peer
               </h1>
               <p className="text-muted-foreground text-sm lg:text-base">
-                Buy and sell directly with verified traders. Funds secured by OrahDEX escrow.
+                {READ_ONLY_PREVIEW
+                  ? "The original P2P interface is available; live offers, payment status, and settlement are disabled in this preview."
+                  : "Buy and sell directly with verified traders. Funds secured by OrahDEX escrow."}
               </p>
             </div>
-            <button
+            {!READ_ONLY_PREVIEW && <button
               onClick={() => setShowPostAd(true)}
               className="shrink-0 flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-semibold hover:bg-primary/90 transition-colors"
             >
               <Plus className="w-4 h-4" /> Post a Trade
-            </button>
+            </button>}
           </div>
+
+          {READ_ONLY_PREVIEW && (
+            <div className="mb-5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-100">
+              P2P offers and marketplace statistics are unavailable in this preview. No sample offers or totals are shown, and creating, accepting, or signing trades is disabled.
+            </div>
+          )}
 
           {/* Stats */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             {[
-              { icon: TrendingUp, label: "Volume 24h", value: `$${(totalVolume24h/1e6).toFixed(1)}M`, color: "text-green-400" },
-              { icon: Users2, label: "Active Traders", value: activeTraders.toLocaleString(), color: "text-blue-400" },
-              { icon: Globe, label: "Countries", value: countries.toString(), color: "text-violet-400" },
-              { icon: Activity, label: "Completed Trades", value: `${(completedTrades/1e6).toFixed(2)}M`, color: "text-green-400" },
+              { icon: TrendingUp, label: "Volume 24h", value: totalVolume24h === null ? "—" : `$${(totalVolume24h/1e6).toFixed(1)}M`, color: "text-green-400" },
+              { icon: Users2, label: "Active Traders", value: activeTraders === null ? "—" : activeTraders.toLocaleString(), color: "text-blue-400" },
+              { icon: Globe, label: "Countries", value: countries === null ? "—" : countries.toString(), color: "text-violet-400" },
+              { icon: Activity, label: "Completed Trades", value: completedTrades === null ? "—" : `${(completedTrades/1e6).toFixed(2)}M`, color: "text-green-400" },
             ].map(({ icon: Icon, label, value, color }) => (
               <div key={label} className="bg-card border border-border rounded-xl p-3 lg:p-4 flex items-center gap-3">
                 <div className={cn("w-8 h-8 rounded-lg bg-secondary flex items-center justify-center", color)}>
@@ -1288,7 +1298,14 @@ export function P2P() {
       </div>
 
       {/* ── Direct Trade View ────────────────────────────────────────────── */}
-      {mainTab === "direct" && (
+      {mainTab === "direct" && READ_ONLY_PREVIEW && (
+        <div className="px-4 lg:px-10 py-8 max-w-[1400px] mx-auto">
+          <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-6 text-sm text-amber-100">
+            Direct-trade listings and offer history are unavailable in this preview. No demo offers are displayed; posting, accepting, cancelling, and wallet signatures are disabled.
+          </div>
+        </div>
+      )}
+      {mainTab === "direct" && !READ_ONLY_PREVIEW && (
         <div className="px-4 lg:px-10 py-8 max-w-[1400px] mx-auto space-y-8">
 
           {/* ── Create offer ────────────────────────────────── */}
@@ -1716,11 +1733,11 @@ export function P2P() {
         {filtered.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-20 text-center">
             <Search className="w-10 h-10 text-muted-foreground/40 mb-3" />
-            <div className="font-semibold text-foreground mb-1">No offers found</div>
-            <div className="text-sm text-muted-foreground mb-4">Try adjusting your filters or post your own trade.</div>
-            <button onClick={() => setShowPostAd(true)} className="flex items-center gap-2 px-4 py-2 rounded-xl bg-primary text-primary-foreground text-sm font-semibold">
+            <div className="font-semibold text-foreground mb-1">{READ_ONLY_PREVIEW ? "P2P offer data unavailable" : "No offers found"}</div>
+            <div className="text-sm text-muted-foreground mb-4">{READ_ONLY_PREVIEW ? "No live offer provider is configured for this read-only preview." : "Try adjusting your filters or post your own trade."}</div>
+            {!READ_ONLY_PREVIEW && <button onClick={() => setShowPostAd(true)} className="flex items-center gap-2 px-4 py-2 rounded-xl bg-primary text-primary-foreground text-sm font-semibold">
               <Plus className="w-4 h-4" /> Post a Trade
-            </button>
+            </button>}
           </div>
         ) : (
           <div className="space-y-2">
@@ -1861,7 +1878,11 @@ export function P2P() {
         )}
 
         {/* Trust badges */}
-        <div className="mt-10 grid grid-cols-1 lg:grid-cols-3 gap-4">
+        {READ_ONLY_PREVIEW ? (
+          <div className="mt-10 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-100">
+            Escrow, trader verification, and dispute/chat features are not enabled or verified in this preview.
+          </div>
+        ) : <div className="mt-10 grid grid-cols-1 lg:grid-cols-3 gap-4">
           {[
             { icon: Lock, title: "Escrow Protection", desc: "All crypto is held in OrahDEX smart-contract escrow until payment is confirmed by both parties." },
             { icon: Shield, title: "Verified Traders", desc: "Our verification system ensures you trade with trustworthy counterparties with proven track records." },
@@ -1877,7 +1898,7 @@ export function P2P() {
               </div>
             </div>
           ))}
-        </div>
+        </div>}
       </div>
       )}
 

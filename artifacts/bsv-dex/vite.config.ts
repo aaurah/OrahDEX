@@ -20,6 +20,14 @@ const rawPort = process.env.PORT;
 const port = rawPort ? Number(rawPort) : 3000;
 
 const basePath = process.env.BASE_PATH ?? "/";
+const cloudflareBranchPreview =
+  process.env.CF_PAGES === "1" && process.env.CF_PAGES_BRANCH !== "Main";
+const readOnlyPreview =
+  process.env.VITE_ORAHDEX_READ_ONLY === "true" || cloudflareBranchPreview;
+const apiBase = cloudflareBranchPreview
+  ? "https://orahdex-preview-market-data.orahdex.workers.dev/api"
+  : process.env.VITE_API_BASE?.trim() ||
+    (readOnlyPreview ? "https://orahdex-preview-market-data.orahdex.workers.dev/api" : "");
 
 // Accept VITE_REOWN_PROJECT_ID or the bare REOWN_PROJECT_ID so both naming
 // conventions work (Replit secrets often omit the VITE_ prefix).
@@ -46,10 +54,22 @@ export default defineConfig({
   },
   define: {
     'import.meta.env.VITE_REOWN_PROJECT_ID': JSON.stringify(reownProjectId),
-    'import.meta.env.VITE_API_BASE': JSON.stringify(process.env.VITE_API_BASE ?? ''),
+    'import.meta.env.VITE_API_BASE': JSON.stringify(apiBase),
+    'import.meta.env.VITE_ORAHDEX_READ_ONLY': JSON.stringify(readOnlyPreview ? "true" : "false"),
     'import.meta.env.VITE_THIRDWEB_CLIENT_ID': JSON.stringify(process.env.VITE_THIRDWEB_CLIENT_ID ?? ''),
   },
   plugins: [
+    {
+      name: "orahdex-read-only-preview-entry",
+      transformIndexHtml: {
+        order: "pre",
+        handler(html) {
+          if (!readOnlyPreview) return html;
+          const productionEntry = /<script\b[^>]*src=["'][^"']*\/src\/main\.tsx["'][^>]*><\/script>/;
+          return html.replace(productionEntry, '<script type="module" src="/src/preview-main.tsx"></script>');
+        },
+      },
+    },
     // ─────────────────────────────────────────────────────────────────────────
     // Self-healing symlinker: pnpm install --frozen-lockfile wipes any manually
     // created symlinks in artifacts/bsv-dex/node_modules. This buildStart hook
@@ -819,7 +839,7 @@ export const base64ToUint8Array = (s) => Uint8Array.from(atob(s), c => c.charCod
   root: path.resolve(import.meta.dirname),
   build: {
     outDir: path.resolve(import.meta.dirname, "dist/public"),
-    emptyOutDir: false,
+    emptyOutDir: readOnlyPreview,
     chunkSizeWarningLimit: 6000,
     /* Let Rolldown do automatic code splitting — manualChunks was causing
        the entry chunk to statically import 4 MB of JS (modals + pages chunks),
