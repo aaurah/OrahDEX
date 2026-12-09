@@ -11,18 +11,20 @@ function Fixture() {
   const [data, setData] = useState(fallback);
   const [source, setSource] = useState("");
   const [loading, setLoading] = useState(external);
+  const [range, setRange] = useState<"1D" | "1W">("1D");
   async function refresh() {
     setLoading(true);
-    const response = await fetch("/api/markets/A8%2FETH/candles?interval=1h&limit=200");
+    const limit = range === "1D" ? 26 : 170;
+    const response = await fetch(`/api/markets/A8%2FETH/candles?interval=1h&limit=${limit}`);
     setData(await response.json());
     setSource(response.headers.get("X-Candle-Source") ?? "");
     setLoading(false);
   }
-  useEffect(() => { if (external) void refresh(); }, []);
+  useEffect(() => { if (external) void refresh(); }, [range]);
   return <TooltipProvider>
     {external && <button onClick={refresh}>Refresh fixture</button>}
     <div style={{ height: 600 }}>
-      <Chart symbol="A8/ETH" interval="1h" disableAutoInterval range="1D"
+      <Chart symbol="A8/ETH" interval="1h" disableAutoInterval range={range} onRangeChange={setRange}
         livePrice={0.00000167} data={data} externalDataOnly={external}
         externalDataLoading={loading} confirmedTradesOnly={external && source === "orahdex-confirmed-fills"}
         dataSourceLabel={external ? source === "orahdex-confirmed-fills" ? "OrahDEX confirmed fills" : "Online reference" : undefined} />

@@ -35,7 +35,15 @@ for (const mode of ["internal", "external"]) {
     else await page.reload();
     await expect(summary).toHaveAttribute("data-candle-count", "0");
     await expect(summary).toHaveAttribute("data-last-candle-close", "");
+    await expect(page.getByText("No confirmed fills are in this 1D view for A8/ETH.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Show 1W confirmed fills" })).toBeVisible();
     empty = false;
+    await page.getByRole("button", { name: "Show 1W confirmed fills" }).click();
+    if (mode === "external") {
+      await page.waitForFunction(() => document.querySelector('[data-testid="chart-market-summary"]')?.getAttribute("data-candle-count") === "1");
+    }
+    await expect(summary).toHaveAttribute("data-candle-count", "1");
+    await expect(summary).toHaveAttribute("data-last-candle-close", "5e-7");
     source = "online-reference:fixture";
     if (mode === "external") await page.getByRole("button", { name: "Refresh fixture" }).click();
     else await page.reload();
