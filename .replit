@@ -140,3 +140,6 @@ EVM_ORDERBOOK_MATCHING_ENABLED = "true"
 BSV_NETWORK = "main"
 
 [userenv.production]
+
+[[ports]]
+localPort = 20181
