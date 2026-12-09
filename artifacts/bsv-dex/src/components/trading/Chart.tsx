@@ -1910,9 +1910,26 @@ function OrahChart({
         )}
         {!loading && candles.length === 0 && (
           <div className="absolute inset-0 flex items-center justify-center px-6 text-center pointer-events-none">
-            <p className="text-xs" style={{ color: col.text, opacity: 0.72 }}>
-              No candle history is available for {parts.base}/{parts.quote} yet.
-            </p>
+            {executionOnly ? (
+              <div className="flex max-w-sm flex-col items-center gap-2">
+                <p className="text-xs" style={{ color: col.text, opacity: 0.78 }}>
+                  No confirmed fills are in this {range} view for {parts.base}/{parts.quote}.
+                </p>
+                {onRangeChange && range !== "All" && (
+                  <button
+                    type="button"
+                    className="pointer-events-auto rounded-md border border-emerald-500/40 px-3 py-1.5 text-xs font-medium text-emerald-400 hover:bg-emerald-500/10"
+                    onClick={() => onRangeChange(range === "1D" ? "1W" : "All")}
+                  >
+                    Show {range === "1D" ? "1W" : "all"} confirmed fills
+                  </button>
+                )}
+              </div>
+            ) : (
+              <p className="text-xs" style={{ color: col.text, opacity: 0.72 }}>
+                No candle history is available for {parts.base}/{parts.quote} yet.
+              </p>
+            )}
           </div>
         )}
         <div
