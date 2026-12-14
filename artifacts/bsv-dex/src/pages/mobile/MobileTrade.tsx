@@ -1364,18 +1364,30 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   const candleRows = Array.isArray(candleResponse.candles) ? candleResponse.candles : [];
   const candleSource = candleResponse.source?.toLowerCase() ?? "";
   const hasQuoteSnapshots = candleSource.includes("orderbook-snapshots");
-  const hasExecutedCandleTrades = candleSource.includes("orahdex-trades");
+  const hasReferenceCandles = candleSource.includes("online-reference:");
+  const hasConfirmedFills = candleSource.includes("orahdex-confirmed-fills");
+  const hasExecutedCandleTrades = candleSource.includes("orahdex-trades") || hasConfirmedFills;
   const confirmedTradesOnly = candleSource === "orahdex-confirmed-fills";
-  const chartDataSourceLabel = confirmedTradesOnly ? "OrahDEX confirmed fills" : hasQuoteSnapshots
-    ? hasExecutedCandleTrades ? "Trades + quotes" : "Quote snapshots · 0 trades"
-    : isFutures ? "SPOT REFERENCE" : hasExecutedCandleTrades ? "Online reference + fills" : "Online reference";
+  const chartDataSourceLabel = confirmedTradesOnly
+    ? "OrahDEX confirmed fills"
+    : hasConfirmedFills
+      ? "Reference + fills"
+      : hasReferenceCandles && ticker?.priceSource === "orahdex-confirmed-fills"
+        ? "Reference candles"
+        : hasQuoteSnapshots
+          ? hasExecutedCandleTrades ? "Trades + quotes" : "Quote snapshots · 0 trades"
+          : isFutures ? "SPOT REFERENCE" : hasExecutedCandleTrades ? "Online reference + fills" : "Online reference";
   const chartDataSourceTitle = confirmedTradesOnly
     ? "Candles contain only confirmed OrahDEX fills. Online quotes and open orders do not change these candles."
-    : hasQuoteSnapshots
-    ? hasExecutedCandleTrades
-      ? "Contains completed OrahDEX fills plus zero-volume order-book quote observations; quotes are not trades."
-      : "Sparse best-bid/ask observations from verified open orders. These are not executed trades; candle volume is zero."
-    : undefined;
+    : hasConfirmedFills
+      ? "Real online-reference history is combined with confirmed OrahDEX fills in their original candle buckets; reference bars are not executions."
+      : hasReferenceCandles && ticker?.priceSource === "orahdex-confirmed-fills"
+        ? "Candles show real online-reference history. The displayed orderbook price remains the latest confirmed OrahDEX fill."
+        : hasQuoteSnapshots
+          ? hasExecutedCandleTrades
+            ? "Contains completed OrahDEX fills plus zero-volume order-book quote observations; quotes are not trades."
+            : "Sparse best-bid/ask observations from verified open orders. These are not executed trades; candle volume is zero."
+          : undefined;
   // Ensure order book always shows data
   const rawOB = orderBook as any;
   // Bridge pairs cannot synthesize fillable depth, but confirmed wallet-escrow
@@ -2170,6 +2182,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
             externalDataLoading={candlesLoading}
             dataSourceLabel={chartDataSourceLabel}
             dataSourceTitle={chartDataSourceTitle}
+            livePriceIsConfirmed={ticker?.priceSource === "orahdex-confirmed-fills"}
           />
         </div>
 

@@ -10,15 +10,18 @@ const compiled = ts.transpileModule(source, {
 }).outputText;
 const fill = { time: 1796508000, open: 0.0000005, high: 0.0000005,
   low: 0.0000005, close: 0.0000005, volume: 375 };
+const reference = { time: 1796508000, open: 0.0000016, high: 0.0000018,
+  low: 0.0000014, close: 0.0000017, volume: 0 };
 function load() {
   const routes = new Map();
   const exports = {};
   const ticker = { lastPrice: fill.close, priceSource: "orahdex-confirmed-fills" };
   const market = { symbol: "A8/ETH", type: "simpleswap", lastPrice: "0.00000167" };
-  const fail = () => { throw Error("Reference provider must not overwrite a confirmed fill"); };
+  const calls = { referenceOnly: [], merges: [] };
+  const fail = () => { throw Error("Ticker must not fetch online history"); };
   const other = new Proxy({}, { get: () => () => undefined });
   vm.runInNewContext(compiled, {
-    exports, setTimeout, clearTimeout, Buffer,
+    exports, setTimeout, clearTimeout, Buffer, calls,
     require: path => {
       if (path === "express") return { Router: () => ({ get: (path, handler) => routes.set(path, handler) }) };
       if (path === "@workspace/db") return {
@@ -29,18 +32,30 @@ function load() {
       if (path.includes("singleFlight")) return { SingleFlight: class {} };
       if (path.includes("orderbookChartSource")) return { getOrderbookChartTicker: async () => ticker };
       if (path.includes("executedCandleRanges")) return {
-        fetchExecutedCandleRanges: async () => [fill], mergeExecutedCandleRanges: fail,
+        fetchExecutedCandleRanges: async () => [fill],
+        mergeExecutedCandleRanges: (referenceCandles, fills, interval, livePrice, limit) => {
+          calls.merges.push({ referenceCandles, fills, interval, livePrice, limit });
+          return [...referenceCandles, ...fills];
+        },
       };
-      if (path.includes("candleFetcher")) return { fetchRealCandles: fail, fetchFullHistoryCandles: fail };
+      if (path.includes("candleFetcher")) return {
+        fetchRealCandles: async (symbol, lastPrice, interval, limit, onSource, ownCandles, referenceOnly) => {
+          calls.referenceOnly.push({ symbol, lastPrice, interval, limit, ownCandles, referenceOnly });
+          if (!referenceOnly) throw Error("Orderbook chart must request reference-only provider candles");
+          onSource("cross-reference");
+          return [reference];
+        },
+        fetchFullHistoryCandles: fail,
+      };
       if (path.includes("mockData")) return { generateTicker: fail };
       return other;
     },
   });
-  return routes;
+  return { routes, calls };
 }
-for (const suffix of ["ticker", "candles", "history"]) {
-  test(`${suffix} returns confirmed execution data without a provider or online close`, async () => {
-    const routes = load();
+for (const suffix of ["candles", "history"]) {
+  test(`${suffix} combines real reference history with confirmed fills without pinning a stale fill`, async () => {
+    const { routes, calls } = load();
     const headers = {};
     let data, status = 200;
     const response = {
@@ -55,15 +70,33 @@ for (const suffix of ["ticker", "candles", "history"]) {
     }, response);
     assert.deepEqual(errors, []);
     assert.equal(status, 200);
-    if (suffix === "ticker") {
-      assert.equal(data.lastPrice, 0.0000005);
-      assert.equal(data.priceSource, "orahdex-confirmed-fills");
-      assert.equal(data.isBridgePair, false);
-    } else {
-      assert.equal(data[0].close, 0.0000005);
-      assert.equal(data.length, 1);
-      assert.equal(headers["X-Candle-Source"], "orahdex-confirmed-fills");
-    }
+    assert.equal(data.length, 2);
+    assert.equal(data[0].close, 0.0000017);
+    assert.equal(data[1].close, 0.0000005);
+    assert.equal(headers["X-Candle-Source"], "online-reference:cross-reference+orahdex-confirmed-fills");
+    assert.equal(calls.referenceOnly[0].referenceOnly, true);
+    assert.equal(calls.referenceOnly[0].lastPrice, 0);
+    assert.equal(calls.merges[0].livePrice, 0);
     assert.equal(headers["Cache-Control"], "no-store");
   });
 }
+
+test("orderbook ticker stays on the latest confirmed fill", async () => {
+  const { routes, calls } = load();
+  const headers = {};
+  let data;
+  const response = {
+    setHeader: (name, value) => { headers[name] = value; },
+    status: () => response,
+    json: value => { data = value; return response; },
+  };
+  await routes.get("/markets/:symbol/ticker")({
+    params: { symbol: "A8/ETH" }, query: {},
+    log: { error: () => assert.fail("ticker request should succeed") },
+  }, response);
+  assert.equal(data.lastPrice, 0.0000005);
+  assert.equal(data.priceSource, "orahdex-confirmed-fills");
+  assert.equal(data.isBridgePair, false);
+  assert.equal(calls.referenceOnly.length, 0);
+  assert.equal(headers["Cache-Control"], "no-store");
+});

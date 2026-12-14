@@ -56,3 +56,55 @@ for (const mode of ["internal", "external"]) {
     expect(pageErrors).toEqual([]);
   });
 }
+
+test("mixed A8/ETH history keeps confirmed fills in their historical buckets", async ({ page }) => {
+  await page.setViewportSize({ width: 402, height: 874 });
+  const pageErrors: string[] = [];
+  page.on("pageerror", error => pageErrors.push(error.message));
+  await page.route("**/api/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/candles")) {
+      const now = Math.floor(Date.now() / 3600000) * 3600;
+      return route.fulfill({
+        headers: { "X-Candle-Source": "online-reference:fixture+orahdex-confirmed-fills" },
+        json: [
+          { time: now - 8 * 24 * 3600, open: 0.0000005, high: 0.0000005,
+            low: 0.0000005, close: 0.0000005, volume: 375 },
+          { time: now, open: 0.00000167, high: 0.0000018, low: 0.0000016,
+            close: 0.0000017, volume: 0 },
+        ],
+      });
+    }
+    if (path.endsWith("/ticker")) return route.fulfill({ json: {
+      lastPrice: 0.0000005, priceSource: "orahdex-confirmed-fills",
+    } });
+    return route.fulfill({ json: {} });
+  });
+  await page.goto("/test/e2e/confirmed-chart.html?mode=mixed");
+  const summary = page.getByTestId("chart-market-summary");
+  await expect(summary).toHaveAttribute("data-candle-count", "2");
+  await expect(summary).toHaveAttribute("data-last-candle-close", "0.0000017");
+  await expect(page.getByTestId("text-chart-data-source")).toHaveText("Reference + fills");
+  expect(pageErrors).toEqual([]);
+});
+
+test("reference history is not pinned to a stale confirmed fill price", async ({ page }) => {
+  await page.setViewportSize({ width: 402, height: 874 });
+  await page.route("**/api/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/candles")) {
+      const time = Math.floor(Date.now() / 3600000) * 3600;
+      return route.fulfill({
+        headers: { "X-Candle-Source": "online-reference:cross-reference" },
+        json: [{ time, open: 0.0000016, high: 0.0000018, low: 0.0000015,
+          close: 0.0000017, volume: 0 }],
+      });
+    }
+    return route.fulfill({ json: {} });
+  });
+  await page.goto("/test/e2e/confirmed-chart.html?mode=reference");
+  const summary = page.getByTestId("chart-market-summary");
+  await expect(summary).toHaveAttribute("data-candle-count", "1");
+  await expect(summary).toHaveAttribute("data-last-candle-close", "0.0000017");
+  await expect(page.getByTestId("text-chart-data-source")).toHaveText("Reference candles");
+});

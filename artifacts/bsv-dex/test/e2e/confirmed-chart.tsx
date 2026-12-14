@@ -5,7 +5,10 @@ import { chartFetchPlan } from "../../src/lib/chartTimeframes";
 import { TooltipProvider } from "../../src/components/ui/tooltip";
 import "../../src/index.css";
 
-const external = new URLSearchParams(location.search).get("mode") === "external";
+const mode = new URLSearchParams(location.search).get("mode");
+const external = mode === "external" || mode === "mixed" || mode === "reference";
+const mixed = mode === "mixed";
+const referenceOnly = mode === "reference";
 const fallback = [{ time: Math.floor(Date.now() / 3600000) * 3600,
   open: 0.00000167, high: 0.00000167, low: 0.00000167, close: 0.00000167, volume: 0 }];
 function Fixture() {
@@ -26,9 +29,14 @@ function Fixture() {
     {external && <button onClick={refresh}>Refresh fixture</button>}
     <div style={{ height: 600 }}>
       <Chart symbol="A8/ETH" interval="1h" disableAutoInterval range={range} onRangeChange={setRange}
-        livePrice={0.00000167} data={data} externalDataOnly={external}
+        livePrice={mixed || referenceOnly ? 0.0000005 : 0.00000167} data={data} externalDataOnly={external}
         externalDataLoading={loading} confirmedTradesOnly={external && source === "orahdex-confirmed-fills"}
-        dataSourceLabel={external ? source === "orahdex-confirmed-fills" ? "OrahDEX confirmed fills" : "Online reference" : undefined} />
+        dataSourceLabel={external
+          ? mixed ? "Reference + fills"
+            : referenceOnly ? "Reference candles"
+              : source === "orahdex-confirmed-fills" ? "OrahDEX confirmed fills" : "Online reference"
+          : undefined}
+        livePriceIsConfirmed={mixed || referenceOnly} />
     </div>
   </TooltipProvider>;
 }
