@@ -19,7 +19,6 @@ import { useLetsExchangePairs } from "@/hooks/useLetsExchangePairs";
 import { useSSPairs } from "@/hooks/useSSPairs";
 import { useMarketSearch } from "@/hooks/useStagedMarkets";
 import { useGeckoTerminalPools } from "@/hooks/useGeckoTerminalPools";
-import { fetchReownSwapCoins } from "@/lib/reown-appkit";
 import { buildReownOrderbookMarkets } from "@/lib/reownOrderbookMarkets";
 import { cn, marketMatchesQuery } from "@/lib/utils";
 import { getCoinInfo, getTagColor } from "@/lib/coinInfo";
@@ -470,12 +469,10 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
     setRefreshing(true);
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ["markets"] }),
-      queryClient.invalidateQueries({ queryKey: ["reown-orderbook-token-catalog", 1] }),
       queryClient.invalidateQueries({ queryKey: ["evm-orderbook-settlement-config", 1] }),
     ]);
     await Promise.all([
       queryClient.refetchQueries({ queryKey: ["markets"] }),
-      queryClient.refetchQueries({ queryKey: ["reown-orderbook-token-catalog", 1] }),
       queryClient.refetchQueries({ queryKey: ["evm-orderbook-settlement-config", 1] }),
     ]);
     setRefreshing(false);
@@ -506,7 +503,11 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
   }, [pullDist, refreshing, doRefresh]);
 
   // Native market data (prices / changes)
-  const { data: apiData } = useQuery({
+  const {
+    data: apiData,
+    isError: marketListError,
+    isPending: marketListLoading,
+  } = useQuery({
     queryKey: ["markets"],
     queryFn: async () => {
       const r = await fetch(`${API_BASE}/markets?pricedOnly=true`);
@@ -529,19 +530,6 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
     staleTime: 3_000,
     refetchInterval: 5_000,
     retry: false,
-  });
-
-  const {
-    data: reownCoins = [],
-    isError: reownCatalogError,
-    isPending: reownCatalogLoading,
-  } = useQuery({
-    queryKey: ["reown-orderbook-token-catalog", 1],
-    queryFn: () => fetchReownSwapCoins([1]),
-    enabled: open,
-    staleTime: 15 * 60_000,
-    gcTime: 30 * 60_000,
-    retry: 1,
   });
 
   const {
@@ -600,11 +588,11 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
   const reownRows = useMemo<NormRow[]>(
     () => orderbookSettlement.available
       ? buildReownOrderbookMarkets(
-          reownCoins,
+          orderbookSettlement.supportedPairs,
           (Array.isArray(apiData) ? apiData : []) as any[],
         ).map(normalise)
       : [],
-    [orderbookSettlement.available, reownCoins, apiData]
+    [orderbookSettlement.available, orderbookSettlement.supportedPairs, apiData]
   );
 
   // Keep bridge swaps in Swap, but expose the matching allowlisted Ethereum
@@ -968,7 +956,7 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
           </div>
           {cat === "reown" && !search && (
             <div className="mx-3 my-2 rounded-md border border-emerald-500/20 bg-emerald-500/5 px-3 py-2 text-[10px] leading-relaxed text-muted-foreground">
-              Ethereum mainnet only · active native ETH pairs for approved 18-decimal tokens. Reown token availability alone does not create a tradable pair.
+              Ethereum mainnet only · verified, priced ETH order-book pairs for Reown-connected wallets. Availability does not imply liquidity.
             </div>
           )}
           {rows.length === 0 ? (
@@ -981,12 +969,12 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
                     ? "Checking Ethereum escrow…"
                     : cat === "reown" && (orderbookConfigError || !orderbookSettlement.available)
                       ? "Ethereum order-book escrow is unavailable"
-                      : cat === "reown" && reownCatalogLoading
-                        ? "Loading verified Ethereum tokens…"
-                        : cat === "reown" && reownCatalogError
-                          ? "Reown token list is unavailable"
+                      : cat === "reown" && marketListLoading
+                        ? "Loading verified Ethereum pairs…"
+                        : cat === "reown" && marketListError
+                          ? "Ethereum market pairs are unavailable"
                           : cat === "reown"
-                            ? "No approved Reown token has an active ETH exchange pair"
+                            ? "No currently priced, verified Ethereum order-book pairs"
                   : cat === "favorites" ? "No favorites yet" : search ? "No results" : "Loading…"}
             </div>
           ) : (() => {

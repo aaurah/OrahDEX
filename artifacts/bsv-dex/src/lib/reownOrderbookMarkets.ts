@@ -1,6 +1,3 @@
-import { CHAIN_TOKEN_ADDRESSES, TOKEN_DECIMALS } from "./onChainLiquidity";
-import type { ReownSwapCoin } from "./reown-appkit";
-
 export interface ReownOrderbookMarket {
   symbol: string;
   baseAsset: string;
@@ -43,6 +40,19 @@ function finiteNumber(value: unknown): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+function verifiedEthereumPairs(pairs: unknown): Set<string> {
+  if (!Array.isArray(pairs)) return new Set();
+  return new Set(
+    pairs.flatMap((value) => {
+      if (typeof value !== "string") return [];
+      const pair = value.trim().toUpperCase();
+      const match = /^([A-Z0-9.]+)\/ETH$/.exec(pair);
+      if (!match || match[1] === "ETH") return [];
+      return [pair];
+    }),
+  );
+}
+
 function marketParts(market: PriceMarket): { base: string; quote: string } {
   const parts = String(market.symbol ?? "").toUpperCase().split("/");
   return {
@@ -51,57 +61,47 @@ function marketParts(market: PriceMarket): { base: string; quote: string } {
   };
 }
 
-function approvedEthereumToken(coin: ReownSwapCoin): boolean {
-  const symbol = coin.symbol.trim().toUpperCase();
-  const address = coin.address.split(":").pop()?.toLowerCase();
-  const approvedAddress = CHAIN_TOKEN_ADDRESSES[1]?.[symbol]?.toLowerCase();
-
-  return coin.chainId === 1 &&
-    symbol !== "ETH" &&
-    Boolean(address && approvedAddress && address === approvedAddress) &&
-    Number(coin.decimals) === 18 &&
-    TOKEN_DECIMALS[symbol] === 18;
-}
-
 /**
- * Build Ethereum order-book options only when Reown's token metadata matches
- * OrahDEX's escrow allowlist and an active, enabled native TOKEN/ETH spot pair
- * already exists. Token-list membership or a cross-price is not a market.
+ * Build Ethereum order-book options from the server-verified settlement pair
+ * list and the matching active, priced market rows. The server verifies token
+ * contracts and decimals; Reown's optional swap-token catalog is not a market
+ * registry and must not hide an otherwise eligible order-book pair.
  */
 export function buildReownOrderbookMarkets(
-  coins: ReownSwapCoin[],
+  supportedPairs: unknown,
   markets: PriceMarket[],
 ): ReownOrderbookMarket[] {
+  const supported = verifiedEthereumPairs(supportedPairs);
+  if (!supported.size) return [];
+
   const prices = new Map<string, PricePoint>();
 
   for (const market of markets) {
-    if (market.type !== "spot" || market.enabled !== true || market.status !== "active") continue;
+    if (market.enabled !== true || market.status !== "active") continue;
     const { base, quote } = marketParts(market);
-    if (!base || !quote) continue;
+    if (!base || quote !== "ETH") continue;
+    const symbol = `${base}/${quote}`;
+    if (!supported.has(symbol)) continue;
     const price = finitePositive(market.lastPrice ?? market.price);
     if (!price) continue;
 
-    const key = `${base}/${quote}`;
     const candidate = {
       price,
       change: finiteNumber(market.priceChangePercent24h ?? market.chg),
     };
-    if (!prices.has(key)) prices.set(key, candidate);
+    if (!prices.has(symbol)) prices.set(symbol, candidate);
   }
 
   const result = new Map<string, ReownOrderbookMarket>();
-  for (const coin of coins) {
-    if (!approvedEthereumToken(coin)) continue;
-    const base = coin.symbol.trim().toUpperCase();
-    const symbol = `${base}/ETH`;
-
+  for (const symbol of supported) {
+    const [base, quote] = symbol.split("/");
     const pricePoint = prices.get(symbol);
     if (!pricePoint || pricePoint.price <= 0) continue;
 
     result.set(symbol, {
       symbol,
       baseAsset: base,
-      quoteAsset: "ETH",
+      quoteAsset: quote as "ETH",
       lastPrice: pricePoint.price,
       priceChangePercent24h: pricePoint.change,
       type: "spot",
