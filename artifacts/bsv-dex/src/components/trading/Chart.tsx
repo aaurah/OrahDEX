@@ -1919,9 +1919,9 @@ function OrahChart({
                   <button
                     type="button"
                     className="pointer-events-auto rounded-md border border-emerald-500/40 px-3 py-1.5 text-xs font-medium text-emerald-400 hover:bg-emerald-500/10"
-                    onClick={() => onRangeChange(range === "1D" ? "1W" : "All")}
+                    onClick={() => onRangeChange(range === "1D" || range === "1W" ? "1M" : "All")}
                   >
-                    Show {range === "1D" ? "1W" : "all"} confirmed fills
+                    Show {range === "1D" || range === "1W" ? "1M" : "all"} confirmed fills
                   </button>
                 )}
               </div>

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Chart } from "../../src/components/trading/Chart";
+import { chartFetchPlan } from "../../src/lib/chartTimeframes";
 import { TooltipProvider } from "../../src/components/ui/tooltip";
 import "../../src/index.css";
 
@@ -11,10 +12,10 @@ function Fixture() {
   const [data, setData] = useState(fallback);
   const [source, setSource] = useState("");
   const [loading, setLoading] = useState(external);
-  const [range, setRange] = useState<"1D" | "1W">("1D");
+  const [range, setRange] = useState<"1D" | "1W" | "1M">("1D");
   async function refresh() {
     setLoading(true);
-    const limit = range === "1D" ? 26 : 170;
+    const limit = chartFetchPlan("1h", range).limit;
     const response = await fetch(`/api/markets/A8%2FETH/candles?interval=1h&limit=${limit}`);
     setData(await response.json());
     setSource(response.headers.get("X-Candle-Source") ?? "");

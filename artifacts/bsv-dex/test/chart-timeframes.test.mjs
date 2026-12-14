@@ -51,6 +51,12 @@ test("one-day and one-week views both retain one-hour candles", () => {
   assert.equal(week.interval, "1h"); assert.equal(week.limit, 170);
   assert.equal(day.limited, false); assert.equal(week.limited, false);
 });
+test("one-month history expands the request without changing the selected candle interval", () => {
+  const month = api.chartFetchPlan("1h", "1M", now);
+  assert.equal(month.interval, "1h");
+  assert.ok(month.limit > 170 && month.limit <= 1500);
+  assert.equal(month.limited, false);
+});
 test("six months of daily candles uses daily data rather than switching to weekly candles", () => {
   const plan = api.chartFetchPlan("1d", "6M", now);
   assert.equal(plan.interval, "1d");

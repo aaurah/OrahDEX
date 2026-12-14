@@ -7,10 +7,12 @@ for (const mode of ["internal", "external"]) {
     if (mode === "external") await page.setViewportSize({ width: 402, height: 874 });
     let source = "orahdex-confirmed-fills";
     let empty = false;
+    let olderFill = false;
     await page.route("**/api/**", async route => {
       const path = new URL(route.request().url()).pathname;
       if (path.endsWith("/candles")) {
-        const time = Math.floor(Date.now() / 3600000) * 3600 - 3600;
+        const age = olderFill ? 8 * 24 * 3600 : 3600;
+        const time = Math.floor(Date.now() / 3600000) * 3600 - age;
         const price = source === "orahdex-confirmed-fills" ? 0.0000005 : 0.00000167;
         return route.fulfill({
           headers: { "X-Candle-Source": source },
@@ -31,14 +33,15 @@ for (const mode of ["internal", "external"]) {
     await expect(summary).toHaveAttribute("data-candle-count", "1");
     await expect(page.getByTestId("text-chart-data-source")).toHaveText("OrahDEX confirmed fills");
     empty = true;
+    olderFill = true;
     if (mode === "external") await page.getByRole("button", { name: "Refresh fixture" }).click();
     else await page.reload();
     await expect(summary).toHaveAttribute("data-candle-count", "0");
     await expect(summary).toHaveAttribute("data-last-candle-close", "");
     await expect(page.getByText("No confirmed fills are in this 1D view for A8/ETH.")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Show 1W confirmed fills" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Show 1M confirmed fills" })).toBeVisible();
     empty = false;
-    await page.getByRole("button", { name: "Show 1W confirmed fills" }).click();
+    await page.getByRole("button", { name: "Show 1M confirmed fills" }).click();
     if (mode === "external") {
       await page.waitForFunction(() => document.querySelector('[data-testid="chart-market-summary"]')?.getAttribute("data-candle-count") === "1");
     }
