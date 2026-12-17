@@ -640,25 +640,39 @@ router.post("/passkey/backup", passkeyBackupLimiter, async (req, res) => {
       // A different key owns the primary slot (for example, a first-write
       // squatter). Keep the primary entry and append this verified entry so
       // the real credential holder can still save and restore.
-      const alternates = Array.isArray(existingBackup.alternates) ? existingBackup.alternates : [];
-      const duplicate = alternates.some(item =>
-        item.publicKeySpki === registeredKey.publicKeySpki &&
-        item.algorithm === registeredKey.algorithm &&
-        item.encryptedKey === encryptedKey &&
-        item.iv === iv &&
-        item.address === address
-      );
-      if (duplicate) {
-        res.json({ success: true, alreadySaved: true });
-        return;
+      // Serialize alternate appends with a row lock so two concurrent saves
+      // cannot drop each other's verified entry.
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const locked = await client.query<{ value: string }>(
+          "SELECT value FROM platform_settings WHERE key = $1 FOR UPDATE",
+          [key],
+        );
+        const current = locked.rows[0]
+          ? JSON.parse(locked.rows[0].value) as NonNullable<typeof existingBackup>
+          : existingBackup;
+        const alternates = Array.isArray(current.alternates) ? current.alternates : [];
+        const duplicate = alternates.some(item =>
+          item.publicKeySpki === registeredKey.publicKeySpki &&
+          item.algorithm === registeredKey.algorithm &&
+          item.encryptedKey === encryptedKey &&
+          item.iv === iv &&
+          item.address === address
+        );
+        if (!duplicate) {
+          await client.query(
+            "UPDATE platform_settings SET value = $1, updated_at = NOW() WHERE key = $2",
+            [JSON.stringify({ ...current, alternates: [...alternates, entry] }), key],
+          );
+        }
+        await client.query("COMMIT");
+      } catch (writeErr) {
+        await client.query("ROLLBACK").catch(() => undefined);
+        throw writeErr;
+      } finally {
+        client.release();
       }
-      await db
-        .update(platformSettingsTable)
-        .set({
-          value: JSON.stringify({ ...existingBackup, alternates: [...alternates, entry] }),
-          updatedAt: new Date(),
-        })
-        .where(drizzleSql`${platformSettingsTable.key} = ${key}`);
       res.json({ success: true });
       return;
     }
