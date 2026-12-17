@@ -2,6 +2,7 @@ import { Router } from "express";
 import { pool } from "@workspace/db";
 import { logger } from "../lib/logger.js";
 import { FALLBACK_PRICES } from "../lib/priceUpdater.js";
+import { requireFinancialActionProof } from "../lib/financialActionAuth.js";
 
 const router = Router();
 
@@ -344,31 +345,45 @@ router.get("/prediction/rounds/:symbol", async (req, res) => {
 
 router.post("/prediction/bet", async (req, res) => {
   try {
-    await ensureTables();
-
-    const { roundId, symbol, wallet, position, amount, leverage = 1 } = req.body as {
-      roundId: string;
-      symbol: string;
-      wallet: string;
-      position: "bull" | "bear";
-      amount: number;
-      leverage?: number;
-    };
-
-    if (!roundId || !symbol || !wallet || !position || !amount) {
+    const { roundId, symbol, wallet, position, amount, leverage = 1 } = req.body ?? {};
+    if (
+      typeof roundId !== "string" || !roundId.trim() ||
+      typeof symbol !== "string" || !symbol.trim() ||
+      typeof wallet !== "string" || !wallet.trim() ||
+      !["bull", "bear"].includes(position)
+    ) {
       res.status(400).json({ error: "Missing required fields" }); return;
     }
-    if (amount <= 0) { res.status(400).json({ error: "Amount must be positive" }); return; }
-    if (leverage < 1 || leverage > 100) { res.status(400).json({ error: "Leverage must be 1-100x" }); return; }
+    const amountNumber = Number(amount);
+    const leverageNumber = Number(leverage);
+    if (!Number.isFinite(amountNumber) || amountNumber <= 0) {
+      res.status(400).json({ error: "Amount must be a positive finite number" }); return;
+    }
+    if (!Number.isInteger(leverageNumber) || leverageNumber < 1 || leverageNumber > 100) {
+      res.status(400).json({ error: "Leverage must be an integer from 1-100x" }); return;
+    }
 
-    const sym = symbol.toUpperCase();
+    const normalizedRoundId = roundId.trim();
+    const normalizedWallet = wallet.trim();
+    const sym = symbol.trim().toUpperCase();
+    if (!await requireFinancialActionProof(req, res, normalizedWallet, {
+      action: "prediction.bet",
+      amount: String(amountNumber),
+      leverage: String(leverageNumber),
+      position,
+      roundId: normalizedRoundId,
+      symbol: sym,
+      wallet: normalizedWallet,
+    })) return;
+
+    await ensureTables();
     await tickRounds(sym);
     const arr = getSymbolRounds(sym);
-    const round = arr.find(r => r.id === roundId);
+    const round = arr.find(r => r.id === normalizedRoundId);
     if (!round) { res.status(404).json({ error: "Round not found" }); return; }
     if (round.status !== "live") { res.status(400).json({ error: "Round is locked or closed — wait for next round" }); return; }
 
-    const wAddr = wallet.toLowerCase();
+    const wAddr = normalizedWallet.toLowerCase();
 
     // Debit USDT and insert persistent bet record in a single transaction so a
     // server restart cannot lose a bet that has already debited the balance.
@@ -381,18 +396,18 @@ router.post("/prediction/bet", async (req, res) => {
         [wAddr],
       );
       const available = parseFloat(balRes.rows[0]?.available ?? "0");
-      if (available < amount) {
+      if (available < amountNumber) {
         await client.query("ROLLBACK");
         res.status(400).json({ error: `Insufficient USDT balance. Available: ${available.toFixed(2)}` }); return;
       }
       await client.query(
         `UPDATE user_balances SET available = available - $1 WHERE LOWER(wallet_address) = $2 AND asset_symbol = 'USDT'`,
-        [amount.toString(), wAddr],
+        [amountNumber.toString(), wAddr],
       );
       await client.query(
         `INSERT INTO prediction_bets (round_id, symbol, wallet, position, amount, leverage)
          VALUES ($1, $2, $3, $4, $5, $6)`,
-        [roundId, sym, wAddr, position, amount, Math.min(leverage, 100)],
+        [normalizedRoundId, sym, wAddr, position, amountNumber, leverageNumber],
       );
       await client.query("COMMIT");
     } catch (err) {
@@ -403,15 +418,15 @@ router.post("/prediction/bet", async (req, res) => {
     }
 
     if (position === "bull") {
-      round.bullAmount += amount;
+      round.bullAmount += amountNumber;
     } else {
-      round.bearAmount += amount;
+      round.bearAmount += amountNumber;
     }
     round.totalAmount = round.bullAmount + round.bearAmount;
 
     res.json({
       success: true,
-      bet: { roundId, position, amount, leverage, epoch: round.epoch },
+      bet: { roundId: normalizedRoundId, position, amount: amountNumber, leverage: leverageNumber, epoch: round.epoch },
       round: { bullAmount: round.bullAmount, bearAmount: round.bearAmount, totalAmount: round.totalAmount },
     });
   } catch (err: any) {
@@ -421,22 +436,37 @@ router.post("/prediction/bet", async (req, res) => {
 
 router.post("/prediction/claim", async (req, res) => {
   try {
-    await ensureTables();
+    const { roundId, symbol, wallet } = req.body ?? {};
+    if (
+      typeof roundId !== "string" || !roundId.trim() ||
+      typeof symbol !== "string" || !symbol.trim() ||
+      typeof wallet !== "string" || !wallet.trim()
+    ) {
+      res.status(400).json({ error: "roundId, symbol, and wallet are required" }); return;
+    }
+    const normalizedRoundId = roundId.trim();
+    const normalizedWallet = wallet.trim();
+    const sym = symbol.trim().toUpperCase();
+    if (!await requireFinancialActionProof(req, res, normalizedWallet, {
+      action: "prediction.claim",
+      roundId: normalizedRoundId,
+      symbol: sym,
+      wallet: normalizedWallet,
+    })) return;
 
-    const { roundId, symbol, wallet } = req.body as { roundId: string; symbol: string; wallet: string };
-    const sym = (symbol ?? "BSV-USDT").toUpperCase();
+    await ensureTables();
     await tickRounds(sym);
     const arr = getSymbolRounds(sym);
 
     // Try in-memory first; fall back to DB so claims survive server restarts
-    let round: PredictionRound | undefined | null = arr.find(r => r.id === roundId);
+    let round: PredictionRound | undefined | null = arr.find(r => r.id === normalizedRoundId);
     if (!round) {
-      round = await loadRoundFromDB(roundId);
+      round = await loadRoundFromDB(normalizedRoundId);
     }
     if (!round) { res.status(404).json({ error: "Round not found" }); return; }
     if (round.status !== "closed") { res.status(400).json({ error: "Round not finished" }); return; }
 
-    const wAddr = wallet.toLowerCase();
+    const wAddr = normalizedWallet.toLowerCase();
 
     // Perform the entire claim atomically:
     //   1. Lock unclaimed bet rows (FOR UPDATE) so concurrent claims can't double-credit
@@ -456,7 +486,7 @@ router.post("/prediction/claim", async (req, res) => {
          FROM prediction_bets
          WHERE round_id = $1 AND wallet = $2 AND symbol = $3 AND claimed = FALSE
          FOR UPDATE`,
-        [roundId, wAddr, sym],
+        [normalizedRoundId, wAddr, sym],
       );
 
       if (userBets.length === 0) {

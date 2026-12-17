@@ -4,7 +4,12 @@ import { withdrawalRequestsTable, platformSettingsTable } from "@workspace/db/sc
 import { eq, desc } from "drizzle-orm";
 import crypto from "node:crypto";
 import { requireAdminToken, isValidAdminToken } from "../middleware/adminAuth.js";
-import { processWithdrawal, EVM_USE_TESTNET } from "../lib/withdrawalProcessor.js";
+import {
+  isSupportedWithdrawalAssetNetwork,
+  normalizeWithdrawalNetwork,
+  processWithdrawal,
+  EVM_USE_TESTNET,
+} from "../lib/withdrawalProcessor.js";
 import { getEvmHotWalletAddress } from "../lib/exchangeHotWallet.js";
 import { getOrCreateWallet, fetchWalletBalance, isBsvAddress } from "../lib/bsvWallet.js";
 import { BSV_NET } from "../lib/bsvNetworkConfig.js";
@@ -76,6 +81,10 @@ router.post("/withdraw/challenge", (req, res) => {
     });
     return;
   }
+  if (!isSupportedWithdrawalAssetNetwork(asset, network)) {
+    res.status(400).json({ error: `Unsupported withdrawal asset/network combination: ${asset} on ${network}.` });
+    return;
+  }
   const fields = { account: walletAddress, asset, amount: String(amount), network, recipient };
   if (/^0x[0-9a-fA-F]{40}$/.test(walletAddress)) {
     // Passkey wallets doing a BSV withdrawal supply bsvAddress so the challenge is
@@ -102,11 +111,6 @@ router.post("/withdraw/challenge", (req, res) => {
 // EVM wallet callers (0x…) must supply a `signature` obtained via
 // POST /withdraw/challenge to prove ownership of `walletAddress`.
 // ── Recipient address validation ──────────────────────────────────────────────
-// Networks that use standard EVM (0x-prefixed 20-byte) addresses.
-const EVM_NETWORKS = new Set([
-  "ETH", "BNB", "MATIC", "AVAX", "FTM", "BASE", "ARB", "OP", "ZKSYNC", "LINEA",
-  "SCROLL", "BLAST", "MODE", "TAIKO", "SEPOLIA", "BASE_SEP", "ARB_SEP", "EVM",
-]);
 router.post("/withdrawals", async (req, res) => {
   const { walletAddress, asset, amount, network, networkLabel, recipient, signature, bsvSignerAddress } = req.body;
   if (walletAddress && !checkWithdrawRateLimit(req, res, String(walletAddress).toLowerCase())) return;
@@ -116,12 +120,19 @@ router.post("/withdrawals", async (req, res) => {
     return;
   }
 
-  // Validate recipient address format based on network type.
-  // This prevents misdirected withdrawals to malformed or wrong-network addresses.
-  const networkUp = String(network).toUpperCase();
-  const isEvmNetwork = EVM_NETWORKS.has(networkUp);
-  const isBsvTestNetwork = ["BSV-TEST", "BSV_TEST", "BSV-TESTNET"].includes(networkUp);
-  const isBsvNetwork = networkUp === "BSV" || isBsvTestNetwork;
+  if (!isSupportedWithdrawalAssetNetwork(String(asset), String(network))) {
+    res.status(400).json({
+      error: `Unsupported withdrawal asset/network combination: ${String(asset)} on ${String(network)}.`,
+    });
+    return;
+  }
+
+  // Validate the recipient and server network against the exact supported route.
+  const processorNetwork = normalizeWithdrawalNetwork(String(network));
+  const isBsvTestNetwork = processorNetwork === "bsv-test";
+  const isBsvNetwork = processorNetwork === "bsv" || isBsvTestNetwork;
+  const isSolNetwork = processorNetwork === "sol";
+  const isEvmNetwork = !isBsvNetwork && !isSolNetwork;
   if (isBsvTestNetwork !== BSV_NET.isTestnet && isBsvNetwork) {
     res.status(409).json({
       error: `This server is configured for ${BSV_NET.isTestnet ? "BSV testnet" : "BSV mainnet"} only. Select the matching wallet network.`,
@@ -137,6 +148,12 @@ router.post("/withdrawals", async (req, res) => {
   if (isBsvNetwork && !isBsvAddress(recipient)) {
     res.status(400).json({
       error: "Invalid recipient address for BSV network. Expected a P2PKH (1…) or P2SH (3…) address.",
+    });
+    return;
+  }
+  if (isSolNetwork && !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(recipient)) {
+    res.status(400).json({
+      error: "Invalid recipient address for Solana network.",
     });
     return;
   }
@@ -274,7 +291,7 @@ router.post("/withdrawals", async (req, res) => {
       `INSERT INTO withdrawal_requests
          (id, wallet_address, asset, amount, network, network_label, recipient, fee, status, created_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'processing', now())`,
-       [id, walletAddress, asset, parsed.toString(), network, networkLabel ?? network, recipient, "0"],
+       [id, walletAddress, asset, parsed.toString(), processorNetwork, networkLabel ?? network, recipient, "0"],
     );
 
     await client.query("COMMIT");
@@ -291,7 +308,7 @@ router.post("/withdrawals", async (req, res) => {
         result = await processWithdrawal({
           asset,
           amount: parsed,
-          network: isBsvTestNetwork ? "bsv-test" : network,
+          network: processorNetwork,
           recipient,
         });
       } catch (autoErr: any) {
@@ -354,7 +371,7 @@ router.post("/withdrawals", async (req, res) => {
       walletAddress,
       asset,
       amount: parsed,
-      network,
+      network: processorNetwork,
       recipient,
       createdAt: new Date().toISOString(),
     });

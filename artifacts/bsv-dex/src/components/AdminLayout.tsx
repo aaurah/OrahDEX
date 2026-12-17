@@ -18,6 +18,7 @@ import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { cn } from "@/lib/utils";
 import { BrandLogo } from "./BrandLogo";
 import { SupportChatToaster } from "./SupportChatToaster";
+import { GlassMotionToggle } from "./GlassMotionController";
 
 const CHAIN_NAMES: Record<number, { name: string; color: string; short: string }> = {
   1:      { name: "Ethereum",  color: "text-blue-400 bg-blue-400/10 border-blue-400/20",    short: "ETH"   },
@@ -290,7 +291,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
       {/* ── Sidebar ───────────────────────────────────────────────────────── */}
       <aside className={cn(
         "fixed top-0 left-0 h-full z-50 flex flex-col transition-all duration-200 shadow-2xl shadow-black/20 border-r border-border",
-        "bg-gradient-to-b from-[#0e1117] via-card to-background",
+        "glass-nav bg-gradient-to-b from-[#0e1117] via-card to-background",
         "md:relative md:translate-x-0",
         sidebarW,
         mobileSidebarOpen ? "translate-x-0" : "-translate-x-full md:translate-x-0"
@@ -510,7 +511,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
       {/* ── Main area ─────────────────────────────────────────────────────── */}
       <div className="flex-1 flex flex-col min-h-screen min-w-0 overflow-hidden">
         {/* Top bar */}
-        <header className="h-14 border-b border-border bg-card/70 backdrop-blur-xl flex items-center justify-between px-4 lg:px-6 shrink-0 sticky top-0 z-30">
+        <header className="glass-nav h-14 border-b border-border bg-card/70 backdrop-blur-xl flex items-center justify-between px-4 lg:px-6 shrink-0 sticky top-0 z-30">
           <div className="flex items-center gap-3 min-w-0">
             <button className="md:hidden p-2 text-muted-foreground hover:text-foreground rounded-lg hover:bg-white/5" onClick={() => setMobileSidebarOpen(true)}>
               <Menu className="w-5 h-5" />
@@ -543,6 +544,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
           </div>
 
           <div className="flex items-center gap-2">
+            <GlassMotionToggle />
             <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-green-500/8 border border-green-500/15">
               <div className="w-1.5 h-1.5 rounded-full bg-green-400 animate-pulse" />
               <span className="text-[10px] text-green-400 font-semibold">Operational</span>

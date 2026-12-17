@@ -46,9 +46,9 @@
   --logo-ring: #ffffff;
   --background: 216 20% 5%;
   --foreground: 210 20% 90%;
-  --card: 216 15% 9%;
+  --card: 216 18% 11% / 0.76;
   --card-foreground: 210 20% 90%;
-  --popover: 216 15% 12%;
+  --popover: 216 19% 13% / 0.94;
   --popover-foreground: 210 20% 90%;
   --primary: 142 71% 58%;
   --primary-foreground: 216 20% 5%;
@@ -60,13 +60,25 @@
   --accent-foreground: 210 20% 90%;
   --destructive: 348 83% 47%;
   --destructive-foreground: 0 0% 100%;
-  --border: 216 15% 16%;
+  --border: 210 20% 62% / 0.14;
   --input: 216 15% 16%;
   --ring: 142 71% 58%;
   --buy: 142 71% 45%;
   --sell: 348 83% 47%;
   --buy-muted: 142 71% 45% / 0.15;
   --sell-muted: 348 83% 47% / 0.15;
+  --glass-highlight: 255 255 255;
+  --glass-shadow: 0 0 0;
+  --glass-blur: 18px;
+  --glass-border: 0 0% 100% / 0.10;
+  --glass-surface: 216 18% 11% / 0.76;
+  --glass-overlay: 216 19% 13% / 0.94;
+  --glass-strong: 216 20% 8% / 0.96;
+  --glass-header: 216 20% 6% / 0.82;
+  --glass-sheen-opacity: 0.035;
+  --glass-motion-overlay-opacity: 0.2;
+  --glass-line-opacity: 0.22;
+  --glass-line-glow-opacity: 0.055;
 }
 
 /* ───── LIGHT ───── */
@@ -74,9 +86,9 @@ html.light {
   --logo-ring: #000000;
   --background: 210 20% 98%;
   --foreground: 216 20% 10%;
-  --card: 0 0% 100%;
+  --card: 195 35% 99% / 0.76;
   --card-foreground: 216 20% 10%;
-  --popover: 0 0% 100%;
+  --popover: 195 35% 99% / 0.95;
   --popover-foreground: 216 20% 10%;
   --primary: 142 71% 42%;
   --primary-foreground: 0 0% 100%;
@@ -88,22 +100,34 @@ html.light {
   --accent-foreground: 216 20% 10%;
   --destructive: 348 83% 47%;
   --destructive-foreground: 0 0% 100%;
-  --border: 210 16% 86%;
+  --border: 210 22% 48% / 0.18;
   --input: 210 16% 86%;
   --ring: 142 71% 42%;
   --buy: 142 71% 38%;
   --sell: 348 83% 47%;
   --buy-muted: 142 71% 38% / 0.12;
   --sell-muted: 348 83% 47% / 0.12;
+  --glass-highlight: 255 255 255;
+  --glass-shadow: 23 38 45;
+  --glass-blur: 18px;
+  --glass-border: 210 22% 55% / 0.22;
+  --glass-surface: 195 35% 99% / 0.76;
+  --glass-overlay: 195 35% 99% / 0.96;
+  --glass-strong: 195 32% 97% / 0.98;
+  --glass-header: 195 35% 99% / 0.82;
+  --glass-sheen-opacity: 0.04;
+  --glass-motion-overlay-opacity: 0.12;
+  --glass-line-opacity: 0.14;
+  --glass-line-glow-opacity: 0.035;
 }
 
 /* ───── AMOLED (true black) ───── */
 html.amoled {
   --background: 0 0% 0%;
   --foreground: 210 20% 96%;
-  --card: 0 0% 0%;
+  --card: 0 0% 3% / 0.82;
   --card-foreground: 210 20% 92%;
-  --popover: 0 0% 0%;
+  --popover: 0 0% 5% / 0.96;
   --popover-foreground: 210 20% 92%;
   --primary: 142 82% 66%;
   --primary-foreground: 0 0% 0%;
@@ -115,18 +139,35 @@ html.amoled {
   --accent-foreground: 210 20% 92%;
   --destructive: 348 88% 56%;
   --destructive-foreground: 0 0% 100%;
-  --border: 0 0% 12%;
+  --border: 0 0% 52% / 0.24;
   --input: 0 0% 12%;
   --ring: 142 82% 66%;
   --buy: 142 78% 53%;
   --sell: 348 88% 56%;
   --buy-muted: 142 78% 53% / 0.20;
   --sell-muted: 348 88% 56% / 0.20;
+  --glass-highlight: 255 255 255;
+  --glass-shadow: 0 0 0;
+  --glass-blur: 16px;
+  --glass-border: 0 0% 100% / 0.12;
+  --glass-surface: 0 0% 3% / 0.82;
+  --glass-overlay: 0 0% 5% / 0.96;
+  --glass-strong: 0 0% 2% / 0.985;
+  --glass-header: 0 0% 2% / 0.88;
+  --glass-sheen-opacity: 0.045;
+  --glass-motion-overlay-opacity: 0.22;
+  --glass-line-opacity: 0.22;
+  --glass-line-glow-opacity: 0.055;
 }
 
 html.amoled {
-  background-color: #000;
+  background-color: #000000;
   color-scheme: dark;
+}
+
+html.amoled body,
+html.amoled #root {
+  background-color: #000000;
 }
 
 @layer base {
@@ -153,6 +194,173 @@ html.amoled {
 .tabular-nums-aligned {
   font-variant-numeric: tabular-nums;
   @apply font-mono tracking-tight;
+}
+
+/* Shared frosted surfaces. The tint changes with the active theme; in AMOLED
+   the underlying canvas remains true black while the edge and sheen stay legible. */
+.glass-surface,
+[class*="bg-card"] {
+  background-color: hsl(var(--glass-surface));
+  border-color: hsl(var(--glass-border));
+  box-shadow:
+    inset 0 1px 0 rgb(var(--glass-highlight) / 0.055),
+    0 8px 24px rgb(var(--glass-shadow) / 0.10);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(135%);
+  backdrop-filter: blur(var(--glass-blur)) saturate(135%);
+}
+
+[class*="bg-popover"],
+.glass-overlay {
+  background-color: hsl(var(--glass-overlay));
+  border-color: hsl(var(--glass-border));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(135%);
+  backdrop-filter: blur(var(--glass-blur)) saturate(135%);
+}
+
+.glass-strong {
+  background-color: hsl(var(--glass-strong));
+  border-color: hsl(var(--glass-border));
+  box-shadow:
+    inset 0 1px 0 rgb(var(--glass-highlight) / 0.065),
+    0 12px 32px rgb(var(--glass-shadow) / 0.12);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(130%);
+  backdrop-filter: blur(var(--glass-blur)) saturate(130%);
+}
+
+.glass-nav {
+  background-color: hsl(var(--glass-header));
+  background-image: none;
+  border-color: hsl(var(--glass-border));
+  box-shadow: 0 6px 24px rgb(var(--glass-shadow) / 0.08);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  backdrop-filter: blur(22px) saturate(140%);
+}
+
+/* AMOLED keeps the trading header and live-price canvas at exact jet black.
+   Lift them above the ambient glass light so it cannot tint their backgrounds. */
+html.amoled .glass-nav,
+html.amoled .mobile-trade-header,
+html.amoled .mobile-trade-price {
+  background-color: #000000;
+  background-image: none;
+}
+
+html.amoled .mobile-trade-header,
+html.amoled .mobile-trade-price {
+  position: relative;
+  z-index: 3;
+}
+
+/* One restrained light follows the sensor or pointer across every route,
+   including pages whose content is not built from shared glass cards. */
+.glass-motion-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  opacity: var(--glass-motion-overlay-opacity, 0.4);
+  mix-blend-mode: screen;
+  background:
+    radial-gradient(
+      circle 110px at var(--glass-motion-x, 50%) var(--glass-motion-y, 50%),
+      rgb(var(--glass-highlight) / 0.16) 0%,
+      rgb(var(--glass-highlight) / 0.045) 42%,
+      rgb(var(--glass-highlight) / 0) 100%
+    ),
+    radial-gradient(
+      ellipse 330px 250px at var(--glass-motion-x, 50%) var(--glass-motion-y, 50%),
+      rgb(var(--glass-highlight) / 0.065) 0%,
+      rgb(var(--glass-highlight) / 0) 76%
+    );
+  transition: opacity 180ms ease;
+}
+
+/* A restrained, position-driven specular sheen on shared glass surfaces.
+   Keep the actual surface tint in background-color so theme fills and
+   foreground/chart content remain unchanged. Pointer coordinates override
+   the controller's device-tilt coordinates on an individual surface. */
+.glass-surface,
+[class~="glass-motion-surface"],
+[class*="bg-card"],
+[class*="bg-popover"],
+.glass-overlay,
+.glass-strong {
+  background-image:
+    radial-gradient(
+      ellipse 145px 105px at
+        var(--glass-pointer-x, var(--glass-motion-x, 50%))
+        var(--glass-pointer-y, var(--glass-motion-y, 50%)),
+      rgb(var(--glass-highlight) / var(--glass-sheen-opacity)) 0%,
+      rgb(var(--glass-highlight) / 0.022) 24%,
+      rgb(var(--glass-highlight) / 0) 72%
+    ),
+    linear-gradient(
+      180deg,
+      rgb(var(--glass-highlight) / 0.032) 0,
+      rgb(var(--glass-highlight) / 0) 1px
+    );
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+
+/* Give larger glass panels a small perspective response on hover. Controls,
+   navigation, and chart canvases stay anchored and readable. */
+.glass-surface:not(button):not(a):not([role="button"]):not(:has(.chart-container, [data-chart], .tradingview-widget-container)) {
+  transform-style: preserve-3d;
+  transition:
+    transform 220ms cubic-bezier(0.2, 0.75, 0.25, 1),
+    box-shadow 220ms ease,
+    background-color 180ms ease,
+    border-color 180ms ease;
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .glass-surface:not(button):not(a):not([role="button"]):not(:has(.chart-container, [data-chart], .tradingview-widget-container)):hover {
+    transform: perspective(1200px) translate3d(0, -1px, 4px) rotateX(0.25deg);
+    box-shadow:
+      inset 0 1px 0 rgb(var(--glass-highlight) / 0.09),
+      0 18px 38px rgb(var(--glass-shadow) / 0.14),
+      0 0 24px hsl(var(--primary) / 0.08);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .glass-surface,
+  [class~="glass-motion-surface"],
+  [class*="bg-card"],
+  [class*="bg-popover"],
+  .glass-overlay,
+  .glass-strong,
+  .glass-nav {
+    transition: none;
+  }
+  .glass-motion-overlay {
+    opacity: 0;
+    transition: none;
+  }
+  .orah-float,
+  .orah-shimmer,
+  .orah-fade-up {
+    animation: none !important;
+  }
+}
+
+/* Trading canvases and figures stay visually anchored instead of inheriting
+   translucency from their surrounding panel. */
+.chart-container,
+[data-chart],
+.tradingview-widget-container {
+  isolation: isolate;
+}
+
+input,
+textarea,
+select {
+  color: hsl(var(--foreground));
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: hsl(var(--muted-foreground) / 0.78);
 }
 .depth-bar-buy {
   background: linear-gradient(90deg, transparent 0%, var(--color-buy-muted) 100%);
@@ -188,7 +396,7 @@ input[type=number] { -moz-appearance: textfield; }
 /* Terminal card float */
 @keyframes orah-float {
   0%, 100% { transform: translateY(0px); }
-  50%       { transform: translateY(-10px); }
+  50%       { transform: translateY(-2px); }
 }
 
 /* Shimmer sweep */
@@ -233,7 +441,7 @@ input[type=number] { -moz-appearance: textfield; }
   to   { opacity: 1; transform: translateY(0); }
 }
 
-.orah-float    { animation: orah-float 6s ease-in-out infinite; }
+.orah-float    { animation: orah-float 8s ease-in-out infinite; }
 .orah-shimmer  {
   background: linear-gradient(90deg, transparent 0%, rgba(74,222,128,0.15) 50%, transparent 100%);
   background-size: 200% 100%;
@@ -268,4 +476,98 @@ wcm-footer {
   border-radius: 0 !important;
   max-width: 100% !important;
   width: 100% !important;
+}
+
+/* Primary Buy/Sell actions get a clearer glass bevel. Their fill stays
+   green/red; the moving spotlight follows the same pointer and tilt signals
+   as the rest of the app, with a short gloss sweep on hover/tap. */
+.orah-trade-glass-cta {
+  --trade-cta-color: var(--primary);
+  --glass-sheen-opacity: 0.34;
+  position: relative;
+  isolation: isolate;
+  background-image:
+    radial-gradient(
+      ellipse 150px 82px at
+        var(--glass-pointer-x, var(--glass-motion-x, 50%))
+        var(--glass-pointer-y, var(--glass-motion-y, 50%)),
+      rgb(var(--glass-highlight) / var(--glass-sheen-opacity)) 0%,
+      rgb(var(--glass-highlight) / 0.055) 30%,
+      rgb(var(--glass-highlight) / 0) 72%
+    ),
+    linear-gradient(
+      180deg,
+      rgb(var(--glass-highlight) / 0.2) 0%,
+      rgb(var(--glass-highlight) / 0.07) 28%,
+      rgb(var(--glass-highlight) / 0) 68%
+    ),
+    linear-gradient(
+      112deg,
+      rgb(var(--glass-highlight) / 0) 37%,
+      rgb(var(--glass-highlight) / 0.28) 50%,
+      rgb(var(--glass-highlight) / 0) 63%
+    );
+  background-size: 100% 100%, 100% 100%, 220% 100%;
+  background-position: center, center, 120% 0;
+  background-repeat: no-repeat;
+  box-shadow:
+    inset 0 1px 0 rgb(var(--glass-highlight) / 0.42),
+    inset 0 -2px 0 rgb(var(--glass-shadow) / 0.26),
+    0 3px 8px rgb(var(--glass-shadow) / 0.28),
+    0 0 14px hsl(var(--trade-cta-color) / 0.18);
+  transition:
+    background-position 720ms ease,
+    box-shadow 180ms ease,
+    filter 180ms ease,
+    transform 160ms ease,
+    opacity 160ms ease;
+}
+
+.orah-trade-glass-cta--buy {
+  --trade-cta-color: var(--buy);
+}
+
+.orah-trade-glass-cta--sell {
+  --trade-cta-color: var(--sell);
+}
+
+button.orah-trade-glass-cta:not(:disabled):not([aria-disabled="true"]):hover {
+  background-position: center, center, -120% 0;
+  box-shadow:
+    inset 0 1px 0 rgb(var(--glass-highlight) / 0.5),
+    inset 0 -2px 0 rgb(var(--glass-shadow) / 0.24),
+    0 5px 12px rgb(var(--glass-shadow) / 0.3),
+    0 0 22px hsl(var(--trade-cta-color) / 0.32);
+  filter: saturate(1.06) brightness(1.025);
+}
+
+button.orah-trade-glass-cta:not(:disabled):not([aria-disabled="true"]):active,
+button.orah-trade-glass-cta:focus-visible {
+  background-position: center, center, -120% 0;
+  box-shadow:
+    inset 0 2px 5px rgb(var(--glass-shadow) / 0.28),
+    inset 0 1px 0 rgb(var(--glass-highlight) / 0.28),
+    0 1px 4px rgb(var(--glass-shadow) / 0.24),
+    0 0 15px hsl(var(--trade-cta-color) / 0.24);
+  filter: saturate(1.04);
+}
+
+button.orah-trade-glass-cta:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 2px;
+}
+
+button.orah-trade-glass-cta:disabled {
+  --glass-sheen-opacity: 0.045;
+  box-shadow: none;
+  filter: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orah-trade-glass-cta {
+    transition: none;
+  }
+  .orah-trade-glass-cta {
+    --glass-sheen-opacity: 0.08;
+  }
 }

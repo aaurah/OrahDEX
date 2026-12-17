@@ -811,7 +811,22 @@ router.get("/markets/:symbol/ticker", async (req, res) => {
 
     const confirmedTicker = market ? await getOrderbookChartTicker(symbol) : null;
     if (confirmedTicker) {
-      const ticker = { ...confirmedTicker, type: market?.type ?? "spot", isBridgePair: false };
+      const isProviderMarket = market?.type === "simpleswap" || market?.type === "letsexchange";
+      const reference = isProviderMarket
+        ? await resolveSimpleSwapReference(symbol).catch(() => null)
+        : null;
+      const ticker = {
+        ...confirmedTicker,
+        ...(reference ? {
+          referenceTicker: {
+            lastPrice: reference.lastPrice,
+            priceChangePercent24h: reference.priceChangePercent24h,
+            source: reference.source,
+          },
+        } : {}),
+        type: market?.type ?? "spot",
+        isBridgePair: false,
+      };
       tickerCache.set(symbol, ticker);
       res.json(ticker);
       return;
@@ -910,9 +925,28 @@ router.get("/markets/:symbol/history", async (req, res) => {
     const resample = (req.query.interval as string) || "";
     if (await getOrderbookChartTicker(symbol)) {
       const executions = await fetchExecutedCandleRanges(symbol, "1d", 1500);
-      res.setHeader("X-Candle-Source", "orahdex-confirmed-fills");
+      let referenceSource = "";
+      let reference: Awaited<ReturnType<typeof fetchRealCandles>> = [];
+      try {
+        reference = await fetchRealCandles(
+          symbol, 0, "1d", 1500, source => { referenceSource = source; }, undefined, true,
+        );
+      } catch (err) {
+        logger.warn({ err, symbol }, "Orderbook reference history unavailable; keeping confirmed fills");
+      }
+      if (!reference.length) {
+        res.setHeader("X-Candle-Source", "orahdex-confirmed-fills");
+        res.json(resample === "1w" || resample === "1M"
+          ? resampleCandles(executions, resample) : executions);
+        return;
+      }
+      const candles = mergeExecutedCandleRanges(reference, executions, "1d", 0, 1500);
+      res.setHeader(
+        "X-Candle-Source",
+        `online-reference:${referenceSource}${executions.length ? "+orahdex-confirmed-fills" : ""}`,
+      );
       res.json(resample === "1w" || resample === "1M"
-        ? resampleCandles(executions, resample) : executions);
+        ? resampleCandles(candles, resample) : candles);
       return;
     }
     res.setHeader("X-Candle-Source", "online-reference");
@@ -952,8 +986,26 @@ router.get("/markets/:symbol/candles", async (req, res) => {
     const limit    = Math.max(1, Math.min(parseInt(req.query.limit as string) || 200, 1500));
     if (await getOrderbookChartTicker(symbol)) {
       const executions = await fetchExecutedCandleRanges(symbol, interval, limit);
-      res.setHeader("X-Candle-Source", "orahdex-confirmed-fills");
-      res.json(executions);
+      let referenceSource = "";
+      let reference: Awaited<ReturnType<typeof fetchRealCandles>> = [];
+      try {
+        reference = await fetchRealCandles(
+          symbol, 0, interval, limit, source => { referenceSource = source; }, undefined, true,
+        );
+      } catch (err) {
+        logger.warn({ err, symbol, interval }, "Orderbook reference candles unavailable; keeping confirmed fills");
+      }
+      if (!reference.length) {
+        res.setHeader("X-Candle-Source", "orahdex-confirmed-fills");
+        res.json(executions);
+        return;
+      }
+      const candles = mergeExecutedCandleRanges(reference, executions, interval, 0, limit);
+      res.setHeader(
+        "X-Candle-Source",
+        `online-reference:${referenceSource}${executions.length ? "+orahdex-confirmed-fills" : ""}`,
+      );
+      res.json(candles);
       return;
     }
 

@@ -18,6 +18,7 @@ import { primeAudioContext } from "@/lib/notificationFx";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { CATEGORY_OF, ALL_CATEGORIES, CATEGORY_META, type NotifCategory } from "@/lib/notificationCategories";
 import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
+import { GlassMotionToggle } from "@/components/GlassMotionController";
 
 /* ── Heavy modals — loaded only when first opened ── */
 const ChatWidget = lazy(() => import("./ChatWidget").then(m => ({ default: m.ChatWidget })));
@@ -414,7 +415,7 @@ export function Layout({ children }: { children: ReactNode }) {
 
   return (
     <div className="min-h-screen bg-background flex flex-col text-foreground">
-      <header className="sticky top-0 border-b border-border/60 bg-card/90 backdrop-blur-xl flex items-center justify-between px-3 lg:px-4 shrink-0 z-40" style={{ height: 56 }}>
+      <header className="glass-nav sticky top-0 border-b border-border/60 bg-card/90 backdrop-blur-xl flex items-center justify-between px-3 lg:px-4 shrink-0 z-40" style={{ height: 56 }}>
         <div className="flex items-center gap-1.5 lg:gap-2 shrink-0">
           {/* Hamburger — always visible for mobile menu */}
           <button
@@ -479,6 +480,7 @@ export function Layout({ children }: { children: ReactNode }) {
         </nav>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <GlassMotionToggle />
           {/* Theme toggle */}
           <button
             onClick={cycleTheme}

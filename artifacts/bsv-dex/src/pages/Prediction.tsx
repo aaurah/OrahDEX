@@ -5,6 +5,7 @@ import { useWalletStore } from "@/store/useWalletStore";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { useToast } from "@/hooks/use-toast";
 import { API_BASE } from "@/lib/api";
+import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
 import { cn, formatPrice } from "@/lib/utils";
 import { CoinLogo } from "@/components/CoinLogo";
 import {
@@ -221,7 +222,7 @@ export function PredictionTrading() {
   });
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  const { address } = useWalletStore();
+  const { address, network, provider } = useWalletStore();
   const openModal = useWalletModalStore(s => s.open);
   const { toast } = useToast();
 
@@ -283,9 +284,25 @@ export function PredictionTrading() {
     }
     setPlacing(true);
     try {
+      const authHeaders = await walletRequestAuthHeaders({
+        address,
+        network: network ?? (address.startsWith("0x") ? "evm" : "bsv"),
+        provider: provider ?? undefined,
+        resource: "financial-action",
+        method: "POST",
+        context: {
+          action: "prediction.bet",
+          amount: String(amt),
+          leverage: String(leverage),
+          position,
+          roundId: selectedRound.id,
+          symbol: symbol.toUpperCase(),
+          wallet: address,
+        },
+      });
       const res = await fetch(`${API_BASE}/prediction/bet`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders },
         body: JSON.stringify({
           roundId: selectedRound.id,
           symbol,
@@ -319,9 +336,22 @@ export function PredictionTrading() {
     if (!address) return;
     setClaiming(true);
     try {
+      const authHeaders = await walletRequestAuthHeaders({
+        address,
+        network: network ?? (address.startsWith("0x") ? "evm" : "bsv"),
+        provider: provider ?? undefined,
+        resource: "financial-action",
+        method: "POST",
+        context: {
+          action: "prediction.claim",
+          roundId,
+          symbol: symbol.toUpperCase(),
+          wallet: address,
+        },
+      });
       const res = await fetch(`${API_BASE}/prediction/claim`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders },
         body: JSON.stringify({ roundId, symbol, wallet: address }),
       });
       const data = await res.json();

@@ -47,6 +47,7 @@ interface ChartProps {
   confirmedTradesOnly?: boolean;
   dataSourceLabel?: string;
   dataSourceTitle?: string;
+  livePriceIsConfirmed?: boolean;
   disableAutoInterval?: boolean;
   livePrice?: number;
   liveChangePercent?: number;
@@ -358,6 +359,7 @@ function OrahChart({
   confirmedTradesOnly = false,
   dataSourceLabel,
   dataSourceTitle,
+  livePriceIsConfirmed,
   disableAutoInterval = true,
   tradeRevision,
   livePrice: livePriceProp,
@@ -749,9 +751,13 @@ function OrahChart({
     : Number.isFinite(livePriceProp) && Number(livePriceProp) > 0
     ? Number(livePriceProp)
     : ticker?.last ?? 0;
+  const sourceLabel = `${dataSourceLabel ?? ""} ${candlePriceSource}`.toLowerCase();
+  const hasReferenceHistory = sourceLabel.includes("reference");
+  const shouldUseConfirmedFillAsCurrentCandle = livePriceIsConfirmed ?? ticker?.confirmed ?? false;
+  const candleLivePrice = hasReferenceHistory && shouldUseConfirmedFillAsCurrentCandle ? 0 : livePrice;
   const chartCandles = useMemo(
-    () => chartCandlesForSource(candles, livePrice, effectiveInterval, executionOnly),
-    [candles, livePrice, effectiveInterval, executionOnly],
+    () => chartCandlesForSource(candles, candleLivePrice, effectiveInterval, executionOnly),
+    [candles, candleLivePrice, effectiveInterval, executionOnly],
   );
   const closes  = useMemo(() => chartCandles.map(c => c.close), [chartCandles]);
   const indicatorData = useMemo(() => {
@@ -1544,11 +1550,16 @@ function OrahChart({
             className={`text-[10px] font-mono ${dataSourceLabel ? 'text-amber-300/80' : 'text-green-400/70'}`}
             title={dataSourceTitle ?? (executionOnly
               ? "Confirmed OrahDEX fills only. Open orders and online quotes do not change these candles."
-              : "Online reference prices. Any confirmed OrahDEX fills are retained in their historical candle ranges.")}
+              : ticker?.confirmed && candlePriceSource.includes("online-reference:")
+                ? "Candles show real online-reference history. The displayed orderbook price remains the latest confirmed OrahDEX fill."
+                : "Online reference prices. Any confirmed OrahDEX fills are retained in their historical candle ranges.")}
             data-testid="text-chart-data-source"
           >
             {dataSourceLabel ?? (executionOnly ? "OrahDEX confirmed fills"
-              : candlePriceSource.includes("orahdex-trades") ? "Online reference + fills" : "Online reference")}
+              : ticker?.confirmed && candlePriceSource.includes("online-reference:")
+                ? "Reference candles"
+                : candlePriceSource.includes("orahdex-trades") || candlePriceSource.includes("orahdex-confirmed-fills")
+                  ? "Reference + fills" : "Online reference")}
           </span>
           {useLogPriceScale && (
             <span
@@ -1919,9 +1930,9 @@ function OrahChart({
                   <button
                     type="button"
                     className="pointer-events-auto rounded-md border border-emerald-500/40 px-3 py-1.5 text-xs font-medium text-emerald-400 hover:bg-emerald-500/10"
-                    onClick={() => onRangeChange(range === "1D" ? "1W" : "All")}
+                    onClick={() => onRangeChange(range === "1D" || range === "1W" ? "1M" : "All")}
                   >
-                    Show {range === "1D" ? "1W" : "all"} confirmed fills
+                    Show {range === "1D" || range === "1W" ? "1M" : "all"} confirmed fills
                   </button>
                 )}
               </div>

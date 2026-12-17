@@ -9,6 +9,7 @@ import { API_BASE } from "@/lib/api";
 import { useSEO } from "@/hooks/useSEO";
 import { CAPABILITY_STATUS } from "@/lib/capabilityStatus";
 import { TopMovers } from "@/components/markets/TopMovers";
+import { GlassMotionToggle } from "@/components/GlassMotionController";
 
 /* ── Theme cycle helpers ─────────────────────────────────────────────────── */
 const LAND_THEME_CYCLE = ["amoled", "dark", "light"] as const;
@@ -172,9 +173,8 @@ function LiveTerminalCard({ markets, animated, loading }: { markets: any[]; anim
         style={{ background: "radial-gradient(ellipse at 50% 40%, rgba(74,222,128,0.18) 0%, transparent 65%)", filter: "blur(28px)", transform: "scale(1.15) translateY(5%)" }} />
 
       {/* Card — uses theme CSS vars so it looks correct on dark/light/amoled */}
-      <div className="relative rounded-[24px] border border-green-500/20 overflow-hidden bg-card"
+      <div className="glass-surface relative rounded-[24px] border border-green-500/20 overflow-hidden bg-card"
         style={{
-          background: "linear-gradient(160deg, rgba(74,222,128,0.06) 0%, hsl(var(--card)) 45%)",
           boxShadow: "0 0 0 1px rgba(74,222,128,0.08), 0 32px 80px rgba(0,0,0,0.25), inset 0 1px 0 rgba(74,222,128,0.06)",
         }}>
 
@@ -266,8 +266,7 @@ function AvailabilityCard({ title, icon, desc, status, color }: {
       className="relative rounded-2xl p-px overflow-hidden transition-all hover:scale-[1.02] hover:-translate-y-1 group cursor-default"
       style={{ background: `linear-gradient(135deg, ${color}40 0%, transparent 60%)` }}
     >
-      <div className="rounded-[15px] h-full flex flex-col gap-4 p-5 overflow-hidden relative"
-        style={{ background: `linear-gradient(160deg, ${color}08 0%, hsl(var(--card)) 50%)` }}>
+      <div className="glass-surface rounded-[15px] h-full flex flex-col gap-4 p-5 overflow-hidden relative">
         {/* Corner glow */}
         <div className="absolute -top-10 -right-10 w-28 h-28 rounded-full blur-3xl opacity-25 group-hover:opacity-40 transition-opacity"
           style={{ background: color }} />
@@ -296,7 +295,7 @@ function StatPill({ label, value, color = "text-green-400" }: {
   label: string; value: string | number; color?: string;
 }) {
   return (
-    <div className="flex items-center gap-2.5 px-4 py-2.5 rounded-xl border border-border/60 bg-card/50 backdrop-blur-sm">
+    <div className="glass-surface flex items-center gap-2.5 px-4 py-2.5 rounded-xl border border-border/60 bg-card/50 backdrop-blur-sm">
       <span className={`text-lg font-black leading-none ${color}`}>{value}</span>
       <span className="text-[10px] text-muted-foreground/50 uppercase tracking-widest font-bold leading-tight">{label}</span>
     </div>
@@ -672,8 +671,7 @@ export function LandingPage() {
         <GridBackground />
 
         {/* ── Top navigation bar ── */}
-        <div className="absolute top-0 left-0 right-0 z-20 flex items-center justify-between px-6 lg:px-12 py-4"
-          style={{ borderBottom: "1px solid rgba(255,255,255,0.06)", backdropFilter: "blur(12px)", background: "rgba(var(--background), 0.8)" }}>
+        <div className="glass-nav absolute top-0 left-0 right-0 z-20 flex items-center justify-between border-b border-border/50 px-6 lg:px-12 py-4">
           {/* Logo */}
           <BrandLogo textSize="text-xl" />
 
@@ -696,6 +694,7 @@ export function LandingPage() {
 
           {/* Right controls */}
           <div className="flex items-center gap-2 shrink-0">
+            <GlassMotionToggle />
             {bsvBlock > 0 && (
               <span className="hidden md:flex items-center gap-1.5 text-[10px] font-black text-green-400 border border-green-500/25 px-2.5 py-1 rounded-full uppercase tracking-widest"
                 style={{ background: "rgba(74,222,128,0.06)" }}>
@@ -824,9 +823,8 @@ export function LandingPage() {
       {/* ── PROTOCOL SNAPSHOT ─────────────────────────────────────────────── */}
       <section className="relative z-10 px-6 lg:px-12 pb-8 -mt-2">
         <div className="max-w-7xl mx-auto">
-          <div className="rounded-2xl overflow-hidden"
+          <div className="glass-surface rounded-2xl overflow-hidden"
             style={{
-              background: "hsl(var(--card))",
               border: "1px solid rgba(74,222,128,0.15)",
               boxShadow: "0 0 0 1px rgba(74,222,128,0.06), 0 4px 32px rgba(0,0,0,0.3)",
             }}>
@@ -869,8 +867,7 @@ export function LandingPage() {
               <div key={id}
                 className="group relative rounded-2xl p-px overflow-hidden transition-all hover:scale-[1.02] hover:-translate-y-0.5"
                 style={{ background: `linear-gradient(135deg, ${pillColor}20 0%, transparent 60%)` }}>
-                <div className="rounded-[15px] h-full flex flex-col gap-3 p-4 transition-colors"
-                  style={{ background: `linear-gradient(160deg, ${pillColor}05 0%, hsl(var(--card)) 55%)` }}>
+                <div className="glass-surface rounded-[15px] h-full flex flex-col gap-3 p-4 transition-colors">
                   <div className="flex items-start justify-between gap-2">
                     <span className="text-sm font-black text-foreground">{label}</span>
                     <span className="text-[9px] font-black px-2 py-0.5 rounded-full border uppercase tracking-wider whitespace-nowrap shrink-0"
