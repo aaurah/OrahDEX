@@ -9,6 +9,7 @@ import { WalletOptionsDropdown } from "@/components/WalletOptionsDropdown";
 import { useThemeStore, type Theme } from "@/store/useThemeStore";
 import { ChatWidget } from "@/components/ChatWidget";
 import { getNavigationDestination } from "@/lib/navigationMemory";
+import { GlassMotionToggle } from "@/components/GlassMotionController";
 
 const NAV_TABS = [
   { path: "/swap",                       matchPrefix: "/swap",       label: "Exchange",   Icon: Waves },
@@ -104,6 +105,8 @@ export function MobileLayout({ children }: { children: React.ReactNode }) {
             <ThemeIcon size={18} className="text-foreground/80" />
           </button>
 
+          <GlassMotionToggle />
+
           <button
             onClick={() => navigate("/qr-scan")}
             title="QR Scanner"
@@ -138,7 +141,7 @@ export function MobileLayout({ children }: { children: React.ReactNode }) {
       >
         <nav
           aria-label="Primary navigation"
-          className="mx-3 mb-2 mt-2 flex items-center gap-1.5 overflow-x-auto rounded-full border border-border/40 bg-background/40 px-1.5 py-1.5 shadow-lg backdrop-blur-xl no-scrollbar"
+          className="glass-motion-surface mx-3 mb-2 mt-2 flex items-center gap-1.5 overflow-x-auto rounded-full border border-border/40 bg-background/40 px-1.5 py-1.5 shadow-lg backdrop-blur-xl no-scrollbar"
           ref={navScrollRef}
           style={{
             scrollbarWidth: "none",

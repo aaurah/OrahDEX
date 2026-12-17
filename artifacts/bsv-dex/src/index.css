@@ -75,6 +75,7 @@
   --glass-overlay: 216 19% 13% / 0.94;
   --glass-strong: 216 20% 8% / 0.96;
   --glass-header: 216 20% 6% / 0.82;
+  --glass-sheen-opacity: 0.045;
 }
 
 /* ───── LIGHT ───── */
@@ -111,6 +112,7 @@ html.light {
   --glass-overlay: 195 35% 99% / 0.96;
   --glass-strong: 195 32% 97% / 0.98;
   --glass-header: 195 35% 99% / 0.82;
+  --glass-sheen-opacity: 0.055;
 }
 
 /* ───── AMOLED (true black) ───── */
@@ -146,6 +148,7 @@ html.amoled {
   --glass-overlay: 0 0% 5% / 0.96;
   --glass-strong: 0 0% 2% / 0.985;
   --glass-header: 0 0% 2% / 0.88;
+  --glass-sheen-opacity: 0.065;
 }
 
 html.amoled {
@@ -210,6 +213,39 @@ html.amoled {
   border-color: hsl(var(--glass-border));
   -webkit-backdrop-filter: blur(22px) saturate(140%);
   backdrop-filter: blur(22px) saturate(140%);
+}
+
+/* A restrained, position-driven specular sheen on shared glass surfaces.
+   Keep the actual surface tint in background-color so theme fills and
+   foreground/chart content remain unchanged. Pointer coordinates override
+   the controller's device-tilt coordinates on an individual surface. */
+.glass-surface,
+[class~="glass-motion-surface"],
+[class*="bg-card"],
+[class*="bg-popover"],
+.glass-overlay,
+.glass-strong,
+.glass-nav {
+  background-image: radial-gradient(
+    ellipse at
+      var(--glass-pointer-x, var(--glass-motion-x, 50%))
+      var(--glass-pointer-y, var(--glass-motion-y, 50%)),
+    rgb(var(--glass-highlight) / var(--glass-sheen-opacity)) 0%,
+    rgb(var(--glass-highlight) / 0) 58%
+  );
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .glass-surface,
+  [class~="glass-motion-surface"],
+  [class*="bg-card"],
+  [class*="bg-popover"],
+  .glass-overlay,
+  .glass-strong,
+  .glass-nav {
+    transition: none;
+  }
 }
 
 /* Trading canvases and figures stay visually anchored instead of inheriting

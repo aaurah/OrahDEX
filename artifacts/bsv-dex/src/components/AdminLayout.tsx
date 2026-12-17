@@ -18,6 +18,7 @@ import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { cn } from "@/lib/utils";
 import { BrandLogo } from "./BrandLogo";
 import { SupportChatToaster } from "./SupportChatToaster";
+import { GlassMotionToggle } from "./GlassMotionController";
 
 const CHAIN_NAMES: Record<number, { name: string; color: string; short: string }> = {
   1:      { name: "Ethereum",  color: "text-blue-400 bg-blue-400/10 border-blue-400/20",    short: "ETH"   },
@@ -543,6 +544,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
           </div>
 
           <div className="flex items-center gap-2">
+            <GlassMotionToggle />
             <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-green-500/8 border border-green-500/15">
               <div className="w-1.5 h-1.5 rounded-full bg-green-400 animate-pulse" />
               <span className="text-[10px] text-green-400 font-semibold">Operational</span>

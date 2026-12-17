@@ -24,6 +24,7 @@ import { getNavigationDestination, rememberAppPage } from "@/lib/navigationMemor
 import { resolveReownAccountSync } from "@/lib/reown-account-sync";
 import { toast } from "@/hooks/use-toast";
 import { githubPreviewLiveUrl } from "@/lib/githubPreviewRoute";
+import { GlassMotionController } from "@/components/GlassMotionController";
 
 const AdminLayout  = lazy(() => import("@/components/AdminLayout").then(m => ({ default: m.AdminLayout })));
 const MobileLayout = lazy(() => import("@/components/mobile/MobileLayout").then(m => ({ default: m.MobileLayout })));
@@ -689,6 +690,7 @@ function AppContent() {
 
   return (
     <>
+      <GlassMotionController />
       <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, "")}>
         <GithubPreviewRouter />
       </WouterRouter>

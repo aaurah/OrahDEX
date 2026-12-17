@@ -18,6 +18,7 @@ import { primeAudioContext } from "@/lib/notificationFx";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { CATEGORY_OF, ALL_CATEGORIES, CATEGORY_META, type NotifCategory } from "@/lib/notificationCategories";
 import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
+import { GlassMotionToggle } from "@/components/GlassMotionController";
 
 /* ── Heavy modals — loaded only when first opened ── */
 const ChatWidget = lazy(() => import("./ChatWidget").then(m => ({ default: m.ChatWidget })));
@@ -479,6 +480,7 @@ export function Layout({ children }: { children: ReactNode }) {
         </nav>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <GlassMotionToggle />
           {/* Theme toggle */}
           <button
             onClick={cycleTheme}
