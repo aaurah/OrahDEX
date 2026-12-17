@@ -1,6 +1,6 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect } from "react";
 import { useLocation } from "wouter";
-import { BarChart2, Briefcase, Settings, ArrowRightLeft, Layers, Sun, Moon, MonitorSmartphone, Circle, MessageCircle, QrCode, Image, Target, TrendingUp, Copy, Waves, Users, Wallet, Flame, Blocks, BookOpen } from "lucide-react";
+import { BarChart2, Briefcase, Settings, ArrowRightLeft, Layers, Sun, Moon, MonitorSmartphone, Circle, MessageCircle, QrCode, Image, Target, TrendingUp, Copy, Waves, Users, Wallet, Flame, Blocks, BookOpen, Bell, Plus, X } from "lucide-react";
 
 import { BrandLogo } from "@/components/BrandLogo";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
@@ -10,6 +10,7 @@ import { useThemeStore, type Theme } from "@/store/useThemeStore";
 import { ChatWidget } from "@/components/ChatWidget";
 import { getNavigationDestination } from "@/lib/navigationMemory";
 import { GlassMotionToggle } from "@/components/GlassMotionController";
+import { useNotificationStore } from "@/store/useNotificationStore";
 
 const NAV_TABS = [
   { path: "/swap",                       matchPrefix: "/swap",       label: "Exchange",   Icon: Waves },
@@ -28,6 +29,21 @@ const NAV_TABS = [
   { path: "/tutorials",                  matchPrefix: "/tutorials",  label: "Guides",     Icon: BookOpen },
 ];
 
+const PRIMARY_NAV_TABS = NAV_TABS.slice(0, 4);
+const MORE_NAV_TABS = NAV_TABS.slice(4);
+const MORE_NAV_DESCRIPTIONS: Record<string, string> = {
+  "/markets": "Browse live prices and trading pairs",
+  "/explorer": "Inspect blocks and on-chain activity",
+  "/staking": "Explore staking options and rewards",
+  "/dex": "Discover tokens and decentralized markets",
+  "/nft": "Browse digital collectibles",
+  "/p2p": "Trade directly with other users",
+  "/copy": "Follow copy-trading strategies",
+  "/wallet": "Manage wallets and assets",
+  "/settings": "Manage app preferences",
+  "/tutorials": "Learn how to use OrahDEX",
+};
+
 const THEME_CYCLE: Theme[] = ["dark", "light", "amoled", "system"];
 
 const THEME_META: Record<Theme, { icon: React.ComponentType<{ size: number; className?: string }>; label: string }> = {
@@ -42,9 +58,9 @@ export function MobileLayout({ children }: { children: React.ReactNode }) {
   const { open: openWallet } = useWalletModalStore();
   const { address } = useWalletStore();
   const { theme, setTheme } = useThemeStore();
+  const unreadNotifications = useNotificationStore((s) => s.notifications.filter((notification) => !notification.read).length);
   const [chatOpen, setChatOpen] = useState(false);
-  const navScrollRef = useRef<HTMLDivElement>(null);
-  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const [moreOpen, setMoreOpen] = useState(false);
 
   useEffect(() => {
     const handler = () => setChatOpen(true);
@@ -64,16 +80,16 @@ export function MobileLayout({ children }: { children: React.ReactNode }) {
     return location.startsWith(tab.matchPrefix);
   };
 
-  const activeIdx = NAV_TABS.findIndex(t => isActive(t));
-
+  const moreTabActive = MORE_NAV_TABS.some(isActive);
+  useEffect(() => { setMoreOpen(false); }, [location]);
   useEffect(() => {
-    const el = tabRefs.current[activeIdx];
-    if (el && navScrollRef.current) {
-      const container = navScrollRef.current;
-      const scrollLeft = el.offsetLeft - container.offsetWidth / 2 + el.offsetWidth / 2;
-      container.scrollTo({ left: Math.max(0, scrollLeft), behavior: "smooth" });
-    }
-  }, [activeIdx]);
+    if (!moreOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMoreOpen(false);
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [moreOpen]);
 
   const cycleTheme = () => {
     const idx = THEME_CYCLE.indexOf(theme);
@@ -84,7 +100,7 @@ export function MobileLayout({ children }: { children: React.ReactNode }) {
   const { icon: ThemeIcon, label: themeLabel } = THEME_META[theme];
 
   return (
-    <div className="mobile-app-shell flex flex-col h-full bg-background overflow-hidden">
+    <div className="mobile-app-shell relative flex flex-col h-full bg-background overflow-hidden">
 
       <div className="glass-nav relative z-50 shrink-0">
         <div className="flex items-center h-12">
@@ -113,6 +129,22 @@ export function MobileLayout({ children }: { children: React.ReactNode }) {
             <QrCode size={17} className="text-foreground/80" />
           </button>
 
+          {location.startsWith("/trade") && (
+            <button
+              onClick={() => window.dispatchEvent(new Event("orahdex:open-mobile-notifications"))}
+              title="Notifications"
+              aria-label={`Open notifications${unreadNotifications ? `, ${unreadNotifications} unread` : ""}`}
+              className="relative w-9 h-9 flex items-center justify-center rounded-xl text-muted-foreground active:bg-secondary transition-colors shrink-0 mr-1"
+            >
+              <Bell size={17} className="text-foreground/80" />
+              {unreadNotifications > 0 && (
+                <span className="absolute top-1 right-1 min-w-3.5 h-3.5 px-0.5 rounded-full bg-primary text-primary-foreground text-[8px] font-bold flex items-center justify-center leading-none">
+                  {unreadNotifications > 9 ? "9+" : unreadNotifications}
+                </span>
+              )}
+            </button>
+          )}
+
           <div className="shrink-0 pr-3">
             {address ? (
               <WalletOptionsDropdown compact />
@@ -134,46 +166,95 @@ export function MobileLayout({ children }: { children: React.ReactNode }) {
       </div>
 
       <div
-        className="shrink-0"
+        className="relative z-50 shrink-0"
         style={{ paddingBottom: "max(env(safe-area-inset-bottom, 0px), 8px)" }}
       >
-        <nav
-          aria-label="Primary navigation"
-          className="glass-motion-surface mx-3 mb-2 mt-2 flex items-center gap-1.5 overflow-x-auto rounded-full border border-border/40 bg-background/40 px-1.5 py-1.5 shadow-lg backdrop-blur-xl no-scrollbar"
-          ref={navScrollRef}
-          style={{
-            scrollbarWidth: "none",
-            msOverflowStyle: "none",
-            WebkitOverflowScrolling: "touch",
-          }}
-        >
-          {NAV_TABS.map((tab, i) => {
-            const active = isActive(tab);
-            return (
-              <button
-                key={tab.path}
-                ref={el => { tabRefs.current[i] = el; }}
-                onClick={() => navigate(getNavigationDestination(tab.path, true))}
-                data-testid={tab.path === "/tutorials" ? "button-mobile-guides" : undefined}
-                aria-label={tab.label}
-                aria-current={active ? "page" : undefined}
-                title={tab.label}
-                className={`
-                  flex h-11 shrink-0 items-center justify-center rounded-full
-                  transition-all duration-200 active:scale-95
-                  ${active
-                    ? "w-14 border border-primary/30 bg-primary/15 text-primary shadow-[0_0_18px_hsl(var(--primary)/0.16)]"
-                    : "w-11 border border-transparent text-muted-foreground hover:bg-secondary/60 hover:text-foreground"
-                  }
-                `}
-              >
-                <tab.Icon size={20} strokeWidth={active ? 2.5 : 1.9} aria-hidden="true" />
-                <span className="sr-only">{tab.label}</span>
-              </button>
-            );
-          })}
-        </nav>
+        <div className="mx-3 mb-2 mt-2 flex items-center gap-2">
+          <nav
+            aria-label="Primary navigation"
+            className="glass-motion-surface flex min-w-0 flex-1 items-center gap-1 rounded-full border border-border/40 bg-background/40 p-1.5 shadow-lg backdrop-blur-xl"
+          >
+            {PRIMARY_NAV_TABS.map((tab) => {
+              const active = isActive(tab);
+              return (
+                <button
+                  key={tab.path}
+                  onClick={() => navigate(getNavigationDestination(tab.path, true))}
+                  aria-label={tab.label}
+                  aria-current={active ? "page" : undefined}
+                  title={tab.label}
+                  className={`flex h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-full border transition-all duration-200 active:scale-95 ${
+                    active
+                      ? "border-primary/25 bg-primary/15 text-primary shadow-[0_0_18px_hsl(var(--primary)/0.14)]"
+                      : "border-transparent text-muted-foreground hover:bg-secondary/50 hover:text-foreground"
+                  }`}
+                >
+                  <tab.Icon size={19} strokeWidth={active ? 2.4 : 1.9} aria-hidden="true" />
+                  <span className="max-w-full truncate px-1 text-[9px] font-medium leading-none">{tab.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+          <button
+            type="button"
+            onClick={() => setMoreOpen((open) => !open)}
+            aria-label={moreOpen ? "Close more navigation" : "Open more navigation"}
+            aria-expanded={moreOpen}
+            title={moreOpen ? "Close menu" : "More"}
+            className={`flex h-14 w-14 shrink-0 items-center justify-center rounded-full border shadow-lg transition-all active:scale-95 ${
+              moreOpen || moreTabActive
+                ? "border-primary/40 bg-primary/15 text-primary"
+                : "border-border/50 bg-background/70 text-foreground hover:bg-secondary/60"
+            }`}
+          >
+            {moreOpen ? <X size={26} /> : <Plus size={27} strokeWidth={1.8} />}
+          </button>
+        </div>
       </div>
+
+      {moreOpen && (
+        <div className="absolute inset-0 z-[60]">
+          <button
+            type="button"
+            aria-label="Close navigation menu"
+            className="absolute inset-0 h-full w-full bg-black/45 backdrop-blur-[2px]"
+            onClick={() => setMoreOpen(false)}
+          />
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-label="More navigation"
+            className="absolute left-3 right-3 max-h-[62dvh] overflow-y-auto rounded-[2rem] border border-border/50 bg-background/95 p-3 shadow-2xl backdrop-blur-2xl"
+            style={{ bottom: "calc(max(env(safe-area-inset-bottom, 0px), 8px) + 84px)" }}
+          >
+            {MORE_NAV_TABS.map((tab) => {
+              const active = isActive(tab);
+              return (
+                <button
+                  key={tab.path}
+                  type="button"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    navigate(getNavigationDestination(tab.path, true));
+                  }}
+                  aria-current={active ? "page" : undefined}
+                  className={`flex min-h-[68px] w-full items-center gap-4 rounded-2xl px-3 py-2.5 text-left transition-colors ${
+                    active ? "bg-primary/10 text-primary" : "text-foreground hover:bg-secondary/50"
+                  }`}
+                >
+                  <tab.Icon size={23} strokeWidth={1.8} className="shrink-0" aria-hidden="true" />
+                  <span className="min-w-0">
+                    <span className="block text-sm font-semibold leading-tight">{tab.label}</span>
+                    <span className="mt-1 block text-xs leading-snug text-muted-foreground">
+                      {MORE_NAV_DESCRIPTIONS[tab.path]}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
+          </section>
+        </div>
+      )}
 
       {!chatOpen && !location.startsWith("/nft") && (
         <button

@@ -22,6 +22,7 @@ import { useOrderbookMax } from "@/hooks/useOrderbookMax";
 import { getEthereumOrderbookBlockerMessage, useTradingReadiness } from "@/hooks/useTradingReadiness";
 import { formatOrderbookReason, getCloudflareOrderbookBlockerMessage, verifyCloudflareOrderbookBeforeLock, type CloudflareOrderbookConfig } from "@/lib/ethereumOrderbookReadiness";
 import { useNotificationStore } from "@/store/useNotificationStore";
+import { getDesktopPermission, requestDesktopPermission } from "@/lib/notificationFx";
 import { useToast } from "@/hooks/use-toast";
 import { useWalletPrices } from "@/hooks/useWalletPrices";
 import { useSettingsStore, convertFromUsd, getCurrencySymbol, FIAT_CURRENCIES } from "@/store/useSettingsStore";
@@ -140,8 +141,31 @@ function getNotifPath(n: { type: string; pair?: string; href?: string }): string
 
 function NotificationsDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { notifications, markAllRead, clearAll, markRead } = useNotificationStore();
+  const desktopEnabled = useSettingsStore((s) => s.desktopEnabled);
+  const setDesktopEnabled = useSettingsStore((s) => s.setDesktopEnabled);
+  const [desktopPermission, setDesktopPermission] = useState<NotificationPermission | "unsupported">("default");
   const [, navigate] = useLocation();
   const unread = notifications.filter(n => !n.read).length;
+
+  useEffect(() => { setDesktopPermission(getDesktopPermission()); }, []);
+
+  const toggleBrowserAlerts = async () => {
+    if (desktopEnabled && desktopPermission === "granted") {
+      setDesktopEnabled(false);
+      return;
+    }
+    const permission = await requestDesktopPermission();
+    setDesktopPermission(permission);
+    if (permission === "granted") setDesktopEnabled(true);
+  };
+
+  const browserAlertStatus = desktopPermission === "unsupported"
+    ? "Browser alerts are not supported here"
+    : desktopPermission === "denied"
+      ? "Blocked in browser settings"
+      : desktopEnabled && desktopPermission === "granted"
+        ? "Alerts show while this tab is in the background"
+        : "Allow alerts while this tab is in the background";
 
   const handleMarkAll = () => markAllRead();
   const dismiss = (id: string) => {
@@ -188,6 +212,20 @@ function NotificationsDrawer({ open, onClose }: { open: boolean; onClose: () => 
               <X size={16} />
             </button>
           </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-border/50">
+          <div className="min-w-0">
+            <p className="text-xs font-semibold text-foreground">Browser alerts</p>
+            <p className="text-[10px] text-muted-foreground">{browserAlertStatus}</p>
+          </div>
+          <button
+            onClick={() => { void toggleBrowserAlerts(); }}
+            disabled={desktopPermission === "unsupported" || desktopPermission === "denied"}
+            className="shrink-0 rounded-lg border border-border px-2.5 py-1 text-[10px] font-semibold text-primary disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {desktopEnabled && desktopPermission === "granted" ? "Turn off" : desktopPermission === "denied" ? "Blocked" : "Enable"}
+          </button>
         </div>
 
         {/* Notif list */}
@@ -1117,10 +1155,15 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   const [selectorOpen, setSelectorOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [coinInfoOpen, setCoinInfoOpen] = useState(false);
-  const headerUnread = useNotificationStore((s) => s.notifications.filter(n => !n.read).length);
   const [shareToastVisible, setShareToastVisible] = useState(false);
   const [shareStatus, setShareStatus] = useState<ShareStatus>("shared");
   const [side, setSide] = useState<Side>("buy");
+
+  useEffect(() => {
+    const openNotifications = () => setNotifOpen(true);
+    window.addEventListener("orahdex:open-mobile-notifications", openNotifications);
+    return () => window.removeEventListener("orahdex:open-mobile-notifications", openNotifications);
+  }, []);
 
   const handleShare = async () => {
     const url = new URL(`${BASE}/trade/${rawSymbol.replace(/\//g, "-")}`, window.location.origin).toString();
@@ -2065,13 +2108,6 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
 
         {/* Right icons */}
         <div className="flex items-center gap-2.5 text-muted-foreground shrink-0">
-          {/* Bell with unread badge */}
-          <button onClick={() => setNotifOpen(true)} className="relative p-0.5">
-            <Bell size={17} />
-            {headerUnread > 0 && (
-              <span className="absolute -top-0.5 -right-0.5 w-2 h-2 bg-red-500 rounded-full border border-background" />
-            )}
-          </button>
           <button onClick={() => setStarred(s => !s)}>
             <Star size={17} className={starred ? "fill-green-400 text-green-400" : ""} />
           </button>
