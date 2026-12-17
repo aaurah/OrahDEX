@@ -457,98 +457,49 @@ wcm-footer {
   width: 100% !important;
 }
 
-/*
- * Shared tactile glass treatment for native controls and the shadcn Button.
- * Intentionally leaves each control's own background color, foreground,
- * border, dimensions, and interaction behavior untouched (notably buy/sell/connect).
- */
-button,
-input[type="button"],
-input[type="submit"],
-input[type="reset"],
-.orah-glass-button {
-  box-shadow:
-    0 2px 7px rgb(var(--glass-shadow) / 0.2);
-  transition:
-    box-shadow 150ms ease,
-    color 150ms ease,
-    background-color 150ms ease,
-    border-color 150ms ease,
-    opacity 150ms ease;
-}
-
-button:not(.glass-bar-control):not(.orah-trade-glass-cta):not([class*="bg-gradient"]):not([class*="bg-["]):not([style*="background"]),
-input[type="button"]:not([class*="bg-gradient"]):not([style*="background"]),
-input[type="submit"]:not([class*="bg-gradient"]):not([style*="background"]),
-input[type="reset"]:not([class*="bg-gradient"]):not([style*="background"]),
-.orah-glass-button:not([class*="bg-gradient"]):not([class*="bg-["]):not([style*="background"]) {
-  background-image: linear-gradient(
-    180deg,
-    rgb(var(--glass-highlight) / 0.13) 0%,
-    rgb(var(--glass-highlight) / 0.035) 42%,
-    rgb(var(--glass-highlight) / 0) 100%
-  );
-  background-repeat: no-repeat;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  button:not(:disabled):not([aria-disabled="true"]):hover,
-  input[type="button"]:not(:disabled):hover,
-  input[type="submit"]:not(:disabled):hover,
-  input[type="reset"]:not(:disabled):hover,
-  .orah-glass-button:not(:disabled):not([aria-disabled="true"]):hover {
-    box-shadow:
-      0 3px 9px rgb(var(--glass-shadow) / 0.24);
-  }
-}
-
-button:not(:disabled):not([aria-disabled="true"]):active,
-input[type="button"]:not(:disabled):active,
-input[type="submit"]:not(:disabled):active,
-input[type="reset"]:not(:disabled):active,
-.orah-glass-button:not(:disabled):not([aria-disabled="true"]):active {
-  box-shadow:
-    0 1px 3px rgb(var(--glass-shadow) / 0.2);
-}
-
-/* Keep grouped controls flush: their rail supplies the glass surface, while
-   buttons keep their own state colors without separate bevel seams. */
-.glass-nav button:not(:disabled),
-.glass-nav button:not(:disabled):not([aria-disabled="true"]):hover,
-.glass-nav button:not(:disabled):not([aria-disabled="true"]):active,
-button.glass-bar-control,
-button.glass-bar-control:not(:disabled):not([aria-disabled="true"]):hover,
-button.glass-bar-control:not(:disabled):not([aria-disabled="true"]):active,
-.glass-control-rail button,
-.glass-control-rail button:not(:disabled):not([aria-disabled="true"]):hover,
-.glass-control-rail button:not(:disabled):not([aria-disabled="true"]):active {
-  box-shadow: none;
-}
-
-.glass-nav button:not([class*="bg-gradient"]):not([class*="bg-["]):not([style*="background"]),
-div.glass-control-rail button:not([class*="bg-gradient"]):not([class*="bg-["]):not([style*="background"]) {
-  background-image: none;
-}
-
-/* Press feedback uses shadow, not movement, so circular controls stay aligned. */
-button:not(:disabled):active {
-  transform: none;
-}
-
 /* Primary Buy/Sell actions get a clearer glass bevel. Their fill stays
    green/red; the moving spotlight follows the same pointer and tilt signals
    as the rest of the app, with a short gloss sweep on hover/tap. */
 .orah-trade-glass-cta {
   --trade-cta-color: var(--primary);
-  --glass-sheen-opacity: 0.22;
+  --glass-sheen-opacity: 0.34;
   position: relative;
   isolation: isolate;
+  background-image:
+    radial-gradient(
+      ellipse 150px 82px at
+        var(--glass-pointer-x, var(--glass-motion-x, 50%))
+        var(--glass-pointer-y, var(--glass-motion-y, 50%)),
+      rgb(var(--glass-highlight) / var(--glass-sheen-opacity)) 0%,
+      rgb(var(--glass-highlight) / 0.055) 30%,
+      rgb(var(--glass-highlight) / 0) 72%
+    ),
+    linear-gradient(
+      180deg,
+      rgb(var(--glass-highlight) / 0.2) 0%,
+      rgb(var(--glass-highlight) / 0.07) 28%,
+      rgb(var(--glass-highlight) / 0) 68%
+    ),
+    linear-gradient(
+      112deg,
+      rgb(var(--glass-highlight) / 0) 37%,
+      rgb(var(--glass-highlight) / 0.28) 50%,
+      rgb(var(--glass-highlight) / 0) 63%
+    );
+  background-size: 100% 100%, 100% 100%, 220% 100%;
+  background-position: center, center, 120% 0;
+  background-repeat: no-repeat;
   box-shadow:
     inset 0 1px 0 rgb(var(--glass-highlight) / 0.42),
     inset 0 -2px 0 rgb(var(--glass-shadow) / 0.26),
     0 3px 8px rgb(var(--glass-shadow) / 0.28),
     0 0 14px hsl(var(--trade-cta-color) / 0.18);
-  transition: box-shadow 180ms ease, filter 180ms ease;
+  transition:
+    background-position 720ms ease,
+    box-shadow 180ms ease,
+    filter 180ms ease,
+    transform 160ms ease,
+    opacity 160ms ease;
 }
 
 .orah-trade-glass-cta--buy {
@@ -559,27 +510,8 @@ button:not(:disabled):active {
   --trade-cta-color: var(--sell);
 }
 
-button.orah-trade-glass-cta::after {
-  content: "";
-  position: absolute;
-  inset: 1px;
-  z-index: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  background-image: linear-gradient(
-    112deg,
-    rgb(var(--glass-highlight) / 0) 37%,
-    rgb(var(--glass-highlight) / 0.26) 50%,
-    rgb(var(--glass-highlight) / 0) 63%
-  );
-  background-size: 220% 100%;
-  background-position: 120% 0;
-  background-repeat: no-repeat;
-  opacity: 0.56;
-  transition: background-position 720ms ease, opacity 180ms ease;
-}
-
 button.orah-trade-glass-cta:not(:disabled):not([aria-disabled="true"]):hover {
+  background-position: center, center, -120% 0;
   box-shadow:
     inset 0 1px 0 rgb(var(--glass-highlight) / 0.5),
     inset 0 -2px 0 rgb(var(--glass-shadow) / 0.24),
@@ -590,6 +522,7 @@ button.orah-trade-glass-cta:not(:disabled):not([aria-disabled="true"]):hover {
 
 button.orah-trade-glass-cta:not(:disabled):not([aria-disabled="true"]):active,
 button.orah-trade-glass-cta:focus-visible {
+  background-position: center, center, -120% 0;
   box-shadow:
     inset 0 2px 5px rgb(var(--glass-shadow) / 0.28),
     inset 0 1px 0 rgb(var(--glass-highlight) / 0.28),
@@ -598,58 +531,22 @@ button.orah-trade-glass-cta:focus-visible {
   filter: saturate(1.04);
 }
 
-button.orah-trade-glass-cta:not(:disabled):not([aria-disabled="true"]):hover::after,
-button.orah-trade-glass-cta:not(:disabled):not([aria-disabled="true"]):active::after,
-button.orah-trade-glass-cta:focus-visible::after {
-  background-position: -120% 0;
-  opacity: 0.92;
-}
-
-button.orah-trade-glass-cta:disabled {
-  --glass-sheen-opacity: 0.045;
-}
-
-button.orah-trade-glass-cta:disabled::after {
-  opacity: 0.18;
-}
-
-button:focus-visible,
-input[type="button"]:focus-visible,
-input[type="submit"]:focus-visible,
-input[type="reset"]:focus-visible,
-.orah-glass-button:focus-visible {
+button.orah-trade-glass-cta:focus-visible {
   outline: 2px solid hsl(var(--ring));
   outline-offset: 2px;
 }
 
-button:disabled,
-input[type="button"]:disabled,
-input[type="submit"]:disabled,
-input[type="reset"]:disabled,
-.orah-glass-button:disabled {
+button.orah-trade-glass-cta:disabled {
+  --glass-sheen-opacity: 0.045;
   box-shadow: none;
+  filter: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  button,
-  input[type="button"],
-  input[type="submit"],
-  input[type="reset"],
-  .orah-glass-button,
-  .orah-trade-glass-cta,
-  button.orah-trade-glass-cta::after {
+  .orah-trade-glass-cta {
     transition: none;
   }
-  button:not(:disabled):hover,
-  button:not(:disabled):active,
-  input[type="button"]:not(:disabled):hover,
-  input[type="button"]:not(:disabled):active,
-  input[type="submit"]:not(:disabled):hover,
-  input[type="submit"]:not(:disabled):active,
-  input[type="reset"]:not(:disabled):hover,
-  input[type="reset"]:not(:disabled):active,
-  .orah-glass-button:not(:disabled):hover,
-  .orah-glass-button:not(:disabled):active {
-    transform: none;
+  .orah-trade-glass-cta {
+    --glass-sheen-opacity: 0.08;
   }
 }

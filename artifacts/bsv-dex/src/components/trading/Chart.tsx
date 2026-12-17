@@ -1575,7 +1575,7 @@ function OrahChart({
       </div>
 
       {onRangeChange && (
-        <div className="glass-control-rail shrink-0 border-b" style={{ borderColor: col.grid }}>
+        <div className="shrink-0 border-b" style={{ borderColor: col.grid }}>
           {candleControls ?? (!hideIntervalBar && <ChartTimeControls kind="candles" value={interval}
             onChange={value => onIntervalChange?.(value)} />)}
           <ChartTimeControls kind="range" value={range} onChange={value => {
@@ -1587,7 +1587,7 @@ function OrahChart({
         </div>
       )}
       {/* ── TOOLBAR ── */}
-      <div className="glass-control-rail flex items-center gap-0.5 px-1.5 py-1 border-b shrink-0 overflow-x-auto scrollbar-hide" style={{ borderColor: col.grid }}>
+      <div className="flex items-center gap-0.5 px-1.5 py-1 border-b shrink-0 overflow-x-auto scrollbar-hide" style={{ borderColor: col.grid }}>
 
         {/* Intervals — hidden when parent provides its own interval UI */}
         {!hideIntervalBar && !onRangeChange && (

@@ -2037,7 +2037,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   return (
     <div className="flex flex-col bg-background overflow-x-hidden" style={{ height: "100%" }}>
       {/* ── HEADER ── */}
-      <div className="glass-control-rail shrink-0 flex items-center px-3 pt-3 pb-2 border-b border-border gap-2">
+      <div className="shrink-0 flex items-center px-3 pt-3 pb-2 border-b border-border gap-2">
         {/* ≡ Three-lines market selector button */}
         <button
           onClick={() => setSelectorOpen(true)}
@@ -2154,7 +2154,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
             onIntervalChange={handleIntervalChange}
             hideIntervalBar={true}
             candleControls={
-              <div className="glass-control-rail flex items-center gap-0 border-b border-border bg-card overflow-x-auto no-scrollbar px-2 py-1.5">
+              <div className="flex items-center gap-0 border-b border-border bg-card overflow-x-auto no-scrollbar px-2 py-1.5">
                 <ChartTimeControls kind="candles" value={interval} onChange={handleIntervalChange} />
                 <div className="w-px h-5 mx-2 bg-border shrink-0" />
                 {INDICATORS.map(ind => (
@@ -2233,7 +2233,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
         })()}
 
         {/* ── BOTTOM TABS: ORDER BOOK / MARKET TRADES / MY ORDERS ── */}
-        <div className="glass-control-rail flex border-b border-border">
+        <div className="flex border-b border-border">
           {([
             { key: "orderbook" as BottomTab, label: "Order Book",    Icon: ListOrdered },
             { key: "trades"    as BottomTab, label: "Market Trades", Icon: Clock },
@@ -3619,7 +3619,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                 "orah-trade-glass-cta glass-motion-surface orah-trade-glass-cta--buy flex-1 py-3 rounded-xl text-sm font-bold text-white transition-all active:opacity-80",
                 isSubmitting ? "opacity-50 cursor-not-allowed"
                   : side === "buy" && showOrderForm && amtNum > 0
-                  ? "opacity-100"
+                  ? "opacity-100 scale-[1.01]"
                   : "opacity-85"
               )}
               style={{ backgroundColor: "#16a34a" }}
@@ -3648,7 +3648,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                 "orah-trade-glass-cta glass-motion-surface orah-trade-glass-cta--sell flex-1 py-3 rounded-xl text-sm font-bold text-white transition-all active:opacity-80",
                 isSubmitting || (side === "sell" && showOrderForm && amtNum > 0 && !walletMax.sellGasReady) ? "opacity-50 cursor-not-allowed"
                   : side === "sell" && showOrderForm && amtNum > 0
-                  ? "opacity-100"
+                  ? "opacity-100 scale-[1.01]"
                   : "opacity-85"
               )}
               style={{ backgroundColor: "#dc2626" }}

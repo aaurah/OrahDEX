@@ -1951,8 +1951,8 @@ export function OrderForm({
             className={cn(
               "orah-trade-glass-cta glass-motion-surface w-full py-3.5 rounded-xl font-bold text-sm mt-2 transition-all flex items-center justify-center gap-2",
               side === "buy"
-                ? "orah-trade-glass-cta--buy bg-buy text-white"
-                : "orah-trade-glass-cta--sell bg-sell text-white",
+                ? "orah-trade-glass-cta--buy bg-buy text-white hover:-translate-y-0.5 active:translate-y-0"
+                : "orah-trade-glass-cta--sell bg-sell text-white hover:-translate-y-0.5 active:translate-y-0",
               (!canSubmit || (precheckResult != null && !precheckResult.ok)) && "opacity-60 cursor-not-allowed !transform-none"
             )}
           >

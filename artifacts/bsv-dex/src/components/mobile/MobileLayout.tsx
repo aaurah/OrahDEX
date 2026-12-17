@@ -100,7 +100,7 @@ export function MobileLayout({ children }: { children: React.ReactNode }) {
           <button
             onClick={cycleTheme}
             title={`Theme: ${themeLabel}`}
-            className="glass-bar-control w-9 h-9 flex items-center justify-center rounded-xl bg-transparent text-muted-foreground hover:bg-secondary/60 active:bg-secondary transition-colors shrink-0 mr-2"
+            className="w-9 h-9 flex items-center justify-center rounded-xl bg-secondary/60 text-muted-foreground active:bg-secondary transition-colors shrink-0 mr-2"
           >
             <ThemeIcon size={18} className="text-foreground/80" />
           </button>
@@ -110,7 +110,7 @@ export function MobileLayout({ children }: { children: React.ReactNode }) {
           <button
             onClick={() => navigate("/qr-scan")}
             title="QR Scanner"
-            className="glass-bar-control w-9 h-9 flex items-center justify-center rounded-xl bg-transparent text-muted-foreground hover:bg-secondary/60 active:bg-secondary transition-colors shrink-0 mr-1.5"
+            className="w-9 h-9 flex items-center justify-center rounded-xl bg-secondary/60 text-muted-foreground active:bg-secondary transition-colors shrink-0 mr-1.5"
           >
             <QrCode size={17} className="text-foreground/80" />
           </button>
@@ -161,8 +161,8 @@ export function MobileLayout({ children }: { children: React.ReactNode }) {
                 aria-current={active ? "page" : undefined}
                 title={tab.label}
                 className={`
-                  glass-bar-control flex h-11 shrink-0 items-center justify-center rounded-full
-                  transition-all duration-200
+                  flex h-11 shrink-0 items-center justify-center rounded-full
+                  transition-all duration-200 active:scale-95
                   ${active
                     ? "w-14 border border-primary/30 bg-primary/15 text-primary shadow-[0_0_18px_hsl(var(--primary)/0.16)]"
                     : "w-11 border border-transparent text-muted-foreground hover:bg-secondary/60 hover:text-foreground"

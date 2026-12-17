@@ -6,7 +6,7 @@ export function ChartTimeControls({ kind, value, onChange }: {
   const options = kind === "candles" ? CANDLE_INTERVALS : CHART_RANGES.map(id => ({ id, label: id }));
   return (
     <div role="group" aria-label={kind === "candles" ? "Candle interval" : "Chart range"}
-      className="glass-control-rail flex shrink-0 items-center gap-0.5 overflow-x-auto no-scrollbar px-1.5 py-1">
+      className="flex shrink-0 items-center gap-0.5 overflow-x-auto no-scrollbar px-1.5 py-1">
       <span className="shrink-0 px-1 text-[10px] font-semibold text-muted-foreground">
         {kind === "candles" ? "Candles" : "View"}
       </span>

@@ -921,7 +921,7 @@ export function FuturesTrading() {
                   <button
                     onClick={() => handleFuturesSubmit("buy")}
                     disabled={futuresSubmitting}
-                    className="orah-trade-glass-cta glass-motion-surface orah-trade-glass-cta--buy flex-1 bg-green-500 hover:bg-green-500/90 text-white font-bold py-3 rounded-xl text-sm transition-all disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
+                    className="orah-trade-glass-cta glass-motion-surface orah-trade-glass-cta--buy flex-1 bg-green-500 hover:bg-green-500/90 text-white font-bold py-3 rounded-xl text-sm transition-all hover:-translate-y-0.5 active:translate-y-0 disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
                   >
                     {futuresSubmitting && futuresSide === "buy" ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
                     Buy / Long
@@ -929,7 +929,7 @@ export function FuturesTrading() {
                   <button
                     onClick={() => handleFuturesSubmit("sell")}
                     disabled={futuresSubmitting}
-                    className="orah-trade-glass-cta glass-motion-surface orah-trade-glass-cta--sell flex-1 bg-red-500 hover:bg-red-500/90 text-white font-bold py-3 rounded-xl text-sm transition-all disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
+                    className="orah-trade-glass-cta glass-motion-surface orah-trade-glass-cta--sell flex-1 bg-red-500 hover:bg-red-500/90 text-white font-bold py-3 rounded-xl text-sm transition-all hover:-translate-y-0.5 active:translate-y-0 disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
                   >
                     {futuresSubmitting && futuresSide === "sell" ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
                     Sell / Short
