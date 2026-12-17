@@ -13,7 +13,7 @@ import {
   getAccount as wagmiGetAccount,
   sendTransaction as wagmiSendTransaction,
 } from "@wagmi/core";
-import { ESCROW_ADDRESSES, ESCROW_ABI, ORDERBOOK_ESCROW_ABI, ESCROW_CHAIN_ID } from "./escrowConfig";
+import { ESCROW_ADDRESSES, ESCROW_ABI, ORDERBOOK_ESCROW_ABI, ESCROW_CHAIN_ID, isEscrowSupported } from "./escrowConfig";
 import { readErc20SellGasBudget, readOrderGasBudget } from "./orderGasBudget";
 import { CHAIN_TOKEN_ADDRESSES, TOKEN_DECIMALS } from "./onChainLiquidity";
 import { CHAIN_RPC_URLS, CHAIN_RPC_FALLBACKS, getWagmiConfig } from "./reown";
@@ -37,7 +37,13 @@ export function escrowAddress(chainId: number | null | undefined): `0x${string}`
 
 /** True when the given chainId has an escrow contract deployed */
 export function hasEscrow(chainId: number | null | undefined): boolean {
-  return !!escrowAddress(chainId);
+  return chainId != null && isEscrowSupported(chainId);
+}
+
+function assertLegacyEscrowLockEnabled(): void {
+  throw new Error(
+    "New deposits to the legacy generic escrow are disabled. Use the verified orderbook escrow or recover an existing deposit with the depositor-only cancel path.",
+  );
 }
 
 // ── Amount computation ─────────────────────────────────────────────────────────
@@ -421,6 +427,7 @@ export async function lockEthViaInjected(
   from:       string,
   chainId:    number,
 ): Promise<EscrowTxResult> {
+  assertLegacyEscrowLockEnabled();
   const escrow = escrowAddress(chainId);
   if (!escrow) throw new Error(`No escrow on chainId ${chainId}`);
   const eth = (window as any).ethereum;
@@ -450,6 +457,7 @@ export async function lockErc20ViaInjected(
   from:         string,
   chainId:      number,
 ): Promise<EscrowTxResult> {
+  assertLegacyEscrowLockEnabled();
   const escrow = escrowAddress(chainId);
   if (!escrow) throw new Error(`No escrow on chainId ${chainId}`);
   const eth = (window as any).ethereum;
@@ -491,6 +499,7 @@ export async function lockEthUniversal(
   from:      string,
   chainId:   number,
 ): Promise<EscrowTxResult> {
+  assertLegacyEscrowLockEnabled();
   const escrow = escrowAddress(chainId);
   if (!escrow) throw new Error(`No escrow contract on chainId ${chainId}`);
   const txHash = await sendTxUniversal({
@@ -513,6 +522,7 @@ export async function lockErc20Universal(
   from:         string,
   chainId:      number,
 ): Promise<EscrowTxResult> {
+  assertLegacyEscrowLockEnabled();
   const escrow = escrowAddress(chainId);
   if (!escrow) throw new Error(`No escrow contract on chainId ${chainId}`);
 
@@ -1084,6 +1094,7 @@ export async function lockEthViaOrah(
   from:      string,
   chainId:   number,
 ): Promise<EscrowTxResult> {
+  assertLegacyEscrowLockEnabled();
   const escrow = escrowAddress(chainId);
   if (!escrow) throw new Error(`No escrow on chainId ${chainId}`);
   const client = await getOrahWalletClient(from, chainId);
@@ -1110,6 +1121,7 @@ export async function lockErc20ViaOrah(
   from:         string,
   chainId:      number,
 ): Promise<EscrowTxResult> {
+  assertLegacyEscrowLockEnabled();
   const escrow = escrowAddress(chainId);
   if (!escrow) throw new Error(`No escrow on chainId ${chainId}`);
   const client = await getOrahWalletClient(from, chainId);
@@ -1278,6 +1290,7 @@ export async function lockEthViaReown(
   rawAmount: bigint,
   chainId:   number,
 ): Promise<EscrowTxResult> {
+  assertLegacyEscrowLockEnabled();
   const escrow = escrowAddress(chainId);
   if (!escrow) throw new Error(`No escrow on chainId ${chainId}`);
 
@@ -1305,6 +1318,7 @@ export async function lockErc20ViaReown(
   rawAmount:    bigint,
   chainId:      number,
 ): Promise<EscrowTxResult> {
+  assertLegacyEscrowLockEnabled();
   const escrow = escrowAddress(chainId);
   if (!escrow) throw new Error(`No escrow on chainId ${chainId}`);
 

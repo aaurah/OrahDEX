@@ -1,8 +1,9 @@
 /**
- * EVM → BSV Swap Intent Routes
+ * Legacy EVM → BSV Swap Intent Routes
  *
- * Tracks cross-chain swaps where the user locks EVM tokens in the OrahDEX
- * escrow contract and a solver delivers BSV to their BSV receive address.
+ * Read routes remain available for existing intent records. New registration,
+ * lock recording, and solver fills are disabled pending independent escrow
+ * recipient and destination-payment verification.
  *
  *   POST  /evm-to-bsv-intent            — Register a new swap intent
  *   PUT   /evm-to-bsv-intent/:id/lock   — Record the EVM lock tx hash (owner only)
@@ -26,6 +27,7 @@ import { eq, desc } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
 
 const router = Router();
+const EVM_TO_BSV_INTENTS_ENABLED = false;
 
 function sanitize(err: unknown): string {
   if (err instanceof Error) return err.message;
@@ -45,6 +47,11 @@ const BSV_TXID_RE    = /^[0-9a-fA-F]{64}$/i;
 // ── POST /evm-to-bsv-intent ───────────────────────────────────────────────────
 
 router.post("/evm-to-bsv-intent", async (req, res) => {
+  if (!EVM_TO_BSV_INTENTS_ENABLED) {
+    return res.status(503).json({
+      error: "New EVM-to-BSV locks are paused until the recipient-bound escrow and destination payment verification are independently verified. No intent was created.",
+    });
+  }
   try {
     const {
       userEvmAddress,
@@ -123,6 +130,11 @@ router.post("/evm-to-bsv-intent", async (req, res) => {
 // ── PUT /evm-to-bsv-intent/:id/lock — record on-chain lock (owner only) ───────
 
 router.put("/evm-to-bsv-intent/:id/lock", async (req, res) => {
+  if (!EVM_TO_BSV_INTENTS_ENABLED) {
+    return res.status(503).json({
+      error: "EVM-to-BSV lock recording is paused until the on-chain deposit and recipient binding are verified. No intent status changed.",
+    });
+  }
   const { id } = req.params;
   const { evmLockTxHash, userEvmAddress, signature } = req.body as {
     evmLockTxHash:  string;
@@ -214,6 +226,11 @@ router.put("/evm-to-bsv-intent/:id/lock", async (req, res) => {
 // key in the X-Solver-Key header. Without it the endpoint returns 403.
 
 router.post("/evm-to-bsv-intent/:id/fill", async (req, res) => {
+  if (!EVM_TO_BSV_INTENTS_ENABLED) {
+    return res.status(503).json({
+      error: "EVM-to-BSV fills are paused until destination payment verification is independently enforced. No intent status changed.",
+    });
+  }
   const { id } = req.params;
 
   // API key guard — fail-closed: if SOLVER_API_KEY is not configured the

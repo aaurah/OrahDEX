@@ -1,12 +1,9 @@
 /**
  * escrowRelayer.ts — On-chain settlement for self-custody (escrow) trades.
  *
- * When a buyer and seller both lock their funds into the OrahDEXEscrow
- * contract before a match, this module is responsible for the second half
- * of the atomic swap: the relayer (= deployer wallet) calls
- *   release(orderId, recipient)
- * for each leg, sending the seller's locked base asset to the buyer's
- * wallet and the buyer's locked quote asset to the seller's wallet.
+ * Legacy generic escrow reads remain available so existing deposits can block
+ * unsafe matching. New locks and relayer releases are disabled because deployed
+ * legacy contracts let the relayer choose an arbitrary recipient.
  *
  * Required env: EVM_WALLET_SECRET — the relayer's private key (hex,
  * with or without 0x prefix). The deployer of OrahDEXEscrow is the only
@@ -15,14 +12,12 @@
 
 import {
   createPublicClient,
-  createWalletClient,
   http,
   parseAbi,
   keccak256,
   toBytes,
   type Hex,
 } from "viem";
-import { privateKeyToAccount } from "viem/accounts";
 import {
   mainnet, sepolia,
   base, baseSepolia,
@@ -57,14 +52,10 @@ export const ESCROW_ABI = parseAbi([
 // would be unrecoverable because the relayer controls no key for it.
 const PLACEHOLDER_ESCROW_ADDRESS = "0xeE234cEb85697b64800E696699b7841e00413B4f" as const;
 
-// Populated as contracts are deployed on each chain.
-// Deploy script (deploy-escrow-standalone.mjs) writes addresses here automatically.
+// Historical addresses. A manifest entry does not prove a live deployment.
 export const ESCROW_ADDRESSES: Record<number, `0x${string}`> = {
   // ── Mainnets ────────────────────────────────────────────────────────────────
-  // NOTE: All mainnet entries below still point to the placeholder address.
-  //       They are intentionally NOT in DEPLOYED_ESCROW_CHAINS and will be
-  //       blocked at the API level until the contract is deployed and verified
-  //       on each chain.  Update both maps when deploying to a new chain.
+  // These placeholder entries are not trusted for writes.
   1:      PLACEHOLDER_ESCROW_ADDRESS,   // Ethereum      — deploy pending
   10:     PLACEHOLDER_ESCROW_ADDRESS,   // Optimism      — deploy pending
   56:     PLACEHOLDER_ESCROW_ADDRESS,   // BSC           — deploy pending
@@ -78,7 +69,7 @@ export const ESCROW_ADDRESSES: Record<number, `0x${string}`> = {
   1329:   PLACEHOLDER_ESCROW_ADDRESS,   // Sei           — deploy pending
   130:    PLACEHOLDER_ESCROW_ADDRESS,   // Unichain      — deploy pending
   // ── Testnets ────────────────────────────────────────────────────────────────
-  11155111: "0x4deb6023abD9E1C640aDa35201be8ff591d21cF2", // Sepolia — DEPLOYED ✓
+  11155111: "0x4deb6023abD9E1C640aDa35201be8ff591d21cF2", // legacy address; read-only recovery scan
   // 84532:   "0x...",                                      // Base Sepolia   — deploy pending
   // 421614:  "0x...",                                      // Arb Sepolia    — deploy pending
   // 11155420:"0x...",                                      // Op Sepolia     — deploy pending
@@ -87,16 +78,11 @@ export const ESCROW_ADDRESSES: Record<number, `0x${string}`> = {
   // 43113:   "0x...",                                      // Avax Fuji      — deploy pending
 };
 
-/**
- * Chain IDs where the escrow contract is actually deployed and verified.
- * Any chain NOT in this set must be blocked, even if ESCROW_ADDRESSES has
- * an entry (which may be the placeholder address).
- * Add a chain ID here only after deploying + verifying the contract on-chain
- * and updating ESCROW_ADDRESSES to the real deployed address.
- */
-export const DEPLOYED_ESCROW_CHAINS = new Set<number>([
-  11155111, // Sepolia — the only chain with a real deployed contract
-]);
+/** Chains scanned for legacy deposits; this is not deployment verification. */
+export const ESCROW_READ_CHAINS = new Set<number>([11155111]);
+
+/** No generic legacy escrow chain is approved for new locking or release. */
+export const DEPLOYED_ESCROW_CHAINS = new Set<number>();
 
 /**
  * Returns true only for chains where the escrow contract is both present in
@@ -181,9 +167,6 @@ const EXPLORER: Record<number, string> = {
   43113:    "https://testnet.snowtrace.io/tx/",
 };
 
-// Read lazily so the module loads even when EVM_WALLET_SECRET is absent.
-const EVM_WALLET_SECRET = process.env.EVM_WALLET_SECRET ?? "";
-
 export function escrowExplorerUrl(chainId: number, txHash: string): string {
   const base = EXPLORER[chainId] ?? EXPLORER[1]!;
   return `${base}${txHash}`;
@@ -194,21 +177,6 @@ export function isEscrowChain(chainId: number): boolean {
 }
 
 // ── Relayer key handling ──────────────────────────────────────────────────────
-
-/**
- * Returns the relayer private key as a 0x-prefixed hex string, or null
- * when EVM_WALLET_SECRET is not a private key (e.g. a random passphrase).
- * Without a real key we fall back to logging the intended release without
- * broadcasting — the trade still records as filled internally.
- */
-function getRelayerPrivateKey(): Hex | null {
-  const raw = EVM_WALLET_SECRET;
-  const stripped = raw.startsWith("0x") ? raw.slice(2) : raw;
-  if (stripped.length === 64 && /^[0-9a-fA-F]+$/.test(stripped)) {
-    return ("0x" + stripped) as Hex;
-  }
-  return null;
-}
 
 // ── orderId → bytes32 (must match the dApp's encoding) ────────────────────────
 
@@ -252,7 +220,7 @@ export interface FoundEscrowDeposit {
 export async function findEscrowDeposits(
   orderId: string,
 ): Promise<FoundEscrowDeposit[]> {
-  const chainIds = [...DEPLOYED_ESCROW_CHAINS];
+  const chainIds = [...ESCROW_READ_CHAINS];
   const results = await Promise.all(
     chainIds.map(async (chainId) => {
       const dep = await getEscrowDeposit(orderId, chainId);
@@ -389,79 +357,15 @@ export interface ReleaseResult {
  * the chain has no escrow deployed, the deposit doesn't exist, or the
  * deposit has already been released. Idempotent against double-release.
  */
-const RELEASE_TIMEOUT_MS = 90_000;
-
 export async function releaseEscrow(
-  orderId:   string,
-  recipient: string,
-  chainId:   number,
+  _orderId:   string,
+  _recipient: string,
+  chainId:    number,
 ): Promise<ReleaseResult> {
-  // Safety gate: block any chain that doesn't have a real deployed contract.
-  // All mainnet chains currently map to the placeholder address — accepting
-  // funds on those chains would make them unrecoverable.
-  if (!isEscrowDeployed(chainId)) {
-    return {
-      ok:     false,
-      reason: `Escrow contract not yet deployed on chain ${chainId}. ` +
-              `Escrow is only available on Sepolia (testnet) at this time. ` +
-              `Mainnet deployments are in progress — check back soon.`,
-    };
-  }
-
-  const escrow = ESCROW_ADDRESSES[chainId];
-  if (!escrow)     return { ok: false, reason: `no escrow on chainId ${chainId}` };
-  const chain = CHAIN_BY_ID[chainId as keyof typeof CHAIN_BY_ID];
-  const rpc   = RPC_URLS[chainId];
-  if (!chain || !rpc) return { ok: false, reason: `no rpc for chainId ${chainId}` };
-
-  const key = getRelayerPrivateKey();
-  if (!key) return { ok: false, reason: "EVM_WALLET_SECRET is not a private key — relayer cannot sign" };
-
-  // Idempotency: skip if there's no deposit or it's already released.
-  const dep = await getEscrowDeposit(orderId, chainId);
-  if (!dep)              return { ok: false, reason: "no deposit for orderId" };
-  if (dep.released)      return { ok: true,  reason: "already released" };
-
-  const account = privateKeyToAccount(key);
-  const wallet  = createWalletClient({ account, chain, transport: http(rpc) });
-  const pub     = createPublicClient({ chain, transport: http(rpc) });
-
-  // Use pending-tag nonce to avoid "nonce too low" when the relayer is
-  // releasing several orders in rapid succession (one per fill).
-  const nonce = await pub.getTransactionCount({
-    address:  account.address,
-    blockTag: "pending",
-  });
-
-  try {
-    // Enforce a hard timeout so a stuck RPC or unresponsive node cannot hang
-    // the relayer indefinitely, which would block subsequent escrow settlements.
-    const txHash = await Promise.race([
-      wallet.writeContract({
-        address: escrow,
-        abi:     ESCROW_ABI,
-        functionName: "release",
-        args:    [orderIdToBytes32(orderId), recipient as `0x${string}`],
-        nonce,
-      }),
-      new Promise<never>((_, reject) =>
-        setTimeout(
-          () => reject(new Error(`releaseEscrow timed out after ${RELEASE_TIMEOUT_MS / 1000}s on chain ${chainId}`)),
-          RELEASE_TIMEOUT_MS,
-        )
-      ),
-    ]);
-    const receipt = await pub.waitForTransactionReceipt({ hash: txHash });
-    if (receipt.status !== "success") {
-      return { ok: false, reason: `release reverted on-chain (tx ${txHash})` };
-    }
-    return { ok: true, txHash, explorerUrl: escrowExplorerUrl(chainId, txHash) };
-  } catch (err: any) {
-    // Surface revert reasons (e.g. "already released", "not relayer") so
-    // the caller can log them; the trade remains filled in the internal
-    // ledger so the UI is consistent regardless.
-    return { ok: false, reason: err?.shortMessage ?? err?.message ?? String(err) };
-  }
+  return {
+    ok: false,
+    reason: `Automatic release of legacy generic escrow deposits is disabled on chain ${chainId}; use the depositor-only cancellation path.`,
+  };
 }
 
 // ── Convenience: settle both legs of a matched trade ──────────────────────────

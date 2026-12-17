@@ -1254,14 +1254,9 @@ router.post("/orders", async (req, res) => {
         // ─────────────────────────────────────────────────────────────────────
         // ESCROW INTEGRITY PRECHECK — runs BEFORE any DB writes / fillResult.
         // ─────────────────────────────────────────────────────────────────────
-        // `release(orderId)` drains the WHOLE deposit, so once any escrow
-        // deposit exists for either order, the only safe settlement is a
-        // single fill that consumes both orders completely. Anything else
-        // (partial fill, cross-chain mismatch, one-sided lock) would leave
-        // funds either over-released or unreachable. We must skip this match
-        // entirely — no DB updates, no fillResult — and let the user cancel
-        // their order to refund. Detected escrow chains are reused later to
-        // avoid double-scanning all chains.
+        // Legacy generic escrow is never released: deployed instances let the
+        // relayer choose the recipient. Any discovered deposit blocks matching
+        // before order writes so the depositor can recover it directly.
         //
         // Note on `bothEvmExternal=false` orders: bots / internal-ledger
         // counterparties can never have an escrow deposit (only self-custody
@@ -1309,11 +1304,8 @@ router.post("/orders", async (req, res) => {
               prefetchedBuyerChain !== null || prefetchedSellerChain !== null;
 
             // ── Deposit amount must cover the leg it releases ────────────
-            // `release(orderId, recipient)` pays out the WHOLE deposit, so a
-            // party who locked far less than their order — a dust amount, or a
-            // token with different decimals — would still receive the
-            // counterparty's full leg. Compare the deposit with the amount
-            // this fill needs before anything is released.
+            // Keep amount comparisons in the recovery diagnostics, but never
+            // release a legacy generic escrow deposit from this matcher.
             const legProblems: string[] = [];
             const buyerDep = buyerDeposits[0];
             if (buyerDep) {
@@ -1384,8 +1376,25 @@ router.post("/orders", async (req, res) => {
               );
               continue;  // try next match
             }
-            // Cross-chain escrow (buyer on chainA, seller on chainB): the escrow
-            // relayer releases each leg on its own chain, so this is now supported.
+            // Legacy generic escrow is recipient-unbound on deployed instances.
+            // Keep the read-only recovery scan, but do not match or release a
+            // deposit until it is cancelled by its depositor and re-funded via
+            // the recipient-bound orderbook escrow.
+            if (escrowAnyDeposit) {
+              for (const addr of [buyerAddress, sellerAddress]) {
+                pushNotification(addr, {
+                  type:  "settlement_skipped",
+                  title: "Legacy escrow recovery required",
+                  body:  "This order has a deposit in the legacy generic escrow. Automatic matching and release are disabled; the depositor must cancel it from their wallet before placing a new order.",
+                  pair:  symbol,
+                });
+              }
+              req.log.warn(
+                { incomingId: id, matchId: match.id, prefetchedBuyerChain, prefetchedSellerChain },
+                "orders: legacy generic escrow deposit found — skipping match and preserving depositor recovery",
+              );
+              continue;
+            }
           }
         }
 
@@ -1465,12 +1474,8 @@ router.post("/orders", async (req, res) => {
               isCrossChain:     false,
             };
           } else {
-            // ── Standard path: BSV OP_RETURN + internal ledger settlement ──
-            // Architecture (per BSV Core DEX spec):
-            //   1. UTXO-scripted swap contract: for cross-chain trades (EVM ↔ BSV),
-            //      generate a P2SH HTLC — the secretHash is embedded in the OP_RETURN.
-            //   2. OP_RETURN audit record (v2): immutable on-chain record.
-            //   3. Real broadcast via settlement wallet UTXO (best-effort).
+            // ── Standard same-network path: BSV OP_RETURN audit + ledger ───
+            // Cross-network fills were rejected before any settlement effects.
             fillResult = await settleSpotFill({
               tradeId,
               newOrderId:    id,
@@ -1525,7 +1530,7 @@ router.post("/orders", async (req, res) => {
               pushNotification(addr, {
                 type:  "settlement_skipped",
                 title: "Cross-chain fill skipped",
-                body:  "A cross-chain match was found but the HTLC could not be generated. The fill was skipped to protect fund safety — your order remains open.",
+                body:  "Cross-chain settlement is paused until both claim and refund paths are signature-bound and independently verifiable. Your order remains open and no settlement was recorded.",
                 pair:  symbol,
               });
             }

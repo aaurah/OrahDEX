@@ -13,10 +13,9 @@ import { Router } from "express";
 import { db } from "@workspace/db";
 import { marketsTable, htlcLocksTable, ordersTable, keepersTable } from "@workspace/db/schema";
 import { eq, ilike, and, sum, sql as drizzleSql, or, ne } from "drizzle-orm";
-import { randomUUID } from "crypto";
 import { logger } from "../lib/logger.js";
 import { FALLBACK_PRICES, COINGECKO_IDS } from "../lib/priceUpdater.js";
-import { buildHtlc, verifySecret } from "../lib/htlc.js";
+import { verifySecret } from "../lib/htlc.js";
 import { BSV_NET } from "../lib/bsvNetworkConfig.js";
 
 const router = Router();
@@ -632,77 +631,9 @@ async function getBsvBlockHeight(): Promise<number> {
   }
 }
 
-// POST /v1/bridge/lock — create HTLC lock (BSV → EVM direction)
-router.post("/bridge/lock", async (req, res) => {
-  if (legacyBridgeUnavailable()) {
-    res.status(503).json({
-      error: "This legacy bridge endpoint is disabled because it cannot securely settle or refund an on-chain lock. No lock was created.",
-    });
-    return;
-  }
-
-  try {
-    const { amountBsv, senderBsvAddress, recipientEvmAddress, evmChainId = 1 } = req.body as {
-      amountBsv?: number;
-      senderBsvAddress?: string;
-      recipientEvmAddress?: string;
-      evmChainId?: number;
-    };
-
-    if (!amountBsv || isNaN(amountBsv) || amountBsv <= 0) {
-      res.status(400).json({ error: "amountBsv must be a positive number" });
-      return;
-    }
-    if (amountBsv > 1000) {
-      res.status(400).json({ error: "Single bridge amount capped at 1,000 BSV" });
-      return;
-    }
-
-    const currentBlock  = await getBsvBlockHeight();
-    const locktimeBlocks = currentBlock + 144; // ~24h
-    const htlc = buildHtlc({ locktimeBlocks });
-    const lockId = randomUUID();
-
-    await db.insert(htlcLocksTable).values({
-      id: lockId,
-      secret: htlc.secret,
-      secretHash: htlc.secretHash,
-      htlcAddress: htlc.htlcAddress,
-      redeemScript: htlc.redeemScript,
-      amountBsv: amountBsv.toString(),
-      locktimeBlocks,
-      senderBsvAddress: senderBsvAddress ?? null,
-      recipientEvmAddress: recipientEvmAddress ?? null,
-      evmChainId,
-      status: "pending",
-      createdAtBlock: currentBlock,
-    });
-
-    logger.info({ lockId, htlcAddress: htlc.htlcAddress, amountBsv }, "Bridge lock created via /v1");
-
-    res.json({
-      lockId,
-      htlcAddress: htlc.htlcAddress,
-      redeemScript: htlc.redeemScript,
-      secretHash: htlc.secretHash,
-      amountBsv,
-      locktimeBlocks,
-      currentBlock,
-      expiresInBlocks: 144,
-      expiresIn: "~24 hours",
-      status: "pending",
-      routerAddress: CHAIN_ROUTERS[evmChainId] ?? CHAIN_ROUTERS[1],
-      instructions: [
-        `Send exactly ${amountBsv} BSV to: ${htlc.htlcAddress}`,
-        "This legacy flow is testnet-only. Never send real BSV.",
-        "Automatic EVM minting and refunds are not implemented by this endpoint.",
-        `Test locktime: block ${locktimeBlocks}.`,
-      ],
-    });
-  } catch (err: any) {
-    logger.error({ err: err?.message }, "POST /v1/bridge/lock failed");
-    res.status(500).json({ error: "Failed to create bridge lock" });
-  }
+// POST /v1/bridge/lock — deliberately disabled until secure signing and funding exist.
+router.post("/bridge/lock", (_req, res) => {
+  res.status(503).json({ error: LEGACY_BRIDGE_DISABLED_ERROR });
 });
 
 // POST /v1/bridge/reveal — relayer reveals the preimage to claim BSV

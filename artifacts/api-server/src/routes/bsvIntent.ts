@@ -1,7 +1,9 @@
 /**
  * BSV Intent Settlement Routes — OrahDEX
  *
- * REST API for the production BSV cross-chain intent settlement system.
+ * Legacy BSV cross-chain intent API. Reads remain available for review;
+ * new locks, claims, and automated refunds are paused because the old on-chain
+ * script did not bind either spend path to the authorized key.
  *
  * ── Lifecycle ──────────────────────────────────────────────────────────────
  *
@@ -10,15 +12,14 @@
  *   GET    /api/bsv-intent/:id       — Get intent status + details
  *   POST   /api/bsv-intent/:id/fill  — Solver reports destination-chain payment
  *   POST   /api/bsv-intent/:id/refund — Request manual refund (watcher handles auto)
- *   DELETE /api/bsv-intent/:id       — Cancel PENDING_FUNDING intent
+ *   DELETE /api/bsv-intent/:id       — Disabled; funding state cannot be assumed from DB alone
  *
  * ── Security ───────────────────────────────────────────────────────────────
  *
  *   • Secrets are NEVER returned to the caller. Only intentHash, htlcAddress,
  *     redeemScript (for the user to verify the script before funding), and
  *     the public intent payload are exposed.
- *   • The solver fill endpoint requires the solver to provide a payment txid
- *     on the destination chain. The watcher cross-checks this before claiming.
+ *   • A source-level feature gate blocks creation, cancellation, and spend-state changes.
  *   • Nonces are server-generated to guarantee freshness.
  */
 
@@ -39,6 +40,7 @@ import {
 import { getBsvChainStatus } from "../lib/bsvChainMonitor.js";
 
 const router = Router();
+const BSV_HTLC_INTENTS_ENABLED = false;
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -83,6 +85,11 @@ function safeIntent(row: typeof bsvIntentSessionsTable.$inferSelect) {
 
 // ── POST /api/bsv-intent — create ─────────────────────────────────────────
 router.post("/bsv-intent", async (req, res) => {
+  if (!BSV_HTLC_INTENTS_ENABLED) {
+    return res.status(503).json({
+      error: "New BSV cross-chain locks are paused until both spend paths require the correct signatures and the funded transaction is verified. No lock was created.",
+    });
+  }
   try {
     const {
       userAddress,
@@ -260,6 +267,11 @@ router.get("/bsv-intent/:id", async (req, res) => {
 
 // ── POST /api/bsv-intent/:id/fill — solver reports payment ────────────────
 router.post("/bsv-intent/:id/fill", async (req, res) => {
+  if (!BSV_HTLC_INTENTS_ENABLED) {
+    return res.status(503).json({
+      error: "BSV cross-chain claiming is paused pending authenticated claim signing. No intent status changed.",
+    });
+  }
   try {
     const { id } = req.params;
     const { solverPaymentTxid, solverAddress, fillNote } = req.body as {
@@ -320,6 +332,11 @@ router.post("/bsv-intent/:id/fill", async (req, res) => {
 
 // ── POST /api/bsv-intent/:id/refund — manual refund request ───────────────
 router.post("/bsv-intent/:id/refund", async (req, res) => {
+  if (!BSV_HTLC_INTENTS_ENABLED) {
+    return res.status(503).json({
+      error: "Automated legacy BSV refunds are paused because the deployed script does not bind the refund spend to the depositor. No intent status changed.",
+    });
+  }
   try {
     const { id } = req.params;
     const rows = await db
@@ -363,7 +380,7 @@ router.post("/bsv-intent/:id/refund", async (req, res) => {
 
     return res.json({
       status:        "EXPIRED",
-      message:       "Intent marked as expired. The watcher will broadcast the CLTV refund transaction.",
+      message:       "Intent marked expired. No refund is broadcast; verify the output and prepare recovery separately.",
       deadlineBlocks: intent.deadlineBlocks,
       redeemScript:   intent.redeemScript,
       htlcAddress:    intent.htlcAddress,
@@ -376,6 +393,11 @@ router.post("/bsv-intent/:id/refund", async (req, res) => {
 
 // ── DELETE /api/bsv-intent/:id — cancel before funding ────────────────────
 router.delete("/bsv-intent/:id", async (req, res) => {
+  if (!BSV_HTLC_INTENTS_ENABLED) {
+    return res.status(503).json({
+      error: "Legacy BSV intent cancellation is paused. Check the output on-chain before treating it as unfunded; no intent status changed.",
+    });
+  }
   try {
     const { id } = req.params;
     const { userAddress } = req.body as { userAddress: string };

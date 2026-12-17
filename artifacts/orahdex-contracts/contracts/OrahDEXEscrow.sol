@@ -13,10 +13,13 @@ import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
  *         cancelled by the user at any time.
  *
  *  Flow:
- *    BUY  order → user calls lockETH() or lockERC20() → escrow holds funds
+ *    BUY  order → user locks funds with a fixed recipient → escrow holds funds
  *    SELL order → (base asset locked off-chain via wallet signing; no escrow needed)
- *    Order fills → relayer calls release(orderId, recipient)
+ *    Order fills → relayer calls release(orderId); payout recipient cannot change
  *    Order cancel → user (or relayer) calls cancel(orderId)
+ *
+ *  This source is recipient-bound, but it does not change any existing
+ *  non-upgradeable deployments. See SECURITY-RECOVERY.md before any migration.
  */
 contract OrahDEXEscrow is ReentrancyGuard {
     using SafeERC20 for IERC20;
@@ -31,6 +34,7 @@ contract OrahDEXEscrow is ReentrancyGuard {
         uint256 amount;      // raw token units
         uint64  lockedAt;    // unix timestamp
         bool    released;    // true once released or cancelled
+        address recipient;   // immutable payout destination fixed at lock time
     }
 
     // orderId (keccak256 of DB UUID) → deposit
@@ -72,15 +76,31 @@ contract OrahDEXEscrow is ReentrancyGuard {
     // ── Lock functions ───────────────────────────────────────────────────────
 
     /**
-     * @notice Lock native ETH for a buy order.
+     * @notice Legacy one-argument entrypoint; intentionally reverts for new deposits.
      * @param orderId  keccak256 hash of the OrahDEX order UUID.
      */
     function lockETH(bytes32 orderId) external payable nonReentrant {
+        _lockETH(orderId, payable(address(0)));
+    }
+
+    /**
+     * @notice Lock native ETH with a payout recipient fixed at lock time.
+     * The legacy one-argument entrypoint is intentionally not usable for new
+     * deposits; it remains only to make old clients fail clearly.
+     */
+    function lockETH(bytes32 orderId, address payable recipient) external payable nonReentrant {
+        _lockETH(orderId, recipient);
+    }
+
+    function _lockETH(bytes32 orderId, address payable recipient) internal {
+        require(orderId != bytes32(0), "OrahDEXEscrow: zero orderId");
         require(msg.value > 0, "OrahDEXEscrow: zero ETH");
+        require(recipient != address(0), "OrahDEXEscrow: zero recipient");
         require(deposits[orderId].depositor == address(0), "OrahDEXEscrow: already locked");
 
         deposits[orderId] = Deposit({
             depositor: msg.sender,
+            recipient: recipient,
             token:     address(0),
             amount:    msg.value,
             lockedAt:  uint64(block.timestamp),
@@ -103,14 +123,41 @@ contract OrahDEXEscrow is ReentrancyGuard {
         address token,
         uint256 amount
     ) external nonReentrant {
+        // Legacy signature cannot bind a payout recipient; reject it.
+        _lockERC20(orderId, token, amount, address(0));
+    }
+
+    function lockERC20(
+        bytes32 orderId,
+        address token,
+        uint256 amount,
+        address recipient
+    ) external nonReentrant {
+        _lockERC20(orderId, token, amount, recipient);
+    }
+
+    function _lockERC20(
+        bytes32 orderId,
+        address token,
+        uint256 amount,
+        address recipient
+    ) internal {
+        require(orderId != bytes32(0), "OrahDEXEscrow: zero orderId");
         require(amount > 0,           "OrahDEXEscrow: zero amount");
         require(token  != address(0), "OrahDEXEscrow: invalid token");
+        require(recipient != address(0), "OrahDEXEscrow: zero recipient");
         require(deposits[orderId].depositor == address(0), "OrahDEXEscrow: already locked");
 
+        uint256 beforeBalance = IERC20(token).balanceOf(address(this));
         IERC20(token).safeTransferFrom(msg.sender, address(this), amount);
+        require(
+            IERC20(token).balanceOf(address(this)) - beforeBalance == amount,
+            "OrahDEXEscrow: inexact token deposit"
+        );
 
         deposits[orderId] = Deposit({
             depositor: msg.sender,
+            recipient: recipient,
             token:     token,
             amount:    amount,
             lockedAt:  uint64(block.timestamp),
@@ -127,11 +174,13 @@ contract OrahDEXEscrow is ReentrancyGuard {
      * @notice Release locked funds to `recipient` once the order fills.
      *         Only callable by the OrahDEX relayer.
      */
-    function release(bytes32 orderId, address recipient) external nonReentrant {
+    function release(bytes32 orderId) external nonReentrant {
         require(msg.sender == relayer, "OrahDEXEscrow: not relayer");
         Deposit storage dep = deposits[orderId];
         require(dep.depositor != address(0), "OrahDEXEscrow: no deposit");
         require(!dep.released,               "OrahDEXEscrow: already settled");
+        address recipient = dep.recipient;
+        require(recipient != address(0), "OrahDEXEscrow: recipient not bound");
 
         dep.released = true;
         _send(dep.token, recipient, dep.amount);
@@ -168,8 +217,15 @@ contract OrahDEXEscrow is ReentrancyGuard {
     }
 
     /** @notice Returns the full Deposit struct for an order. */
-    function getDeposit(bytes32 orderId) external view returns (Deposit memory) {
-        return deposits[orderId];
+    function getDeposit(bytes32 orderId) external view returns (
+        address depositor,
+        address token,
+        uint256 amount,
+        uint64 lockedAt,
+        bool released
+    ) {
+        Deposit storage dep = deposits[orderId];
+        return (dep.depositor, dep.token, dep.amount, dep.lockedAt, dep.released);
     }
 
     // ── Internal ─────────────────────────────────────────────────────────────
@@ -179,7 +235,12 @@ contract OrahDEXEscrow is ReentrancyGuard {
             (bool ok, ) = to.call{value: amount}("");
             require(ok, "OrahDEXEscrow: ETH send failed");
         } else {
+            uint256 beforeBalance = IERC20(token).balanceOf(to);
             IERC20(token).safeTransfer(to, amount);
+            require(
+                IERC20(token).balanceOf(to) - beforeBalance == amount,
+                "OrahDEXEscrow: inexact token payout"
+            );
         }
     }
 

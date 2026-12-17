@@ -1,5 +1,6 @@
 /**
- * BSV Intent Settlement Contract — OrahDEX Production
+ * Legacy BSV intent script builder. New intent endpoints and automation are
+ * paused; this source does not provide a destination-chain payment proof.
  *
  * Extends the base HTLC script with on-chain intent enforcement.
  * The locking script commits to two SHA-256 hashes:
@@ -7,10 +8,10 @@
  *   1. secretHash  — HTLC preimage (server-side, same as existing system)
  *   2. intentHash  — SHA-256 of the canonical intent JSON payload
  *
- * The solver (relayer) can only claim funds by providing BOTH the preimage
- * AND the exact serialized intent that was committed at creation time.
- * This means minAmountOut, nonce, deadline, and all addresses are enforced
- * on-chain — a solver that paid the user the wrong amount cannot claim.
+ * The claim path requires both the preimage and exact intent payload plus a
+ * fixed claim-key signature. The script does not prove that the destination
+ * payment happened or that minAmountOut was received; an independent verified
+ * payment proof would still be required before any claim broadcast.
  *
  * ── Redeem script (locking logic) ────────────────────────────────────────
  *
@@ -26,22 +27,22 @@
  *
  * ── Claim scriptSig (relayer) ─────────────────────────────────────────────
  *
- *   <intentPayloadBytes> <secret32b> OP_1 <redeemScript>
+ *   <claim_signature> <intentPayloadBytes> <secret32b> OP_1 <redeemScript>
  *
  *   Stack trace:
- *     before redeem: [intentPayload, secret, OP_1]
- *     OP_IF pops OP_1 (truthy)         → stack: [intentPayload, secret]
- *     OP_SHA256 → SHA256(secret)       → stack: [intentPayload, SHA256(secret)]
- *     push secretHash                  → stack: [intentPayload, SHA256(secret), secretHash]
- *     OP_EQUALVERIFY                   → stack: [intentPayload]
- *     OP_SHA256 → SHA256(intentPayload)→ stack: [SHA256(intentPayload)]
- *     push intentHash                  → stack: [SHA256(intentPayload), intentHash]
- *     OP_EQUALVERIFY                   → stack: []
- *     OP_1                             → stack: [1] ✓
+ *     before redeem: [signature, intentPayload, secret, OP_1]
+ *     OP_IF pops OP_1 (truthy)         → stack: [signature, intentPayload, secret]
+ *     OP_SHA256 → SHA256(secret)       → stack: [signature, intentPayload, SHA256(secret)]
+ *     push secretHash                  → stack: [signature, intentPayload, SHA256(secret), secretHash]
+ *     OP_EQUALVERIFY                   → stack: [signature, intentPayload]
+ *     OP_SHA256 → SHA256(intentPayload)→ stack: [signature, SHA256(intentPayload)]
+ *     push intentHash                  → stack: [signature, SHA256(intentPayload), intentHash]
+ *     OP_EQUALVERIFY                   → stack: [signature]
+ *     push claim key + CHECKSIG        → requires the fixed claim signature ✓
  *
  * ── Refund scriptSig (user / relayer after deadline) ─────────────────────
  *
- *   <dummy> OP_0 <redeemScript>
+ *   <refund_signature> OP_0 <redeemScript>
  *   tx.nLockTime ≥ deadlineBlocks; input.nSequence ≠ 0xffffffff
  *
  * ── Nonce replay protection ───────────────────────────────────────────────
@@ -51,13 +52,12 @@
  *
  * ── Min-output enforcement ────────────────────────────────────────────────
  *
- *   Enforced off-chain: the relayer watcher checks minAmountOut against the
- *   solver's payment proof before broadcasting the claim tx.  Consistent
- *   with the "solver-takes-risk" model (OrahDEX fills instantly on BSV,
- *   solver is responsible for the destination-chain leg).
+ *   Not enforced by this script. Do not broadcast claims without a trusted,
+ *   independently verified destination payment proof.
  */
 
 import { createHash, randomBytes } from "node:crypto";
+import * as secp from "@noble/secp256k1";
 import { BSV_NET } from "./bsvNetworkConfig.js";
 
 // ── BSV script opcodes ────────────────────────────────────────────────────
@@ -69,8 +69,9 @@ const OP = {
   ENDIF:               0x68,
   SHA256:              0xa8,
   EQUALVERIFY:         0x88,
-  _2DROP:              0x6d,
+  DROP:                0x75,
   CHECKLOCKTIMEVERIFY: 0xb1,
+  CHECKSIG:             0xac,
 } as const;
 
 // ── Hash helpers ──────────────────────────────────────────────────────────
@@ -173,6 +174,9 @@ export function computeIntentHash(p: IntentPayload): string {
 export interface IntentSettlementParams {
   intent:         IntentPayload;
   deadlineBlocks: number;
+  currentBlockHeight?: number;
+  claimPubKey?:   string;
+  refundPubKey?:  string;
 }
 
 export interface IntentSettlementResult {
@@ -195,7 +199,19 @@ export interface IntentSettlementResult {
  * address the user should fund.
  */
 export function buildIntentSettlement(params: IntentSettlementParams): IntentSettlementResult {
-  const { intent, deadlineBlocks } = params;
+  const { intent, deadlineBlocks, currentBlockHeight } = params;
+  if (
+    !Number.isSafeInteger(currentBlockHeight) ||
+    currentBlockHeight! <= 0 ||
+    currentBlockHeight! >= 500_000_000 ||
+    !Number.isSafeInteger(deadlineBlocks) ||
+    deadlineBlocks < currentBlockHeight! + 144 ||
+    deadlineBlocks >= 500_000_000
+  ) {
+    throw new Error("Intent HTLC requires a verified BSV tip and a locktime at least 144 blocks ahead.");
+  }
+  const claimPubKey = parseCompressedPubKey(params.claimPubKey, "claim");
+  const refundPubKey = parseCompressedPubKey(params.refundPubKey, "refund");
 
   const secretBuf   = randomBytes(32);
   const secretHash  = sha256(secretBuf);
@@ -208,9 +224,10 @@ export function buildIntentSettlement(params: IntentSettlementParams): IntentSet
   //   OP_IF
   //     OP_SHA256 <secretHash32>  OP_EQUALVERIFY
   //     OP_SHA256 <intentHash32>  OP_EQUALVERIFY
-  //     OP_1
+  //     <claimPubKey> OP_CHECKSIG
   //   OP_ELSE
-  //     <deadlineBlocks>  OP_CHECKLOCKTIMEVERIFY  OP_2DROP  OP_1
+  //     <deadlineBlocks>  OP_CHECKLOCKTIMEVERIFY  OP_DROP
+  //     <refundPubKey> OP_CHECKSIG
   //   OP_ENDIF
   const redeemScript = Buffer.concat([
     Buffer.from([OP.IF]),
@@ -220,12 +237,14 @@ export function buildIntentSettlement(params: IntentSettlementParams): IntentSet
       Buffer.from([OP.SHA256]),
       pushData(intentHash),
       Buffer.from([OP.EQUALVERIFY]),
-      Buffer.from([OP._1]),
+      pushData(claimPubKey),
+      Buffer.from([OP.CHECKSIG]),
     Buffer.from([OP.ELSE]),
       pushData(locktimeBuf),
       Buffer.from([OP.CHECKLOCKTIMEVERIFY]),
-      Buffer.from([OP._2DROP]),
-      Buffer.from([OP._1]),
+      Buffer.from([OP.DROP]),
+      pushData(refundPubKey),
+      Buffer.from([OP.CHECKSIG]),
     Buffer.from([OP.ENDIF]),
   ]);
 
@@ -240,6 +259,19 @@ export function buildIntentSettlement(params: IntentSettlementParams): IntentSet
     deadlineBlocks,
     nonce:          intent.nonce,
   };
+}
+
+function parseCompressedPubKey(value: string | undefined, role: string): Buffer {
+  if (typeof value !== "string" || !/^(02|03)[0-9a-fA-F]{64}$/.test(value)) {
+    throw new Error(`Intent HTLC ${role} key must be compressed secp256k1 hex.`);
+  }
+  const bytes = Buffer.from(value, "hex");
+  try {
+    secp.Point.fromBytes(bytes);
+  } catch {
+    throw new Error(`Intent HTLC ${role} key is not a valid secp256k1 point.`);
+  }
+  return bytes;
 }
 
 // ── P2SH locking script (scriptPubKey for the funding tx output) ──────────
@@ -265,11 +297,14 @@ export function buildIntentClaimScriptSig(
   intentPayloadHex: string,
   secretHex:        string,
   redeemScriptHex:  string,
+  signatureHex?:    string,
 ): string {
+  const signature = parseForkIdSignature(signatureHex);
   const intentPayload = Buffer.from(intentPayloadHex, "hex");
   const secret        = Buffer.from(secretHex, "hex");
   const redeemScript  = Buffer.from(redeemScriptHex, "hex");
   return Buffer.concat([
+    pushData(signature),       // <signature>      → checked against fixed solver key
     pushData(intentPayload),   // <intentPayload>  → satisfies OP_SHA256 intentHash OP_EQUALVERIFY
     pushData(secret),          // <secret>         → satisfies OP_SHA256 secretHash OP_EQUALVERIFY
     Buffer.from([0x51]),       // OP_1             → truthy: OP_IF takes the IF branch
@@ -283,13 +318,32 @@ export function buildIntentClaimScriptSig(
  *
  * tx.nLockTime must be ≥ deadlineBlocks; input.nSequence ≠ 0xffffffff.
  */
-export function buildIntentRefundScriptSig(redeemScriptHex: string): string {
+export function buildIntentRefundScriptSig(redeemScriptHex: string, signatureHex?: string): string {
+  const signature = parseForkIdSignature(signatureHex);
   const redeemScript = Buffer.from(redeemScriptHex, "hex");
   return Buffer.concat([
-    Buffer.from([0x00]),     // dummy — consumed by OP_2DROP in ELSE branch
+    pushData(signature),     // sender signature checked against fixed refund key
     Buffer.from([0x00]),     // OP_0  — falsy → takes ELSE branch
     pushData(redeemScript),  // <redeemScript> — P2SH serialization
   ]).toString("hex");
+}
+
+function parseForkIdSignature(signatureHex: string | undefined): Buffer {
+  if (typeof signatureHex !== "string" || !/^(?:[0-9a-fA-F]{2})+$/.test(signatureHex)) {
+    throw new Error("Intent HTLC spend requires a DER SIGHASH_ALL|FORKID signature.");
+  }
+  const signature = Buffer.from(signatureHex, "hex");
+  const derLength = signature.length - 1;
+  if (
+    signature.length < 9 ||
+    signature.length > 73 ||
+    signature[signature.length - 1] !== 0x41 ||
+    signature[0] !== 0x30 ||
+    signature[1] !== derLength - 2
+  ) {
+    throw new Error("Intent HTLC signature must be DER-encoded SIGHASH_ALL|FORKID.");
+  }
+  return signature;
 }
 
 // ── OP_RETURN intent commitment (v3) ─────────────────────────────────────

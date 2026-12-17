@@ -7,15 +7,12 @@
  */
 
 import { Router } from "express";
-import { randomUUID } from "crypto";
-import { db, pool } from "@workspace/db";
+import { db } from "@workspace/db";
 import { htlcLocksTable } from "@workspace/db/schema";
-import { eq, and } from "drizzle-orm";
-import { buildHtlc } from "../lib/htlc.js";
+import { eq } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
 import { BSV_NET } from "../lib/bsvNetworkConfig.js";
 import { createPublicClient, http, parseAbi, encodeFunctionData, type Address, type Hex } from "viem";
-import { pushNotification } from "../lib/notifQueue.js";
 
 const router = Router();
 const CCTP_CHAINS: Record<number, { name: string; domain: number }> = {
@@ -25,245 +22,12 @@ const CCTP_CHAINS: Record<number, { name: string; domain: number }> = {
   8453:  { name: "Base", domain: 6 },
   137:   { name: "Polygon", domain: 7 },
 };
-const VALID_EVM_ADDR = /^0x[0-9a-fA-F]{40}$/;
-const VALID_BSV_ADDR = /^[1-9A-HJ-NP-Za-km-z]{26,35}$/;
-
-// ── Current BSV block height (reused from chain monitor) ──────────────────────
-async function getCurrentBlockHeight(): Promise<number> {
-  try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 4000);
-    const res = await fetch(`${BSV_NET.wocBase}/chain/info`, {
-      signal: ctrl.signal,
-      headers: { "User-Agent": "OrahDEX/1.0" },
-    });
-    clearTimeout(timer);
-    if (!res.ok) throw new Error(`WhatsOnChain returned ${res.status}`);
-    const data = await res.json() as { blocks?: number };
-    if (!Number.isSafeInteger(data.blocks) || !data.blocks || data.blocks <= 0) {
-      throw new Error("WhatsOnChain returned an invalid block height");
-    }
-    return data.blocks;
-  } catch (err) {
-    logger.warn({ err }, "Could not verify BSV tip before creating HTLC");
-    throw new Error("BSV chain status is unavailable. No lock was created; retry when the network is reachable.");
-  }
-}
-
-// ── Check if BSV has arrived at an address via WhatsOnChain ──────────────────
-async function checkHtlcFunding(address: string, expectedBsv: number): Promise<{
-  funded: boolean;
-  hasFunds: boolean;
-  chainCheckUnavailable?: boolean;
-  txid?: string;
-  amountBsv?: number;
-  confirmations?: number;
-}> {
-  try {
-    // Check UTXOs at address
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 5000);
-    let res: Response;
-    try {
-      res = await fetch(
-        `${BSV_NET.wocBase}/address/${address}/unspent`,
-        { signal: ctrl.signal, headers: { "User-Agent": "OrahDEX/1.0" } }
-      );
-    } finally {
-      clearTimeout(timer);
-    }
-
-    if (!res.ok) return { funded: false, hasFunds: false, chainCheckUnavailable: true };
-
-    const utxos = await res.json() as Array<{
-      tx_hash: string;
-      value: number;
-      height: number;
-    }>;
-
-    if (!utxos || utxos.length === 0) return { funded: false, hasFunds: false };
-
-    const confirmedUtxos = utxos.filter(u => Number.isSafeInteger(u.height) && u.height > 0);
-    if (confirmedUtxos.length === 0) return { funded: false, hasFunds: true, amountBsv: 0, confirmations: 0 };
-
-    const totalSat = confirmedUtxos.reduce((s, u) => s + (u.value ?? 0), 0);
-    const totalBsv = totalSat / 1e8;
-
-    // Allow a small tolerance for network fees (0.1%) but reject clear under-funding
-    if (totalBsv >= expectedBsv * 0.999) {
-      return {
-        funded: true,
-        hasFunds: true,
-        txid: confirmedUtxos[0].tx_hash,
-        amountBsv: totalBsv,
-        confirmations: 1,
-      };
-    }
-    return {
-      funded: false,
-      hasFunds: true,
-      txid: confirmedUtxos[0]?.tx_hash,
-      amountBsv: totalBsv,
-      confirmations: 1,
-    };
-  } catch (err: any) {
-    logger.warn({ address, err: err?.message }, "HTLC funding check failed");
-    return { funded: false, hasFunds: false, chainCheckUnavailable: true };
-  }
-}
-
-async function creditConfirmedTestnetHtlcOnce(lockId: string, fundingTxid: string | null) {
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-    const { rows } = await client.query<{
-      status: string;
-      amount_bsv: string;
-      recipient_evm_address: string | null;
-      sender_bsv_address: string | null;
-    }>(
-      `SELECT status, amount_bsv, recipient_evm_address, sender_bsv_address
-       FROM htlc_locks WHERE id = $1 FOR UPDATE`,
-      [lockId],
-    );
-    if (!rows.length) throw new Error("HTLC lock was not found during credit.");
-    const lock = rows[0];
-    if (lock.status === "complete") {
-      await client.query("COMMIT");
-      return null;
-    }
-    if (lock.status !== "funded") {
-      await client.query("COMMIT");
-      return null;
-    }
-
-    const creditAddr = lock.recipient_evm_address ?? lock.sender_bsv_address;
-    if (!creditAddr) throw new Error("HTLC has no balance recipient.");
-    const grossBsv = parseFloat(lock.amount_bsv);
-    const netBsv = (grossBsv * (1 - 0.001)).toFixed(8);
-    const normalizedCreditAddr = /^0x/i.test(creditAddr) ? creditAddr.toLowerCase() : creditAddr;
-
-    await client.query(
-      `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, updated_at)
-       VALUES ($1, 'BSV', $2, '0', now())
-       ON CONFLICT (wallet_address, asset_symbol)
-       DO UPDATE SET available = user_balances.available + EXCLUDED.available, updated_at = now()`,
-      [normalizedCreditAddr, netBsv],
-    );
-    const updated = await client.query(
-      `UPDATE htlc_locks
-       SET status = 'complete', funding_txid = COALESCE(funding_txid, $2), updated_at = now()
-       WHERE id = $1 AND status = 'funded'
-       RETURNING id`,
-      [lockId, fundingTxid],
-    );
-    if (!updated.rowCount) throw new Error("HTLC status changed before credit could be committed.");
-    await client.query("COMMIT");
-
-    return { creditAddr, grossBsv, netBsv };
-  } catch (err) {
-    await client.query("ROLLBACK").catch(() => {});
-    throw err;
-  } finally {
-    client.release();
-  }
-}
 
 // ── POST /api/bridge/htlc/create ─────────────────────────────────────────────
-router.post("/htlc/create", async (req, res) => {
-  if (!BSV_NET.isTestnet) {
-    res.status(503).json({
-      error: "Legacy BSV HTLC bridging is disabled on mainnet until the refund path is secured. No transaction was sent.",
-    });
-    return;
-  }
-
-  try {
-    const { amountBsv, senderBsvAddress, recipientEvmAddress, evmChainId } = req.body as {
-      amountBsv?: number;
-      senderBsvAddress?: string;
-      recipientEvmAddress?: string;
-      evmChainId?: number;
-    };
-
-    // Basic validation
-    if (!amountBsv || isNaN(amountBsv) || amountBsv <= 0) {
-      res.status(400).json({ error: "amountBsv must be a positive number." });
-      return;
-    }
-    if (amountBsv > 1000) {
-      res.status(400).json({ error: "Single bridge amount capped at 1,000 BSV." });
-      return;
-    }
-    if (senderBsvAddress !== undefined && senderBsvAddress !== null && senderBsvAddress !== "") {
-      if (!VALID_BSV_ADDR.test(senderBsvAddress)) {
-        res.status(400).json({ error: "Invalid senderBsvAddress format. Expected a valid BSV base58 address." });
-        return;
-      }
-    }
-    if (recipientEvmAddress !== undefined && recipientEvmAddress !== null && recipientEvmAddress !== "") {
-      if (!VALID_EVM_ADDR.test(recipientEvmAddress)) {
-        res.status(400).json({ error: "Invalid recipientEvmAddress format. Expected 0x followed by 40 hex characters." });
-        return;
-      }
-    }
-    if (!senderBsvAddress && !recipientEvmAddress) {
-      res.status(400).json({ error: "At least one of senderBsvAddress or recipientEvmAddress is required to credit the bridge deposit." });
-      return;
-    }
-
-    // Get current block height to compute absolute locktime
-    const currentBlock = await getCurrentBlockHeight();
-    // Lock expires 144 blocks from now (~24 hours on BSV at ~1 block/min average)
-    const locktimeBlocks = currentBlock + 144;
-
-    // Build the HTLC script and P2SH address
-    const htlc = buildHtlc({ locktimeBlocks });
-
-    // Store record in DB
-    const lockId = randomUUID();
-    await db.insert(htlcLocksTable).values({
-      id:                  lockId,
-      secret:              htlc.secret,
-      secretHash:          htlc.secretHash,
-      htlcAddress:         htlc.htlcAddress,
-      redeemScript:        htlc.redeemScript,
-      amountBsv:           amountBsv.toString(),
-      locktimeBlocks,
-      senderBsvAddress:    senderBsvAddress ?? null,
-      recipientEvmAddress: recipientEvmAddress ?? null,
-      evmChainId:          evmChainId ?? 1,
-      status:              "pending",
-      createdAtBlock:      currentBlock,
-    });
-
-    logger.info({ lockId, htlcAddress: htlc.htlcAddress, amountBsv, locktimeBlocks }, "HTLC lock created");
-
-    // Return everything the frontend needs to display the deposit step
-    res.json({
-      lockId,
-      htlcAddress:     htlc.htlcAddress,
-      redeemScript:    htlc.redeemScript,
-      secretHash:      htlc.secretHash,
-      amountBsv,
-      locktimeBlocks,
-      currentBlock,
-      expiresInBlocks: 144,
-      // estimated time: BSV targets ~1 block/min but often much faster
-      expiresIn:       "~24 hours",
-      explorerBase:    BSV_NET.explorer,
-      status:          "pending",
-      instructions: [
-        `Send exactly ${amountBsv} BSV to the HTLC address below.`,
-        "Testnet-only flow. Do not send real BSV.",
-        "A confirmed testnet deposit may credit your OrahDEX test balance.",
-        `No in-app refund or EVM mint is implemented. Test locktime: block ${locktimeBlocks}.`,
-      ],
-    });
-  } catch (err: any) {
-    logger.error({ err: err?.message }, "Failed to create HTLC lock");
-    res.status(500).json({ error: "Failed to create HTLC lock. Please try again." });
-  }
+router.post("/htlc/create", (_req, res) => {
+  res.status(503).json({
+    error: "BSV bridge locks are disabled until recipient-bound claims, sender-bound refunds, and the full on-chain funding path are verified. No lock was created.",
+  });
 });
 
 // ── GET /api/bridge/htlc/:id — poll status ───────────────────────────────────
@@ -283,91 +47,16 @@ router.get("/htlc/:id", async (req, res) => {
       res.status(409).json({ error: "This lock belongs to a different BSV network than the server is configured for." });
       return;
     }
-    if (!BSV_NET.isTestnet) {
-      res.status(503).json({
-        error: "Legacy mainnet HTLC settlement is paused because the script does not securely bind claim and refund spends. No balance or on-chain funds were changed. Provide the lock ID or transaction ID for recovery review.",
-      });
-      return;
-    }
-
-    let fundingCheck: Awaited<ReturnType<typeof checkHtlcFunding>> | null = null;
-    if (lock.status === "pending") {
-      fundingCheck = await checkHtlcFunding(lock.htlcAddress, parseFloat(lock.amountBsv));
-      if (fundingCheck.funded) {
-        const fundedRows = await db.update(htlcLocksTable)
-          .set({
-            status:      "funded",
-            fundingTxid: fundingCheck.txid ?? null,
-            updatedAt:   new Date(),
-          })
-          .where(and(eq(htlcLocksTable.id, id), eq(htlcLocksTable.status, "pending")))
-          .returning({ id: htlcLocksTable.id });
-
-        if (fundedRows.length === 0) {
-          const refreshed = await db.select().from(htlcLocksTable).where(eq(htlcLocksTable.id, id));
-          if (refreshed.length > 0) Object.assign(lock, refreshed[0]);
-        } else {
-          lock.status      = "funded";
-          lock.fundingTxid = fundingCheck.txid ?? null;
-        }
-      }
-    }
-
-    // Only confirmed testnet funds can be credited. The ledger update and lock
-    // completion commit atomically so a restart cannot strand or double-credit it.
-    if (lock.status === "funded") {
-      fundingCheck ??= await checkHtlcFunding(lock.htlcAddress, parseFloat(lock.amountBsv));
-      if (fundingCheck.funded) {
-        try {
-          const credited = await creditConfirmedTestnetHtlcOnce(id, fundingCheck.txid ?? lock.fundingTxid ?? null);
-          if (credited) {
-            lock.status = "complete";
-            lock.fundingTxid = fundingCheck.txid ?? lock.fundingTxid;
-            logger.info(
-              { lockId: id, txid: fundingCheck.txid, creditAddr: credited.creditAddr, netBsv: credited.netBsv },
-              "Bridge: confirmed testnet BSV credited atomically",
-            );
-            pushNotification(credited.creditAddr, {
-              type: "bridge",
-              title: "Testnet bridge complete",
-              body: `${credited.netBsv} BSV testnet balance credited.`,
-            });
-          } else {
-            const refreshed = await db.select().from(htlcLocksTable).where(eq(htlcLocksTable.id, id));
-            if (refreshed.length > 0) Object.assign(lock, refreshed[0]);
-          }
-        } catch (e: any) {
-          logger.error({ lockId: id, err: e?.message }, "Bridge: testnet credit failed; funded status retained for retry");
-        }
-      }
-    }
-
-    // Check locktime expiry
-    if (
-      lock.status === "pending" &&
-      fundingCheck &&
-      !fundingCheck.chainCheckUnavailable &&
-      !fundingCheck.hasFunds
-    ) {
-      const currentBlock = await getCurrentBlockHeight();
-      if (currentBlock >= lock.locktimeBlocks) {
-        await db.update(htlcLocksTable)
-          .set({ status: "expired", updatedAt: new Date() })
-          .where(eq(htlcLocksTable.id, id));
-        lock.status = "expired";
-      }
-    }
-
-    // Don't expose the secret to the client
+    // This route is intentionally a database-only read. Legacy funding
+    // observations are not sufficient evidence for a credit or a spend, so
+    // status, balances, and transaction state must never change here.
     const { secret: _secret, redeemScript: _rs, ...safeFields } = lock;
 
     res.json({
       ...safeFields,
       explorerBase: BSV_NET.explorer,
-      chainCheckUnavailable: Boolean(fundingCheck?.chainCheckUnavailable),
-      recoveryNotice: lock.status === "minting"
-        ? "This legacy lock has an ambiguous credit state. It was not credited again; reconcile the balance and transaction before taking action."
-        : undefined,
+      settlementPaused: true,
+      recoveryNotice: "This legacy lock status is historical only. No automatic funding credit, claim, or refund is active. Preserve the lock ID and transaction details for recovery review.",
       // Include redeem script (not the secret — that stays server-side)
       redeemScript: lock.redeemScript,
     });

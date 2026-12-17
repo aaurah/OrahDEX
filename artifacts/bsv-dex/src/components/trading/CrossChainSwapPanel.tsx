@@ -1,8 +1,7 @@
 /**
- * CrossChainSwapPanel — Bidirectional BSV ↔ EVM atomic swap UI.
+ * CrossChainSwapPanel — legacy BSV ↔ EVM intent history and recovery guidance.
  *
- * Direction: BSV → EVM  (user funds BSV HTLC, receives EVM token)
- *            EVM → BSV  (user locks EVM token via escrow, receives BSV)
+ * New intents are paused until both spend paths and payment proofs are verified.
  *
  * BSV→EVM flow  POST /api/bsv-intent → fund BSV P2SH → poll status
  * EVM→BSV flow  POST /api/evm-to-bsv-intent → lockEthUniversal/lockErc20Universal
@@ -24,12 +23,13 @@ import {
   ExternalLink, Zap, Shield, RotateCcw, X, Clock,
   ArrowLeftRight, Lock,
 } from "lucide-react";
-import { lockEthUniversal, lockErc20Universal, escrowAddress } from "@/lib/escrow";
+import { lockEthUniversal, lockErc20Universal, escrowAddress, orderIdToBytes32 } from "@/lib/escrow";
 import { TradeExecutionTracker, type TradeExecutionSubjectType } from "@/components/trading/TradeExecutionTracker";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
 const BASE = (import.meta.env.BASE_URL ?? "/").replace(/\/$/, "");
+const CROSS_CHAIN_INTENTS_ENABLED = false;
 
 const CHAINS: { id: number; name: string }[] = [
   { id: 11155111, name: "Sepolia"  },
@@ -487,6 +487,10 @@ export function CrossChainSwapPanel({ open, onOpenChange }: Props) {
   // ── BSV→EVM: Create intent ─────────────────────────────────────────────────
   const handleCreateBsvIntent = useCallback(async () => {
     setFormErr(null);
+    if (!CROSS_CHAIN_INTENTS_ENABLED) {
+      setFormErr("Cross-chain BSV swaps are paused until claim and refund signatures are independently verified. No funds can be sent from this screen.");
+      return;
+    }
     if (amtSat < MIN_BSV_SAT) {
       setFormErr(`Minimum is ${MIN_BSV_SAT} satoshis`); return;
     }
@@ -524,6 +528,10 @@ export function CrossChainSwapPanel({ open, onOpenChange }: Props) {
   // populated when step==="tracking", so in step==="funding" we must use
   // fundingData (set synchronously on intent creation) to have htlcAddress.
   const handleSendWithPasskey = useCallback(async () => {
+    if (!CROSS_CHAIN_INTENTS_ENABLED) {
+      setSendErr("Legacy BSV intents are paused. Do not send funds to this address.");
+      return;
+    }
     const htlcAddress = displayIntent?.htlcAddress;
     const amountSat   = displayIntent?.amountInSat;
     if (!htlcAddress || !amountSat || !internalBsvAddress || !address) return;
@@ -548,6 +556,10 @@ export function CrossChainSwapPanel({ open, onOpenChange }: Props) {
 
   // ── BSV→EVM: Reclaim ──────────────────────────────────────────────────────
   const handleRefund = useCallback(async () => {
+    if (!CROSS_CHAIN_INTENTS_ENABLED) {
+      setActionMsg("Automatic legacy refunds are paused. This screen cannot submit or verify a refund.");
+      return;
+    }
     if (!intentId) return;
     setRefunding(true); setActionMsg(null);
     try {
@@ -565,6 +577,10 @@ export function CrossChainSwapPanel({ open, onOpenChange }: Props) {
 
   // ── BSV→EVM: Cancel ──────────────────────────────────────────────────────
   const handleCancel = useCallback(async () => {
+    if (!CROSS_CHAIN_INTENTS_ENABLED) {
+      setActionMsg("Legacy intent cancellation is paused. Verify the output on-chain before treating it as unfunded.");
+      return;
+    }
     if (!intentId || !address) return;
     setCancelling(true); setActionMsg(null);
     try {
@@ -582,6 +598,10 @@ export function CrossChainSwapPanel({ open, onOpenChange }: Props) {
   // ── EVM→BSV: Lock + register ───────────────────────────────────────────────
   const handleEvmLock = useCallback(async () => {
     setFormErr(null);
+    if (!CROSS_CHAIN_INTENTS_ENABLED) {
+      setFormErr("Cross-chain EVM-to-BSV swaps are paused until the recipient-bound escrow and payment verification are independently verified.");
+      return;
+    }
     if (evmAmtNum <= 0) { setFormErr("Enter a valid EVM amount."); return; }
     if (bsvRecvAddr.trim().length < 20) {
       setFormErr("Enter a valid BSV receive address."); return;
@@ -794,10 +814,15 @@ export function CrossChainSwapPanel({ open, onOpenChange }: Props) {
                 </div>
               )}
 
+              {!CROSS_CHAIN_INTENTS_ENABLED && (
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/8 p-3 text-[10px] leading-relaxed text-amber-200">
+                  BSV-to-EVM intents are paused. The legacy script does not bind claim and refund spends to the authorized keys. Do not fund a new intent.
+                </div>
+              )}
               {formErr && <ErrorBox msg={formErr} />}
 
               <button onClick={handleCreateBsvIntent}
-                disabled={creating || amtSat < MIN_BSV_SAT || !destAddr.trim()}
+                disabled={!CROSS_CHAIN_INTENTS_ENABLED || creating || amtSat < MIN_BSV_SAT || !destAddr.trim()}
                 className="w-full flex items-center justify-center gap-2 py-2.5 rounded-lg text-sm font-bold bg-violet-600 text-white hover:bg-violet-500 active:opacity-80 disabled:opacity-40 disabled:cursor-not-allowed transition-all">
                 {creating
                   ? <><Loader2 size={14} className="animate-spin" /> Creating HTLC…</>
@@ -809,9 +834,14 @@ export function CrossChainSwapPanel({ open, onOpenChange }: Props) {
           {/* ══ BSV → EVM: FUNDING ════════════════════════════════════════════ */}
           {step === "funding" && displayIntent && isBsvToEvm && (
             <>
+              {!CROSS_CHAIN_INTENTS_ENABLED && (
+                <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-[11px] leading-relaxed text-amber-200">
+                  This is a historical request only. Do not send new BSV to it. The app cannot verify or automatically claim, refund, or cancel legacy outputs.
+                </div>
+              )}
               <div className="flex flex-col gap-1">
                 <p className="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">
-                  Send exactly this amount:
+                  {CROSS_CHAIN_INTENTS_ENABLED ? "Send exactly this amount:" : "Historical amount:"}
                 </p>
                 <div className="flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/8 px-3 py-2">
                   <span className="font-mono font-bold text-amber-300 text-base">
@@ -825,7 +855,7 @@ export function CrossChainSwapPanel({ open, onOpenChange }: Props) {
 
               <div className="flex flex-col gap-1">
                 <p className="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">
-                  HTLC P2SH address (BSV)
+                  {CROSS_CHAIN_INTENTS_ENABLED ? "HTLC P2SH address (BSV)" : "Historical BSV address — do not fund"}
                 </p>
                 <div className="flex items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2.5">
                   <span className="font-mono text-[11px] text-violet-300 flex-1 break-all select-all">
@@ -834,11 +864,13 @@ export function CrossChainSwapPanel({ open, onOpenChange }: Props) {
                   <CopyButton text={displayIntent.htlcAddress} />
                 </div>
                 <p className="text-[9px] text-zinc-600 leading-relaxed">
-                  Time-locked smart contract address. Send the exact amount. Excess is consumed by the refund tx fee.
+                  {CROSS_CHAIN_INTENTS_ENABLED
+                    ? "Time-locked smart contract address. Send the exact amount. Excess is consumed by the refund tx fee."
+                    : "Keep this address for recovery review only. Do not send funds."}
                 </p>
               </div>
 
-              {isOrahWallet && internalBsvAddress && !bsvTxid && (
+              {CROSS_CHAIN_INTENTS_ENABLED && isOrahWallet && internalBsvAddress && !bsvTxid && (
                 <button onClick={handleSendWithPasskey} disabled={sending}
                   className="w-full flex items-center justify-center gap-2 py-2.5 rounded-lg text-sm font-bold bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed transition-all">
                   {sending
@@ -862,7 +894,7 @@ export function CrossChainSwapPanel({ open, onOpenChange }: Props) {
               )}
 
               {sendErr && <ErrorBox msg={sendErr} />}
-              {!bsvTxid && (
+              {CROSS_CHAIN_INTENTS_ENABLED && !bsvTxid && (
                 <p className="text-[10px] text-zinc-500 text-center">
                   {isOrahWallet && internalBsvAddress
                     ? "Or send manually from any BSV wallet."
@@ -870,7 +902,7 @@ export function CrossChainSwapPanel({ open, onOpenChange }: Props) {
                 </p>
               )}
 
-              {displayIntent.deadlineTs && (
+              {CROSS_CHAIN_INTENTS_ENABLED && displayIntent.deadlineTs && (
                 <div className="flex items-center gap-2 text-[11px] text-zinc-500">
                   <Clock size={11} /> HTLC expires in:
                   <span className="font-mono text-zinc-300">{timeLeft}</span>
@@ -882,11 +914,13 @@ export function CrossChainSwapPanel({ open, onOpenChange }: Props) {
                   className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-lg border border-zinc-700 text-xs text-zinc-300 hover:bg-zinc-800 transition-colors">
                   <RotateCcw size={12} /> Track status
                 </button>
+                {CROSS_CHAIN_INTENTS_ENABLED && (
                 <button onClick={handleCancel} disabled={cancelling}
                   className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-lg border border-red-500/30 text-xs text-red-400 hover:bg-red-500/10 transition-colors disabled:opacity-50">
                   {cancelling ? <Loader2 size={12} className="animate-spin" /> : <X size={12} />}
                   Cancel swap
                 </button>
+                )}
               </div>
               {actionMsg && (
                 <p className="text-[10px] text-zinc-400 text-center">{actionMsg}</p>
@@ -897,7 +931,12 @@ export function CrossChainSwapPanel({ open, onOpenChange }: Props) {
           {/* ══ BSV → EVM: TRACKING ═══════════════════════════════════════════ */}
           {step === "tracking" && isBsvToEvm && (
             <>
-              {displayIntent && !BSV_TERMINAL.has(displayIntent.status) && (
+              {!CROSS_CHAIN_INTENTS_ENABLED && (
+                <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-[11px] leading-relaxed text-amber-200">
+                  Legacy status is a stored record, not current settlement proof. Claims and refunds are paused; verify each transaction and output directly on-chain.
+                </div>
+              )}
+              {CROSS_CHAIN_INTENTS_ENABLED && displayIntent && !BSV_TERMINAL.has(displayIntent.status) && (
                 <StatusStep
                   labels={["Deposit BSV", "Detecting", "Confirmed", "Solver fills", "Done"]}
                   currentIndex={bsvStepIndex(displayIntent.status)}
@@ -906,12 +945,17 @@ export function CrossChainSwapPanel({ open, onOpenChange }: Props) {
 
               {displayIntent && (
                 <StatusBadge
-                  label={BSV_STATUS_LABELS[displayIntent.status]}
-                  isComplete={displayIntent.status === "CLAIMED"}
-                  isFailed={displayIntent.status === "REFUNDED" || displayIntent.status === "CANCELLED"}
-                  isWarning={refundable}
+                  label={CROSS_CHAIN_INTENTS_ENABLED
+                    ? BSV_STATUS_LABELS[displayIntent.status]
+                    : "Legacy status — verify on-chain"}
+                  isComplete={CROSS_CHAIN_INTENTS_ENABLED && displayIntent.status === "CLAIMED"}
+                  isFailed={CROSS_CHAIN_INTENTS_ENABLED &&
+                    (displayIntent.status === "REFUNDED" || displayIntent.status === "CANCELLED")}
+                  isWarning={!CROSS_CHAIN_INTENTS_ENABLED || refundable}
                   sub={
-                    displayIntent.status === "FUNDED" && displayIntent.confirmations != null
+                    !CROSS_CHAIN_INTENTS_ENABLED
+                      ? `Stored status: ${displayIntent.status}. Settlement is not currently verified here.`
+                      : displayIntent.status === "FUNDED" && displayIntent.confirmations != null
                       ? `${displayIntent.confirmations} of 3 confirmations`
                       : !BSV_TERMINAL.has(displayIntent.status) && !refundable
                       ? `HTLC expires in ${timeLeft}`
@@ -981,7 +1025,7 @@ export function CrossChainSwapPanel({ open, onOpenChange }: Props) {
                 </div>
               )}
 
-              {refundable && !BSV_TERMINAL.has(displayIntent?.status ?? "CANCELLED") && (
+              {CROSS_CHAIN_INTENTS_ENABLED && refundable && !BSV_TERMINAL.has(displayIntent?.status ?? "CANCELLED") && (
                 <button onClick={handleRefund} disabled={refunding}
                   className="w-full flex items-center justify-center gap-2 py-2.5 rounded-lg text-sm font-bold bg-amber-600/80 text-white hover:bg-amber-500 disabled:opacity-50 transition-all">
                   {refunding
@@ -996,7 +1040,7 @@ export function CrossChainSwapPanel({ open, onOpenChange }: Props) {
                 </div>
               )}
 
-              {(bsvComplete || bsvRefunded) && (
+              {CROSS_CHAIN_INTENTS_ENABLED && (bsvComplete || bsvRefunded) && (
                 <button
                   onClick={() => {
                     setStep("configure"); setIntentId(null);
@@ -1008,7 +1052,7 @@ export function CrossChainSwapPanel({ open, onOpenChange }: Props) {
                 </button>
               )}
 
-              {!bsvComplete && !bsvRefunded && (
+              {(!CROSS_CHAIN_INTENTS_ENABLED || (!bsvComplete && !bsvRefunded)) && (
                 <button onClick={() => refetchIntent()}
                   className="w-full flex items-center justify-center gap-1.5 py-1.5 text-[10px] text-zinc-600 hover:text-zinc-400 transition-colors">
                   <RotateCcw size={10} /> Refresh status
@@ -1095,10 +1139,16 @@ export function CrossChainSwapPanel({ open, onOpenChange }: Props) {
                 </div>
               )}
 
+              {!CROSS_CHAIN_INTENTS_ENABLED && (
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/8 p-3 text-[10px] leading-relaxed text-amber-200">
+                  EVM-to-BSV intents are paused. New legacy generic escrow deposits and automatic releases are disabled. Do not approve or send a new lock.
+                </div>
+              )}
               {formErr && <ErrorBox msg={formErr} />}
 
               <button onClick={handleEvmLock}
                 disabled={
+                  !CROSS_CHAIN_INTENTS_ENABLED ||
                   !evmAmtNum || evmAmtNum <= 0 ||
                   !bsvRecvAddr.trim() || !address ||
                   (!tokenAddrOnChain)
@@ -1140,18 +1190,30 @@ export function CrossChainSwapPanel({ open, onOpenChange }: Props) {
           {/* ══ EVM → BSV: TRACKING ═══════════════════════════════════════════ */}
           {step === "tracking" && !isBsvToEvm && (
             <>
-              <StatusStep
-                labels={["Lock EVM", "Locked", "Solver delivers", "Done"]}
-                currentIndex={evmStepIndex}
-              />
+              {!CROSS_CHAIN_INTENTS_ENABLED && (
+                <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-[11px] leading-relaxed text-amber-200">
+                  Legacy status is a stored record, not current settlement proof. Automatic delivery and release are paused; verify the lock and any refund directly on-chain.
+                </div>
+              )}
+              {CROSS_CHAIN_INTENTS_ENABLED && (
+                <StatusStep
+                  labels={["Lock EVM", "Locked", "Solver delivers", "Done"]}
+                  currentIndex={evmStepIndex}
+                />
+              )}
 
               <StatusBadge
-                label={EVM_STATUS_LABELS[activeEvmStatus]}
-                isComplete={activeEvmStatus === "COMPLETE"}
-                isFailed={activeEvmStatus === "FAILED" || activeEvmStatus === "REFUNDED"}
-                isWarning={false}
+                label={CROSS_CHAIN_INTENTS_ENABLED
+                  ? EVM_STATUS_LABELS[activeEvmStatus]
+                  : "Legacy status — verify on-chain"}
+                isComplete={CROSS_CHAIN_INTENTS_ENABLED && activeEvmStatus === "COMPLETE"}
+                isFailed={CROSS_CHAIN_INTENTS_ENABLED &&
+                  (activeEvmStatus === "FAILED" || activeEvmStatus === "REFUNDED")}
+                isWarning={!CROSS_CHAIN_INTENTS_ENABLED}
                 sub={
-                  activeEvmStatus === "LOCKED"
+                  !CROSS_CHAIN_INTENTS_ENABLED
+                    ? `Stored status: ${activeEvmStatus}. Settlement is not currently verified here.`
+                    : activeEvmStatus === "LOCKED"
                     ? "Lock confirmed. Solver detecting — BSV delivery takes 1–5 min."
                     : activeEvmStatus === "AWAITING_BSV" || activeEvmStatus === "BSV_SENT"
                     ? "BSV is on its way to your receive address."
@@ -1198,7 +1260,7 @@ export function CrossChainSwapPanel({ open, onOpenChange }: Props) {
                 )}
               </div>
 
-              {!evmFailed && !evmIsExpired && (
+              {CROSS_CHAIN_INTENTS_ENABLED && !evmFailed && !evmIsExpired && (
                 <div className="rounded-lg border border-zinc-700/50 bg-zinc-900/30 px-3 py-2.5 text-[10px] text-zinc-400 leading-relaxed space-y-1">
                   <p className="font-semibold text-zinc-300">What happens next?</p>
                   <p>
@@ -1233,9 +1295,10 @@ export function CrossChainSwapPanel({ open, onOpenChange }: Props) {
                       {evmFailed
                         ? "This swap failed before BSV was delivered."
                         : "The swap window has expired without BSV delivery."}{" "}
-                      Call{" "}
-                      <code className="bg-zinc-800 px-1 rounded text-amber-300">refund(orderId)</code>{" "}
-                      on the escrow contract to recover your locked tokens.
+                      If this is a legacy generic escrow deposit, connect the depositor wallet and use{" "}
+                      <code className="bg-zinc-800 px-1 rounded text-amber-300">cancel(bytes32)</code>.
+                      The old relayer release path is disabled. Verify the deployed contract and deposit
+                      on-chain before signing; this screen cannot verify legacy deployment state.
                     </p>
                     {contractAddr && (
                       <div className="space-y-1">
@@ -1250,8 +1313,8 @@ export function CrossChainSwapPanel({ open, onOpenChange }: Props) {
                       <div className="space-y-1">
                         <p className="text-[9px] text-zinc-500 uppercase tracking-wider font-semibold">Order ID (refund argument)</p>
                         <div className="flex items-center gap-2">
-                          <code className="text-[10px] font-mono text-zinc-300 flex-1 break-all">{evmSwapId}</code>
-                          <CopyButton text={evmSwapId} />
+                          <code className="text-[10px] font-mono text-zinc-300 flex-1 break-all">{orderIdToBytes32(evmSwapId)}</code>
+                          <CopyButton text={orderIdToBytes32(evmSwapId)} />
                         </div>
                       </div>
                     )}
@@ -1265,7 +1328,7 @@ export function CrossChainSwapPanel({ open, onOpenChange }: Props) {
                 );
               })()}
 
-              {(evmComplete || evmFailed) ? (
+              {CROSS_CHAIN_INTENTS_ENABLED && (evmComplete || evmFailed) ? (
                 <button
                   onClick={() => {
                     setStep("configure"); setEvmSwapId(null);

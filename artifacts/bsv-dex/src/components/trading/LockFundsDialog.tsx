@@ -21,6 +21,7 @@ import { cn } from "@/lib/utils";
 import {
   resolveEscrowAsset,
   escrowAddress,
+  hasEscrow,
   chainLabel,
   type EscrowTxResult,
 } from "@/lib/escrow";
@@ -98,6 +99,7 @@ export function LockFundsDialog({
   }, [order, chainId]);
 
   const escrowAddr = chainId ? escrowAddress(chainId) : null;
+  const lockingEnabled = hasEscrow(chainId);
   const chainName  = chainLabel(chainId);
   const isLoading  = status === "approving" || status === "locking";
   const isSuccess  = status === "success" && !!txResult;
@@ -109,6 +111,7 @@ export function LockFundsDialog({
   }, [stage, isLoading, isSuccess, isError]);
 
   const handleConfirm = async () => {
+    if (!lockingEnabled) return;
     setStage("status");
     await onConfirm();
   };
@@ -127,9 +130,9 @@ export function LockFundsDialog({
                 <Shield size={18} /> Lock funds on-chain
               </DialogTitle>
               <DialogDescription className="text-zinc-400 text-xs leading-relaxed pt-1">
-                Locks your {asset?.symbol ?? "asset"} in the OrahDEX escrow
-                contract on {chainName}. The funds stay yours — you can cancel
-                the order at any time and they'll be refunded automatically.
+                New deposits to the legacy generic escrow are disabled on {chainName}.
+                Existing deposits can only be cancelled by their recorded depositor after
+                verifying the deployed contract and deposit on-chain.
               </DialogDescription>
             </DialogHeader>
 
@@ -165,10 +168,16 @@ export function LockFundsDialog({
               </div>
             )}
 
+            {!lockingEnabled && (
+              <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-[11px] text-amber-300">
+                New deposits to the legacy generic escrow are disabled. Existing deposits remain available for depositor-initiated cancellation after verifying the on-chain contract and deposit.
+              </div>
+            )}
+
             <div className="flex flex-col gap-2 pt-1">
               <button
                 onClick={handleConfirm}
-                disabled={!asset || !escrowAddr}
+                disabled={!asset || !escrowAddr || !lockingEnabled}
                 className={cn(
                   "w-full rounded-lg bg-violet-600 px-4 py-2.5 text-sm font-bold text-white",
                   "transition-all hover:bg-violet-500 active:opacity-80",

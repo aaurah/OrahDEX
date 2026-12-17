@@ -16,8 +16,8 @@ import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
  *   2. Taker (relayer) calls reveal(secret) before timelock — funds released to recipient
  *   3. If reveal never happens, maker calls refund() after timelockUnix — funds returned
  *
- * Deployed on: ETH (1), BSC (56), Polygon (137), Base (8453),
- *              Arbitrum (42161), Optimism (10), Avalanche (43114), zkSync (324)
+ * This file defines source behavior only. No deployment or chain state is
+ * asserted by this contract comment.
  */
 contract OrahDEXHTLC is ReentrancyGuard {
     using SafeERC20 for IERC20;
@@ -55,6 +55,8 @@ contract OrahDEXHTLC is ReentrancyGuard {
         uint256  timelockUnix
     ) external payable nonReentrant {
         require(msg.value > 0,                   "Amount must be > 0");
+        require(id != bytes32(0),                "Lock ID must be nonzero");
+        require(secretHash != bytes32(0),       "Secret hash must be nonzero");
         require(timelockUnix > block.timestamp,  "Timelock must be in the future");
         require(locks[id].amount == 0,           "Lock ID already exists");
         require(recipient != address(0),         "Invalid recipient");
@@ -83,12 +85,19 @@ contract OrahDEXHTLC is ReentrancyGuard {
         uint256  timelockUnix
     ) external nonReentrant {
         require(amount > 0,                      "Amount must be > 0");
+        require(id != bytes32(0),                "Lock ID must be nonzero");
         require(timelockUnix > block.timestamp,  "Timelock must be in the future");
         require(locks[id].amount == 0,           "Lock ID already exists");
         require(recipient != address(0),         "Invalid recipient");
         require(token != address(0),             "Use lockETH for native coin");
+        require(secretHash != bytes32(0),        "Secret hash must be nonzero");
 
+        uint256 beforeBalance = IERC20(token).balanceOf(address(this));
         IERC20(token).safeTransferFrom(msg.sender, address(this), amount);
+        require(
+            IERC20(token).balanceOf(address(this)) - beforeBalance == amount,
+            "Inexact token deposit"
+        );
 
         locks[id] = Lock({
             sender:       payable(msg.sender),
@@ -116,9 +125,10 @@ contract OrahDEXHTLC is ReentrancyGuard {
         lock.revealed = true;
 
         if (lock.token == address(0)) {
-            lock.recipient.transfer(lock.amount);
+            (bool sent, ) = lock.recipient.call{value: lock.amount}("");
+            require(sent, "Native payout failed");
         } else {
-            IERC20(lock.token).safeTransfer(lock.recipient, lock.amount);
+            _sendTokenExact(lock.token, lock.recipient, lock.amount);
         }
 
         emit Revealed(id, secret, lock.recipient, lock.amount);
@@ -136,9 +146,10 @@ contract OrahDEXHTLC is ReentrancyGuard {
         lock.refunded = true;
 
         if (lock.token == address(0)) {
-            lock.sender.transfer(lock.amount);
+            (bool sent, ) = lock.sender.call{value: lock.amount}("");
+            require(sent, "Native refund failed");
         } else {
-            IERC20(lock.token).safeTransfer(lock.sender, lock.amount);
+            _sendTokenExact(lock.token, lock.sender, lock.amount);
         }
 
         emit Refunded(id, lock.sender, lock.amount);
@@ -168,5 +179,14 @@ contract OrahDEXHTLC is ReentrancyGuard {
             && !lock.revealed
             && !lock.refunded
             && block.timestamp < lock.timelockUnix;
+    }
+
+    function _sendTokenExact(address token, address recipient, uint256 amount) internal {
+        uint256 beforeBalance = IERC20(token).balanceOf(recipient);
+        IERC20(token).safeTransfer(recipient, amount);
+        require(
+            IERC20(token).balanceOf(recipient) - beforeBalance == amount,
+            "Inexact token payout"
+        );
     }
 }

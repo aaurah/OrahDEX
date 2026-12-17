@@ -159,8 +159,7 @@ router.post("/keeper/register", async (req, res) => {
 // ── GET /api/keeper/relayer-events ────────────────────────────────────────────
 // MUST be registered before /keeper/:address to avoid /:address catching it.
 //
-// Returns active HTLC positions and recent status-transition events so
-// Relayer Keepers know which cross-chain settlements need action.
+// Returns historical records with a flag that new BSV HTLC automation is paused.
 //
 // Query params:
 //   address (optional) — auto-register caller as Relayer Keeper for notifications
@@ -189,6 +188,7 @@ router.get("/keeper/relayer-events", async (req, res) => {
     const actions = await getKeeperActions(address, limit);
 
     res.json({
+      settlementPaused: true,
       activeCount:   active.length,
       active,
       events,

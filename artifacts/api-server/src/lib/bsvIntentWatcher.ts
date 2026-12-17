@@ -1,8 +1,11 @@
 /**
  * BSV Intent Watcher — OrahDEX Production
  *
- * Background poller that drives the BSV intent settlement state machine.
- * Runs every 30 s and performs three classes of work:
+ * Legacy BSV intent automation. The polling cycle is disabled so this module
+ * cannot claim or refund outputs from scripts that lack spend-key checks.
+ * Existing intent reads remain available through the API.
+ *
+ * Historical responsibilities (not active while the gate is false):
  *
  *  1. FUNDING DETECTION
  *     Polls the BSV chain (WhatsOnChain via bsvChainMonitor) for each
@@ -67,6 +70,7 @@ type IntentRow = typeof bsvIntentSessionsTable.$inferSelect;
 
 const TERMINAL_STATUSES = new Set(["CLAIMED", "REFUNDED", "CANCELLED"]);
 const ACTIVE_STATUSES   = ["PENDING_FUNDING", "FUNDED", "CONFIRMED", "FILLED", "CLAIMING", "EXPIRED", "REFUNDING"];
+const BSV_INTENT_AUTOMATION_ENABLED = false;
 
 // Per-intent soft lock — prevents double-broadcasts within a single process
 const processing = new Set<string>();
@@ -359,6 +363,7 @@ async function processIntent(intent: IntentRow, nowSecs: number): Promise<void> 
 // ── Main poll cycle ───────────────────────────────────────────────────────
 
 async function pollCycle(): Promise<void> {
+  if (!BSV_INTENT_AUTOMATION_ENABLED) return;
   const nowSecs = Math.floor(Date.now() / 1000);
 
   const intents = await db
@@ -380,7 +385,7 @@ async function pollCycle(): Promise<void> {
 // ── Public start function ─────────────────────────────────────────────────
 
 export function startBsvIntentWatcher(): void {
-  logger.info("BSV Intent Watcher starting — 30 s poll interval");
+  logger.info("BSV Intent Watcher registered read-only — automatic claim/refund broadcasts are disabled");
   guardedInterval("bsv-intent-watcher", pollCycle, 30_000, {
     timeoutMs:      25_000,
     initialDelayMs: 30_000,

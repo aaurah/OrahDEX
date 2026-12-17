@@ -1,5 +1,6 @@
 /**
- * HTLC Watcher — OrahDEX Relayer / Keeper subsystem (v3)
+ * Legacy BSV HTLC status watcher. Automation is disabled while existing
+ * scripts and spend proofs are under recovery review.
  *
  * Maintains a DB-backed registry of cross-chain HTLC outputs with:
  *   • Adaptive polling (nextCheckAt) — HTLCs near locktime polled more often
@@ -66,8 +67,9 @@ import { logger } from "./logger.js";
 
 const TERMINAL: HtlcStatus[] = ["CLAIMED", "REFUNDED"];
 
-/** The poll loop tick — shorter than any check interval so nextCheckAt is respected. */
+/** The poll loop tick — retained for the disabled legacy implementation. */
 const LOOP_MS = 15_000;
+const HTLC_WATCHER_AUTOMATION_ENABLED = false;
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -145,6 +147,9 @@ function nextCheckAt(locktimeBlocks: number, currentHeight: number, status: Htlc
 export async function registerHtlc(
   entry: Omit<HtlcEntry, "status" | "registeredAt" | "nextCheckAt">,
 ): Promise<void> {
+  if (!HTLC_WATCHER_AUTOMATION_ENABLED) {
+    throw new Error("Legacy BSV HTLC monitoring is paused; no status record was written.");
+  }
   const now     = new Date();
   const checkAt = new Date(now.getTime() + 90_000);
 
@@ -248,6 +253,7 @@ export async function getKeeperActions(keeperAddress?: string, limit = 50): Prom
 // ── Poll cycle ────────────────────────────────────────────────────────────────
 
 async function pollOnce(): Promise<void> {
+  if (!HTLC_WATCHER_AUTOMATION_ENABLED) return;
   if (registry.size === 0) return;
 
   const now     = new Date();
@@ -432,6 +438,10 @@ async function hydrateFromDb(): Promise<void> {
  * Call once at server startup — async so hydration completes before first poll.
  */
 export async function startHtlcWatcher(): Promise<void> {
+  if (!HTLC_WATCHER_AUTOMATION_ENABLED) {
+    logger.warn("Legacy BSV HTLC watcher is disabled; no records will be polled or updated.");
+    return;
+  }
   logger.info(
     { loopMs: LOOP_MS },
     "HTLC watcher starting (adaptive polling, DB-backed, keeper actions)"

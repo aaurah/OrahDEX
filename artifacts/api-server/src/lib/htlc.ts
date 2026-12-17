@@ -4,50 +4,53 @@
  * ── Redeem script (locking logic) ────────────────────────────────────────────
  *
  *   OP_IF
- *     OP_SHA256 <secretHash32> OP_EQUAL     ← Path A: relayer reveals preimage
+ *     OP_SHA256 <secretHash32> OP_EQUALVERIFY
+ *     <recipientPubKey> OP_CHECKSIG         ← Path A: recipient signs + secret
  *   OP_ELSE
- *     <locktimeBlocks> OP_CHECKLOCKTIMEVERIFY OP_2DROP OP_1
- *   OP_ENDIF                                ← Path B: user reclaims after CLTV
+ *     <locktimeBlocks> OP_CHECKLOCKTIMEVERIFY OP_DROP
+ *     <senderPubKey> OP_CHECKSIG            ← Path B: sender signs after CLTV
+ *   OP_ENDIF
  *
- * ── Path A — Claim (relayer reveals secret) ──────────────────────────────────
+ * ── Path A — Claim (recipient signs, preimage is revealed) ───────────────────
  *
- *   scriptSig: <secret_32b> OP_1 <redeemScript>
+ *   scriptSig: <recipient_signature> <secret_32b> OP_1 <redeemScript>
  *
  *   Execution trace:
- *     Stack before redeemScript: [secret, OP_1]
+ *     Stack before redeemScript: [signature, secret, OP_1]
  *     OP_IF     pops OP_1 (truthy)  → takes IF branch
  *     OP_SHA256 pops secret         → pushes SHA256(secret)
  *     push <secretHash32>           → stack: [SHA256(secret), secretHash]
- *     OP_EQUAL  pops both           → pushes 1 if hashes match ✓
+ *     OP_EQUALVERIFY                → fails if secret does not match
+ *     push recipient key + CHECKSIG → requires recipient signature ✓
  *
- *   Use buildClaimScriptSig(secret, redeemScript) to construct.
+ *   Use buildClaimScriptSig(signature, secret, redeemScript) to construct.
  *
  * ── Path B — Refund (user reclaims after CLTV) ───────────────────────────────
  *
- *   scriptSig: OP_0_dummy OP_0 <redeemScript>
+ *   scriptSig: <sender_signature> OP_0 <redeemScript>
  *   tx.nLockTime must be ≥ locktimeBlocks; input.nSequence must not be 0xffffffff.
  *
  *   Execution trace:
- *     Stack before redeemScript: [dummy, OP_0]
- *     OP_IF       pops OP_0 (falsy)  → takes ELSE branch; stack: [dummy]
- *     push <locktimeBlocks>           → stack: [dummy, locktimeBlocks]
+  *     Stack before redeemScript: [signature, OP_0]
+ *     OP_IF       pops OP_0 (falsy)  → takes ELSE branch; stack: [signature]
+ *     push <locktimeBlocks>           → stack: [signature, locktimeBlocks]
  *     OP_CHECKLOCKTIMEVERIFY          → validates nLockTime (does not pop)
- *     OP_2DROP    pops 2 items        → stack: []
- *     OP_1                            → stack: [1] ✓
+ *     OP_DROP                           → removes locktime
+ *     push sender key + CHECKSIG      → requires sender signature ✓
  *
- *   Use buildRefundScriptSig(redeemScript) to construct.
+ *   Use buildRefundScriptSig(signature, redeemScript) to construct.
  *
  * ── Invariants ───────────────────────────────────────────────────────────────
  *
- *   • HTLC is only generated for cross-chain trades (buyerNetwork ≠ sellerNetwork).
- *   • locktimeBlocks must be ≥ currentBlockHeight + MIN_LOCKTIME_BLOCKS (144).
- *   • htlcSatoshis must be ≥ DUST_SAT (546) and ≤ utxo.satoshis - FEE_SAT.
+ *   • The script requires recipient signature + secret, or sender signature + CLTV.
+ *   • Cross-chain settlement stays disabled until signing and funding are independently verified.
+ *   • A caller must choose a locktime at least MIN_LOCKTIME_BLOCKS beyond the observed tip.
  *   • The secret is held server-side; only secretHash is stored on-chain.
  *
  * ── Status lifecycle ─────────────────────────────────────────────────────────
  *
  *   LOCKED   — P2SH output exists, nLockTime not yet expired
- *   CLAIMED  — output spent before locktimeBlocks (relayer used secret)
+ *   CLAIMED  — output spent before locktimeBlocks (recipient signed and used secret)
  *   EXPIRED  — nLockTime passed but output not yet spent
  *   REFUNDED — output spent at or after locktimeBlocks (user reclaimed)
  *
@@ -56,7 +59,8 @@
  *   address = Base58Check( 0x05 || HASH160(redeemScript) )
  */
 
-import { createHash, randomBytes } from "crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import * as secp from "@noble/secp256k1";
 import { BSV_NET } from "./bsvNetworkConfig.js";
 
 // ── BSV script opcodes ────────────────────────────────────────────────────────
@@ -70,8 +74,8 @@ const OP = {
   EQUAL:  0x87,
   EQUALVERIFY: 0x88,
   DROP:   0x75,
-  _2DROP: 0x6d,
   CHECKLOCKTIMEVERIFY: 0xb1,
+  CHECKSIG: 0xac,
   NOP:    0x61,
 } as const;
 
@@ -147,8 +151,14 @@ function encodeScriptNum(n: number): Buffer {
 
 // ── HTLC builder ─────────────────────────────────────────────────────────────
 export interface HtlcParams {
+  /** Current verified BSV chain height used to enforce a minimum recovery window */
+  currentBlockHeight: number;
   /** Absolute BSV block height after which the user can reclaim */
   locktimeBlocks: number;
+  /** Compressed secp256k1 public key authorized to claim with the preimage */
+  recipientPubKey: string;
+  /** Compressed secp256k1 public key authorized to refund after CLTV */
+  senderPubKey: string;
 }
 
 export interface HtlcResult {
@@ -161,39 +171,52 @@ export interface HtlcResult {
   /** P2SH address on BSV mainnet */
   htlcAddress: string;
   locktimeBlocks: number;
+  recipientPubKey: string;
+  senderPubKey: string;
 }
 
 /**
- * Generate a new HTLC.
+ * Generate a recipient- and sender-bound HTLC script.
  *
  * @param locktimeBlocks — absolute block height for refund path.
  *   Typically: currentBlockHeight + 144 (≈24 hours on BSV).
  */
 export function buildHtlc(params: HtlcParams): HtlcResult {
-  const { locktimeBlocks } = params;
+  const { currentBlockHeight, locktimeBlocks } = params;
+  if (!Number.isSafeInteger(currentBlockHeight) || currentBlockHeight <= 0 || currentBlockHeight >= 500_000_000) {
+    throw new Error("HTLC current height must be a verified BSV block height.");
+  }
+  if (
+    !Number.isSafeInteger(locktimeBlocks) ||
+    locktimeBlocks < currentBlockHeight + MIN_LOCKTIME_BLOCKS ||
+    locktimeBlocks >= 500_000_000
+  ) {
+    throw new Error(`HTLC locktime must be at least ${MIN_LOCKTIME_BLOCKS} blocks after the verified BSV tip.`);
+  }
+  const recipientPubKey = parseCompressedPubKey(params.recipientPubKey, "recipient");
+  const senderPubKey = parseCompressedPubKey(params.senderPubKey, "refund sender");
 
   // 1. Generate random secret and compute SHA-256 hash
   const secretBuf  = randomBytes(32);
   const secretHash = sha256(secretBuf);
 
-  // 2. Build redeem script:
-  //   OP_IF
-  //     OP_SHA256 <secretHash32> OP_EQUAL
-  //   OP_ELSE
-  //     <locktimeBlocks> OP_CHECKLOCKTIMEVERIFY OP_2DROP OP_1
-  //   OP_ENDIF
+  // 2. Build a script requiring the recipient signature + preimage or the
+  //    sender signature after CLTV.
   const locktimeBuf = encodeScriptNum(locktimeBlocks);
 
   const redeemScript = Buffer.concat([
     Buffer.from([OP.IF]),
       Buffer.from([OP.SHA256]),
       pushData(secretHash),
-      Buffer.from([OP.EQUAL]),
+      Buffer.from([OP.EQUALVERIFY]),
+      pushData(recipientPubKey),
+      Buffer.from([OP.CHECKSIG]),
     Buffer.from([OP.ELSE]),
       pushData(locktimeBuf),
       Buffer.from([OP.CHECKLOCKTIMEVERIFY]),
-      Buffer.from([OP._2DROP]),
-      Buffer.from([OP._1]),
+      Buffer.from([OP.DROP]),
+      pushData(senderPubKey),
+      Buffer.from([OP.CHECKSIG]),
     Buffer.from([OP.ENDIF]),
   ]);
 
@@ -214,7 +237,22 @@ export function buildHtlc(params: HtlcParams): HtlcResult {
     redeemScript: redeemScript.toString("hex"),
     htlcAddress,
     locktimeBlocks,
+    recipientPubKey: recipientPubKey.toString("hex"),
+    senderPubKey: senderPubKey.toString("hex"),
   };
+}
+
+function parseCompressedPubKey(value: string | undefined, role: string): Buffer {
+  if (typeof value !== "string" || !/^(02|03)[0-9a-fA-F]{64}$/.test(value)) {
+    throw new Error(`HTLC ${role} public key must be compressed secp256k1 hex.`);
+  }
+  const bytes = Buffer.from(value, "hex");
+  try {
+    secp.Point.fromBytes(bytes);
+  } catch {
+    throw new Error(`HTLC ${role} public key is not a valid secp256k1 point.`);
+  }
+  return bytes;
 }
 
 // ── HTLC invariant constants ─────────────────────────────────────────────────
@@ -231,8 +269,12 @@ export const DUST_SAT            = 546;
  */
 export function verifySecret(secret: string, secretHash: string): boolean {
   try {
-    const hash = sha256(Buffer.from(secret, "hex")).toString("hex");
-    return hash === secretHash;
+    if (!/^[0-9a-fA-F]{64}$/.test(secret) || !/^[0-9a-fA-F]{64}$/.test(secretHash)) {
+      return false;
+    }
+    const hash = sha256(Buffer.from(secret, "hex"));
+    const expected = Buffer.from(secretHash, "hex");
+    return hash.length === expected.length && timingSafeEqual(hash, expected);
   } catch {
     return false;
   }
@@ -245,6 +287,9 @@ export function verifySecret(secret: string, secretHash: string): boolean {
  *   OP_HASH160 <20-byte script hash> OP_EQUAL
  */
 export function buildP2SHLockingScript(redeemScriptHex: string): string {
+  if (!/^(?:[0-9a-fA-F]{2})+$/.test(redeemScriptHex)) {
+    throw new Error("HTLC redeem script must be valid hex bytes.");
+  }
   const scriptHash = hash160(Buffer.from(redeemScriptHex, "hex"));
   const script = Buffer.concat([
     Buffer.from([0xa9]),  // OP_HASH160
@@ -256,21 +301,30 @@ export function buildP2SHLockingScript(redeemScriptHex: string): string {
 }
 
 /**
- * Build the scriptSig for Path A — relayer claim via secret reveal.
+ * Build the scriptSig for Path A — recipient-authorized claim via secret reveal.
  *
- *   scriptSig: <secret_32b> <OP_1> <redeemScript>
+ *   scriptSig: <signature> <secret_32b> <OP_1> <redeemScript>
  *
- * The node calling this must have the 32-byte secret that hashes to secretHash.
+ * The caller needs the 32-byte secret and a signature from the recipient key.
  * This is a P2SH spend: push elements, then push the serialized redeemScript.
  *
- * @param secret        32-byte secret as hex (stored server-side by the relayer)
+ * @param signatureHex  DER ECDSA signature with SIGHASH_ALL|FORKID byte (0x41)
+ * @param secret        32-byte secret as hex
  * @param redeemScriptHex  Hex-encoded redeem script from buildHtlc()
  */
-export function buildClaimScriptSig(secret: string, redeemScriptHex: string): string {
+export function buildClaimScriptSig(signatureHex: string, secret: string, redeemScriptHex: string): string {
+  const signature = parseForkIdSignature(signatureHex);
+  if (!/^[0-9a-fA-F]{64}$/.test(secret)) {
+    throw new Error("HTLC claim secret must be 32-byte hex.");
+  }
+  if (!/^(?:[0-9a-fA-F]{2})+$/.test(redeemScriptHex)) {
+    throw new Error("HTLC redeem script must be valid hex bytes.");
+  }
   const secretBuf    = Buffer.from(secret, "hex");
   const redeemScript = Buffer.from(redeemScriptHex, "hex");
   return Buffer.concat([
-    pushData(secretBuf),       // <secret>       — preimage that satisfies OP_SHA256 ... OP_EQUAL
+    pushData(signature),
+    pushData(secretBuf),       // <secret>       — preimage that satisfies OP_SHA256
     Buffer.from([0x51]),       // OP_1            — truthy: OP_IF takes the IF branch
     pushData(redeemScript),    // <redeemScript>  — P2SH serialization
   ]).toString("hex");
@@ -279,23 +333,45 @@ export function buildClaimScriptSig(secret: string, redeemScriptHex: string): st
 /**
  * Build the scriptSig for Path B — user refund after CLTV expiry.
  *
- *   scriptSig: OP_0_dummy OP_0 <redeemScript>
+ *   scriptSig: <signature> OP_0 <redeemScript>
  *   tx.nLockTime must be ≥ locktimeBlocks.
  *   input.nSequence must NOT be 0xffffffff (CLTV requirement).
  *
  * Stack execution in ELSE branch:
- *   [dummy] [OP_0] → OP_IF pops OP_0 (false) → ELSE → [dummy] →
- *   push locktimeBlocks → CLTV validates → OP_2DROP consumes both → OP_1 ✓
+ *   [signature] [OP_0] → OP_IF pops OP_0 (false) → ELSE →
+ *   push locktimeBlocks → CLTV validates → OP_DROP → CHECKSIG ✓
  *
  * @param redeemScriptHex  Hex-encoded redeem script from buildHtlc()
  */
-export function buildRefundScriptSig(redeemScriptHex: string): string {
+export function buildRefundScriptSig(signatureHex: string, redeemScriptHex: string): string {
+  const signature = parseForkIdSignature(signatureHex);
+  if (!/^(?:[0-9a-fA-F]{2})+$/.test(redeemScriptHex)) {
+    throw new Error("HTLC redeem script must be valid hex bytes.");
+  }
   const redeemScript = Buffer.from(redeemScriptHex, "hex");
   return Buffer.concat([
-    Buffer.from([0x00]),    // OP_0 dummy — consumed by OP_2DROP in the ELSE branch
-    Buffer.from([0x00]),    // OP_0        — falsy: OP_IF takes the ELSE branch
+    pushData(signature),
+    Buffer.from([0x00]),    // OP_0 — false: OP_IF takes the sender-refund branch
     pushData(redeemScript), // <redeemScript> — P2SH serialization
   ]).toString("hex");
+}
+
+function parseForkIdSignature(signatureHex: string): Buffer {
+  if (!/^(?:[0-9a-fA-F]{2})+$/.test(signatureHex)) {
+    throw new Error("HTLC signature must be valid hex bytes.");
+  }
+  const signature = Buffer.from(signatureHex, "hex");
+  const derLength = signature.length - 1;
+  if (
+    signature.length < 9 ||
+    signature.length > 73 ||
+    signature[signature.length - 1] !== 0x41 ||
+    signature[0] !== 0x30 ||
+    signature[1] !== derLength - 2
+  ) {
+    throw new Error("HTLC signature must be DER-encoded SIGHASH_ALL|FORKID.");
+  }
+  return signature;
 }
 
 /** HTLC status lifecycle as observed on-chain. */

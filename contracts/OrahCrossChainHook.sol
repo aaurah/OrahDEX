@@ -4,22 +4,24 @@ pragma solidity ^0.8.24;
 /**
  * OrahCrossChainHook — Cross-chain settlement hook for OrahDEX
  *
- * Pluggable messaging layer abstraction. Supports:
+ * Legacy messaging prototype. Disabled until authenticated token transport
+ * and destination-chain custody are independently verified. It is not safe to
+ * deploy as a live cross-chain settlement route.
+ *
+ * Prototype protocols:
  *   - LayerZero V2  (lzSend / lzReceive)
  *   - Wormhole      (publishMessage / parseAndVerifyVM)
  *   - Native Orah   (future sovereign bridge)
  *
- * Architecture:
- *   Source chain  → OrahCrossChainHook.sendSwap()
- *                 → bridges message (lock or burn)
- *   Dest chain    ← OrahCrossChainHook.receiveSwap()
- *                 → executes swap on destination AMM
+ * Intended architecture (not enabled):
+ *   Source chain  → authenticated send → verified token transport
+ *   Dest chain    ← authenticated endpoint callback → destination swap
  *
  * Security:
- *   - Only registered trusted remotes can deliver messages.
- *   - Replay protection via nonces.
- *   - Circuit breaker: owner can pause all cross-chain activity.
- *   - Refund path: if destination swap fails, tokens are refunded to user.
+ *   - Source sends and destination callbacks are disabled by default.
+ *   - LayerZero callbacks require the configured endpoint and trusted remote.
+ *   - Refunds require the original sender and the stored deadline.
+ *   - Token deposits and payouts must transfer exact amounts.
  */
 
 import "@openzeppelin/contracts/access/Ownable2Step.sol";
@@ -106,6 +108,7 @@ contract OrahCrossChainHook is Ownable2Step, ReentrancyGuard, Pausable {
 
     // orderIds already processed (replay protection)
     mapping(bytes32 => bool)    public processedOrders;
+    mapping(bytes32 => bool)    public initiatedOrders;
 
     // token → whether it can be bridged via this hook
     mapping(address => bool)    public bridgeable;
@@ -114,8 +117,10 @@ contract OrahCrossChainHook is Ownable2Step, ReentrancyGuard, Pausable {
     mapping(bytes32 => address) public lockedToken;
     mapping(bytes32 => uint256) public lockedAmount;
     mapping(bytes32 => address) public lockedSender;
+    mapping(bytes32 => uint256) public lockedDeadline;
 
     uint256 public defaultGasLimit = 300_000;
+    bool public constant CROSS_CHAIN_SETTLEMENT_ENABLED = false;
 
     // ── Events ────────────────────────────────────────────────────────────────
 
@@ -167,16 +172,36 @@ contract OrahCrossChainHook is Ownable2Step, ReentrancyGuard, Pausable {
         uint16   destChainId,
         CrossSwapPayload calldata payload
     ) external payable nonReentrant whenNotPaused {
+        require(CROSS_CHAIN_SETTLEMENT_ENABLED, "OrahCrossChainHook: settlement disabled");
+        require(payload.orderId != bytes32(0), "OrahCrossChainHook: zero orderId");
+        require(payload.sender == msg.sender, "OrahCrossChainHook: sender mismatch");
+        require(payload.recipient != address(0), "OrahCrossChainHook: zero recipient");
+        require(payload.tokenIn != address(0) && payload.tokenOut != address(0), "OrahCrossChainHook: zero token");
+        require(!initiatedOrders[payload.orderId], "OrahCrossChainHook: duplicate orderId");
         require(!processedOrders[payload.orderId], "OrahCrossChainHook: duplicate orderId");
         require(bridgeable[payload.tokenIn],       "OrahCrossChainHook: token not bridgeable");
         require(payload.deadline > block.timestamp,"OrahCrossChainHook: expired");
         require(payload.amountIn > 0,              "OrahCrossChainHook: zero amount");
+        require(payload.minAmountOut > 0, "OrahCrossChainHook: zero minimum output");
+        require(payload.path.length >= 2, "OrahCrossChainHook: invalid swap path");
+        require(payload.path[0] == payload.tokenIn, "OrahCrossChainHook: invalid path input");
+        require(payload.path[payload.path.length - 1] == payload.tokenOut, "OrahCrossChainHook: invalid path output");
+        for (uint256 i; i < payload.path.length; i++) {
+            require(payload.path[i] != address(0), "OrahCrossChainHook: zero path token");
+        }
 
         // Lock tokens in this contract
+        uint256 beforeBalance = IERC20(payload.tokenIn).balanceOf(address(this));
         IERC20(payload.tokenIn).safeTransferFrom(msg.sender, address(this), payload.amountIn);
+        require(
+            IERC20(payload.tokenIn).balanceOf(address(this)) - beforeBalance == payload.amountIn,
+            "OrahCrossChainHook: inexact token deposit"
+        );
+        initiatedOrders[payload.orderId] = true;
         lockedToken[payload.orderId]  = payload.tokenIn;
         lockedAmount[payload.orderId] = payload.amountIn;
         lockedSender[payload.orderId] = msg.sender;
+        lockedDeadline[payload.orderId] = payload.deadline;
 
         bytes memory encoded = _encodePayload(payload);
 
@@ -200,15 +225,24 @@ contract OrahCrossChainHook is Ownable2Step, ReentrancyGuard, Pausable {
      * Called by the messaging layer on the destination chain.
      * Only trusted remotes may call this.
      */
-    function receiveSwap(bytes calldata encoded) external nonReentrant whenNotPaused {
+    function _receiveSwap(bytes memory encoded) internal {
         CrossSwapPayload memory payload = _decodePayload(encoded);
 
         require(!processedOrders[payload.orderId], "OrahCrossChainHook: replay");
+        require(payload.orderId != bytes32(0), "OrahCrossChainHook: zero orderId");
+        require(payload.sender != address(0), "OrahCrossChainHook: zero sender");
         require(payload.deadline > block.timestamp,"OrahCrossChainHook: expired");
+        require(payload.recipient != address(0), "OrahCrossChainHook: zero recipient");
+        require(payload.tokenIn != address(0) && payload.tokenOut != address(0), "OrahCrossChainHook: zero token");
+        require(payload.amountIn > 0, "OrahCrossChainHook: zero amount");
+        require(payload.path.length >= 2, "OrahCrossChainHook: invalid swap path");
+        require(payload.path[0] == payload.tokenIn, "OrahCrossChainHook: invalid path input");
+        require(payload.path[payload.path.length - 1] == payload.tokenOut, "OrahCrossChainHook: invalid path output");
+        require(IERC20(payload.tokenIn).balanceOf(address(this)) >= payload.amountIn, "OrahCrossChainHook: tokens not delivered");
         processedOrders[payload.orderId] = true;
 
         // Approve router and execute swap
-        IERC20(payload.tokenIn).safeIncreaseAllowance(address(orahRouter), payload.amountIn);
+        IERC20(payload.tokenIn).forceApprove(address(orahRouter), payload.amountIn);
 
         try orahRouter.swapExactTokensForTokens(
             payload.amountIn,
@@ -217,13 +251,16 @@ contract OrahCrossChainHook is Ownable2Step, ReentrancyGuard, Pausable {
             payload.recipient,
             payload.deadline
         ) returns (uint256[] memory amounts) {
+            IERC20(payload.tokenIn).forceApprove(address(orahRouter), 0);
+            require(amounts.length > 0, "OrahCrossChainHook: empty router result");
             emit CrossSwapCompleted(
                 payload.orderId, payload.recipient,
                 payload.tokenOut, amounts[amounts.length - 1]
             );
         } catch {
+            IERC20(payload.tokenIn).forceApprove(address(orahRouter), 0);
             // Swap failed — refund tokens to recipient (they arrived on dest chain)
-            IERC20(payload.tokenIn).safeTransfer(payload.recipient, payload.amountIn);
+            _sendExact(payload.tokenIn, payload.recipient, payload.amountIn);
         }
     }
 
@@ -233,7 +270,9 @@ contract OrahCrossChainHook is Ownable2Step, ReentrancyGuard, Pausable {
     function refund(bytes32 orderId) external nonReentrant {
         address sender = lockedSender[orderId];
         require(sender != address(0),              "OrahCrossChainHook: no locked order");
+        require(msg.sender == sender,               "OrahCrossChainHook: only sender can refund");
         require(!processedOrders[orderId],         "OrahCrossChainHook: already processed");
+        require(block.timestamp >= lockedDeadline[orderId], "OrahCrossChainHook: refund deadline not reached");
 
         address token  = lockedToken[orderId];
         uint256 amount = lockedAmount[orderId];
@@ -241,9 +280,10 @@ contract OrahCrossChainHook is Ownable2Step, ReentrancyGuard, Pausable {
         delete lockedToken[orderId];
         delete lockedAmount[orderId];
         delete lockedSender[orderId];
+        delete lockedDeadline[orderId];
         processedOrders[orderId] = true;
 
-        IERC20(token).safeTransfer(sender, amount);
+        _sendExact(token, sender, amount);
         emit CrossSwapRefunded(orderId, sender, token, amount);
     }
 
@@ -265,14 +305,16 @@ contract OrahCrossChainHook is Ownable2Step, ReentrancyGuard, Pausable {
         bytes memory _srcAddress,
         uint64       /* _nonce */,
         bytes memory _payload
-    ) external {
+    ) external nonReentrant whenNotPaused {
         require(msg.sender == address(lzEndpoint), "OrahCrossChainHook: not LZ endpoint");
+        require(CROSS_CHAIN_SETTLEMENT_ENABLED, "OrahCrossChainHook: settlement disabled");
         bytes memory trusted = trustedRemotesLZ[_srcChainId];
+        require(trusted.length > 0, "OrahCrossChainHook: no trusted LZ remote");
         require(
             keccak256(_srcAddress) == keccak256(trusted),
             "OrahCrossChainHook: untrusted LZ source"
         );
-        this.receiveSwap(_payload);
+        _receiveSwap(_payload);
     }
 
     // ── Wormhole internal ─────────────────────────────────────────────────────
@@ -296,7 +338,7 @@ contract OrahCrossChainHook is Ownable2Step, ReentrancyGuard, Pausable {
         );
     }
 
-    function _decodePayload(bytes calldata data) internal pure returns (CrossSwapPayload memory p) {
+    function _decodePayload(bytes memory data) internal pure returns (CrossSwapPayload memory p) {
         (
             p.orderId, p.sender, p.recipient,
             p.tokenIn, p.tokenOut, p.amountIn,
@@ -332,9 +374,19 @@ contract OrahCrossChainHook is Ownable2Step, ReentrancyGuard, Pausable {
         uint16 destChainId,
         bytes calldata payload
     ) external view returns (uint256 nativeFee) {
+        require(address(lzEndpoint) != address(0), "OrahCrossChainHook: no LZ endpoint");
         bytes memory adapterParams = abi.encodePacked(uint16(1), defaultGasLimit);
         (nativeFee,) = lzEndpoint.estimateFees(destChainId, address(this), payload, false, adapterParams);
     }
 
     receive() external payable {}
+
+    function _sendExact(address token, address recipient, uint256 amount) internal {
+        uint256 beforeBalance = IERC20(token).balanceOf(recipient);
+        IERC20(token).safeTransfer(recipient, amount);
+        require(
+            IERC20(token).balanceOf(recipient) - beforeBalance == amount,
+            "OrahCrossChainHook: inexact token payout"
+        );
+    }
 }

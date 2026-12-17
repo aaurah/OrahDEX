@@ -1,5 +1,5 @@
 /**
- * Unified Swap API — OrahDEX cross-chain swaps
+ * Unified API for legacy cross-chain swap records. New BSV intents are paused.
  *
  *   POST  /swaps/bsv-evm     — Create a BSV→EVM atomic swap intent
  *   GET   /swaps/:swapId     — Get swap status (BSV→EVM or EVM→BSV)
@@ -27,6 +27,7 @@ import {
 import { getBsvChainStatus } from "../lib/bsvChainMonitor.js";
 
 const router = Router();
+const BSV_HTLC_INTENTS_ENABLED = false;
 
 function sanitize(err: unknown): string {
   if (err instanceof Error) return err.message;
@@ -53,6 +54,11 @@ const ESCROW_ADDRESSES: Record<number, string> = {
 // ── POST /swaps/bsv-evm — create BSV → EVM intent ────────────────────────────
 
 router.post("/swaps/bsv-evm", async (req, res) => {
+  if (!BSV_HTLC_INTENTS_ENABLED) {
+    return res.status(503).json({
+      error: "New BSV cross-chain locks are paused until claim and refund authorization are verified. No lock was created.",
+    });
+  }
   try {
     const {
       userAddress,

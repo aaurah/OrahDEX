@@ -20,7 +20,7 @@ pragma solidity ^0.8.24;
  *   - Only owner (EOA) or EntryPoint can call execute / executeBatch.
  *   - Signature validation uses ecrecover on the UserOpHash (EIP-191 prefixed).
  *   - Re-entrancy safe: all state updated before external calls.
- *   - Session keys are scoped to a specific target + selector + expiry.
+ *   - Session keys require an exact target + selector + expiry + native-value cap.
  */
 
 interface IEntryPoint {
@@ -80,8 +80,9 @@ contract OrahAccount {
     OrahAccountFactory public factory;
 
     struct SessionKey {
-        address target;       // allowed target contract (address(0) = any)
-        bytes4  selector;     // allowed function selector (0 = any)
+        address target;       // exact allowed target contract
+        bytes4  selector;     // exact allowed function selector
+        uint256 maxValue;     // maximum native value for one execute call
         uint256 expiresAt;    // unix timestamp
         bool    active;
     }
@@ -90,7 +91,7 @@ contract OrahAccount {
     // ── Events ────────────────────────────────────────────────────────────────
     event Executed(address indexed target, uint256 value, bytes data);
     event BatchExecuted(uint256 callCount);
-    event SessionKeySet(address indexed key, address target, bytes4 selector, uint256 expiresAt);
+    event SessionKeySet(address indexed key, address target, bytes4 selector, uint256 maxValue, uint256 expiresAt);
     event SessionKeyRevoked(address indexed key);
     event OwnerUpdated(address indexed oldOwner, address indexed newOwner);
 
@@ -125,18 +126,15 @@ contract OrahAccount {
         // Check session key
         SessionKey storage sk = sessionKeys[signer];
         if (sk.active && block.timestamp < sk.expiresAt) {
-            // Decode callData target + selector
-            if (userOp.callData.length >= 4) {
-                bytes4 sel = bytes4(userOp.callData[:4]);
-                // execute(address target, uint256 value, bytes calldata data)
-                if (sel == OrahAccount.execute.selector && userOp.callData.length >= 36) {
-                    address target;
-                    assembly { target := calldataload(add(userOp.callData.offset, 4)) }
-                    if ((sk.target == address(0) || sk.target == target) &&
-                        (sk.selector == bytes4(0) || _innerSelector(userOp.callData) == sk.selector)) {
-                        return SIG_VALIDATION_SUCCESS;
-                    }
-                }
+            (bool validExecute, address target, uint256 value, bytes4 innerSelector) =
+                _decodeExecuteCall(userOp.callData);
+            if (
+                validExecute &&
+                sk.target == target &&
+                sk.selector == innerSelector &&
+                value <= sk.maxValue
+            ) {
+                return SIG_VALIDATION_SUCCESS;
             }
         }
 
@@ -171,16 +169,21 @@ contract OrahAccount {
         address key,
         address target,
         bytes4  selector,
+        uint256 maxValue,
         uint256 duration          // seconds
     ) external onlyOwnerOrEntryPoint {
+        require(key != address(0), "OrahAccount: zero session key");
+        require(target != address(0), "OrahAccount: zero session target");
+        require(selector != bytes4(0), "OrahAccount: zero session selector");
         require(duration > 0 && duration <= 30 days, "OrahAccount: invalid duration");
         sessionKeys[key] = SessionKey({
             target:    target,
             selector:  selector,
+            maxValue:  maxValue,
             expiresAt: block.timestamp + duration,
             active:    true
         });
-        emit SessionKeySet(key, target, selector, block.timestamp + duration);
+        emit SessionKeySet(key, target, selector, maxValue, block.timestamp + duration);
     }
 
     function revokeSessionKey(address key) external onlyOwnerOrEntryPoint {
@@ -215,15 +218,45 @@ contract OrahAccount {
     // ── Internal ──────────────────────────────────────────────────────────────
 
     /**
-     * Extract the selector from the inner `data` argument of an execute() call.
-     * execute(address, uint256, bytes) → bytes is at offset 68 (4+32+32).
+     * Decode only canonical ABI encoding for execute(address,uint256,bytes).
+     * Reject attacker-controlled dynamic offsets, truncated data, and trailing
+     * bytes before reading the inner selector.
      */
-    function _innerSelector(bytes calldata callData) internal pure returns (bytes4 sel) {
-        // callData layout: 4 (execute selector) + 32 (target) + 32 (value) + 32 (data offset) + 32 (data length) + data
-        // inner data starts at 4+32+32+32+32 = 132
-        if (callData.length >= 136) {
-            sel = bytes4(callData[132:136]);
+    function _decodeExecuteCall(bytes calldata callData)
+        internal
+        pure
+        returns (bool valid, address target, uint256 value, bytes4 innerSelector)
+    {
+        if (callData.length < 132 || bytes4(callData[:4]) != OrahAccount.execute.selector) {
+            return (false, address(0), 0, bytes4(0));
         }
+
+        uint256 targetWord;
+        uint256 dataOffset;
+        uint256 dataLength;
+        assembly {
+            targetWord := calldataload(add(callData.offset, 4))
+            value := calldataload(add(callData.offset, 36))
+            dataOffset := calldataload(add(callData.offset, 68))
+            dataLength := calldataload(add(callData.offset, 100))
+        }
+        if (targetWord >> 160 != 0 || dataOffset != 96 || dataLength < 4) {
+            return (false, address(0), 0, bytes4(0));
+        }
+        if (dataLength > callData.length - 132) {
+            return (false, address(0), 0, bytes4(0));
+        }
+
+        uint256 paddedLength = (dataLength + 31) & ~uint256(31);
+        if (callData.length != 132 + paddedLength) {
+            return (false, address(0), 0, bytes4(0));
+        }
+        for (uint256 i = dataLength; i < paddedLength; i++) {
+            if (callData[132 + i] != 0) {
+                return (false, address(0), 0, bytes4(0));
+            }
+        }
+        return (true, address(uint160(targetWord)), value, bytes4(callData[132:136]));
     }
 }
 
