@@ -30,6 +30,12 @@ interface PricePoint {
   change: number;
 }
 
+export interface ReferenceTickerPoint {
+  price: number;
+  change: number;
+  source: string;
+}
+
 function finitePositive(value: unknown): number {
   const parsed = Number(value);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
@@ -38,6 +44,30 @@ function finitePositive(value: unknown): number {
 function finiteNumber(value: unknown): number {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+export function readReownReferenceTicker(value: unknown): ReferenceTickerPoint | null {
+  if (typeof value !== "object" || value === null) return null;
+  const ticker = value as {
+    lastPrice?: unknown;
+    priceChangePercent24h?: unknown;
+    source?: unknown;
+  };
+  const source = typeof ticker.source === "string" ? ticker.source.trim() : "";
+  const normalizedSource = source.toLowerCase();
+  if (!source || normalizedSource === "orahdex-confirmed-fills" || normalizedSource === "orderbook-snapshots") {
+    return null;
+  }
+
+  const price = finitePositive(ticker.lastPrice);
+  if (
+    ticker.priceChangePercent24h === null ||
+    ticker.priceChangePercent24h === undefined ||
+    ticker.priceChangePercent24h === ""
+  ) return null;
+  const change = Number(ticker.priceChangePercent24h);
+  if (!price || !Number.isFinite(change)) return null;
+  return { price, change, source };
 }
 
 function verifiedEthereumPairs(pairs: unknown): Set<string> {

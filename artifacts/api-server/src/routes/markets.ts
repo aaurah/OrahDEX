@@ -811,7 +811,22 @@ router.get("/markets/:symbol/ticker", async (req, res) => {
 
     const confirmedTicker = market ? await getOrderbookChartTicker(symbol) : null;
     if (confirmedTicker) {
-      const ticker = { ...confirmedTicker, type: market?.type ?? "spot", isBridgePair: false };
+      const isProviderMarket = market?.type === "simpleswap" || market?.type === "letsexchange";
+      const reference = isProviderMarket
+        ? await resolveSimpleSwapReference(symbol).catch(() => null)
+        : null;
+      const ticker = {
+        ...confirmedTicker,
+        ...(reference ? {
+          referenceTicker: {
+            lastPrice: reference.lastPrice,
+            priceChangePercent24h: reference.priceChangePercent24h,
+            source: reference.source,
+          },
+        } : {}),
+        type: market?.type ?? "spot",
+        isBridgePair: false,
+      };
       tickerCache.set(symbol, ticker);
       res.json(ticker);
       return;

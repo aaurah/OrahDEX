@@ -19,7 +19,7 @@ import { useLetsExchangePairs } from "@/hooks/useLetsExchangePairs";
 import { useSSPairs } from "@/hooks/useSSPairs";
 import { useMarketSearch } from "@/hooks/useStagedMarkets";
 import { useGeckoTerminalPools } from "@/hooks/useGeckoTerminalPools";
-import { buildReownOrderbookMarkets } from "@/lib/reownOrderbookMarkets";
+import { buildReownOrderbookMarkets, readReownReferenceTicker } from "@/lib/reownOrderbookMarkets";
 import { cn, marketMatchesQuery } from "@/lib/utils";
 import { getCoinInfo, getTagColor } from "@/lib/coinInfo";
 import { API_BASE } from "@/lib/api";
@@ -49,7 +49,7 @@ function normalise(m: any) {
 }
 
 type NormRow = ReturnType<typeof normalise> & {
-  changeStatus?: "live" | "loading" | "unavailable" | "not_requested";
+  changeStatus?: "live" | "reference" | "loading" | "unavailable" | "not_requested";
 };
 type UsdSub  = "USDT" | "USDC" | "TUSD" | "USDD";
 
@@ -719,7 +719,7 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
       };
     }),
   });
-  const liveTickerBySymbol = new Map<string, { price: number; change: number }>();
+  const liveTickerBySymbol = new Map<string, { price: number; change: number; source: "live" | "reference" }>();
   const tickerStatusBySymbol = new Map<string, "loading" | "unavailable">();
   tickerCandidates.forEach((row, index) => {
     const query = tickerQueries[index];
@@ -729,7 +729,21 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
       liveTickerBySymbol.set(row.symbol, {
         price: Number.isFinite(livePrice) && livePrice > 0 ? livePrice : row.price,
         change: liveChange,
+        source: "live",
       });
+    } else if (row.reownOrderbook) {
+      const reference = readReownReferenceTicker(query?.data?.referenceTicker);
+      if (reference) {
+        liveTickerBySymbol.set(row.symbol, {
+          price: reference.price,
+          change: reference.change,
+          source: "reference",
+        });
+      } else if (query?.isPending || query?.isFetching) {
+        tickerStatusBySymbol.set(row.symbol, "loading");
+      } else {
+        tickerStatusBySymbol.set(row.symbol, "unavailable");
+      }
     } else if (query?.isPending || query?.isFetching) {
       tickerStatusBySymbol.set(row.symbol, "loading");
     } else {
@@ -738,7 +752,7 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
   });
   rows = rows.map((row) => {
     const live = liveTickerBySymbol.get(row.symbol);
-    if (live) return { ...row, price: live.price, chg: live.change, changeStatus: "live" };
+    if (live) return { ...row, price: live.price, chg: live.change, changeStatus: live.source };
     const tickerStatus = tickerStatusBySymbol.get(row.symbol);
     if (tickerStatus) return { ...row, changeStatus: tickerStatus };
     if (row.chg === 0) {
@@ -1058,6 +1072,14 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
                           {m.reownOrderbook && (
                             <span className="text-[8px] font-bold text-emerald-400 bg-emerald-500/15 px-1 py-0.5 rounded">ETH BOOK</span>
                           )}
+                          {m.changeStatus === "reference" && (
+                            <span
+                              className="text-[8px] font-bold text-sky-300 bg-sky-500/15 px-1 py-0.5 rounded"
+                              title="Price and 24h change use matching online-reference candles, not confirmed OrahDEX fills."
+                            >
+                              REF
+                            </span>
+                          )}
                           {isActive && (
                             <span className="text-[8px] font-bold text-primary bg-primary/15 px-1.5 py-0.5 rounded">●</span>
                           )}
@@ -1097,13 +1119,15 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
                       {m.price > 0 ? (
                         <span className={cn(
                           "text-[11px] font-semibold tabular-nums px-1.5 py-0.5 rounded",
-                          m.changeStatus && m.changeStatus !== "live"
+                          m.changeStatus && m.changeStatus !== "live" && m.changeStatus !== "reference"
                             ? "text-muted-foreground"
                             : isUp ? "text-green-400 bg-green-500/10" : "text-red-400 bg-red-500/10"
-                        )}>
+                        )} title={m.changeStatus === "reference"
+                          ? "24h change from matching online-reference candles, not confirmed OrahDEX fills."
+                          : undefined}>
                           {m.changeStatus === "loading"
                             ? "…"
-                            : m.changeStatus && m.changeStatus !== "live"
+                            : m.changeStatus && m.changeStatus !== "live" && m.changeStatus !== "reference"
                               ? "—"
                               : `${isUp ? "+" : ""}${m.chg.toFixed(2)}%`}
                         </span>

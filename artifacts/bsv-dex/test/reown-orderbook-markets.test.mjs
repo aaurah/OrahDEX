@@ -13,7 +13,7 @@ const compiled = ts.transpileModule(source, {
 }).outputText;
 const exports = {};
 vm.runInNewContext(compiled, { exports });
-const { buildReownOrderbookMarkets } = exports;
+const { buildReownOrderbookMarkets, readReownReferenceTicker } = exports;
 
 test("uses verified settlement pairs, including escrow-enabled bridge markets", () => {
   const rows = buildReownOrderbookMarkets(
@@ -98,4 +98,26 @@ test("rejects malformed settlement pair lists", () => {
   );
 
   assert.equal(rows.length, 0);
+});
+
+test("reads a verified reference ticker without mixing its price and change", () => {
+  const point = readReownReferenceTicker({
+    lastPrice: 0.0000014,
+    priceChangePercent24h: -3.25,
+    source: "cross-reference",
+  });
+
+  assert.equal(point.price, 0.0000014);
+  assert.equal(point.change, -3.25);
+  assert.equal(point.source, "cross-reference");
+  assert.equal(readReownReferenceTicker({
+    lastPrice: 0.0000005,
+    priceChangePercent24h: 2,
+    source: "orahdex-confirmed-fills",
+  }), null);
+  assert.equal(readReownReferenceTicker({
+    lastPrice: 0.0000014,
+    priceChangePercent24h: null,
+    source: "cross-reference",
+  }), null);
 });

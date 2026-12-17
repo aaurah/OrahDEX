@@ -10,12 +10,16 @@ const compiled = ts.transpileModule(source, {
 }).outputText;
 const fill = { time: 1796508000, open: 0.0000005, high: 0.0000005,
   low: 0.0000005, close: 0.0000005, volume: 375 };
-const reference = { time: 1796508000, open: 0.0000016, high: 0.0000018,
+const reference = { time: Math.floor(Date.now() / 1000), open: 0.0000016, high: 0.0000018,
   low: 0.0000014, close: 0.0000017, volume: 0 };
 function load() {
   const routes = new Map();
   const exports = {};
-  const ticker = { lastPrice: fill.close, priceSource: "orahdex-confirmed-fills" };
+  const ticker = {
+    lastPrice: fill.close,
+    priceChangePercent: null,
+    priceSource: "orahdex-confirmed-fills",
+  };
   const market = { symbol: "A8/ETH", type: "simpleswap", lastPrice: "0.00000167" };
   const calls = { referenceOnly: [], merges: [] };
   const fail = () => { throw Error("Ticker must not fetch online history"); };
@@ -96,7 +100,11 @@ test("orderbook ticker stays on the latest confirmed fill", async () => {
   }, response);
   assert.equal(data.lastPrice, 0.0000005);
   assert.equal(data.priceSource, "orahdex-confirmed-fills");
+  assert.equal(data.priceChangePercent, null);
+  assert.equal(data.referenceTicker.lastPrice, 0.0000017);
+  assert.ok(Math.abs(data.referenceTicker.priceChangePercent24h - 6.25) < 1e-9);
+  assert.equal(data.referenceTicker.source, "cross-reference");
   assert.equal(data.isBridgePair, false);
-  assert.equal(calls.referenceOnly.length, 0);
+  assert.equal(calls.referenceOnly.length, 1);
   assert.equal(headers["Cache-Control"], "no-store");
 });
