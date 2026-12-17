@@ -268,6 +268,7 @@ test("manual address linking is watch-only and never submits private keys", asyn
   assert.match(component, /Watch-only:/);
   assert.match(component, /Connect a supported wallet to sign transactions/);
   assert.doesNotMatch(component, /privateKey|derive-from-key|API_BASE/);
+  assert.doesNotMatch(component, /console\.(?:log|warn|error)/);
   assert.doesNotMatch(route, /router\.post\("\/derive-from-key"/);
 });
 
@@ -282,6 +283,7 @@ test("passkey cloud backups require a signed one-time challenge", async () => {
   const restoreRoute = routes.match(/router\.post\("\/passkey\/backup\/restore",[\s\S]*?\n\}\);/)?.[0];
   assert.ok(legacyGet && legacyGet.includes("status(410)"));
   assert.ok(saveRoute && saveRoute.includes("verifyPasskeyBackupAssertion"));
+  assert.ok(saveRoute?.includes("credential ID already has a legacy backup"));
   assert.ok(restoreRoute && restoreRoute.includes("verifyPasskeyBackupAssertion"));
   assert.match(routes, /pk_bk2:/);
   assert.match(routes, /encryptedKey\.startsWith\("prf2:"\)/);
