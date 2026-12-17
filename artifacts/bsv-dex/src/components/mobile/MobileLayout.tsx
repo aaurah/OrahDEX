@@ -126,48 +126,52 @@ export function MobileLayout({ children }: { children: React.ReactNode }) {
           </div>
         </div>
 
-        <div className="relative">
-          <div
-            ref={navScrollRef}
-            className="mx-3 mb-2 flex items-center gap-1.5 overflow-x-auto rounded-full border border-transparent bg-transparent px-1.5 py-1.5 no-scrollbar"
-            style={{
-              scrollbarWidth: "none",
-              msOverflowStyle: "none",
-              WebkitOverflowScrolling: "touch",
-            }}
-          >
-            {NAV_TABS.map((tab, i) => {
-              const active = isActive(tab);
-              return (
-                <button
-                  key={tab.path}
-                  ref={el => { tabRefs.current[i] = el; }}
-                  onClick={() => navigate(getNavigationDestination(tab.path, true))}
-                  data-testid={tab.path === "/tutorials" ? "button-mobile-guides" : undefined}
-                  aria-label={tab.label}
-                  aria-current={active ? "page" : undefined}
-                  title={tab.label}
-                  className={`
-                    flex h-11 shrink-0 items-center justify-center rounded-full
-                    transition-all duration-200 active:scale-95
-                    ${active
-                      ? "w-14 border border-primary/30 bg-primary/15 text-primary shadow-[0_0_18px_hsl(var(--primary)/0.16)]"
-                      : "w-11 border border-transparent text-muted-foreground hover:bg-secondary/60 hover:text-foreground"
-                    }
-                  `}
-                >
-                  <tab.Icon size={20} strokeWidth={active ? 2.5 : 1.9} aria-hidden="true" />
-                  <span className="sr-only">{tab.label}</span>
-                </button>
-              );
-            })}
-          </div>
-          <div className="pointer-events-none absolute top-0 right-0 bottom-0 w-8 bg-gradient-to-l from-card to-transparent" />
-        </div>
       </div>
 
       <div className="flex-1 overflow-y-auto overscroll-contain relative">
         {children}
+      </div>
+
+      <div
+        className="shrink-0"
+        style={{ paddingBottom: "max(env(safe-area-inset-bottom, 0px), 8px)" }}
+      >
+        <nav
+          aria-label="Primary navigation"
+          className="mx-3 mb-2 mt-2 flex items-center gap-1.5 overflow-x-auto rounded-full border border-border/40 bg-background/40 px-1.5 py-1.5 shadow-lg backdrop-blur-xl no-scrollbar"
+          ref={navScrollRef}
+          style={{
+            scrollbarWidth: "none",
+            msOverflowStyle: "none",
+            WebkitOverflowScrolling: "touch",
+          }}
+        >
+          {NAV_TABS.map((tab, i) => {
+            const active = isActive(tab);
+            return (
+              <button
+                key={tab.path}
+                ref={el => { tabRefs.current[i] = el; }}
+                onClick={() => navigate(getNavigationDestination(tab.path, true))}
+                data-testid={tab.path === "/tutorials" ? "button-mobile-guides" : undefined}
+                aria-label={tab.label}
+                aria-current={active ? "page" : undefined}
+                title={tab.label}
+                className={`
+                  flex h-11 shrink-0 items-center justify-center rounded-full
+                  transition-all duration-200 active:scale-95
+                  ${active
+                    ? "w-14 border border-primary/30 bg-primary/15 text-primary shadow-[0_0_18px_hsl(var(--primary)/0.16)]"
+                    : "w-11 border border-transparent text-muted-foreground hover:bg-secondary/60 hover:text-foreground"
+                  }
+                `}
+              >
+                <tab.Icon size={20} strokeWidth={active ? 2.5 : 1.9} aria-hidden="true" />
+                <span className="sr-only">{tab.label}</span>
+              </button>
+            );
+          })}
+        </nav>
       </div>
 
       {!chatOpen && !location.startsWith("/nft") && (
@@ -175,7 +179,7 @@ export function MobileLayout({ children }: { children: React.ReactNode }) {
           onClick={() => setChatOpen(true)}
           title="Live Support"
           className="z-50 rounded-full shadow-2xl bg-gradient-to-br from-primary/90 to-primary flex items-center justify-center active:scale-95 transition-transform"
-          style={{ position: "fixed", right: 16, bottom: "max(env(safe-area-inset-bottom, 0px), 16px)", width: 48, height: 48 }}
+          style={{ position: "fixed", right: 16, bottom: "calc(max(env(safe-area-inset-bottom, 0px), 8px) + 68px)", width: 48, height: 48 }}
         >
           <MessageCircle size={20} className="text-white" />
         </button>
