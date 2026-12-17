@@ -161,8 +161,13 @@ html.amoled {
 }
 
 html.amoled {
-  background-color: #000;
+  background-color: #000000;
   color-scheme: dark;
+}
+
+html.amoled body,
+html.amoled #root {
+  background-color: #000000;
 }
 
 @layer base {
