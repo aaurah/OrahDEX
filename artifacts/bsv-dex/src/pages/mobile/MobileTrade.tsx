@@ -3616,10 +3616,10 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
               }}
               disabled={isSubmitting}
               className={cn(
-                "flex-1 py-3 rounded-xl text-sm font-bold text-white transition-all active:opacity-80",
+                "orah-trade-glass-cta glass-motion-surface orah-trade-glass-cta--buy flex-1 py-3 rounded-xl text-sm font-bold text-white transition-all active:opacity-80",
                 isSubmitting ? "opacity-50 cursor-not-allowed"
                   : side === "buy" && showOrderForm && amtNum > 0
-                  ? "opacity-100 scale-[1.01]"
+                  ? "opacity-100"
                   : "opacity-85"
               )}
               style={{ backgroundColor: "#16a34a" }}
@@ -3645,10 +3645,10 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
               }}
               disabled={isSubmitting || (side === "sell" && showOrderForm && amtNum > 0 && !walletMax.sellGasReady)}
               className={cn(
-                "flex-1 py-3 rounded-xl text-sm font-bold text-white transition-all active:opacity-80",
+                "orah-trade-glass-cta glass-motion-surface orah-trade-glass-cta--sell flex-1 py-3 rounded-xl text-sm font-bold text-white transition-all active:opacity-80",
                 isSubmitting || (side === "sell" && showOrderForm && amtNum > 0 && !walletMax.sellGasReady) ? "opacity-50 cursor-not-allowed"
                   : side === "sell" && showOrderForm && amtNum > 0
-                  ? "opacity-100 scale-[1.01]"
+                  ? "opacity-100"
                   : "opacity-85"
               )}
               style={{ backgroundColor: "#dc2626" }}

@@ -1949,10 +1949,10 @@ export function OrderForm({
             data-testid="order-submit-btn"
             disabled={!canSubmit || (precheckResult != null && !precheckResult.ok)}
             className={cn(
-              "w-full py-3.5 rounded-xl font-bold text-sm mt-2 transition-all flex items-center justify-center gap-2",
+              "orah-trade-glass-cta glass-motion-surface w-full py-3.5 rounded-xl font-bold text-sm mt-2 transition-all flex items-center justify-center gap-2",
               side === "buy"
-                ? "bg-buy text-white shadow-lg shadow-buy/20 hover:shadow-buy/40 hover:-translate-y-0.5 active:translate-y-0"
-                : "bg-sell text-white shadow-lg shadow-sell/20 hover:shadow-sell/40 hover:-translate-y-0.5 active:translate-y-0",
+                ? "orah-trade-glass-cta--buy bg-buy text-white"
+                : "orah-trade-glass-cta--sell bg-sell text-white",
               (!canSubmit || (precheckResult != null && !precheckResult.ok)) && "opacity-60 cursor-not-allowed !transform-none"
             )}
           >
