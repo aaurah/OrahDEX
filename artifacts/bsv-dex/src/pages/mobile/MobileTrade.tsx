@@ -2037,7 +2037,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   return (
     <div className="flex flex-col bg-background overflow-x-hidden" style={{ height: "100%" }}>
       {/* ── HEADER ── */}
-      <div className="shrink-0 flex items-center px-3 pt-3 pb-2 border-b border-border gap-2">
+      <div className="glass-control-rail shrink-0 flex items-center px-3 pt-3 pb-2 border-b border-border gap-2">
         {/* ≡ Three-lines market selector button */}
         <button
           onClick={() => setSelectorOpen(true)}
@@ -2154,7 +2154,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
             onIntervalChange={handleIntervalChange}
             hideIntervalBar={true}
             candleControls={
-              <div className="flex items-center gap-0 border-b border-border bg-card overflow-x-auto no-scrollbar px-2 py-1.5">
+              <div className="glass-control-rail flex items-center gap-0 border-b border-border bg-card overflow-x-auto no-scrollbar px-2 py-1.5">
                 <ChartTimeControls kind="candles" value={interval} onChange={handleIntervalChange} />
                 <div className="w-px h-5 mx-2 bg-border shrink-0" />
                 {INDICATORS.map(ind => (
@@ -2233,7 +2233,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
         })()}
 
         {/* ── BOTTOM TABS: ORDER BOOK / MARKET TRADES / MY ORDERS ── */}
-        <div className="flex border-b border-border">
+        <div className="glass-control-rail flex border-b border-border">
           {([
             { key: "orderbook" as BottomTab, label: "Order Book",    Icon: ListOrdered },
             { key: "trades"    as BottomTab, label: "Market Trades", Icon: Clock },

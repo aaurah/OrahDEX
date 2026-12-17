@@ -826,7 +826,7 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
         {/* Header */}
         <div className="flex items-center justify-between px-4 pt-safe-top pt-4 pb-3 border-b border-border shrink-0">
           <span className="text-base font-bold">{mode === "futures" ? "Futures Pairs" : "Markets"}</span>
-          <div className="flex items-center gap-1">
+          <div className="glass-control-rail flex items-center gap-1">
             <button
               onClick={doRefresh}
               disabled={refreshing}
@@ -868,7 +868,7 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
           </div>
         ) : mode === "futures" ? (
           /* Futures mode — single flat tab row */
-          <div className="flex overflow-x-auto no-scrollbar px-2 border-b border-border/40 shrink-0">
+          <div className="glass-control-rail flex overflow-x-auto no-scrollbar px-2 border-b border-border/40 shrink-0">
             {effectiveCats.map(c => (
               <button
                 key={c.id}
@@ -887,7 +887,7 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
           </div>
         ) : (
           /* Spot mode — single flat scrollable tab row matching Markets tab order */
-          <div className="flex overflow-x-auto no-scrollbar px-2 border-b border-border/40 shrink-0">
+          <div className="glass-control-rail flex overflow-x-auto no-scrollbar px-2 border-b border-border/40 shrink-0">
             {effectiveCats.map(c => (
               <button
                 key={c.id}
@@ -908,7 +908,7 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
 
         {/* USD sub-tabs */}
         {!search && cat === "usd" && (
-          <div className="flex items-center gap-1.5 px-3 py-2 border-b border-border/40 shrink-0">
+          <div className="glass-control-rail flex items-center gap-1.5 px-3 py-2 border-b border-border/40 shrink-0">
             {USD_SUBS.map(s => (
               <button
                 key={s}
@@ -927,7 +927,7 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
         )}
 
         {/* Column headers */}
-        <div className="flex items-center px-4 py-1.5 border-b border-border/30 shrink-0">
+        <div className="glass-control-rail flex items-center px-4 py-1.5 border-b border-border/30 shrink-0">
           <button onClick={() => toggleSort("base")} className="flex-1 flex items-center text-[10px] text-muted-foreground font-medium">
             Pair <SortIcon k="base" />
           </button>
@@ -1034,7 +1034,7 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
                   <div
                     data-market-symbol={m.symbol}
                     className={cn(
-                      "flex items-center px-4 py-[10px] border-b border-border/20",
+                      "glass-control-rail flex items-center px-4 py-[10px] border-b border-border/20",
                       isActive ? "bg-primary/8" : "active:bg-secondary/40"
                     )}
                   >
