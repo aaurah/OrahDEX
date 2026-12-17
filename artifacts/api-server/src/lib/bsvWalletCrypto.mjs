@@ -9,6 +9,7 @@ import * as secp from "@noble/secp256k1";
 
 const BSV_SCRYPT_SALT = "orahdex-bsv-salt-v1";
 const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+const BSV_WALLET_AAD = "orahdex-internal-bsv-wallet:v2";
 
 function deriveKey(secret) {
   const normalized = typeof secret === "string" ? secret.trim() : "";
@@ -46,11 +47,67 @@ function decryptWithDerivedKey(stored, key) {
   return Buffer.concat([decipher.update(encrypted), decipher.final()]).toString("utf8");
 }
 
+function keyIdForSecret(secret) {
+  return createHash("sha256").update(secret.trim(), "utf8").digest("hex").slice(0, 16);
+}
+
+function deriveVersionedKey(secret, salt) {
+  const normalized = typeof secret === "string" ? secret.trim() : "";
+  if (!normalized) throw new Error("BSV wallet encryption secret is not configured.");
+  return scryptSync(normalized, salt, 32);
+}
+
+function encryptVersioned(plaintext, secret) {
+  const keyId = keyIdForSecret(secret);
+  const salt = randomBytes(32);
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", deriveVersionedKey(secret, salt), iv);
+  cipher.setAAD(Buffer.from(`${BSV_WALLET_AAD}:${keyId}`, "utf8"));
+  const encrypted = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
+  return [
+    "bsv2",
+    keyId,
+    salt.toString("hex"),
+    iv.toString("hex"),
+    cipher.getAuthTag().toString("hex"),
+    encrypted.toString("hex"),
+  ].join(":");
+}
+
+function decryptVersioned(stored, secret) {
+  const [version, keyId, saltHex, ivHex, tagHex, encryptedHex, ...extra] = stored.split(":");
+  if (
+    version !== "bsv2" ||
+    !keyId || !saltHex || !ivHex || !tagHex || !encryptedHex || extra.length > 0 ||
+    keyId !== keyIdForSecret(secret) ||
+    !/^[0-9a-f]{64}$/i.test(saltHex) ||
+    !/^[0-9a-f]{24}$/i.test(ivHex) ||
+    !/^[0-9a-f]{32}$/i.test(tagHex) ||
+    !/^(?:[0-9a-f]{2})+$/i.test(encryptedHex)
+  ) {
+    throw new Error("Invalid versioned BSV wallet ciphertext.");
+  }
+  const decipher = createDecipheriv(
+    "aes-256-gcm",
+    deriveVersionedKey(secret, Buffer.from(saltHex, "hex")),
+    Buffer.from(ivHex, "hex"),
+  );
+  decipher.setAAD(Buffer.from(`${BSV_WALLET_AAD}:${keyId}`, "utf8"));
+  decipher.setAuthTag(Buffer.from(tagHex, "hex"));
+  return Buffer.concat([
+    decipher.update(Buffer.from(encryptedHex, "hex")),
+    decipher.final(),
+  ]).toString("utf8");
+}
+
 export function encryptBsvWalletKey(plaintext, secret) {
-  return encryptWithDerivedKey(plaintext, deriveKey(secret));
+  return encryptVersioned(plaintext, secret);
 }
 
 export function decryptBsvWalletKey(stored, secret) {
+  if (typeof stored === "string" && stored.startsWith("bsv2:")) {
+    return decryptVersioned(stored, secret);
+  }
   return decryptWithDerivedKey(stored, deriveKey(secret));
 }
 
@@ -100,15 +157,14 @@ export function bsvAddressFromPrivateKey(privateKeyHex) {
 
 export function verifyBsvWalletRecords(rows, secrets) {
   const candidates = [...new Set((secrets ?? []).filter((value) => typeof value === "string" && value.trim()))];
-  const candidateKeys = candidates.map((secret) => deriveKey(secret));
   let verified = 0;
   let failed = 0;
 
   for (const row of rows ?? []) {
     let matches = false;
-    for (const key of candidateKeys) {
+    for (const secret of candidates) {
       try {
-        const privateKeyHex = decryptWithDerivedKey(row.encrypted_key, key);
+        const privateKeyHex = decryptBsvWalletKey(row.encrypted_key, secret);
         if (privateKeyMatchesBsvAddress(privateKeyHex, row.bsv_address)) {
           matches = true;
           break;
@@ -138,15 +194,12 @@ export function prepareBsvWalletReencryption(rows, currentSecret, nextSecret) {
   if (current === next) {
     throw new Error("The staged BSV wallet secret must differ from the current secret.");
   }
-  const currentKey = deriveKey(current);
-  const nextKey = deriveKey(next);
-
   const updates = [];
   for (const row of rows ?? []) {
     let privateKeyHex = null;
-    for (const key of [currentKey, nextKey]) {
+    for (const secret of [current, next]) {
       try {
-        const candidate = decryptWithDerivedKey(row.encrypted_key, key);
+        const candidate = decryptBsvWalletKey(row.encrypted_key, secret);
         if (privateKeyMatchesBsvAddress(candidate, row.bsv_address)) {
           privateKeyHex = candidate;
           break;
@@ -159,8 +212,8 @@ export function prepareBsvWalletReencryption(rows, currentSecret, nextSecret) {
       throw new Error("At least one stored BSV wallet could not be verified.");
     }
 
-    const encryptedKey = encryptWithDerivedKey(privateKeyHex, nextKey);
-    const roundTrip = decryptWithDerivedKey(encryptedKey, nextKey);
+    const encryptedKey = encryptVersioned(privateKeyHex, next);
+    const roundTrip = decryptBsvWalletKey(encryptedKey, next);
     if (!privateKeyMatchesBsvAddress(roundTrip, row.bsv_address)) {
       throw new Error("A staged BSV wallet ciphertext failed verification.");
     }

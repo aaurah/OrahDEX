@@ -95,7 +95,7 @@ export function OrahWalletDialog({ open, onClose }: Props) {
           ? "Legacy passkey wallet unlocked"
           : result.restoredFromBackup ? "Wallet restored" : `Welcome back${result.label ? ` · ${result.label}` : ""}`,
         description: result.securityUpgradeRequired
-          ? "Its old cloud backup is not protected by the passkey secret. Move funds to a new secure wallet after saving your recovery phrase."
+          ? "Save the recovery phrase and protect it with a new passkey. Verify the new wallet address before moving funds; nothing moves automatically."
           : result.restoredFromBackup
             ? "Restored from encrypted backup. Keep this passkey synced for future device changes."
             : `${result.address.slice(0, 6)}…${result.address.slice(-4)}`,

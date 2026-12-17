@@ -1,10 +1,14 @@
 import { db } from "@workspace/db";
 import { platformSettingsTable } from "@workspace/db/schema";
 import { logger } from "./logger.js";
+import { decryptPlatformSecret } from "./platformSecrets.js";
 
 async function getSetting(key: string): Promise<string> {
   const rows = await db.select().from(platformSettingsTable);
-  return rows.find(r => r.key === key)?.value ?? "";
+  const value = rows.find(r => r.key === key)?.value ?? "";
+  return key.startsWith("notif_") && key !== "notif_enabled"
+    ? decryptPlatformSecret(key, value)
+    : value;
 }
 
 /* ── Telegram Bot ─────────────────────────────────────────────────────────── */

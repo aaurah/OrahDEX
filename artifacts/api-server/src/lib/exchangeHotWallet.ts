@@ -16,7 +16,6 @@ import * as secp from "@noble/secp256k1";
 import { keccak_256 } from "@noble/hashes/sha3.js";
 import {
   randomBytes,
-  createCipheriv,
   createDecipheriv,
   scryptSync,
 } from "node:crypto";
@@ -25,6 +24,13 @@ import { platformSettingsTable } from "@workspace/db/schema";
 import { eq } from "drizzle-orm";
 import { logger } from "./logger.js";
 import { getRequiredEnv } from "./requiredEnv.js";
+import {
+  decryptServerSecret,
+  encryptServerSecret,
+  isServerSecretEnvelope,
+  loadCurrentServerEncryptionKey,
+  loadServerEncryptionKeys,
+} from "./serverSecretEncryption.js";
 
 // ── Encryption (AES-256-GCM) ───────────────────────────────────────────────────
 // Format v2 (new): salt:iv:tag:ciphertext  — 4 hex parts, per-key random salt
@@ -32,7 +38,7 @@ import { getRequiredEnv } from "./requiredEnv.js";
 
 const LEGACY_SALT = "orahdex-hot-wallet-salt-v1";
 
-function deriveKey(salt: Buffer | string): Buffer {
+function deriveLegacyKey(salt: Buffer | string): Buffer {
   return scryptSync(
     getRequiredEnv("EVM_WALLET_SECRET", "[FATAL] EVM_WALLET_SECRET is not set. Refusing to derive hot-wallet encryption keys."),
     salt,
@@ -41,29 +47,36 @@ function deriveKey(salt: Buffer | string): Buffer {
 }
 
 function encrypt(plain: string): string {
-  const salt = randomBytes(32);
-  const key  = deriveKey(salt);
-  const iv   = randomBytes(16);
-  const c    = createCipheriv("aes-256-gcm", key, iv);
-  const enc  = Buffer.concat([c.update(plain, "utf8"), c.final()]);
-  const tag  = c.getAuthTag();
-  // v2: 4-part format: salt:iv:tag:ciphertext
-  return [salt.toString("hex"), iv.toString("hex"), tag.toString("hex"), enc.toString("hex")].join(":");
+  const keys = loadCurrentServerEncryptionKey(
+    "EXCHANGE_HOT_WALLET_ENCRYPTION_KEY",
+    "EXCHANGE_HOT_WALLET_ENCRYPTION_KEY_NEXT",
+  );
+  return encryptServerSecret(plain, "exchange-hot-wallet", keys);
 }
 
 function decrypt(stored: string): string {
+  if (isServerSecretEnvelope(stored)) {
+    return decryptServerSecret(
+      stored,
+      "exchange-hot-wallet",
+      loadServerEncryptionKeys(
+        "EXCHANGE_HOT_WALLET_ENCRYPTION_KEY",
+        "EXCHANGE_HOT_WALLET_ENCRYPTION_KEY_NEXT",
+      ),
+    );
+  }
   const parts = stored.split(":");
   let ivHex: string, tagHex: string, encHex: string;
   let key: Buffer;
   if (parts.length === 4) {
     // v2: per-key random salt
     const [saltHex, iv, tag, enc] = parts;
-    key = deriveKey(Buffer.from(saltHex!, "hex"));
+    key = deriveLegacyKey(Buffer.from(saltHex!, "hex"));
     ivHex = iv!; tagHex = tag!; encHex = enc!;
   } else {
     // v1 legacy: fixed salt
     const [iv, tag, enc] = parts;
-    key = deriveKey(LEGACY_SALT);
+    key = deriveLegacyKey(LEGACY_SALT);
     ivHex = iv!; tagHex = tag!; encHex = enc!;
   }
   const d   = createDecipheriv("aes-256-gcm", key, Buffer.from(ivHex, "hex"), { authTagLength: 16 });
@@ -165,8 +178,8 @@ export async function getOrCreateEvmHotWallet(): Promise<HotWalletInfo> {
       const hash = keccak_256(pub.slice(1));
       const addr = checksumAddress(Buffer.from(hash.slice(-20)).toString("hex"));
       return { privKeyHex: raw, address: addr, source: "db" };
-    } catch {
-      // decryption failure — fall through to regenerate
+    } catch (error) {
+      throw new Error("Stored exchange hot wallet could not be decrypted; refusing to replace it.", { cause: error });
     }
   }
 

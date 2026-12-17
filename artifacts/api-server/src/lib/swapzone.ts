@@ -22,6 +22,7 @@ import { logger } from "./logger.js";
 import { db } from "@workspace/db";
 import { platformSettingsTable } from "@workspace/db/schema";
 import { eq } from "drizzle-orm";
+import { decryptPlatformSecret } from "./platformSecrets.js";
 
 const SZ_BASE = "https://api.swapzone.io/v1";
 
@@ -41,7 +42,7 @@ async function getApiKey(): Promise<string> {
       .select()
       .from(platformSettingsTable)
       .where(eq(platformSettingsTable.key, "swapzone_api_key"));
-    _cachedKey  = rows[0]?.value ?? "";
+    _cachedKey  = decryptPlatformSecret("swapzone_api_key", rows[0]?.value ?? "");
     _cacheExpiry = now + 60_000;
     return _cachedKey ?? "";
   } catch {

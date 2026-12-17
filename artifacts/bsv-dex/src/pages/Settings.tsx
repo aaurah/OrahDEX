@@ -10,6 +10,7 @@ import {
 import { API_BASE } from "@/lib/api";
 import { getImportedWallet } from "@/lib/walletPin";
 import { listPasskeyWallets } from "@/lib/passkeyWallet";
+import { isPrfProtectedPasskeyBackup } from "@/lib/passkeyCrypto";
 import { RevealSecretSheet } from "@/components/wallet/RevealSecretSheet";
 import { ImportedWalletRecoveryDialog } from "@/components/wallet/ImportedWalletRecoveryDialog";
 import { NotificationAdvancedRows } from "@/components/NotificationAdvancedRows";
@@ -154,6 +155,12 @@ export function WebSettings() {
   const passkeyOwned = address
     ? listPasskeyWallets().some(w => w.address.toLowerCase() === address.toLowerCase())
     : false;
+  const legacyPasskeyOwned = address
+    ? listPasskeyWallets().some(w =>
+        w.address.toLowerCase() === address.toLowerCase() &&
+        !isPrfProtectedPasskeyBackup(w.encryptedKey),
+      )
+    : false;
   const canBackup = !!imported || passkeyOwned;
 
   const handleDisconnect = async () => {
@@ -221,6 +228,15 @@ export function WebSettings() {
                   label="Set up cross-device recovery"
                   value="Create a secure passkey backup for this imported wallet"
                   onClick={() => setRecoveryOpen(true)}
+                />
+              )}
+              {legacyPasskeyOwned && (
+                <Row
+                  icon={Shield}
+                  iconColor="#f59e0b"
+                  label="Upgrade passkey recovery"
+                  value="Save this wallet’s recovery phrase, then protect it with a different passkey. The old cloud backup stays untouched."
+                  onClick={() => setRevealOpen(true)}
                 />
               )}
               <Row

@@ -14,6 +14,7 @@
  */
 
 import { logger } from "./logger.js";
+import { decryptPlatformSecret } from "./platformSecrets.js";
 import { pool } from "@workspace/db";
 
 const LE_BASE      = "https://api.letsexchange.io/api";
@@ -66,7 +67,7 @@ async function ensureLeCredentials(): Promise<boolean> {
     const result = await pool.query<{ value: string }>(
       `SELECT value FROM platform_settings WHERE key = 'letsexchange_api_key' LIMIT 1`,
     );
-    const dbKey = (result.rows[0]?.value ?? "").trim();
+    const dbKey = decryptPlatformSecret("letsexchange_api_key", result.rows[0]?.value ?? "").trim();
     if (dbKey) {
       API_KEY = dbKey;
       AFFILIATE_ID = getAffiliateId(API_KEY);

@@ -49,11 +49,7 @@
  *   exceeds seller's. Never invert one without the other (enforced below).
  */
 
-import crypto, {
-  createCipheriv,
-  createDecipheriv,
-  randomBytes,
-} from "node:crypto";
+import crypto, { createDecipheriv } from "node:crypto";
 import { keccak_256 } from "@noble/hashes/sha3.js";
 import { db, withDbRetry } from "@workspace/db";
 import { evmHtlcSessionsTable } from "@workspace/db/schema";
@@ -70,10 +66,18 @@ import {
 import { privateKeyToAccount } from "viem/accounts";
 import { logger } from "./logger.js";
 import { isDbConnError } from "./dbErrors.js";
+import {
+  decryptServerSecret,
+  encryptServerSecret,
+  isServerSecretEnvelope,
+  loadCurrentServerEncryptionKey,
+  loadServerEncryptionKeys,
+} from "./serverSecretEncryption.js";
 
 // ── HTLC secret encryption (AES-256-GCM) ─────────────────────────────────────
 // Secrets are encrypted at rest to prevent DB dump / read-replica disclosure.
-// Key is derived via SHA-256 from EVM_RELAYER_KEY or EVM_WALLET_SECRET.
+// New writes use a dedicated, rotatable encryption key. Legacy ciphertext
+// remains readable with the historical relayer-key derivation.
 //
 // IMPORTANT: The source env var must be high-entropy (>= 32 random bytes / 64
 // hex chars, e.g. a secp256k1 private key).  A low-entropy passphrase could be
@@ -82,7 +86,7 @@ import { isDbConnError } from "./dbErrors.js";
 // Storage format: "iv_hex:authTag_hex:ciphertext_hex" (colon-delimited).
 // Legacy plain-hex secrets (no ":") are read back as-is for migration compatibility.
 
-function getHtlcEncryptionKey(): Buffer {
+function getLegacyHtlcEncryptionKey(): Buffer {
   const raw = process.env.EVM_RELAYER_KEY ?? process.env.EVM_WALLET_SECRET ?? "";
   if (!raw) {
     throw new Error("[FATAL] EVM_RELAYER_KEY or EVM_WALLET_SECRET must be set to encrypt HTLC secrets.");
@@ -94,15 +98,24 @@ function getHtlcEncryptionKey(): Buffer {
 }
 
 function encryptHtlcSecret(plainHex: string): string {
-  const key = getHtlcEncryptionKey();
-  const iv  = randomBytes(12); // 96-bit IV for GCM
-  const c   = createCipheriv("aes-256-gcm", key, iv);
-  const enc = Buffer.concat([c.update(plainHex, "utf8"), c.final()]);
-  const tag = c.getAuthTag();
-  return [iv.toString("hex"), tag.toString("hex"), enc.toString("hex")].join(":");
+  const keys = loadCurrentServerEncryptionKey(
+    "EVM_HTLC_SECRET_ENCRYPTION_KEY",
+    "EVM_HTLC_SECRET_ENCRYPTION_KEY_NEXT",
+  );
+  return encryptServerSecret(plainHex, "evm-htlc-secret", keys);
 }
 
 function decryptHtlcSecret(stored: string): string {
+  if (isServerSecretEnvelope(stored)) {
+    return decryptServerSecret(
+      stored,
+      "evm-htlc-secret",
+      loadServerEncryptionKeys(
+        "EVM_HTLC_SECRET_ENCRYPTION_KEY",
+        "EVM_HTLC_SECRET_ENCRYPTION_KEY_NEXT",
+      ),
+    );
+  }
   // Legacy plain hex secrets (pre-encryption migration): no ":" separators
   if (!stored.includes(":")) return stored;
   const parts = stored.split(":");
@@ -116,7 +129,7 @@ function decryptHtlcSecret(stored: string): string {
   if (!ivHex || !tagHex || !encHex) {
     throw new Error("evmHtlc: malformed encrypted secret (empty part) — cannot decrypt");
   }
-  const key = getHtlcEncryptionKey();
+  const key = getLegacyHtlcEncryptionKey();
   const d   = createDecipheriv("aes-256-gcm", key, Buffer.from(ivHex, "hex"), { authTagLength: 16 });
   d.setAuthTag(Buffer.from(tagHex, "hex"));
   return Buffer.concat([d.update(Buffer.from(encHex, "hex")), d.final()]).toString("utf8");

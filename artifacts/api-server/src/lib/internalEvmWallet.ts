@@ -19,12 +19,19 @@ import {
 } from "node:crypto";
 import { pool } from "@workspace/db";
 import { getRequiredEnv } from "./requiredEnv.js";
+import {
+  decryptServerSecret,
+  encryptServerSecret,
+  isServerSecretEnvelope,
+  loadCurrentServerEncryptionKey,
+  loadServerEncryptionKeys,
+} from "./serverSecretEncryption.js";
 
 // Format v2 (new): salt:iv:tag:ciphertext  — 4 hex parts, per-key random salt
 // Format v1 (legacy): iv:tag:ciphertext   — 3 hex parts, fixed salt (deprecated)
 const LEGACY_SALT = "orahdex-evm-salt-v1";
 
-function deriveKey(salt: Buffer | string): Buffer {
+function deriveLegacyKey(salt: Buffer | string): Buffer {
   return scryptSync(
     getRequiredEnv("EVM_WALLET_SECRET", "[FATAL] EVM_WALLET_SECRET is not set. Refusing to derive internal EVM wallet keys."),
     salt,
@@ -33,26 +40,30 @@ function deriveKey(salt: Buffer | string): Buffer {
 }
 
 function encrypt(plaintext: string): string {
-  const salt   = randomBytes(32);
-  const key    = deriveKey(salt);
-  const iv     = randomBytes(16);
-  const cipher = createCipheriv("aes-256-gcm", key, iv);
-  const enc    = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
-  const tag    = cipher.getAuthTag();
-  // v2: 4-part format: salt:iv:tag:ciphertext
-  return [salt.toString("hex"), iv.toString("hex"), tag.toString("hex"), enc.toString("hex")].join(":");
+  const keys = loadCurrentServerEncryptionKey(
+    "EVM_WALLET_ENCRYPTION_KEY",
+    "EVM_WALLET_ENCRYPTION_KEY_NEXT",
+  );
+  return encryptServerSecret(plaintext, "internal-evm-wallet", keys);
 }
 
 export function decrypt(stored: string): string {
+  if (isServerSecretEnvelope(stored)) {
+    return decryptServerSecret(
+      stored,
+      "internal-evm-wallet",
+      loadServerEncryptionKeys("EVM_WALLET_ENCRYPTION_KEY", "EVM_WALLET_ENCRYPTION_KEY_NEXT"),
+    );
+  }
   const parts = stored.split(":");
   let key: Buffer, ivHex: string, tagHex: string, encHex: string;
   if (parts.length === 4) {
     const [saltHex, iv, tag, enc] = parts;
-    key = deriveKey(Buffer.from(saltHex!, "hex"));
+    key = deriveLegacyKey(Buffer.from(saltHex!, "hex"));
     ivHex = iv!; tagHex = tag!; encHex = enc!;
   } else {
     const [iv, tag, enc] = parts;
-    key = deriveKey(LEGACY_SALT);
+    key = deriveLegacyKey(LEGACY_SALT);
     ivHex = iv!; tagHex = tag!; encHex = enc!;
   }
   const iv  = Buffer.from(ivHex, "hex");

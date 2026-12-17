@@ -12,6 +12,7 @@
 import { db } from "@workspace/db";
 import { platformSettingsTable } from "@workspace/db/schema";
 import { eq } from "drizzle-orm";
+import { decryptPlatformSecret } from "./platformSecrets.js";
 
 export const HANDCASH_APP_ID_KEY = "handcash_app_id";
 export const HANDCASH_APP_SECRET_KEY = "handcash_app_secret";
@@ -27,7 +28,10 @@ async function readPanelSetting(key: string): Promise<string> {
     .select()
     .from(platformSettingsTable)
     .where(eq(platformSettingsTable.key, key));
-  return rows[0]?.value?.trim() ?? "";
+  const value = rows[0]?.value ?? "";
+  return (key === HANDCASH_APP_SECRET_KEY
+    ? decryptPlatformSecret(key, value)
+    : value).trim();
 }
 
 export interface HandCashCredentials {

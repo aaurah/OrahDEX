@@ -5,6 +5,20 @@ import { eq, desc, asc } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
 import { sendMail } from "../lib/mailer.js";
 import { notifyNewTicket, sendTestNotification } from "../lib/notifier.js";
+import { requireAdminToken } from "../middleware/adminAuth.js";
+import {
+  decryptPlatformSecret,
+  encryptPlatformSecret,
+  isPlatformSecretConfigured,
+} from "../lib/platformSecrets.js";
+
+const SUPPORT_SECRET_KEYS = new Set([
+  "notif_telegram_token",
+  "notif_ntfy_topic",
+  "notif_discord_webhook",
+  "notif_pushover_token",
+  "notif_pushover_user",
+]);
 
 function escapeHtml(s: string): string {
   return s
@@ -228,7 +242,7 @@ router.delete("/admin/support/faqs/:id", async (req, res) => {
 });
 
 /* ── ADMIN: Get support settings ────────────────────────────────────────────── */
-router.get("/admin/support/settings", async (_req, res) => {
+router.get("/admin/support/settings", requireAdminToken, async (_req, res) => {
   try {
     const rows = await db.select().from(platformSettingsTable);
     const keys = [
@@ -243,17 +257,25 @@ router.get("/admin/support/settings", async (_req, res) => {
       "notif_enabled",
     ];
     const settings: Record<string, string> = {};
+    const configuredSecrets: Record<string, boolean> = {};
     for (const key of keys) {
-      settings[key] = rows.find(r => r.key === key)?.value ?? "";
+      const value = rows.find(r => r.key === key)?.value ?? "";
+      if (SUPPORT_SECRET_KEYS.has(key)) {
+        settings[key] = "";
+        configuredSecrets[key] = isPlatformSecretConfigured(value);
+      } else {
+        settings[key] = value;
+      }
     }
-    res.json(settings);
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ ...settings, _configuredSecrets: configuredSecrets });
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });
   }
 });
 
 /* ── ADMIN: Save support settings ──────────────────────────────────────────── */
-router.post("/admin/support/settings", async (req, res) => {
+router.post("/admin/support/settings", requireAdminToken, async (req, res) => {
   try {
     const body = req.body ?? {};
     const allowed = [
@@ -269,22 +291,52 @@ router.post("/admin/support/settings", async (req, res) => {
     ];
     for (const key of allowed) {
       if (body[key] !== undefined) {
+        if (SUPPORT_SECRET_KEYS.has(key) && String(body[key]).trim().length === 0) continue;
+        const value = SUPPORT_SECRET_KEYS.has(key)
+          ? encryptPlatformSecret(key, String(body[key]).trim())
+          : String(body[key]);
         await db.insert(platformSettingsTable)
-          .values({ key, value: String(body[key]) })
-          .onConflictDoUpdate({ target: platformSettingsTable.key, set: { value: String(body[key]), updatedAt: new Date() } });
+          .values({ key, value })
+          .onConflictDoUpdate({ target: platformSettingsTable.key, set: { value, updatedAt: new Date() } });
       }
     }
     res.json({ success: true });
   } catch (err: any) {
+    if (err?.message?.includes("No encryption key is configured")) {
+      res.status(503).json({ error: "Platform secret encryption is not configured." });
+      return;
+    }
     res.status(500).json({ error: "Internal server error" });
   }
 });
 
 /* ── ADMIN: Test notification ───────────────────────────────────────────────── */
-router.post("/admin/support/notifications/test", async (req, res) => {
+router.post("/admin/support/notifications/test", requireAdminToken, async (req, res) => {
   try {
-    const { channel, ...settings } = req.body ?? {};
+    const { channel, ...submitted } = req.body ?? {};
     if (!channel) { res.status(400).json({ error: "channel is required" }); return; }
+    const secretSettings: string[] = ({
+      ntfy: ["notif_ntfy_topic"],
+      telegram: ["notif_telegram_token"],
+      discord: ["notif_discord_webhook"],
+      pushover: ["notif_pushover_token", "notif_pushover_user"],
+    } as Record<string, string[]>)[String(channel)] ?? [];
+    const rows = secretSettings.length
+      ? await db.select().from(platformSettingsTable)
+      : [];
+    const settings = { ...submitted };
+    for (const key of secretSettings) {
+      if (typeof settings[key] === "string" && settings[key].trim()) continue;
+      const stored = rows.find(row => row.key === key)?.value ?? "";
+      settings[key === "notif_ntfy_topic" ? "topic"
+        : key === "notif_telegram_token" ? "token"
+        : key === "notif_discord_webhook" ? "webhookUrl"
+        : key === "notif_pushover_token" ? "token"
+        : "userKey"] = decryptPlatformSecret(key, stored);
+    }
+    if (channel === "telegram" && !settings.chatId) {
+      settings.chatId = rows.find(row => row.key === "notif_telegram_chat_id")?.value ?? "";
+    }
     const result = await sendTestNotification(channel, settings);
     res.json(result);
   } catch (err: any) {

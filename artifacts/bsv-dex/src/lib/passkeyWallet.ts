@@ -40,6 +40,8 @@ export interface PasskeyWallet {
   address:      string;  // EIP-55 checksummed EVM address
   encryptedKey: string;  // v2 PRF-encrypted ciphertext or legacy v1 ciphertext
   iv:           string;  // base64  — 12-byte GCM nonce
+  publicKeySpki?: string; // WebAuthn SPKI public key used to verify server backup access
+  publicKeyAlgorithm?: number;
   label?:       string;  // optional display name
   createdAt:    number;  // unix ms
 }
@@ -188,10 +190,17 @@ async function requestPasskeyAssertion(
 
 /** Persist only PRF-encrypted wallet backups; never upload legacy v1 ciphertext. */
 async function pushBackupToServer(wallet: PasskeyWallet): Promise<boolean> {
-  if (!isPrfProtectedPasskeyBackup(wallet.encryptedKey)) return false;
-  const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 10_000);
+  if (
+    !isPrfProtectedPasskeyBackup(wallet.encryptedKey) ||
+    !wallet.publicKeySpki ||
+    !wallet.publicKeyAlgorithm
+  ) return false;
+  let timeout: number | undefined;
   try {
+    const proof = await createBackupProof(wallet.credentialId, wallet.publicKeySpki, wallet.publicKeyAlgorithm);
+    if (!proof) return false;
+    const controller = new AbortController();
+    timeout = window.setTimeout(() => controller.abort(), 10_000);
     const res = await fetch(`${API_BASE}/passkey/backup`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -202,30 +211,121 @@ async function pushBackupToServer(wallet: PasskeyWallet): Promise<boolean> {
         iv:           wallet.iv,
         address:      wallet.address,
         label:        wallet.label ?? "Passkey Wallet",
+        ...proof,
       }),
     });
     return res.ok;
   } catch {
     return false;
   } finally {
-    window.clearTimeout(timeout);
+    if (timeout !== undefined) window.clearTimeout(timeout);
   }
 }
 
-/** Try to fetch encrypted wallet blob from the server, decrypt, and save locally. */
+interface BackupChallenge {
+  challengeId: string;
+  challenge: Uint8Array<ArrayBuffer>;
+}
+
+interface BackupAssertionProof {
+  challengeId: string;
+  assertion: {
+    id: string;
+    rawId: string;
+    clientDataJSON: string;
+    authenticatorData: string;
+    signature: string;
+    publicKeySpki?: string;
+    algorithm?: number;
+  };
+}
+
+async function requestBackupChallenge(): Promise<BackupChallenge | null> {
+  try {
+    const response = await fetch(`${API_BASE}/passkey/backup/challenge`, {
+      method: "POST",
+      cache: "no-store",
+    });
+    if (!response.ok) return null;
+    const data = await response.json() as { challengeId?: string; challenge?: string };
+    if (!data.challengeId || !data.challenge) return null;
+    return { challengeId: data.challengeId, challenge: b642buf(data.challenge) };
+  } catch {
+    return null;
+  }
+}
+
+function serializeBackupAssertion(
+  challengeId: string,
+  assertion: PublicKeyCredential,
+  publicKeySpki?: string,
+  algorithm?: number,
+): BackupAssertionProof {
+  const response = assertion.response as AuthenticatorAssertionResponse;
+  return {
+    challengeId,
+    assertion: {
+      id: assertion.id,
+      rawId: b642url(buf2b64(assertion.rawId)),
+      clientDataJSON: b642url(buf2b64(response.clientDataJSON)),
+      authenticatorData: b642url(buf2b64(response.authenticatorData)),
+      signature: b642url(buf2b64(response.signature)),
+      ...(publicKeySpki && algorithm ? { publicKeySpki, algorithm } : {}),
+    },
+  };
+}
+
+async function createBackupProof(
+  credentialId: string,
+  publicKeySpki?: string,
+  algorithm?: number,
+): Promise<BackupAssertionProof | null> {
+  const challenge = await requestBackupChallenge();
+  if (!challenge) return null;
+  const assertion = await requestPasskeyAssertion({
+    challenge: challenge.challenge,
+    allowCredentials: [{ id: b642buf(url2b64(credentialId)), type: "public-key" }],
+    userVerification: "required",
+    timeout: 60_000,
+  });
+  if (!assertion || b642url(buf2b64(assertion.rawId)) !== credentialId) return null;
+  return serializeBackupAssertion(challenge.challengeId, assertion, publicKeySpki, algorithm);
+}
+
+/** Try to fetch encrypted wallet blob only after a fresh, verified assertion. */
 async function tryRestoreFromServer(
   credentialId: string,
   rawId: ArrayBuffer,
   prfSecret?: ArrayBuffer | null,
 ): Promise<PasskeyWallet | null> {
+  const proof = await createBackupProof(credentialId);
+  if (!proof) return null;
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}/passkey/backup/${encodeURIComponent(credentialId)}`, { cache: "no-store" });
+    res = await fetch(`${API_BASE}/passkey/backup/restore`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      cache: "no-store",
+      body: JSON.stringify({ credentialId, ...proof }),
+    });
   } catch {
     return null;
   }
-  if (!res.ok) return null;
-  const data = await res.json() as { encryptedKey: string; iv: string; address: string; label?: string };
+  if (!res.ok) {
+    if (res.status === 410) {
+      const error = await res.json().catch(() => ({})) as { error?: string };
+      throw new Error(error.error ?? "This older backup cannot be restored from a public credential ID. Unlock it on a device that already has the wallet and create a new passkey backup.");
+    }
+    return null;
+  }
+  const data = await res.json() as {
+    encryptedKey: string;
+    iv: string;
+    address: string;
+    label?: string;
+    publicKeySpki?: string;
+    algorithm?: number;
+  };
   if (!data.encryptedKey || !data.iv || !data.address) return null;
   // Do not mask a missing PRF secret or corrupt ciphertext as "no backup".
   await decryptPrivateKey(data.encryptedKey, data.iv, rawId, prfSecret);
@@ -234,6 +334,8 @@ async function tryRestoreFromServer(
     address:      data.address,
     encryptedKey: data.encryptedKey,
     iv:           data.iv,
+    publicKeySpki: data.publicKeySpki,
+    publicKeyAlgorithm: data.algorithm,
     label:        data.label ?? "Passkey Wallet",
     createdAt:    Date.now(),
   };
@@ -275,6 +377,8 @@ export interface ImportedPasskeyResult extends RegisterResult {
 async function createPasskeyCredential(label: string): Promise<{
   credentialId: string;
   prfSecret: ArrayBuffer;
+  publicKeySpki?: string;
+  publicKeyAlgorithm?: number;
 }> {
   if (!isPasskeySupported()) throw new Error("Passkeys not supported in this browser");
   const challenge = crypto.getRandomValues(new Uint8Array(32));
@@ -308,11 +412,24 @@ async function createPasskeyCredential(label: string): Promise<{
   }
   const rawId        = credential.rawId;
   const credentialId = b642url(buf2b64(rawId));
+  const attestation = credential.response as AuthenticatorAttestationResponse & {
+    getPublicKey?: () => ArrayBuffer | null;
+    getPublicKeyAlgorithm?: () => number;
+  };
+  const publicKey = attestation.getPublicKey?.();
+  const publicKeyAlgorithm = attestation.getPublicKeyAlgorithm?.();
   if (listPasskeyWallets().some(wallet => wallet.credentialId === credentialId)) {
     throw new Error("This passkey already has a wallet on this browser. Sign in to restore it instead of creating another.");
   }
   const prfSecret = prfResult.prf.results?.first ?? await getPasskeyPrfSecret(credentialId);
-  return { credentialId, prfSecret };
+  return {
+    credentialId,
+    prfSecret,
+    ...(publicKey && publicKeyAlgorithm ? {
+      publicKeySpki: b642url(buf2b64(publicKey)),
+      publicKeyAlgorithm,
+    } : {}),
+  };
 }
 
 async function getPasskeyPrfSecret(credentialId: string): Promise<ArrayBuffer> {
@@ -337,7 +454,7 @@ async function getPasskeyPrfSecret(credentialId: string): Promise<ArrayBuffer> {
 export async function registerPasskeyWallet(
   label = "Passkey Wallet"
 ): Promise<RegisterResult> {
-  const { credentialId, prfSecret } = await createPasskeyCredential(label);
+  const { credentialId, prfSecret, publicKeySpki, publicKeyAlgorithm } = await createPasskeyCredential(label);
 
   // Generate a fresh BIP39 mnemonic
   const words    = generateMnemonic(12);
@@ -346,7 +463,7 @@ export async function registerPasskeyWallet(
 
   const { encryptedKey, iv } = await encryptPrivateKey(mnemonic, prfSecret);
   const wallet: PasskeyWallet = {
-    credentialId, address: addrs.evm, encryptedKey, iv, label, createdAt: Date.now(),
+    credentialId, address: addrs.evm, encryptedKey, iv, publicKeySpki, publicKeyAlgorithm, label, createdAt: Date.now(),
   };
   saveWallet(wallet);
   saveDerivedAddresses(addrs.evm, {
@@ -421,10 +538,10 @@ export async function importPasskeyWalletSecret(
     throw new Error("The recovery secret does not match the currently selected wallet. No backup was created.");
   }
 
-  const { credentialId, prfSecret } = await createPasskeyCredential(label);
+  const { credentialId, prfSecret, publicKeySpki, publicKeyAlgorithm } = await createPasskeyCredential(label);
   const { encryptedKey, iv } = await encryptPrivateKey(secretToEncrypt, prfSecret);
   const wallet: PasskeyWallet = {
-    credentialId, address, encryptedKey, iv, label, createdAt: Date.now(),
+    credentialId, address, encryptedKey, iv, publicKeySpki, publicKeyAlgorithm, label, createdAt: Date.now(),
   };
   saveWallet(wallet);
   if (addrs) {
@@ -505,9 +622,6 @@ export async function loginWithPasskey(opts?: { hybrid?: boolean }): Promise<Log
         "WALLET_NOT_FOUND:" + credentialId
       );
     }
-  } else {
-    // Keep the server copy current only for wallets encrypted with PRF.
-    if (isPrfProtectedPasskeyBackup(wallet.encryptedKey)) void pushBackupToServer(wallet);
   }
 
   // Decrypt the secret — may be a BIP39 mnemonic (new) or raw EVM private key (legacy)
@@ -581,6 +695,11 @@ export async function generateTransferCode(credentialId: string): Promise<string
   const wallets = listPasskeyWallets();
   const wallet  = wallets.find(w => w.credentialId === credentialId);
   if (!wallet) throw new Error("Wallet not found in localStorage");
+  if (!wallet.publicKeySpki || !wallet.publicKeyAlgorithm || !isPrfProtectedPasskeyBackup(wallet.encryptedKey)) {
+    throw new Error("This older wallet cannot create a secure transfer code. Unlock it here, save its recovery phrase, and create a new passkey wallet.");
+  }
+  const proof = await createBackupProof(wallet.credentialId, wallet.publicKeySpki, wallet.publicKeyAlgorithm);
+  if (!proof) throw new Error("Could not verify passkey ownership for transfer.");
 
   const res = await fetch(`${API_BASE}/passkey/transfer`, {
     method:  "POST",
@@ -591,6 +710,9 @@ export async function generateTransferCode(credentialId: string): Promise<string
       iv:           wallet.iv,
       address:      wallet.address,
       label:        wallet.label ?? "Passkey Wallet",
+      publicKeySpki: wallet.publicKeySpki,
+      algorithm: wallet.publicKeyAlgorithm,
+      ...proof,
     }),
   });
 
@@ -617,7 +739,10 @@ export async function restoreFromTransferCode(
     const err = await res.json() as { error: string };
     throw new Error(err.error ?? "Transfer code lookup failed");
   }
-  const data = await res.json() as { credentialId: string; encryptedKey: string; iv: string; address: string; label?: string };
+  const data = await res.json() as {
+    credentialId: string; encryptedKey: string; iv: string; address: string;
+    label?: string; publicKeySpki?: string; algorithm?: number;
+  };
 
   // Verify the rawId can actually decrypt this wallet (must match the original credential)
   try {
@@ -631,6 +756,8 @@ export async function restoreFromTransferCode(
     address:      data.address,
     encryptedKey: data.encryptedKey,
     iv:           data.iv,
+    publicKeySpki: data.publicKeySpki,
+    publicKeyAlgorithm: data.algorithm,
     label:        data.label ?? "Passkey Wallet",
     createdAt:    Date.now(),
   };

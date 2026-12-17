@@ -1,5 +1,6 @@
 import { Router, type IRouter, type Response as ExpressResponse } from "express";
 import { pool } from "@workspace/db";
+import { decryptPlatformSecret } from "../lib/platformSecrets.js";
 import { BOT_ADDRESS } from "../lib/liquidityBot.js";
 import { activityTransaction, fetchActivityChainIds, fetchActivityBsvIds } from "../lib/explorerActivityNetwork.js";
 import { SingleFlight } from "../lib/singleFlight.js";
@@ -82,7 +83,7 @@ async function getWocApiKey(): Promise<string> {
     const result = await pool.query<{ value: string }>(
       `SELECT value FROM platform_settings WHERE key = 'whatsonchain_api_key' LIMIT 1`,
     );
-    const key = (result.rows[0]?.value ?? "").trim();
+    const key = decryptPlatformSecret("whatsonchain_api_key", result.rows[0]?.value ?? "").trim();
     wocApiKeyCache = {
       value: key,
       expiresAt: now + (key ? WOC_API_KEY_CACHE_TTL_MS : WOC_API_KEY_MISSING_CACHE_TTL_MS),

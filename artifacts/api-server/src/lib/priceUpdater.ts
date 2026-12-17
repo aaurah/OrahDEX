@@ -10,6 +10,7 @@ import { updateGenesisPrice } from "../routes/virtualAmm.js";
 import { getCachedLEPrices, warmLEPriceCache, leRequest, fetchLEKeyPricesIfNeeded } from "./lePriceCache.js";
 import { fetchSSCurrencies, isSimpleSwapConfigured } from "./simpleswap.js";
 import { BoundedMap } from "./boundedMap.js";
+import { decryptPlatformSecret } from "./platformSecrets.js";
 
 /** Format a price with enough decimal places so sub-satoshi values aren't lost.
  *  e.g. 4.2e-12 → "0.0000000000042000" rather than "0.00000000"
@@ -459,7 +460,9 @@ export async function getCoinGeckoApiKey(): Promise<string | null> {
           "SELECT value FROM platform_settings WHERE key = 'coingecko_api_key' LIMIT 1",
         );
         const stored = result.rows[0]?.value;
-        if (typeof stored === "string" && stored.trim()) return stored.trim();
+        if (typeof stored === "string" && stored.trim()) {
+          return decryptPlatformSecret("coingecko_api_key", stored).trim();
+        }
       } catch {
         // Platform settings may not be available in every environment.
       }

@@ -985,6 +985,7 @@ function NotificationsTab() {
     notif_pushover_user: "",
   });
   const [loaded, setLoaded] = useState(false);
+  const [configuredSecrets, setConfiguredSecrets] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -992,16 +993,38 @@ function NotificationsTab() {
   useEffect(() => {
     adminFetch(`/api/admin/support/settings`)
       .then(r => r.json())
-      .then(data => { setSettings(s => ({ ...s, ...data })); setLoaded(true); })
+      .then(data => {
+        const { _configuredSecrets = {}, ...values } = data;
+        setSettings(s => ({ ...s, ...values }));
+        setConfiguredSecrets(_configuredSecrets);
+        setLoaded(true);
+      })
       .catch(() => setLoaded(true));
   }, []);
 
   const save = async () => {
     setSaving(true);
     try {
-      await adminFetch(`/api/admin/support/settings`, {
+      const response = await adminFetch(`/api/admin/support/settings`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(settings),
       });
+      if (!response.ok) throw new Error("Settings could not be saved.");
+      const submittedSecrets = [
+        "notif_telegram_token", "notif_ntfy_topic", "notif_discord_webhook",
+        "notif_pushover_token", "notif_pushover_user",
+      ];
+      setConfiguredSecrets(current => ({
+        ...current,
+        ...Object.fromEntries(submittedSecrets.map(key => [key, current[key] || Boolean(settings[key as keyof typeof settings]?.trim())])),
+      }));
+      setSettings(current => ({
+        ...current,
+        notif_telegram_token: "",
+        notif_ntfy_topic: "",
+        notif_discord_webhook: "",
+        notif_pushover_token: "",
+        notif_pushover_user: "",
+      }));
       toast({ title: "Notification settings saved" });
     } catch {
       toast({ title: "Failed to save", variant: "destructive" });
@@ -1083,7 +1106,7 @@ function NotificationsTab() {
               <input
                 value={settings.notif_ntfy_topic}
                 onChange={e => setSettings(s => ({ ...s, notif_ntfy_topic: e.target.value }))}
-                placeholder="e.g. orahdex-support-abc123"
+                placeholder={configuredSecrets.notif_ntfy_topic ? "Saved securely — enter a replacement or leave blank" : "e.g. orahdex-support-abc123"}
                 className="flex-1 bg-background border border-border rounded-xl px-4 py-2.5 text-sm font-mono focus:outline-none focus:border-primary/50"
               />
               <button onClick={copyTopic} title="Copy topic" className="px-3 rounded-xl border border-border hover:bg-white/5 transition-colors text-muted-foreground hover:text-foreground">
@@ -1105,7 +1128,7 @@ function NotificationsTab() {
         </div>
         <button
           onClick={() => test("ntfy", { topic: settings.notif_ntfy_topic })}
-          disabled={!settings.notif_ntfy_topic || testing === "ntfy"}
+          disabled={(!settings.notif_ntfy_topic && !configuredSecrets.notif_ntfy_topic) || testing === "ntfy"}
           className="flex items-center gap-2 px-4 py-2 bg-purple-500/10 border border-purple-500/20 text-purple-400 rounded-xl text-xs font-semibold hover:bg-purple-500/20 transition-all disabled:opacity-40"
         >
           {testing === "ntfy" ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Zap className="w-3.5 h-3.5" />}
@@ -1141,7 +1164,7 @@ function NotificationsTab() {
             <input
               value={settings.notif_telegram_token}
               onChange={e => setSettings(s => ({ ...s, notif_telegram_token: e.target.value }))}
-              placeholder="1234567890:ABC-DEF..."
+              placeholder={configuredSecrets.notif_telegram_token ? "Saved securely — enter a replacement or leave blank" : "1234567890:ABC-DEF..."}
               type="password"
               className="w-full bg-background border border-border rounded-xl px-4 py-2.5 text-sm font-mono focus:outline-none focus:border-primary/50"
             />
@@ -1158,7 +1181,7 @@ function NotificationsTab() {
         </div>
         <button
           onClick={() => test("telegram", { token: settings.notif_telegram_token, chatId: settings.notif_telegram_chat_id })}
-          disabled={!settings.notif_telegram_token || !settings.notif_telegram_chat_id || testing === "telegram"}
+          disabled={(!settings.notif_telegram_token && !configuredSecrets.notif_telegram_token) || !settings.notif_telegram_chat_id || testing === "telegram"}
           className="flex items-center gap-2 px-4 py-2 bg-blue-500/10 border border-blue-500/20 text-blue-400 rounded-xl text-xs font-semibold hover:bg-blue-500/20 transition-all disabled:opacity-40"
         >
           {testing === "telegram" ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Zap className="w-3.5 h-3.5" />}
@@ -1187,14 +1210,14 @@ function NotificationsTab() {
           <input
             value={settings.notif_discord_webhook}
             onChange={e => setSettings(s => ({ ...s, notif_discord_webhook: e.target.value }))}
-            placeholder="https://discord.com/api/webhooks/..."
+            placeholder={configuredSecrets.notif_discord_webhook ? "Saved securely — enter a replacement or leave blank" : "https://discord.com/api/webhooks/..."}
             type="password"
             className="w-full max-w-lg bg-background border border-border rounded-xl px-4 py-2.5 text-sm font-mono focus:outline-none focus:border-primary/50"
           />
         </div>
         <button
           onClick={() => test("discord", { webhookUrl: settings.notif_discord_webhook })}
-          disabled={!settings.notif_discord_webhook || testing === "discord"}
+          disabled={(!settings.notif_discord_webhook && !configuredSecrets.notif_discord_webhook) || testing === "discord"}
           className="flex items-center gap-2 px-4 py-2 bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 rounded-xl text-xs font-semibold hover:bg-indigo-500/20 transition-all disabled:opacity-40"
         >
           {testing === "discord" ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Zap className="w-3.5 h-3.5" />}
@@ -1227,7 +1250,7 @@ function NotificationsTab() {
             <input
               value={settings.notif_pushover_token}
               onChange={e => setSettings(s => ({ ...s, notif_pushover_token: e.target.value }))}
-              placeholder="azGDORePK8gMaC0QOYAMyEEuzJnyUi"
+              placeholder={configuredSecrets.notif_pushover_token ? "Saved securely — enter a replacement or leave blank" : "App token"}
               type="password"
               className="w-full bg-background border border-border rounded-xl px-4 py-2.5 text-sm font-mono focus:outline-none focus:border-primary/50"
             />
@@ -1237,7 +1260,7 @@ function NotificationsTab() {
             <input
               value={settings.notif_pushover_user}
               onChange={e => setSettings(s => ({ ...s, notif_pushover_user: e.target.value }))}
-              placeholder="uQiRzpo4DXghDmr9QzzfQu..."
+              placeholder={configuredSecrets.notif_pushover_user ? "Saved securely — enter a replacement or leave blank" : "User key"}
               type="password"
               className="w-full bg-background border border-border rounded-xl px-4 py-2.5 text-sm font-mono focus:outline-none focus:border-primary/50"
             />
@@ -1245,7 +1268,7 @@ function NotificationsTab() {
         </div>
         <button
           onClick={() => test("pushover", { token: settings.notif_pushover_token, userKey: settings.notif_pushover_user })}
-          disabled={!settings.notif_pushover_token || !settings.notif_pushover_user || testing === "pushover"}
+          disabled={(!settings.notif_pushover_token && !configuredSecrets.notif_pushover_token) || (!settings.notif_pushover_user && !configuredSecrets.notif_pushover_user) || testing === "pushover"}
           className="flex items-center gap-2 px-4 py-2 bg-orange-500/10 border border-orange-500/20 text-orange-400 rounded-xl text-xs font-semibold hover:bg-orange-500/20 transition-all disabled:opacity-40"
         >
           {testing === "pushover" ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Zap className="w-3.5 h-3.5" />}

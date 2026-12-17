@@ -17,6 +17,7 @@
  */
 
 import { pool } from "@workspace/db";
+import { decryptPlatformSecret } from "./platformSecrets.js";
 import { logger } from "./logger.js";
 
 const COINGECKO_BASE = "https://api.coingecko.com/api/v3";
@@ -109,7 +110,9 @@ async function getCoinGeckoApiKey(): Promise<string | null> {
       `SELECT value FROM platform_settings WHERE key = 'coingecko_api_key' LIMIT 1`,
     );
     const v = r.rows[0]?.value;
-    if (typeof v === "string" && v.trim().length > 0) return v.trim();
+    if (typeof v === "string" && v.trim().length > 0) {
+      return decryptPlatformSecret("coingecko_api_key", v).trim();
+    }
   } catch {
     /* table may not exist yet */
   }

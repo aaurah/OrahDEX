@@ -20,6 +20,33 @@ import { eq } from "drizzle-orm";
 import { logger } from "./logger.js";
 import { BSV_NET, getBsvNetworkConfig, type BsvNetwork } from "./bsvNetworkConfig.js";
 import { arcBroadcast } from "./arcBroadcaster.js";
+import {
+  decryptServerSecret,
+  encryptServerSecret,
+  isServerSecretEnvelope,
+  loadCurrentServerEncryptionKey,
+  loadServerEncryptionKeys,
+} from "./serverSecretEncryption.js";
+
+const BSV_SETTLEMENT_ENCRYPTION_KEY = "BSV_SETTLEMENT_ENCRYPTION_KEY";
+const BSV_SETTLEMENT_ENCRYPTION_KEY_NEXT = "BSV_SETTLEMENT_ENCRYPTION_KEY_NEXT";
+
+function encryptSettlementWif(wif: string): string {
+  const keys = loadCurrentServerEncryptionKey(
+    BSV_SETTLEMENT_ENCRYPTION_KEY,
+    BSV_SETTLEMENT_ENCRYPTION_KEY_NEXT,
+  );
+  return encryptServerSecret(wif, "bsv-settlement-wallet", keys);
+}
+
+function decryptSettlementWif(value: string): string {
+  if (!isServerSecretEnvelope(value)) return value; // legacy plaintext, retained for controlled migration
+  return decryptServerSecret(
+    value,
+    "bsv-settlement-wallet",
+    loadServerEncryptionKeys(BSV_SETTLEMENT_ENCRYPTION_KEY, BSV_SETTLEMENT_ENCRYPTION_KEY_NEXT),
+  );
+}
 
 /* ── Base-58 alphabet (Bitcoin / BSV) ──────────────────────────────────── */
 const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -148,8 +175,9 @@ export async function getOrCreateWallet(): Promise<WalletInfo> {
   }
 
   // 2. Try DB
-  const storedWif = await getSetting("bsv_settlement_wif");
-  if (storedWif && storedWif.length > 50) {
+  const storedValue = await getSetting("bsv_settlement_wif");
+  if (storedValue && storedValue.length > 50) {
+    const storedWif = decryptSettlementWif(storedValue);
     const privKey = wifToPrivKey(storedWif);
     return {
       address:    privKeyToAddress(privKey),
@@ -160,10 +188,13 @@ export async function getOrCreateWallet(): Promise<WalletInfo> {
   }
 
   // 3. Generate fresh key and persist it
+  if (!loadCurrentServerEncryptionKey(BSV_SETTLEMENT_ENCRYPTION_KEY, BSV_SETTLEMENT_ENCRYPTION_KEY_NEXT).length) {
+    throw new Error("BSV settlement encryption keys are not configured; refusing to store a new wallet key.");
+  }
   const privKey = crypto.randomBytes(32);
   const wif     = privKeyToWif(privKey);
   const address = privKeyToAddress(privKey);
-  await setSetting("bsv_settlement_wif",     wif);
+  await setSetting("bsv_settlement_wif",     encryptSettlementWif(wif));
   await setSetting("bsv_settlement_address", address);
 
   logger.info({ address }, "BSV settlement wallet generated — fund this address to enable on-chain broadcasting");

@@ -18,6 +18,14 @@ Required env vars:
 - `STRIPE_SECRET_KEY`, `SIMPLESWAP_API_KEY`, `LETSEXCHANGE_API_KEY`
 - `COINBASE_API_KEY/SECRET/PROJECT_ID`
 
+Server-side encrypted storage uses distinct, high-entropy Replit Secrets:
+- `EVM_WALLET_ENCRYPTION_KEY` — internal EVM wallet ciphertext
+- `EXCHANGE_HOT_WALLET_ENCRYPTION_KEY` — exchange hot-wallet ciphertext
+- `BSV_SETTLEMENT_ENCRYPTION_KEY` — BSV settlement WIF ciphertext
+- `EVM_HTLC_SECRET_ENCRYPTION_KEY` — HTLC secret ciphertext
+- `PLATFORM_SECRETS_ENCRYPTION_KEY` — admin-managed integration credentials
+- Each role accepts a matching `_NEXT` secret for staged rotation. Use a unique random value of at least 32 bytes for each role; never reuse signing keys. Existing database rows are not automatically re-encrypted.
+
 Optional RPC env vars (all fall back to public nodes if unset):
 - `ETH_RPC_URL`, `ETH_WS_URL` — Ethereum mainnet
 - `SEPOLIA_RPC_URL`, `BASE_RPC_URL`, `ARB_RPC_URL`, `OP_RPC_URL`

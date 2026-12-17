@@ -56,6 +56,10 @@ const apiPackagePath = path.join(__dirname, "..", "package.json");
 const apiWatchdogPath = path.join(__dirname, "..", "watchdog.sh");
 const apiStartPath = path.join(__dirname, "..", "..", "..", "start.mjs");
 const supportSettingsPath = path.join(__dirname, "..", "..", "bsv-dex", "src", "pages", "admin", "SupportSettings.tsx");
+const manualImportSheetPath = path.join(__dirname, "..", "..", "bsv-dex", "src", "components", "wallet", "ManualImportSheet.tsx");
+const passkeyWalletPath = path.join(__dirname, "..", "..", "bsv-dex", "src", "lib", "passkeyWallet.ts");
+const supportRoutesPath = path.join(__dirname, "..", "src", "routes", "support.ts");
+const platformSecretsPath = path.join(__dirname, "..", "src", "lib", "platformSecrets.ts");
 const depositRoutesPath = path.join(__dirname, "..", "src", "routes", "deposit.ts");
 const withdrawSheetPath = path.join(__dirname, "..", "..", "bsv-dex", "src", "components", "WithdrawSheet.tsx");
 const mobileCoinWalletPath = path.join(__dirname, "..", "..", "bsv-dex", "src", "pages", "mobile", "MobileCoinWallet.tsx");
@@ -254,6 +258,70 @@ test("admin integration secrets are not returned to the browser", async () => {
   assert.match(saveRoute, /clearKeys/);
   assert.match(pageSrc, /Never retain a secret returned by an older API version/);
   assert.match(pageSrc, /Remove saved value on Save All/);
+});
+
+test("manual address linking is watch-only and never submits private keys", async () => {
+  const [component, route] = await Promise.all([
+    read(manualImportSheetPath),
+    read(path.join(__dirname, "..", "src", "routes", "wallet.ts")),
+  ]);
+  assert.match(component, /Watch-only:/);
+  assert.match(component, /Connect a supported wallet to sign transactions/);
+  assert.doesNotMatch(component, /privateKey|derive-from-key|API_BASE/);
+  assert.doesNotMatch(route, /router\.post\("\/derive-from-key"/);
+});
+
+test("passkey cloud backups require a signed one-time challenge", async () => {
+  const [routes, client, verifier] = await Promise.all([
+    read(routesIndexPath),
+    read(passkeyWalletPath),
+    read(path.join(__dirname, "..", "src", "lib", "passkeyAssertion.ts")),
+  ]);
+  const legacyGet = routes.match(/router\.get\("\/passkey\/backup\/:credentialId"[\s\S]*?\n\}\);/)?.[0];
+  const saveRoute = routes.match(/router\.post\("\/passkey\/backup",[\s\S]*?\n\}\);/)?.[0];
+  const restoreRoute = routes.match(/router\.post\("\/passkey\/backup\/restore",[\s\S]*?\n\}\);/)?.[0];
+  assert.ok(legacyGet && legacyGet.includes("status(410)"));
+  assert.ok(saveRoute && saveRoute.includes("verifyPasskeyBackupAssertion"));
+  assert.ok(restoreRoute && restoreRoute.includes("verifyPasskeyBackupAssertion"));
+  assert.match(routes, /pk_bk2:/);
+  assert.match(routes, /encryptedKey\.startsWith\("prf2:"\)/);
+  assert.match(verifier, /authenticatorData\.subarray\(0, 32\)/);
+  assert.match(verifier, /\(flags & 0x04\) === 0/);
+  assert.match(client, /\/passkey\/backup\/restore/);
+  assert.doesNotMatch(client, /\/passkey\/backup\/\$\{encodeURIComponent\(credentialId\)\}/);
+});
+
+test("integration and notification secrets are encrypted on write and masked on read", async () => {
+  const [adminRoutes, supportRoutes, supportUi, secrets] = await Promise.all([
+    read(adminRoutesPath),
+    read(supportRoutesPath),
+    read(supportSettingsPath),
+    read(platformSecretsPath),
+  ]);
+  assert.match(adminRoutes, /encryptPlatformSecret\(key, value\.trim\(\)\)/);
+  assert.match(supportRoutes, /requireAdminToken/);
+  assert.match(supportRoutes, /settings\[key\] = ""/);
+  assert.match(supportRoutes, /encryptPlatformSecret\(key, String\(body\[key\]\)\.trim\(\)\)/);
+  assert.match(supportUi, /Saved securely — enter a replacement or leave blank/);
+  assert.match(secrets, /PLATFORM_SECRETS_ENCRYPTION_KEY_NEXT/);
+  assert.match(secrets, /decryptPlatformSecret/);
+});
+
+test("server-held wallet roles use separate versioned authenticated-encryption keys", async () => {
+  const [evm, hot, bsv, htlc, generic] = await Promise.all([
+    read(internalEvmWalletPath),
+    read(exchangeHotWalletPath),
+    read(path.join(__dirname, "..", "src", "lib", "bsvWallet.ts")),
+    read(evmHtlcPath),
+    read(path.join(__dirname, "..", "src", "lib", "serverSecretEncryption.ts")),
+  ]);
+  assert.match(evm, /EVM_WALLET_ENCRYPTION_KEY/);
+  assert.match(hot, /EXCHANGE_HOT_WALLET_ENCRYPTION_KEY/);
+  assert.match(bsv, /BSV_SETTLEMENT_ENCRYPTION_KEY/);
+  assert.match(htlc, /EVM_HTLC_SECRET_ENCRYPTION_KEY/);
+  assert.match(generic, /aes-256-gcm/);
+  assert.match(generic, /setAAD/);
+  assert.match(generic, /keyId/);
 });
 
 test("admin key panels never return or render private wallet keys", async () => {

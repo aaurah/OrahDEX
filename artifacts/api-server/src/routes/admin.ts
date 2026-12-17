@@ -11,6 +11,7 @@ import { invalidatePairConfigCache } from "../lib/hybridRouter.js";
 import { invalidateCnKeyCache } from "../lib/changenow.js";
 import { invalidateSzKeyCache } from "../lib/swapzone.js";
 import { invalidateLetsExchangeCredentialCache } from "../lib/lePriceCache.js";
+import { encryptPlatformSecret, decryptPlatformSecret } from "../lib/platformSecrets.js";
 import { eq, asc, desc, and, sql, ne, isNotNull, or, like, ilike, sum, gte, gt, inArray } from "drizzle-orm";
 import { getOrCreateWallet, fetchWalletBalance, privKeyToWif, privKeyToAddress, privKeyToPubKey, buildAndBroadcastBsvTx, isBsvAddress } from "../lib/bsvWallet.js";
 import { EXCHANGE_MARKET_TYPES, exchangeMarketScope, getExchangePairCounts } from "../lib/marketPairCounts.js";
@@ -657,6 +658,16 @@ const ENVIRONMENT_SECRET_CATALOG = [
   { name: "BSV_WALLET_SECRET", category: "Wallet encryption and signing" },
   { name: "BSV_WALLET_SECRET_NEXT", category: "Wallet encryption and signing" },
   { name: "EVM_WALLET_SECRET", category: "Wallet encryption and signing" },
+  { name: "EVM_WALLET_ENCRYPTION_KEY", category: "Wallet encryption and signing" },
+  { name: "EVM_WALLET_ENCRYPTION_KEY_NEXT", category: "Wallet encryption and signing" },
+  { name: "EXCHANGE_HOT_WALLET_ENCRYPTION_KEY", category: "Wallet encryption and signing" },
+  { name: "EXCHANGE_HOT_WALLET_ENCRYPTION_KEY_NEXT", category: "Wallet encryption and signing" },
+  { name: "BSV_SETTLEMENT_ENCRYPTION_KEY", category: "Wallet encryption and signing" },
+  { name: "BSV_SETTLEMENT_ENCRYPTION_KEY_NEXT", category: "Wallet encryption and signing" },
+  { name: "EVM_HTLC_SECRET_ENCRYPTION_KEY", category: "Wallet encryption and signing" },
+  { name: "EVM_HTLC_SECRET_ENCRYPTION_KEY_NEXT", category: "Wallet encryption and signing" },
+  { name: "PLATFORM_SECRETS_ENCRYPTION_KEY", category: "Wallet encryption and signing" },
+  { name: "PLATFORM_SECRETS_ENCRYPTION_KEY_NEXT", category: "Wallet encryption and signing" },
   { name: "EVM_RELAYER_KEY", category: "Wallet encryption and signing" },
   { name: "EVM_ORDERBOOK_RELAYER_KEY", category: "Wallet encryption and signing" },
   { name: "EVM_ORDERBOOK_RELAYER_KEY_NEXT", category: "Wallet encryption and signing" },
@@ -2068,9 +2079,12 @@ router.put("/integrations", async (req, res) => {
       if (SECRET_INTEGRATION_KEYS.has(key) &&
           (typeof value !== "string" || value.trim().length === 0)) continue;
       if (typeof value !== "string") continue;
+      const storedValue = SECRET_INTEGRATION_KEYS.has(key)
+        ? encryptPlatformSecret(key, value.trim())
+        : value;
       await db.insert(platformSettingsTable)
-        .values({ key, value })
-        .onConflictDoUpdate({ target: platformSettingsTable.key, set: { value, updatedAt: new Date() } });
+        .values({ key, value: storedValue })
+        .onConflictDoUpdate({ target: platformSettingsTable.key, set: { value: storedValue, updatedAt: new Date() } });
     }
     if ("changenow_api_key" in updates || clearKeys.includes("changenow_api_key")) invalidateCnKeyCache();
     if ("swapzone_api_key" in updates || clearKeys.includes("swapzone_api_key")) invalidateSzKeyCache();
@@ -2081,6 +2095,10 @@ router.put("/integrations", async (req, res) => {
     }
     res.json({ success: true });
   } catch (err) {
+    if ((err as Error)?.message?.includes("No encryption key is configured")) {
+      res.status(503).json({ error: "Platform secret encryption is not configured." });
+      return;
+    }
     res.status(500).json({ error: "Failed to save integrations" });
   }
 });
@@ -2839,7 +2857,7 @@ async function loadActiveLeKey(): Promise<{ key: string; source: "env" | "db" | 
   try {
     const rows = await db.select().from(platformSettingsTable)
       .where(eq(platformSettingsTable.key, "letsexchange_api_key"));
-    const dbKey = (rows[0]?.value ?? "").trim();
+    const dbKey = decryptPlatformSecret("letsexchange_api_key", rows[0]?.value ?? "").trim();
     if (dbKey) return { key: dbKey, source: "db" };
   } catch { /* ignore */ }
   return { key: "", source: "none" };

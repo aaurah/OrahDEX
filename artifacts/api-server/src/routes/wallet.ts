@@ -1,12 +1,5 @@
 /**
- * Wallet helper routes.
- *
- * POST /api/wallet/derive-from-key
- *   Body:    { family: string, privateKey: string }
- *   Returns: { address: string }
- *
- * Supported families: btc, bsv, bch, ltc, doge (WIF), tron (hex), solana (hex)
- * The key is used only to compute the public address — it is never stored or logged.
+ * Wallet helper routes. Private keys must never be submitted to this API.
  */
 
 import { Router } from "express";
@@ -204,35 +197,6 @@ async function deriveSOL(hexOrB58: string): Promise<string> {
   const pubKey = await getPublicKeyAsync(seed); // 32 bytes
   return b58Encode(pubKey);
 }
-
-// ─── Route ────────────────────────────────────────────────────────────────────
-
-router.post("/derive-from-key", async (req, res) => {
-  try {
-    const { family, privateKey } = req.body as { family?: string; privateKey?: string };
-    if (!family || !privateKey) {
-      return res.status(400).json({ error: "family and privateKey are required" });
-    }
-    const pk = (privateKey as string).trim();
-    let address: string;
-
-    switch (family) {
-      case "btc":    address = deriveBTC(pk);        break;
-      case "bsv":    address = deriveBSV(pk);        break;
-      case "bch":    address = deriveBCH(pk);        break;
-      case "ltc":    address = deriveLTC(pk);        break;
-      case "doge":   address = deriveDOGE(pk);       break;
-      case "tron":   address = deriveTRON(pk);       break;
-      case "solana": address = await deriveSOL(pk);  break;
-      default:
-        return res.status(400).json({ error: `Private key import is not yet supported for ${family}. Please paste the public address instead.` });
-    }
-
-    return res.json({ address });
-  } catch (err: any) {
-    return res.status(400).json({ error: err?.message ?? "Failed to derive address from key" });
-  }
-});
 
 // ─── EVM on-chain tx history proxy (via Reown BlockchainAPI) ─────────────────
 // Same data source Reown AppKit modal uses — browser → our server → rpc.walletconnect.org

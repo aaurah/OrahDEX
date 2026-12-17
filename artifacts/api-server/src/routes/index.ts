@@ -76,6 +76,11 @@ import { pubKeyToAddress, isBsvAddress, isPaymail } from "../lib/bsvWallet.js";
 import { getNotifications, clearNotifications } from "../lib/notifQueue.js";
 import { BSV_NET, getBsvNetworkConfig, type BsvNetwork } from "../lib/bsvNetworkConfig.js";
 import { randomBytes } from "node:crypto";
+import {
+  issuePasskeyBackupChallenge,
+  verifyPasskeyBackupAssertion,
+  type PasskeyBackupAssertion,
+} from "../lib/passkeyBackupAuth.js";
 import { issueWalletRequestChallenge, verifyWalletRequestProof, type WalletRequestResource } from "../lib/walletRequestAuth.js";
 import {
   createPersonalApiKey,
@@ -498,37 +503,106 @@ router.post("/bsv/broadcast", (_req, res) => {
 });
 
 /* ── Passkey Wallet — Cloud Backup & Restore ────────────────────────────────
- * Stores PRF-encrypted wallet blobs keyed by credential ID. New backups must
- * use the WebAuthn PRF envelope; credential IDs are public and are never valid
- * encryption keys. Existing v1 rows remain readable for legacy wallet recovery.
+ * New backups require a server challenge signed by the credential's passkey.
+ * Legacy public-ID GET retrieval is disabled; local legacy recovery remains.
  *
- * POST /api/passkey/backup   — save encrypted wallet
- * GET  /api/passkey/backup/:credentialId — retrieve backup
+ * POST /api/passkey/backup/challenge — issue one-time WebAuthn challenge
+ * POST /api/passkey/backup           — save encrypted wallet after assertion
+ * POST /api/passkey/backup/restore   — retrieve after assertion
  * POST /api/passkey/transfer — generate a short 12-char transfer code
  * GET  /api/passkey/transfer/:code — retrieve wallet by transfer code
  */
 
-router.post("/passkey/backup", async (req, res) => {
+const passkeyBackupLimiter = rateLimit({
+  windowMs: 10 * 60_000,
+  limit: 30,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: { error: "Too many passkey backup requests. Try again later." },
+});
+
+router.post("/passkey/backup/challenge", passkeyBackupLimiter, async (_req, res) => {
   try {
-    const { credentialId, encryptedKey, iv, address, label } = req.body as {
+    const challenge = await issuePasskeyBackupChallenge();
+    res.setHeader("Cache-Control", "no-store");
+    res.json(challenge);
+  } catch {
+    res.status(500).json({ error: "Could not start passkey verification." });
+  }
+});
+
+router.post("/passkey/backup", passkeyBackupLimiter, async (req, res) => {
+  try {
+    const { credentialId, encryptedKey, iv, address, label, challengeId, assertion } = req.body as {
       credentialId: string; encryptedKey: string; iv: string; address: string; label?: string;
+      challengeId: string; assertion: PasskeyBackupAssertion;
     };
-    if (!credentialId || !encryptedKey || !iv || !address) {
-      res.status(400).json({ error: "credentialId, encryptedKey, iv and address are required" });
+    if (!credentialId || !encryptedKey || !iv || !address || !challengeId || !assertion) {
+      res.status(400).json({ error: "Passkey proof and encrypted wallet data are required." });
       return;
     }
-    if (typeof encryptedKey !== "string" || !encryptedKey.startsWith("prf2:")) {
+    if (
+      typeof credentialId !== "string" || credentialId.length > 512 ||
+      typeof encryptedKey !== "string" || encryptedKey.length > 8192 || !encryptedKey.startsWith("prf2:") ||
+      typeof iv !== "string" || iv.length > 128 ||
+      typeof address !== "string" || address.length > 200
+    ) {
       res.status(400).json({ error: "Passkey backups must use PRF-based encryption." });
       return;
     }
-    const key = `pk_bk:${credentialId}`;
-    const value = JSON.stringify({ credentialId, encryptedKey, iv, address, label: label ?? "Passkey Wallet", savedAt: Date.now() });
+    const key = `pk_bk2:${credentialId}`;
     const [existing] = await db.select().from(platformSettingsTable).where(
       drizzleSql`${platformSettingsTable.key} = ${key}`
     );
+    let existingBackup: {
+      publicKeySpki?: string;
+      algorithm?: number;
+      encryptedKey?: string;
+      iv?: string;
+      address?: string;
+    } | undefined;
     if (existing) {
-      const saved = JSON.parse(existing.value) as { encryptedKey?: string; iv?: string; address?: string };
-      if (saved.encryptedKey === encryptedKey && saved.iv === iv && saved.address === address) {
+      const parsedExisting = JSON.parse(existing.value) as NonNullable<typeof existingBackup>;
+      existingBackup = parsedExisting;
+      if (!parsedExisting.publicKeySpki || !parsedExisting.algorithm) {
+        res.status(410).json({ error: "This backup needs a new passkey before it can be saved securely." });
+        return;
+      }
+    }
+    if (!existing) {
+      const [legacyBackup] = await db.select().from(platformSettingsTable).where(
+        drizzleSql`${platformSettingsTable.key} = ${`pk_bk:${credentialId}`}`
+      );
+      if (legacyBackup) {
+        res.status(410).json({
+          error: "This credential ID already has a legacy backup. Create a new passkey after saving the recovery phrase; the old backup will remain untouched.",
+        });
+        return;
+      }
+    }
+    const registeredKey = await verifyPasskeyBackupAssertion(
+      { challengeId, credentialId, assertion },
+      req.get("origin"),
+      existingBackup?.publicKeySpki && existingBackup.algorithm
+        ? { spki: existingBackup.publicKeySpki, algorithm: existingBackup.algorithm }
+        : undefined,
+    );
+    const value = JSON.stringify({
+      credentialId,
+      encryptedKey,
+      iv,
+      address,
+      label: typeof label === "string" ? label.slice(0, 80) : "Passkey Wallet",
+      publicKeySpki: registeredKey.publicKeySpki,
+      algorithm: registeredKey.algorithm,
+      savedAt: Date.now(),
+    });
+    if (existing) {
+      if (
+        existingBackup?.encryptedKey === encryptedKey &&
+        existingBackup?.iv === iv &&
+        existingBackup?.address === address
+      ) {
         res.json({ success: true, alreadySaved: true });
         return;
       }
@@ -552,33 +626,102 @@ router.post("/passkey/backup", async (req, res) => {
     }
     res.json({ success: true });
   } catch (err: any) {
-    res.status(500).json({ error: "Backup failed" });
+    const status = /challenge|assertion|credential|signature|origin|verification/i.test(err?.message ?? "") ? 401 : 500;
+    res.status(status).json({ error: status === 401 ? err.message : "Backup failed." });
   }
 });
 
-router.get("/passkey/backup/:credentialId", async (req, res) => {
+router.get("/passkey/backup/:credentialId", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.status(410).json({ error: "Credential-ID-only passkey backup retrieval is disabled." });
+});
+
+router.post("/passkey/backup/restore", passkeyBackupLimiter, async (req, res) => {
   try {
     res.setHeader("Cache-Control", "no-store");
-    const key = `pk_bk:${req.params.credentialId}`;
+    const { credentialId, challengeId, assertion } = req.body as {
+      credentialId: string; challengeId: string; assertion: PasskeyBackupAssertion;
+    };
+    if (!credentialId || !challengeId || !assertion) {
+      res.status(400).json({ error: "Passkey proof is required." });
+      return;
+    }
+    const key = `pk_bk2:${credentialId}`;
     const [row] = await db.select().from(platformSettingsTable).where(
       drizzleSql`${platformSettingsTable.key} = ${key}`
     );
-    if (!row) { res.status(404).json({ error: "No backup found" }); return; }
-    res.json(JSON.parse(row.value));
+    if (!row) {
+      const [legacyRow] = await db.select().from(platformSettingsTable).where(
+        drizzleSql`${platformSettingsTable.key} = ${`pk_bk:${credentialId}`}`
+      );
+      if (legacyRow) {
+        res.status(410).json({
+          error: "This is an older backup that cannot be restored from a public credential ID. Unlock it on a device that already has the wallet, save its recovery phrase, then create a new passkey wallet backup.",
+        });
+        return;
+      }
+      res.status(404).json({ error: "No secure backup found." });
+      return;
+    }
+    const backup = JSON.parse(row.value) as {
+      credentialId?: string;
+      publicKeySpki?: string;
+      algorithm?: number;
+      encryptedKey?: string;
+      iv?: string;
+      address?: string;
+      label?: string;
+      savedAt?: number;
+    };
+    if (
+      backup.credentialId !== credentialId ||
+      !backup.publicKeySpki ||
+      !backup.algorithm ||
+      !backup.encryptedKey?.startsWith("prf2:")
+    ) {
+      res.status(410).json({ error: "This backup needs a new passkey before it can be restored." });
+      return;
+    }
+    await verifyPasskeyBackupAssertion(
+      { challengeId, credentialId, assertion },
+      req.get("origin"),
+      { spki: backup.publicKeySpki, algorithm: backup.algorithm },
+    );
+    res.json({
+      credentialId,
+      encryptedKey: backup.encryptedKey,
+      iv: backup.iv,
+      address: backup.address,
+      label: backup.label ?? "Passkey Wallet",
+      savedAt: backup.savedAt,
+      publicKeySpki: backup.publicKeySpki,
+      algorithm: backup.algorithm,
+    });
   } catch (err: any) {
-    res.status(500).json({ error: "Restore failed" });
+    const status = /challenge|assertion|credential|signature|origin|verification/i.test(err?.message ?? "") ? 401 : 500;
+    res.status(status).json({ error: status === 401 ? err.message : "Restore failed." });
   }
 });
 
-router.post("/passkey/transfer", async (req, res) => {
+router.post("/passkey/transfer", passkeyBackupLimiter, async (req, res) => {
   try {
-    const { credentialId, encryptedKey, iv, address, label } = req.body as {
+    const { credentialId, encryptedKey, iv, address, label, publicKeySpki, algorithm, challengeId, assertion } = req.body as {
       credentialId: string; encryptedKey: string; iv: string; address: string; label?: string;
+      publicKeySpki: string; algorithm: number; challengeId: string; assertion: PasskeyBackupAssertion;
     };
-    if (!credentialId || !encryptedKey || !iv || !address) {
-      res.status(400).json({ error: "credentialId, encryptedKey, iv and address are required" });
+    if (!credentialId || !encryptedKey || !iv || !address || !publicKeySpki || !algorithm || !challengeId || !assertion) {
+      res.status(400).json({ error: "Passkey proof and encrypted wallet data are required." });
       return;
     }
+    if (typeof encryptedKey !== "string" || !encryptedKey.startsWith("prf2:")) {
+      res.status(400).json({ error: "Only PRF-encrypted wallets can create transfer codes." });
+      return;
+    }
+    await verifyPasskeyBackupAssertion(
+      { challengeId, credentialId, assertion },
+      req.get("origin"),
+      { spki: publicKeySpki, algorithm },
+    );
     // Generate a 12-char alphanumeric code using rejection sampling (no modulo bias).
     // Only its SHA-256 digest is stored; the plaintext is returned once.
     const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32 chars
@@ -592,7 +735,10 @@ router.post("/passkey/transfer", async (req, res) => {
     }
     const codeHash = crypto.createHash("sha256").update(code).digest("hex");
     const key = `pk_tc:${codeHash}`;
-    const value = JSON.stringify({ credentialId, encryptedKey, iv, address, label: label ?? "Passkey Wallet", expiresAt: Date.now() + 2 * 60 * 1000 });
+    const value = JSON.stringify({
+      credentialId, encryptedKey, iv, address, label: label ?? "Passkey Wallet",
+      publicKeySpki, algorithm, expiresAt: Date.now() + 2 * 60 * 1000,
+    });
     await pool.query(
       "DELETE FROM platform_settings WHERE key LIKE 'pk_tc:%' AND updated_at < $1",
       [new Date(Date.now() - 2 * 60 * 1000)],
@@ -602,7 +748,8 @@ router.post("/passkey/transfer", async (req, res) => {
       .onConflictDoUpdate({ target: platformSettingsTable.key, set: { value, updatedAt: new Date() } });
     res.json({ success: true, code });
   } catch (err: any) {
-    res.status(500).json({ error: "Transfer code generation failed" });
+    const status = /challenge|assertion|credential|signature|origin|verification/i.test(err?.message ?? "") ? 401 : 500;
+    res.status(status).json({ error: status === 401 ? err.message : "Transfer code generation failed." });
   }
 });
 

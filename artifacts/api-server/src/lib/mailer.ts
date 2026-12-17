@@ -1,5 +1,6 @@
 import nodemailer, { type Transporter, type SendMailOptions } from "nodemailer";
 import { db } from "@workspace/db";
+import { decryptPlatformSecret, encryptPlatformSecret } from "./platformSecrets.js";
 import { platformSettingsTable } from "@workspace/db/schema";
 
 export interface SmtpConfig {
@@ -65,7 +66,7 @@ async function getSmtpConfig(): Promise<SmtpConfig | null> {
 
   const host    = get("smtp_host");
   const user    = get("smtp_user");
-  const pass    = get("smtp_pass");
+  const pass    = decryptPlatformSecret("smtp_pass", get("smtp_pass"));
   const from    = get("smtp_from") || user;
   const portStr = get("smtp_port");
   const port    = portStr ? parseInt(portStr) : 587;
@@ -196,7 +197,7 @@ export async function autoSetupTestEmail(): Promise<{ user: string; pass: string
     { key: "smtp_host", value: "smtp.ethereal.email" },
     { key: "smtp_port", value: "587" },
     { key: "smtp_user", value: testAccount.user },
-    { key: "smtp_pass", value: testAccount.pass },
+    { key: "smtp_pass", value: encryptPlatformSecret("smtp_pass", testAccount.pass) },
     { key: "smtp_from", value: testAccount.user },
   ];
 

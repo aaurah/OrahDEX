@@ -16,6 +16,7 @@ import { logger } from "./logger.js";
 import { db } from "@workspace/db";
 import { platformSettingsTable } from "@workspace/db/schema";
 import { eq } from "drizzle-orm";
+import { decryptPlatformSecret } from "./platformSecrets.js";
 
 const CN_BASE = "https://api.changenow.io/v2";
 
@@ -36,7 +37,7 @@ async function getApiKey(): Promise<string> {
     const rows = await db.select()
       .from(platformSettingsTable)
       .where(eq(platformSettingsTable.key, "changenow_api_key"));
-    _cachedKey  = rows[0]?.value ?? "";
+    _cachedKey  = decryptPlatformSecret("changenow_api_key", rows[0]?.value ?? "");
     _cacheExpiry = now + 60_000;
     return _cachedKey ?? "";
   } catch {

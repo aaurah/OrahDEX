@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import { isIP } from "node:net";
 import { rateLimit } from "express-rate-limit";
 import { pool } from "@workspace/db";
+import { decryptPlatformSecret } from "../lib/platformSecrets.js";
 import {
   buildTransakWidgetParams,
   getTransakApiHosts,
@@ -38,8 +39,8 @@ async function readSettings(): Promise<TransakSettings> {
   );
   const values = new Map(rows.map(row => [row.key, row.value]));
   return {
-    apiKey: (values.get("transak_api_key") ?? "").trim(),
-    apiSecret: (values.get("transak_api_secret") ?? "").trim(),
+    apiKey: decryptPlatformSecret("transak_api_key", values.get("transak_api_key") ?? "").trim(),
+    apiSecret: decryptPlatformSecret("transak_api_secret", values.get("transak_api_secret") ?? "").trim(),
     environment: normalizeTransakEnvironment(values.get("transak_environment")?.trim()),
     referrerDomain: (values.get("transak_referrer_domain") ?? "orahdex.com").trim().toLowerCase(),
   };
