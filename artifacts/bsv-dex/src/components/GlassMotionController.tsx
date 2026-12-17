@@ -28,7 +28,10 @@ function GlassTiltState() {
 
   useEffect(() => {
     const root = document.documentElement;
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     let activeSurface: HTMLElement | null = null;
+    let pointerFrame = 0;
+    let latestPointer: PointerEvent | null = null;
 
     const clearPointerHighlight = () => {
       activeSurface?.style.removeProperty("--glass-pointer-x");
@@ -36,8 +39,12 @@ function GlassTiltState() {
       activeSurface = null;
     };
 
-    const onPointerMove = (event: PointerEvent) => {
-      if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const updatePointer = () => {
+      pointerFrame = 0;
+      const event = latestPointer;
+      latestPointer = null;
+      if (!event || reducedMotion.matches) return;
+
       root.style.setProperty("--glass-motion-x", `${clamp((event.clientX / window.innerWidth) * 100, 0, 100)}%`);
       root.style.setProperty("--glass-motion-y", `${clamp((event.clientY / window.innerHeight) * 100, 0, 100)}%`);
       const target = event.target instanceof Element
@@ -53,17 +60,35 @@ function GlassTiltState() {
       target.style.setProperty("--glass-pointer-y", `${clamp(((event.clientY - rect.top) / rect.height) * 100, 0, 100)}%`);
     };
 
+    const onPointerMove = (event: PointerEvent) => {
+      if (reducedMotion.matches) return;
+      latestPointer = event;
+      if (!pointerFrame) pointerFrame = window.requestAnimationFrame(updatePointer);
+    };
+
     const onPointerLeave = () => {
+      if (pointerFrame) window.cancelAnimationFrame(pointerFrame);
+      pointerFrame = 0;
+      latestPointer = null;
       clearPointerHighlight();
       root.style.setProperty("--glass-motion-x", "50%");
       root.style.setProperty("--glass-motion-y", "50%");
     };
     const onDeviceOrientation = (event: DeviceOrientationEvent) => {
-      if (!enabled || event.gamma === null || event.beta === null) return;
+      if (!enabled || reducedMotion.matches || event.gamma === null || event.beta === null) return;
       const x = clamp(50 + event.gamma * 1.2, 18, 82);
       const y = clamp(50 + event.beta * 0.45, 18, 82);
       root.style.setProperty("--glass-motion-x", `${x}%`);
       root.style.setProperty("--glass-motion-y", `${y}%`);
+    };
+    const onMotionPreferenceChange = () => {
+      if (!reducedMotion.matches) return;
+      if (pointerFrame) window.cancelAnimationFrame(pointerFrame);
+      pointerFrame = 0;
+      latestPointer = null;
+      clearPointerHighlight();
+      root.style.setProperty("--glass-motion-x", "50%");
+      root.style.setProperty("--glass-motion-y", "50%");
     };
 
     root.style.setProperty("--glass-motion-x", "50%");
@@ -71,6 +96,7 @@ function GlassTiltState() {
     window.addEventListener("pointermove", onPointerMove, { passive: true });
     window.addEventListener("pointerdown", onPointerMove, { passive: true });
     window.addEventListener("pointerleave", onPointerLeave);
+    reducedMotion.addEventListener("change", onMotionPreferenceChange);
     if (enabled) window.addEventListener("deviceorientation", onDeviceOrientation, true);
 
     return () => {
@@ -78,6 +104,8 @@ function GlassTiltState() {
       window.removeEventListener("pointerdown", onPointerMove);
       window.removeEventListener("pointerleave", onPointerLeave);
       window.removeEventListener("deviceorientation", onDeviceOrientation, true);
+      reducedMotion.removeEventListener("change", onMotionPreferenceChange);
+      if (pointerFrame) window.cancelAnimationFrame(pointerFrame);
       clearPointerHighlight();
       root.style.removeProperty("--glass-motion-x");
       root.style.removeProperty("--glass-motion-y");
