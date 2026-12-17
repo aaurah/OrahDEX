@@ -206,8 +206,12 @@ test("admin API is private by default except for login and challenge routes", as
   const firstAdminRouteIndex = src.indexOf('router.get("/security-vault"');
 
   assert.notEqual(guardIndex, -1, "admin router-wide authentication guard exists");
+  assert.notEqual(firstAdminRouteIndex, -1, "first admin route exists");
   assert.ok(guardIndex < firstAdminRouteIndex, "router-wide guard runs before admin handlers");
-  assert.match(src, /requireAdminToken\(req, res, next\)/);
+  const guard = src.slice(guardIndex, firstAdminRouteIndex);
+  assert.match(guard, /requireAdminToken\(req, res, \(\) => \{/, "guard requires an admin token");
+  assert.match(guard, /if \(!session\)[\s\S]*?res\.status\(401\)/, "guard refuses requests without a session");
+  assert.match(guard, /canAdminSessionAccess\(session, requiredPermission\)[\s\S]*?res\.status\(403\)/, "guard refuses sessions without the required permission");
   assert.match(src, /"POST \/auth"/);
   assert.match(src, /"POST \/auth\/totp"/);
   assert.match(src, /"POST \/auth\/wallet-challenge"/);
