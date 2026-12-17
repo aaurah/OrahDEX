@@ -2038,7 +2038,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     <div className="flex flex-col bg-background overflow-x-hidden" style={{ height: "100%" }}>
       {/* ── HEADER ── */}
       <div
-        className="shrink-0 flex items-center px-3 pt-3 pb-2 gap-2 backdrop-blur-xl"
+        className="shrink-0 flex items-center px-3 pb-2 gap-2 backdrop-blur-xl"
         style={{ backgroundColor: "hsl(var(--glass-header))" }}
       >
         {/* ≡ Three-lines market selector button */}

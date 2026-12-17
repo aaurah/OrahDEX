@@ -95,8 +95,6 @@ export function MobileLayout({ children }: { children: React.ReactNode }) {
             <BrandLogo textSize="text-2xl" suffix={location.startsWith("/nft") ? "NFT" : "DEX"} />
           </button>
 
-          <div className="flex-1" />
-
           <button
             onClick={cycleTheme}
             title={`Theme: ${themeLabel}`}
