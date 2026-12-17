@@ -31,7 +31,7 @@ artifactId = "artifacts/bsv-dex"
 
 [[workflows.workflow.tasks]]
 task = "shell.exec"
-args = "pnpm --filter @workspace/bsv-dex run dev"
+args = "pnpm run dev:preview"
 cwd = "./artifacts/bsv-dex"
 waitForPort = 20180
 ensurePreviewReachable = "/"
@@ -55,7 +55,7 @@ task = "shell.exec"
 args = "pnpm --filter @workspace/api-server run dev"
 cwd = "./artifacts/api-server"
 waitForPort = 8080
-ensurePreviewReachable = "/"
+ensurePreviewReachable = "/api/health"
 router = "path"
 
 [workflows.workflow.tasks.env]
