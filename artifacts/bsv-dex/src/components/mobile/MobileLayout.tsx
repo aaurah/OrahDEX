@@ -129,7 +129,7 @@ export function MobileLayout({ children }: { children: React.ReactNode }) {
         <div className="relative">
           <div
             ref={navScrollRef}
-            className="flex items-center gap-1 overflow-x-auto no-scrollbar px-2 pb-2"
+            className="mx-3 mb-2 flex items-center gap-1.5 overflow-x-auto rounded-full border border-transparent bg-transparent px-1.5 py-1.5 no-scrollbar"
             style={{
               scrollbarWidth: "none",
               msOverflowStyle: "none",
@@ -144,17 +144,20 @@ export function MobileLayout({ children }: { children: React.ReactNode }) {
                   ref={el => { tabRefs.current[i] = el; }}
                   onClick={() => navigate(getNavigationDestination(tab.path, true))}
                   data-testid={tab.path === "/tutorials" ? "button-mobile-guides" : undefined}
+                  aria-label={tab.label}
+                  aria-current={active ? "page" : undefined}
+                  title={tab.label}
                   className={`
-                    flex items-center gap-1.5 shrink-0 rounded-full px-3 py-1.5
-                    text-[11px] font-semibold transition-all active:scale-95
+                    flex h-11 shrink-0 items-center justify-center rounded-full
+                    transition-all duration-200 active:scale-95
                     ${active
-                      ? "bg-primary/15 text-primary border border-primary/30"
-                      : "bg-secondary/40 text-muted-foreground border border-transparent hover:bg-secondary/60"
+                      ? "w-14 border border-primary/30 bg-primary/15 text-primary shadow-[0_0_18px_hsl(var(--primary)/0.16)]"
+                      : "w-11 border border-transparent text-muted-foreground hover:bg-secondary/60 hover:text-foreground"
                     }
                   `}
                 >
-                  <tab.Icon size={13} strokeWidth={active ? 2.5 : 2} />
-                  {tab.label}
+                  <tab.Icon size={20} strokeWidth={active ? 2.5 : 1.9} aria-hidden="true" />
+                  <span className="sr-only">{tab.label}</span>
                 </button>
               );
             })}
