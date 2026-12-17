@@ -1,4 +1,4 @@
-import { useEffect, useRef, ReactNode, lazy, Suspense, Component } from "react";
+import { useEffect, useRef, useState, ReactNode, lazy, Suspense, Component } from "react";
 import { Switch, Route, Router as WouterRouter, useLocation, useSearch } from "wouter";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";

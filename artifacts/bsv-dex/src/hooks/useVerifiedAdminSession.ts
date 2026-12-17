@@ -4,14 +4,15 @@ import { useAdminAuthStore } from "@/store/useAdminAuthStore";
 
 export function useVerifiedAdminSession() {
   const isAuthenticated = useAdminAuthStore((state) => state.isAuthenticated);
-  const token = useAdminAuthStore((state) => state.token);
   const [isVerifiedAdmin, setIsVerifiedAdmin] = useState(false);
 
   useEffect(() => {
     let active = true;
     setIsVerifiedAdmin(false);
 
-    if (!isAuthenticated || !token) {
+    // Admin sessions live in an HttpOnly cookie, so there is no client token to
+    // check. Without a stored login there is nothing to verify: stay false.
+    if (!isAuthenticated) {
       return () => {
         active = false;
       };
@@ -20,7 +21,7 @@ export function useVerifiedAdminSession() {
     const verify = async () => {
       try {
         const response = await fetch(`${API_BASE}/admin/auth/session`, {
-          headers: { "x-admin-token": token },
+          credentials: "include",
           cache: "no-store",
         });
         if (active) setIsVerifiedAdmin(response.ok);
@@ -36,7 +37,7 @@ export function useVerifiedAdminSession() {
       active = false;
       window.clearInterval(intervalId);
     };
-  }, [isAuthenticated, token]);
+  }, [isAuthenticated]);
 
   return isVerifiedAdmin;
 }

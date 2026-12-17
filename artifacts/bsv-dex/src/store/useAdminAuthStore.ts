@@ -105,7 +105,6 @@ export const useAdminAuthStore = create<AdminAuthState>()(
                 twoFaEnabled: true,
                 twoFaSetupDone: true,
                 twoFaVerified: false,
-                token: null,
                 pendingTotpChallengeId: data.challengeId,
                 error: null,
               });

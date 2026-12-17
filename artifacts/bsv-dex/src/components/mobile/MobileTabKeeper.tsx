@@ -83,15 +83,30 @@ function Skeleton() {
 }
 
 function AdminGuard({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated, token } = useAdminAuthStore();
+  const { isAuthenticated, restoreSession } = useAdminAuthStore();
   const [location, navigate] = useLocation();
+  const [checkingSession, setCheckingSession] = useState(!isAuthenticated);
   useEffect(() => {
-    if (!isAuthenticated || !token) {
+    if (isAuthenticated) {
+      setCheckingSession(false);
+      return;
+    }
+    let active = true;
+    setCheckingSession(true);
+    // The admin session is an HttpOnly cookie; confirm it with the server and
+    // render nothing until the check passes.
+    void restoreSession().finally(() => {
+      if (active) setCheckingSession(false);
+    });
+    return () => { active = false; };
+  }, [isAuthenticated, restoreSession]);
+  useEffect(() => {
+    if (!checkingSession && !isAuthenticated) {
       const redirect = location && location !== "/admin/login" ? `?redirect=${encodeURIComponent(location)}` : "";
       navigate(`/admin/login${redirect}`);
     }
-  }, [isAuthenticated, token]);
-  if (!isAuthenticated || !token) return null;
+  }, [checkingSession, isAuthenticated, location, navigate]);
+  if (checkingSession || !isAuthenticated) return null;
   return <>{children}</>;
 }
 
