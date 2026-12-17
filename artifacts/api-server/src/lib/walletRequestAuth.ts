@@ -7,7 +7,17 @@ export type WalletRequestResource =
   | "notifications"
   | "social-notifications"
   | "personal-api-keys"
-  | "trade-execution-events";
+  | "trade-execution-events"
+  | "financial-action";
+
+const FINANCIAL_ACTIONS = new Set([
+  "options.order",
+  "options.exercise",
+  "prediction.bet",
+  "prediction.claim",
+  "copy.deposit",
+  "copy.withdraw",
+]);
 
 type WalletRequestMethod = "GET" | "POST" | "DELETE";
 
@@ -48,11 +58,14 @@ function targetPath(resource: WalletRequestResource, wallet: string, resourceId?
         throw new Error("A valid trade execution ID is required.");
       }
       return `/trade-execution/${resourceId}`;
+    case "financial-action":
+      return "/financial-action";
   }
 }
 
 function isAllowedMethod(resource: WalletRequestResource, method: string, resourceId?: string): method is WalletRequestMethod {
   if (resource === "withdrawal-history") return method === "GET";
+  if (resource === "financial-action") return method === "POST" && !resourceId;
   if (resource === "personal-api-keys") {
     if (method === "DELETE") return typeof resourceId === "string" && /^uak_[a-f0-9]{32}$/.test(resourceId);
     return (method === "GET" || method === "POST") && !resourceId;
@@ -62,6 +75,32 @@ function isAllowedMethod(resource: WalletRequestResource, method: string, resour
   }
   if (resourceId) return false;
   return method === "GET" || method === "DELETE";
+}
+
+/** Stable, bounded request context used for wallet-signed financial actions. */
+export function financialActionRequestContext(input: unknown): string {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new Error("Financial action details are required.");
+  }
+  const entries = Object.entries(input as Record<string, unknown>);
+  if (entries.length < 2 || entries.length > 12) {
+    throw new Error("Financial action details are invalid.");
+  }
+
+  const normalized: Record<string, string> = {};
+  for (const [key, value] of entries.sort(([a], [b]) => a.localeCompare(b))) {
+    if (!/^[a-zA-Z][a-zA-Z0-9_]{0,39}$/.test(key) || typeof value !== "string" || value.length > 300) {
+      throw new Error("Financial action details are invalid.");
+    }
+    normalized[key] = value;
+  }
+  if (!FINANCIAL_ACTIONS.has(normalized.action ?? "")) {
+    throw new Error("Unsupported financial action.");
+  }
+
+  const context = JSON.stringify(normalized);
+  if (context.length > 1_000) throw new Error("Financial action details are too long.");
+  return context;
 }
 
 export async function issueWalletRequestChallenge(params: {
@@ -83,6 +122,10 @@ export async function issueWalletRequestChallenge(params: {
     if (method !== "POST" && params.context !== undefined) {
       throw new Error("Unexpected wallet authorization context.");
     }
+  } else if (params.resource === "financial-action") {
+    if (!params.context || params.context.length > 1_000) {
+      throw new Error("Financial action details are required.");
+    }
   } else if (params.context !== undefined) {
     throw new Error("Unexpected wallet authorization context.");
   }
@@ -100,7 +143,9 @@ export async function issueWalletRequestChallenge(params: {
     "",
     params.resource === "personal-api-keys"
       ? "This signature authorizes only the displayed API-key management action. It does not approve a blockchain transaction."
-      : "This signature only authorizes the displayed read or notification action. It does not approve a transaction.",
+      : params.resource === "financial-action"
+        ? "This signature authorizes only the displayed financial action. It does not approve a blockchain transaction."
+        : "This signature only authorizes the displayed read or notification action. It does not approve a transaction.",
   ].join("\n");
   const value: StoredWalletRequestChallenge = {
     wallet, resource: params.resource, method, path, context: params.context, message, expiresAt,
@@ -139,6 +184,20 @@ export async function verifyWalletRequestProof(params: {
   if (!isAllowedMethod(params.resource, method, params.resourceId)) {
     throw new Error("Unsupported wallet authorization request.");
   }
+  if (params.resource === "personal-api-keys") {
+    if (method === "POST" && (!params.context || params.context.length > 1_000)) {
+      throw new Error("Key creation details are required for wallet authorization.");
+    }
+    if (method !== "POST" && params.context !== undefined) {
+      throw new Error("Unexpected wallet authorization context.");
+    }
+  } else if (params.resource === "financial-action") {
+    if (!params.context || params.context.length > 1_000) {
+      throw new Error("Financial action details are required.");
+    }
+  } else if (params.context !== undefined) {
+    throw new Error("Unexpected wallet authorization context.");
+  }
 
   // DELETE ... RETURNING makes the challenge single-use even with concurrent requests.
   const result = await pool.query<{ value: string }>(
@@ -163,4 +222,20 @@ export async function verifyWalletRequestProof(params: {
     throw new Error("Wallet authorization does not match this request.");
   }
   verifyWalletMessageSignature(wallet, stored.message, params.signature);
+}
+
+export async function verifyFinancialActionProof(params: {
+  walletAddress: string;
+  context: Record<string, string>;
+  challengeId: string | undefined;
+  signature: string | undefined;
+}): Promise<void> {
+  await verifyWalletRequestProof({
+    walletAddress: params.walletAddress,
+    resource: "financial-action",
+    method: "POST",
+    context: financialActionRequestContext(params.context),
+    challengeId: params.challengeId,
+    signature: params.signature,
+  });
 }

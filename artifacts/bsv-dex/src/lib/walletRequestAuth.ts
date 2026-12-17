@@ -7,7 +7,8 @@ export type WalletRequestResource =
   | "notifications"
   | "social-notifications"
   | "personal-api-keys"
-  | "trade-execution-events";
+  | "trade-execution-events"
+  | "financial-action";
 
 export type WalletRequestMethod = "GET" | "POST" | "DELETE";
 

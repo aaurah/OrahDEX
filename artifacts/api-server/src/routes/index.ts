@@ -76,7 +76,12 @@ import { pubKeyToAddress, isBsvAddress, isPaymail } from "../lib/bsvWallet.js";
 import { getNotifications, clearNotifications } from "../lib/notifQueue.js";
 import { BSV_NET, getBsvNetworkConfig, type BsvNetwork } from "../lib/bsvNetworkConfig.js";
 import { randomBytes } from "node:crypto";
-import { issueWalletRequestChallenge, verifyWalletRequestProof, type WalletRequestResource } from "../lib/walletRequestAuth.js";
+import {
+  financialActionRequestContext,
+  issueWalletRequestChallenge,
+  verifyWalletRequestProof,
+  type WalletRequestResource,
+} from "../lib/walletRequestAuth.js";
 import {
   createPersonalApiKey,
   listPersonalApiKeys,
@@ -841,7 +846,7 @@ router.post("/wallet-request/challenge", walletRequestChallengeLimiter, async (r
     const { walletAddress, resource, method, resourceId, context } = req.body ?? {};
     if (
       typeof walletAddress !== "string" ||
-      !["withdrawal-history", "notifications", "social-notifications", "personal-api-keys", "trade-execution-events"].includes(resource)
+      !["withdrawal-history", "notifications", "social-notifications", "personal-api-keys", "trade-execution-events", "financial-action"].includes(resource)
     ) {
       res.status(400).json({ error: "walletAddress and a supported resource are required." });
       return;
@@ -849,6 +854,8 @@ router.post("/wallet-request/challenge", walletRequestChallengeLimiter, async (r
     const normalizedMethod = String(method ?? "").toUpperCase();
     const canonicalContext = resource === "personal-api-keys" && normalizedMethod === "POST"
       ? personalApiKeyRequestContext(context)
+      : resource === "financial-action" && normalizedMethod === "POST"
+        ? financialActionRequestContext(context)
       : undefined;
     const challenge = await issueWalletRequestChallenge({
       walletAddress,

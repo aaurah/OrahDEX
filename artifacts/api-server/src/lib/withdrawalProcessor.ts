@@ -82,13 +82,21 @@ const TESTNET_REMAP: Record<number, number> = {
 // Maps the l2.chainId keys used in the Bridge UI → EVM_REGISTRY keys
 const BRIDGE_CHAIN_TO_REGISTRY: Record<string, string> = {
   eth:    "ETH",
+  ethereum: "ETH",
   bnb:    "BNB",
+  bsc:    "BNB",
   poly:   "MATIC",
+  polygon: "MATIC",
+  matic:  "MATIC",
   avax:   "AVAX",
+  avalanche: "AVAX",
   ftm:    "FTM",
+  fantom: "FTM",
   base:   "BASE",
   arb:    "ARB",
+  arbitrum: "ARB",
   op:     "OP",
+  optimism: "OP",
   zksync: "ZKSYNC",
   linea:  "LINEA",
   scroll: "SCROLL",
@@ -99,6 +107,9 @@ const BRIDGE_CHAIN_TO_REGISTRY: Record<string, string> = {
   base_sep:    "BASE_SEP",
   basesepolia: "BASE_SEP",
   arb_sep:     "ARB_SEP",
+  "arb-sep":   "ARB_SEP",
+  "base-sepolia": "BASE_SEP",
+  "arbitrum-sepolia": "ARB_SEP",
 };
 
 // ── ERC-20 token registry (symbol → per-chainId contract + decimals) ──────────
@@ -170,6 +181,64 @@ function assetToChainId(asset: string): number {
 /** Find an EVM chain config by chain ID */
 function chainById(id: number): EvmChain | undefined {
   return Object.values(EVM_REGISTRY).find(c => c.id === id);
+}
+
+const WITHDRAWAL_NETWORK_ALIASES: Record<string, string> = {
+  bsv_test: "bsv-test",
+  "bsv-testnet": "bsv-test",
+  solana: "sol",
+  ethereum: "eth",
+  bsc: "bnb",
+  polygon: "poly",
+  matic: "poly",
+  avalanche: "avax",
+  fantom: "ftm",
+  arbitrum: "arb",
+  optimism: "op",
+  "base-sepolia": "base_sep",
+  "arbitrum-sepolia": "arb_sep",
+  "arb-sep": "arb_sep",
+};
+
+export function normalizeWithdrawalNetwork(network: string): string {
+  const normalized = String(network ?? "").trim().toLowerCase();
+  return WITHDRAWAL_NETWORK_ALIASES[normalized] ?? normalized;
+}
+
+function assetIsAvailableOnChain(asset: string, chain: EvmChain): boolean {
+  return chain.nativeToken === asset || Boolean(ERC20_TOKENS[asset]?.[chain.id]);
+}
+
+/** True only for tuples the processor can send as the requested asset on that network. */
+export function isSupportedWithdrawalAssetNetwork(asset: string, network: string): boolean {
+  const symbol = String(asset ?? "").trim().toUpperCase();
+  const net = normalizeWithdrawalNetwork(network);
+  if (!symbol || !net) return false;
+
+  if (net === "bsv" || net === "bsv-test") return symbol === "BSV";
+  if (net === "sol") return symbol === "SOL";
+
+  if (net === "evm") {
+    try {
+      const baseChainId = assetToChainId(symbol);
+      const chainId = EVM_USE_TESTNET && TESTNET_REMAP[baseChainId]
+        ? TESTNET_REMAP[baseChainId]
+        : baseChainId;
+      const chain = chainById(chainId);
+      return Boolean(chain && assetIsAvailableOnChain(symbol, chain));
+    } catch {
+      return false;
+    }
+  }
+
+  const registryKey = BRIDGE_CHAIN_TO_REGISTRY[net];
+  const baseChain = registryKey ? EVM_REGISTRY[registryKey] : undefined;
+  if (!baseChain) return false;
+  const chainId = EVM_USE_TESTNET && TESTNET_REMAP[baseChain.id]
+    ? TESTNET_REMAP[baseChain.id]
+    : baseChain.id;
+  const chain = chainById(chainId);
+  return Boolean(chain && assetIsAvailableOnChain(symbol, chain));
 }
 
 // ── EVM withdrawal ─────────────────────────────────────────────────────────────
@@ -390,7 +459,14 @@ export async function processWithdrawal(params: {
   network:   string;    // "evm" | "bsv" | "bch" | "btc" | ...
   recipient: string;
 }): Promise<ProcessResult> {
-  const net = params.network.toLowerCase();
+  const net = normalizeWithdrawalNetwork(params.network);
+
+  if (!isSupportedWithdrawalAssetNetwork(params.asset, net)) {
+    return {
+      status: "pending",
+      note: `Unsupported asset/network combination (${String(params.asset).toUpperCase()} on ${String(params.network).toUpperCase()}); no broadcast attempted.`,
+    };
+  }
 
   try {
     // ── Legacy "evm" key — asset determines the chain ─────────────────────────

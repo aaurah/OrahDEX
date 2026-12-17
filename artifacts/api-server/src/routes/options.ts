@@ -11,6 +11,7 @@ import crypto from "node:crypto";
 import { logger } from "../lib/logger.js";
 import { blackScholes, getTimeToExpiry } from "../lib/optionsPricing.js";
 import { parseUnits, formatUnits, mulPriceQty } from "../lib/money.js";
+import { requireFinancialActionProof } from "../lib/financialActionAuth.js";
 
 const router: IRouter = Router();
 
@@ -225,10 +226,16 @@ router.post("/options/order", async (req, res) => {
   try {
     const { walletAddress, contractId, side, quantity, limitPremium } = req.body;
 
-    if (!walletAddress || !contractId || !side || !quantity) {
-      res.status(400).json({ error: "Missing required fields: walletAddress, contractId, side, quantity" });
+    if (
+      typeof walletAddress !== "string" || !walletAddress.trim() ||
+      typeof contractId !== "string" || !contractId.trim() ||
+      !side || quantity == null || limitPremium == null || String(limitPremium).trim() === ""
+    ) {
+      res.status(400).json({ error: "walletAddress, contractId, side, quantity, and limitPremium are required." });
       return;
     }
+    const normalizedWallet = walletAddress.trim();
+    const normalizedContractId = contractId.trim();
     if (!["buy", "sell"].includes(side)) {
       res.status(400).json({ error: "side must be 'buy' or 'sell'" });
       return;
@@ -245,11 +252,31 @@ router.post("/options/order", async (req, res) => {
       return;
     }
     const qtyStr = formatUnits(qtyRaw, LEDGER_DECIMALS);
+    let limitPremiumRaw: bigint;
+    try {
+      limitPremiumRaw = parseUnits(String(limitPremium), LEDGER_DECIMALS);
+    } catch {
+      res.status(400).json({ error: "limitPremium must be a valid positive decimal string." });
+      return;
+    }
+    if (limitPremiumRaw <= 0n) {
+      res.status(400).json({ error: "limitPremium must be positive." });
+      return;
+    }
+    const limitPremiumStr = formatUnits(limitPremiumRaw, LEDGER_DECIMALS);
+
+    if (!await requireFinancialActionProof(req, res, normalizedWallet, {
+      action: "options.order",
+      contractId: normalizedContractId,
+      limitPremium: limitPremiumStr,
+      quantity: qtyStr,
+      side,
+    })) return;
 
     const [contract] = await db
       .select()
       .from(optionsContractsTable)
-      .where(eq(optionsContractsTable.id, contractId));
+      .where(eq(optionsContractsTable.id, normalizedContractId));
 
     if (!contract) {
       res.status(404).json({ error: "Contract not found" });
@@ -278,10 +305,9 @@ router.post("/options/order", async (req, res) => {
       : null;
 
     const marketPremium = greeks?.premium ?? 0;
-    const effectivePremiumRaw = limitPremium
-      ? parseUnits(String(limitPremium), LEDGER_DECIMALS)
-      : parseUnits(marketPremium.toFixed(LEDGER_DECIMALS), LEDGER_DECIMALS);
-    const isMarketOrder = !limitPremium;
+    // Only an explicitly priced, wallet-authorized limit order is accepted.
+    const effectivePremiumRaw = limitPremiumRaw;
+    const isMarketOrder = false;
 
     const premiumQtyRaw = mulPriceQty({
       priceRaw: effectivePremiumRaw,
@@ -296,7 +322,7 @@ router.post("/options/order", async (req, res) => {
       BigInt(side === "buy" ? CONTRACT_MULTIPLIER : CONTRACT_MULTIPLIER * 10);
     const requiredCollateralStr = formatUnits(requiredCollateralRaw, LEDGER_DECIMALS);
 
-    const usdtBalanceRaw = parseUnits(await getUserUsdtBalance(walletAddress), LEDGER_DECIMALS);
+    const usdtBalanceRaw = parseUnits(await getUserUsdtBalance(normalizedWallet), LEDGER_DECIMALS);
     if (usdtBalanceRaw < requiredCollateralRaw) {
       res.status(400).json({
         error:
@@ -307,18 +333,18 @@ router.post("/options/order", async (req, res) => {
       return;
     }
 
-    await debitUserBalance(walletAddress, requiredCollateralStr);
+    await debitUserBalance(normalizedWallet, requiredCollateralStr);
 
     const orderId = crypto.randomUUID();
     const [order] = await db
       .insert(optionsOrdersTable)
       .values({
         id:            orderId,
-        walletAddress,
-        contractId,
+        walletAddress: normalizedWallet,
+        contractId: normalizedContractId,
         side,
         quantity:      qtyStr,
-        limitPremium:  limitPremium ? formatUnits(parseUnits(String(limitPremium), LEDGER_DECIMALS), LEDGER_DECIMALS) : undefined,
+        limitPremium:  limitPremiumStr,
         status:        isMarketOrder ? "filled" : "open",
         filledQuantity: isMarketOrder ? qtyStr : "0",
       })
@@ -334,8 +360,8 @@ router.post("/options/order", async (req, res) => {
         .insert(optionsPositionsTable)
         .values({
           id:            positionId,
-          walletAddress,
-          contractId,
+          walletAddress: normalizedWallet,
+          contractId: normalizedContractId,
           side:          positionSide,
           quantity:      qtyStr,
           entryPremium:  formatUnits(parseUnits(marketPremium.toFixed(LEDGER_DECIMALS), LEDGER_DECIMALS), LEDGER_DECIMALS),
@@ -358,7 +384,7 @@ router.post("/options/order", async (req, res) => {
             LEDGER_DECIMALS,
           ),
         })
-        .where(eq(optionsContractsTable.id, contractId));
+        .where(eq(optionsContractsTable.id, normalizedContractId));
     }
 
     res.status(201).json({
@@ -493,13 +519,17 @@ router.get("/options/positions", async (req, res) => {
 // ── POST /options/exercise/:positionId ───────────────────────────────────────
 router.post("/options/exercise/:positionId", async (req, res) => {
   try {
-    const { positionId } = req.params;
-    const { walletAddress } = req.body;
+    const positionId = String(req.params.positionId ?? "").trim();
+    const walletAddress = typeof req.body?.walletAddress === "string" ? req.body.walletAddress.trim() : "";
 
-    if (!walletAddress) {
-      res.status(400).json({ error: "walletAddress is required" });
+    if (!positionId || !walletAddress) {
+      res.status(400).json({ error: "positionId and walletAddress are required." });
       return;
     }
+    if (!await requireFinancialActionProof(req, res, walletAddress, {
+      action: "options.exercise",
+      positionId,
+    })) return;
 
     const [pos] = await db
       .select()

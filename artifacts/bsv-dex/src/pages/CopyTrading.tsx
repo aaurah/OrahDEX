@@ -3,6 +3,7 @@ import { useState, useEffect, useCallback } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useSEO } from "@/hooks/useSEO";
 import { useWalletStore } from "@/store/useWalletStore";
+import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
 import { cn, formatPrice } from "@/lib/utils";
 import {
   TrendingUp, TrendingDown, Users, DollarSign, BarChart2, Shield,
@@ -122,7 +123,7 @@ function StatCard({ label, value, sub, icon: Icon, color }: {
 function DepositModal({ vault, onClose, onSuccess }: {
   vault: Vault; onClose: () => void; onSuccess: () => void;
 }) {
-  const { address } = useWalletStore();
+  const { address, network, provider } = useWalletStore();
   const [amount, setAmount] = useState("");
   const [error, setError] = useState("");
   const [success, setSuccess] = useState(false);
@@ -130,10 +131,25 @@ function DepositModal({ vault, onClose, onSuccess }: {
 
   const depositMut = useMutation({
     mutationFn: async () => {
+      if (!address) throw new Error("Connect a wallet to authorize this deposit.");
+      const amountUsdt = Number(amount).toFixed(8);
+      const authHeaders = await walletRequestAuthHeaders({
+        address,
+        network: network ?? (address.startsWith("0x") ? "evm" : "bsv"),
+        provider: provider ?? undefined,
+        resource: "financial-action",
+        method: "POST",
+        context: {
+          action: "copy.deposit",
+          amountUsdt,
+          vaultId: vault.id,
+          wallet: address,
+        },
+      });
       const res = await fetch(`${BASE}/api/copy/vaults/${vault.id}/deposit`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ followerWallet: address, amountUsdt: Number(amount) }),
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify({ followerWallet: address, amountUsdt: Number(amountUsdt) }),
       });
       if (!res.ok) {
         const d = await res.json();
@@ -254,16 +270,30 @@ function DepositModal({ vault, onClose, onSuccess }: {
 function WithdrawModal({ position, vault, onClose, onSuccess }: {
   position: MyPosition; vault: Vault; onClose: () => void; onSuccess: () => void;
 }) {
-  const { address } = useWalletStore();
+  const { address, network, provider } = useWalletStore();
   const [error, setError] = useState("");
   const [result, setResult] = useState<any>(null);
   const qc = useQueryClient();
 
   const withdrawMut = useMutation({
     mutationFn: async () => {
+      if (!address) throw new Error("Connect a wallet to authorize this withdrawal.");
+      const authHeaders = await walletRequestAuthHeaders({
+        address,
+        network: network ?? (address.startsWith("0x") ? "evm" : "bsv"),
+        provider: provider ?? undefined,
+        resource: "financial-action",
+        method: "POST",
+        context: {
+          action: "copy.withdraw",
+          positionId: position.id,
+          vaultId: vault.id,
+          wallet: address,
+        },
+      });
       const res = await fetch(`${BASE}/api/copy/vaults/${vault.id}/withdraw`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders },
         body: JSON.stringify({ followerWallet: address, positionId: position.id }),
       });
       if (!res.ok) {

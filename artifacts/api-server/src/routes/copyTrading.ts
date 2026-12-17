@@ -10,6 +10,7 @@ import { logger } from "../lib/logger.js";
 import { buildSettlement, type TradeSettlement } from "../lib/settlement.js";
 import { recordPlatformFee } from "../lib/feeCollector.js";
 import { requireAdminToken, isValidAdminToken } from "../middleware/adminAuth.js";
+import { requireFinancialActionProof } from "../lib/financialActionAuth.js";
 
 // OrahDEX takes 10% of the vault manager's performance fee as platform revenue
 const PLATFORM_COPY_FEE_SHARE = 0.10;
@@ -136,13 +137,26 @@ router.post("/copy/vaults/:id/deposit", async (req, res) => {
     res.status(400).json({ error: "followerWallet required" });
     return;
   }
-  const amount = Number(amountUsdt);
-  if (!Number.isFinite(amount) || amount <= 0) {
+  const wallet = followerWallet.trim();
+  const rawAmount = Number(amountUsdt);
+  if (!wallet || !Number.isFinite(rawAmount) || rawAmount <= 0) {
     res.status(400).json({ error: "amountUsdt > 0 required" });
     return;
   }
-  const wallet = followerWallet.toLowerCase();
+  const amount = Number(rawAmount.toFixed(8));
+  const amountText = amount.toFixed(8);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    res.status(400).json({ error: "amountUsdt must be at least 0.00000001 USDT." });
+    return;
+  }
   const vaultId = req.params.id;
+  if (!await requireFinancialActionProof(req, res, wallet, {
+    action: "copy.deposit",
+    amountUsdt: amountText,
+    vaultId,
+    wallet,
+  })) return;
+  const walletKey = wallet.toLowerCase();
 
   // Single transaction:
   //  1. xact-advisory-lock the vault id (serialises concurrent deposits/withdraws)
@@ -192,7 +206,7 @@ router.post("/copy/vaults/:id/deposit", async (req, res) => {
       `SELECT available FROM user_balances
         WHERE wallet_address = $1 AND asset_symbol = 'USDT'
         FOR UPDATE`,
-      [wallet],
+        [walletKey],
     );
     const available = Number(balRes.rows[0]?.available ?? 0);
     if (available < amount) {
@@ -204,7 +218,7 @@ router.post("/copy/vaults/:id/deposit", async (req, res) => {
       `UPDATE user_balances
           SET available = available - $1::numeric, updated_at = now()
         WHERE wallet_address = $2 AND asset_symbol = 'USDT'`,
-      [amount.toFixed(8), wallet],
+      [amountText, walletKey],
     );
 
     const sharePrice = Number(vault.share_price) || 1;
@@ -219,7 +233,7 @@ router.post("/copy/vaults/:id/deposit", async (req, res) => {
          FROM copy_vault_positions
         WHERE vault_id = $1 AND follower_wallet = $2 AND status = 'active'
         FOR UPDATE`,
-      [vaultId, wallet],
+    [vaultId, walletKey],
     );
 
     let positionId: string;
@@ -243,7 +257,7 @@ router.post("/copy/vaults/:id/deposit", async (req, res) => {
            (id, vault_id, follower_wallet, shares_owned, deposit_amount_usdt,
             entry_share_price, current_value)
          VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [positionId, vaultId, wallet, String(sharesIssued), String(amount),
+        [positionId, vaultId, walletKey, String(sharesIssued), String(amount),
          String(sharePrice), String(amount)],
       );
       newFollowers = vault.followers + 1;
@@ -257,7 +271,7 @@ router.post("/copy/vaults/:id/deposit", async (req, res) => {
     );
 
     await client.query("COMMIT");
-    logger.info({ vaultId, wallet, sharesIssued, amount }, "CopyVault deposit");
+    logger.info({ vaultId, wallet: walletKey, sharesIssued, amount }, "CopyVault deposit");
     res.json({ positionId, sharesIssued, sharePrice });
   } catch (err: any) {
     try { await client.query("ROLLBACK"); } catch { /* ignore */ }
@@ -272,13 +286,24 @@ router.post("/copy/vaults/:id/deposit", async (req, res) => {
 router.post("/copy/vaults/:id/withdraw", async (req, res) => {
   try {
     const { followerWallet, positionId } = req.body ?? {};
-    if (!followerWallet || !positionId) {
+    if (
+      typeof followerWallet !== "string" || !followerWallet.trim() ||
+      typeof positionId !== "string" || !positionId.trim()
+    ) {
       res.status(400).json({ error: "followerWallet and positionId required" });
       return;
     }
 
-    const wallet = followerWallet.toLowerCase();
+    const wallet = followerWallet.trim();
+    const normalizedPositionId = positionId.trim();
     const vaultId = req.params.id;
+    if (!await requireFinancialActionProof(req, res, wallet, {
+      action: "copy.withdraw",
+      positionId: normalizedPositionId,
+      vaultId,
+      wallet,
+    })) return;
+    const walletKey = wallet.toLowerCase();
 
     // Lock the vault first, then re-read both vault and position inside the txn
     // so a concurrent /sync-price or deposit can't change sharePrice/TVL between
@@ -306,7 +331,7 @@ router.post("/copy/vaults/:id/withdraw", async (req, res) => {
            FROM copy_vault_positions
           WHERE id = $1 AND follower_wallet = $2 AND vault_id = $3 AND status = 'active'
           FOR UPDATE`,
-        [positionId, wallet, vaultId],
+        [normalizedPositionId, walletKey, vaultId],
       );
       const position = pRes.rows[0];
       if (!position) {
@@ -342,7 +367,7 @@ router.post("/copy/vaults/:id/withdraw", async (req, res) => {
             SET status = 'withdrawn', realized_pnl = $1, fees_paid = $2,
                 withdrawn_at = now(), updated_at = now()
           WHERE id = $3`,
-        [String(realizedPnl), String(performanceFee), positionId],
+        [String(realizedPnl), String(performanceFee), normalizedPositionId],
       );
 
       await dbClient.query(
@@ -358,7 +383,7 @@ router.post("/copy/vaults/:id/withdraw", async (req, res) => {
            VALUES ($1, 'USDT', $2, '0', now())
            ON CONFLICT (wallet_address, asset_symbol)
            DO UPDATE SET available = user_balances.available + $2, updated_at = now()`,
-          [wallet, netPayout.toFixed(8)],
+          [walletKey, netPayout.toFixed(8)],
         );
       }
 
@@ -377,7 +402,7 @@ router.post("/copy/vaults/:id/withdraw", async (req, res) => {
       recordPlatformFee({ source: "copy_trade", amount: platformCut, asset: "USDT", txRef: payload.vaultIdOut });
     }
 
-    logger.info({ vaultId: payload!.vaultIdOut, wallet, ...payload }, "CopyVault withdraw");
+    logger.info({ vaultId: payload!.vaultIdOut, wallet: walletKey, ...payload }, "CopyVault withdraw");
     res.json(payload);
   } catch (err: any) {
     logger.error({ err: err?.message }, "copy withdraw error");
