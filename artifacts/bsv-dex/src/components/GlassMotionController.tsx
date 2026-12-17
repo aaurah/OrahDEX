@@ -39,6 +39,8 @@ function GlassTiltState() {
     const onPointerMove = (event: PointerEvent) => {
       if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
       if (event.pointerType !== "mouse" && event.pointerType !== "pen") return;
+      root.style.setProperty("--glass-motion-x", `${clamp((event.clientX / window.innerWidth) * 100, 0, 100)}%`);
+      root.style.setProperty("--glass-motion-y", `${clamp((event.clientY / window.innerHeight) * 100, 0, 100)}%`);
       const target = event.target instanceof Element
         ? event.target.closest<HTMLElement>(GLASS_SURFACE_SELECTOR)
         : null;
@@ -52,7 +54,11 @@ function GlassTiltState() {
       target.style.setProperty("--glass-pointer-y", `${clamp(((event.clientY - rect.top) / rect.height) * 100, 0, 100)}%`);
     };
 
-    const onPointerLeave = () => clearPointerHighlight();
+    const onPointerLeave = () => {
+      clearPointerHighlight();
+      root.style.setProperty("--glass-motion-x", "50%");
+      root.style.setProperty("--glass-motion-y", "50%");
+    };
     const onDeviceOrientation = (event: DeviceOrientationEvent) => {
       if (!enabled || event.gamma === null || event.beta === null) return;
       const x = clamp(50 + event.gamma * 1.2, 18, 82);
@@ -81,7 +87,12 @@ function GlassTiltState() {
 }
 
 export function GlassMotionController() {
-  return <GlassTiltState />;
+  return (
+    <>
+      <GlassTiltState />
+      <div className="glass-motion-overlay" aria-hidden="true" />
+    </>
+  );
 }
 
 export function GlassMotionToggle() {

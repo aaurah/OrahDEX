@@ -76,6 +76,7 @@
   --glass-strong: 216 20% 8% / 0.96;
   --glass-header: 216 20% 6% / 0.82;
   --glass-sheen-opacity: 0.045;
+  --glass-motion-overlay-opacity: 0.42;
 }
 
 /* ───── LIGHT ───── */
@@ -113,6 +114,7 @@ html.light {
   --glass-strong: 195 32% 97% / 0.98;
   --glass-header: 195 35% 99% / 0.82;
   --glass-sheen-opacity: 0.055;
+  --glass-motion-overlay-opacity: 0.2;
 }
 
 /* ───── AMOLED (true black) ───── */
@@ -149,6 +151,7 @@ html.amoled {
   --glass-strong: 0 0% 2% / 0.985;
   --glass-header: 0 0% 2% / 0.88;
   --glass-sheen-opacity: 0.065;
+  --glass-motion-overlay-opacity: 0.46;
 }
 
 html.amoled {
@@ -215,6 +218,24 @@ html.amoled {
   backdrop-filter: blur(22px) saturate(140%);
 }
 
+/* One restrained light follows the sensor or pointer across every route,
+   including pages whose content is not built from shared glass cards. */
+.glass-motion-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  opacity: var(--glass-motion-overlay-opacity, 0.4);
+  mix-blend-mode: screen;
+  background: radial-gradient(
+    ellipse 42% 38% at var(--glass-motion-x, 50%) var(--glass-motion-y, 50%),
+    rgb(var(--glass-highlight) / 0.17) 0%,
+    rgb(var(--glass-highlight) / 0.06) 34%,
+    rgb(var(--glass-highlight) / 0) 72%
+  );
+  transition: background 100ms linear;
+}
+
 /* A restrained, position-driven specular sheen on shared glass surfaces.
    Keep the actual surface tint in background-color so theme fills and
    foreground/chart content remain unchanged. Pointer coordinates override
@@ -244,6 +265,9 @@ html.amoled {
   .glass-overlay,
   .glass-strong,
   .glass-nav {
+    transition: none;
+  }
+  .glass-motion-overlay {
     transition: none;
   }
 }
