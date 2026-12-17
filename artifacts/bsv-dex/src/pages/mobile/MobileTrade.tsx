@@ -2038,8 +2038,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     <div className="flex flex-col bg-background overflow-x-hidden" style={{ height: "100%" }}>
       {/* ── HEADER ── */}
       <div
-        className="shrink-0 flex items-center px-3 gap-2 backdrop-blur-xl"
-        style={{ backgroundColor: "hsl(var(--glass-header))" }}
+        className="mobile-trade-header shrink-0 flex items-center px-3 gap-2 backdrop-blur-xl"
       >
         {/* ≡ Three-lines market selector button */}
         <button
@@ -2093,7 +2092,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       >
 
         {/* ── PRICE BLOCK ── */}
-        <div className="px-4 pb-2">
+        <div className="mobile-trade-price px-4 pb-2">
           <div className="flex items-baseline gap-3">
             <span className={cn("text-3xl font-bold tabular-nums", change >= 0 ? "text-green-500" : "text-red-500")}>
               {fmt(lastPrice)}

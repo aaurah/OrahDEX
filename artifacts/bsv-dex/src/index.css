@@ -236,6 +236,21 @@ html.amoled #root {
   backdrop-filter: blur(22px) saturate(140%);
 }
 
+/* AMOLED keeps the trading header and live-price canvas at exact jet black.
+   Lift them above the ambient glass light so it cannot tint their backgrounds. */
+html.amoled .glass-nav,
+html.amoled .mobile-trade-header,
+html.amoled .mobile-trade-price {
+  background-color: #000000;
+  background-image: none;
+}
+
+html.amoled .mobile-trade-header,
+html.amoled .mobile-trade-price {
+  position: relative;
+  z-index: 3;
+}
+
 /* One restrained light follows the sensor or pointer across every route,
    including pages whose content is not built from shared glass cards. */
 .glass-motion-overlay {
