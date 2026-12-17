@@ -38,7 +38,6 @@ function GlassTiltState() {
 
     const onPointerMove = (event: PointerEvent) => {
       if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-      if (event.pointerType !== "mouse" && event.pointerType !== "pen") return;
       root.style.setProperty("--glass-motion-x", `${clamp((event.clientX / window.innerWidth) * 100, 0, 100)}%`);
       root.style.setProperty("--glass-motion-y", `${clamp((event.clientY / window.innerHeight) * 100, 0, 100)}%`);
       const target = event.target instanceof Element
@@ -70,11 +69,13 @@ function GlassTiltState() {
     root.style.setProperty("--glass-motion-x", "50%");
     root.style.setProperty("--glass-motion-y", "50%");
     window.addEventListener("pointermove", onPointerMove, { passive: true });
+    window.addEventListener("pointerdown", onPointerMove, { passive: true });
     window.addEventListener("pointerleave", onPointerLeave);
     if (enabled) window.addEventListener("deviceorientation", onDeviceOrientation, true);
 
     return () => {
       window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerdown", onPointerMove);
       window.removeEventListener("pointerleave", onPointerLeave);
       window.removeEventListener("deviceorientation", onDeviceOrientation, true);
       clearPointerHighlight();
