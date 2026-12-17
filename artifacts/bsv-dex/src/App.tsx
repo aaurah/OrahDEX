@@ -167,7 +167,7 @@ class AppErrorBoundary extends Component<
         <div className="min-h-screen flex items-center justify-center bg-background text-foreground p-8">
           <div className="text-center max-w-md">
             <div className="w-16 h-16 rounded-full bg-red-500/10 border border-red-500/30 flex items-center justify-center mx-auto mb-4">
-              <span className="text-2xl">⚠️</span>
+              <span className="text-xl font-black text-red-400" aria-hidden="true">!</span>
             </div>
             <h1 className="text-xl font-bold mb-2">Something went wrong</h1>
             <p className="text-muted-foreground text-sm mb-6">

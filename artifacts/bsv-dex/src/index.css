@@ -46,9 +46,9 @@
   --logo-ring: #ffffff;
   --background: 216 20% 5%;
   --foreground: 210 20% 90%;
-  --card: 216 15% 9%;
+  --card: 216 18% 11% / 0.76;
   --card-foreground: 210 20% 90%;
-  --popover: 216 15% 12%;
+  --popover: 216 19% 13% / 0.94;
   --popover-foreground: 210 20% 90%;
   --primary: 142 71% 58%;
   --primary-foreground: 216 20% 5%;
@@ -60,13 +60,21 @@
   --accent-foreground: 210 20% 90%;
   --destructive: 348 83% 47%;
   --destructive-foreground: 0 0% 100%;
-  --border: 216 15% 16%;
+  --border: 210 20% 62% / 0.14;
   --input: 216 15% 16%;
   --ring: 142 71% 58%;
   --buy: 142 71% 45%;
   --sell: 348 83% 47%;
   --buy-muted: 142 71% 45% / 0.15;
   --sell-muted: 348 83% 47% / 0.15;
+  --glass-highlight: 255 255 255;
+  --glass-shadow: 0 0 0;
+  --glass-blur: 18px;
+  --glass-border: 0 0% 100% / 0.10;
+  --glass-surface: 216 18% 11% / 0.76;
+  --glass-overlay: 216 19% 13% / 0.94;
+  --glass-strong: 216 20% 8% / 0.96;
+  --glass-header: 216 20% 6% / 0.82;
 }
 
 /* ───── LIGHT ───── */
@@ -74,9 +82,9 @@ html.light {
   --logo-ring: #000000;
   --background: 210 20% 98%;
   --foreground: 216 20% 10%;
-  --card: 0 0% 100%;
+  --card: 195 35% 99% / 0.76;
   --card-foreground: 216 20% 10%;
-  --popover: 0 0% 100%;
+  --popover: 195 35% 99% / 0.95;
   --popover-foreground: 216 20% 10%;
   --primary: 142 71% 42%;
   --primary-foreground: 0 0% 100%;
@@ -88,22 +96,30 @@ html.light {
   --accent-foreground: 216 20% 10%;
   --destructive: 348 83% 47%;
   --destructive-foreground: 0 0% 100%;
-  --border: 210 16% 86%;
+  --border: 210 22% 48% / 0.18;
   --input: 210 16% 86%;
   --ring: 142 71% 42%;
   --buy: 142 71% 38%;
   --sell: 348 83% 47%;
   --buy-muted: 142 71% 38% / 0.12;
   --sell-muted: 348 83% 47% / 0.12;
+  --glass-highlight: 255 255 255;
+  --glass-shadow: 23 38 45;
+  --glass-blur: 18px;
+  --glass-border: 210 22% 55% / 0.22;
+  --glass-surface: 195 35% 99% / 0.76;
+  --glass-overlay: 195 35% 99% / 0.96;
+  --glass-strong: 195 32% 97% / 0.98;
+  --glass-header: 195 35% 99% / 0.82;
 }
 
 /* ───── AMOLED (true black) ───── */
 html.amoled {
   --background: 0 0% 0%;
   --foreground: 210 20% 96%;
-  --card: 0 0% 0%;
+  --card: 0 0% 3% / 0.82;
   --card-foreground: 210 20% 92%;
-  --popover: 0 0% 0%;
+  --popover: 0 0% 5% / 0.96;
   --popover-foreground: 210 20% 92%;
   --primary: 142 82% 66%;
   --primary-foreground: 0 0% 0%;
@@ -115,13 +131,21 @@ html.amoled {
   --accent-foreground: 210 20% 92%;
   --destructive: 348 88% 56%;
   --destructive-foreground: 0 0% 100%;
-  --border: 0 0% 12%;
+  --border: 0 0% 52% / 0.24;
   --input: 0 0% 12%;
   --ring: 142 82% 66%;
   --buy: 142 78% 53%;
   --sell: 348 88% 56%;
   --buy-muted: 142 78% 53% / 0.20;
   --sell-muted: 348 88% 56% / 0.20;
+  --glass-highlight: 255 255 255;
+  --glass-shadow: 0 0 0;
+  --glass-blur: 16px;
+  --glass-border: 0 0% 100% / 0.12;
+  --glass-surface: 0 0% 3% / 0.82;
+  --glass-overlay: 0 0% 5% / 0.96;
+  --glass-strong: 0 0% 2% / 0.985;
+  --glass-header: 0 0% 2% / 0.88;
 }
 
 html.amoled {
@@ -153,6 +177,58 @@ html.amoled {
 .tabular-nums-aligned {
   font-variant-numeric: tabular-nums;
   @apply font-mono tracking-tight;
+}
+
+/* Shared frosted surfaces. The tint changes with the active theme; in AMOLED
+   the underlying canvas remains true black while the edge and sheen stay legible. */
+.glass-surface,
+[class*="bg-card"] {
+  background-color: hsl(var(--glass-surface));
+  border-color: hsl(var(--glass-border));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(135%);
+  backdrop-filter: blur(var(--glass-blur)) saturate(135%);
+}
+
+[class*="bg-popover"],
+.glass-overlay {
+  background-color: hsl(var(--glass-overlay));
+  border-color: hsl(var(--glass-border));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(135%);
+  backdrop-filter: blur(var(--glass-blur)) saturate(135%);
+}
+
+.glass-strong {
+  background-color: hsl(var(--glass-strong));
+  border-color: hsl(var(--glass-border));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(130%);
+  backdrop-filter: blur(var(--glass-blur)) saturate(130%);
+}
+
+.glass-nav {
+  background-color: hsl(var(--glass-header));
+  background-image: none;
+  border-color: hsl(var(--glass-border));
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  backdrop-filter: blur(22px) saturate(140%);
+}
+
+/* Trading canvases and figures stay visually anchored instead of inheriting
+   translucency from their surrounding panel. */
+.chart-container,
+[data-chart],
+.tradingview-widget-container {
+  isolation: isolate;
+}
+
+input,
+textarea,
+select {
+  color: hsl(var(--foreground));
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: hsl(var(--muted-foreground) / 0.78);
 }
 .depth-bar-buy {
   background: linear-gradient(90deg, transparent 0%, var(--color-buy-muted) 100%);
