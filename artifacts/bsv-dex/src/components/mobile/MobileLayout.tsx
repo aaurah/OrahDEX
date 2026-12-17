@@ -98,7 +98,7 @@ export function MobileLayout({ children }: { children: React.ReactNode }) {
           <button
             onClick={cycleTheme}
             title={`Theme: ${themeLabel}`}
-            className="w-9 h-9 flex items-center justify-center rounded-xl bg-secondary/60 text-muted-foreground active:bg-secondary transition-colors shrink-0 mr-2"
+            className="ml-auto w-9 h-9 flex items-center justify-center rounded-xl bg-secondary/60 text-muted-foreground active:bg-secondary transition-colors shrink-0 mr-2"
           >
             <ThemeIcon size={18} className="text-foreground/80" />
           </button>
