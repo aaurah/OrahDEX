@@ -276,8 +276,8 @@ html.amoled {
   transition: background-color 180ms ease, border-color 180ms ease;
 }
 
-/* Keep the moving line in the clear spacer between header controls so it
-   remains straight and never crosses logos, icons, or text. */
+/* Keep a soft moving reflection in the clear spacer between header controls.
+   Blur its edges so it reads as part of the glass bar, not a floating stroke. */
 .glass-nav-motion-gap {
   position: relative;
   min-width: 12px;
@@ -289,17 +289,18 @@ html.amoled {
   top: 50%;
   left: 0;
   width: 100%;
-  height: 1px;
+  height: 9px;
   transform: translateY(-50%);
   pointer-events: none;
-  opacity: 0.8;
-  background-image: linear-gradient(
-    90deg,
-    rgb(var(--glass-highlight) / 0) 0%,
-    rgb(var(--glass-highlight) / var(--glass-line-opacity)) 50%,
-    rgb(var(--glass-highlight) / 0) 100%
+  opacity: 0.48;
+  filter: blur(2px);
+  background-image: radial-gradient(
+    ellipse at center,
+    rgb(var(--glass-highlight) / 0.12) 0%,
+    rgb(var(--glass-highlight) / 0.045) 42%,
+    rgb(var(--glass-highlight) / 0) 78%
   );
-  background-size: clamp(56px, 70%, 140px) 1px;
+  background-size: clamp(56px, 70%, 140px) 100%;
   background-position: var(--glass-motion-x, 50%) center;
   background-repeat: no-repeat;
   transition: background-position 120ms ease;
