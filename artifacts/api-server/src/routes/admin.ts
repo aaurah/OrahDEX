@@ -569,7 +569,7 @@ router.post("/auth/wallet", async (req, res) => {
     res.status(403).json({ error: "Address not in admin whitelist. Contact your administrator." });
     return;
   }
-  let session: AdminSessionClaims;
+  let session: AdminSessionClaims | null = null;
   try {
     session = await resolveWalletAdminSession(address);
   } catch {
