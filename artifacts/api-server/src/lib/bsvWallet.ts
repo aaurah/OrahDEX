@@ -178,6 +178,13 @@ export async function getOrCreateWallet(): Promise<WalletInfo> {
   const storedValue = await getSetting("bsv_settlement_wif");
   if (storedValue && storedValue.length > 50) {
     const storedWif = decryptSettlementWif(storedValue);
+    if (!isServerSecretEnvelope(storedValue)) {
+      try {
+        await setSetting("bsv_settlement_wif", encryptSettlementWif(storedWif));
+      } catch {
+        logger.warn("BSV settlement wallet encryption key is not configured; plaintext row kept for now");
+      }
+    }
     const privKey = wifToPrivKey(storedWif);
     return {
       address:    privKeyToAddress(privKey),

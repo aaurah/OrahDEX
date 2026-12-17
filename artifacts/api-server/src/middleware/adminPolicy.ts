@@ -21,7 +21,7 @@ const ROLE_CAPABILITIES: Record<Exclude<AdminRole, "owner">, readonly string[]> 
 const OWNER_ONLY_PATHS = [
   /^\/admins(?:\/|$)/,
   /^\/wallet-whitelist(?:\/|$)/,
-  /^\/auth\/(?:totp(?:\/|$)|revoke-all$)/,
+  /^\/auth\/(?:totp(?:-uri)?(?:\/|$)|revoke-all$)/,
   /^\/security-vault(?:\/|$)/,
   /^\/bsv-wallet(?:\/|$)/,
   /^\/treasury(?:\/|$)/,

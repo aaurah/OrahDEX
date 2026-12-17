@@ -1,3 +1,4 @@
+import { pool } from "@workspace/db";
 import {
   decryptServerSecret,
   encryptServerSecret,
@@ -17,9 +18,20 @@ export function encryptPlatformSecret(settingKey: string, value: string): string
   );
 }
 
-/** Plaintext values are accepted only for compatibility with unmigrated rows. */
+/** Plaintext values are migrated to encrypted form on first read. */
 export function decryptPlatformSecret(settingKey: string, value: string): string {
-  if (!isServerSecretEnvelope(value)) return value;
+  if (!isServerSecretEnvelope(value)) {
+    try {
+      const encrypted = encryptPlatformSecret(settingKey, value);
+      void pool.query(
+        "UPDATE platform_settings SET value = $1, updated_at = NOW() WHERE key = $2 AND value = $3",
+        [encrypted, settingKey, value],
+      ).catch(() => undefined);
+    } catch {
+      // No encryption key configured: keep the row readable until keys are set.
+    }
+    return value;
+  }
   return decryptServerSecret(
     value,
     `platform-setting:${settingKey}`,

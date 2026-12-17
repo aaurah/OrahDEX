@@ -57,3 +57,22 @@ export async function verifyPasskeyBackupAssertion(
   const challenge = await consumePasskeyBackupChallenge(proof.challengeId);
   return verifyPasskeyAssertionSignature(proof, challenge, requestOrigin, expectedPublicKey);
 }
+
+/** Verify one challenge against any of the stored keys for this credential. */
+export async function verifyPasskeyBackupAssertionAgainstAny(
+  proof: PasskeyBackupProof,
+  requestOrigin: string | undefined,
+  candidates: Array<{ spki: string; algorithm: number }>,
+): Promise<{ publicKeySpki: string; algorithm: number }> {
+  const challenge = await consumePasskeyBackupChallenge(proof.challengeId);
+  let lastError: unknown;
+  for (const candidate of candidates) {
+    try {
+      return verifyPasskeyAssertionSignature(proof, challenge, requestOrigin, candidate);
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  if (lastError instanceof Error) throw lastError;
+  throw new Error("Passkey backup has no registered public key.");
+}

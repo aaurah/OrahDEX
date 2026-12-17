@@ -2421,6 +2421,12 @@ router.post("/bot-profit/withdraw", async (req, res) => {
         { res.status(400).json({ error: `Amount too small. Minimum is $${((546 * bsvPriceUsd) / 1e8).toFixed(4)} (546 sat dust limit)` }); return; }
       }
 
+      const cumulative = parseFloat((await getBotSetting("bot_cumulative_profit")) ?? "0") || 0;
+      const withdrawn  = parseFloat((await getBotSetting("bot_total_withdrawn"))   ?? "0") || 0;
+      if (amount > cumulative - withdrawn) {
+        { res.status(400).json({ error: `Insufficient profit balance. Available: $${(cumulative - withdrawn).toFixed(4)}` }); return; }
+      }
+
       const wallet  = await getOrCreateWallet();
       const balance = await fetchWalletBalance(wallet.address);
 
@@ -2434,11 +2440,6 @@ router.post("/bot-profit/withdraw", async (req, res) => {
 
       const { txid } = await buildAndBroadcastBsvTx(address, satoshis, wallet, balance.utxos);
 
-      const cumulative = parseFloat((await getBotSetting("bot_cumulative_profit")) ?? "0") || 0;
-      const withdrawn  = parseFloat((await getBotSetting("bot_total_withdrawn"))   ?? "0") || 0;
-      if (amount > cumulative - withdrawn) {
-        { res.status(400).json({ error: `Insufficient profit balance. Available: $${(cumulative - withdrawn).toFixed(4)}` }); return; }
-      }
       const newWithdrawn = withdrawn + amount;
       const historyRaw = await getBotSetting("bot_withdrawal_history");
       const history: any[] = historyRaw ? JSON.parse(historyRaw) : [];

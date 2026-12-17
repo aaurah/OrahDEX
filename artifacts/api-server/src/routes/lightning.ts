@@ -18,7 +18,8 @@ import {
   getChannelBalance,
 } from "../lib/lightningClient.js";
 import { creditAvailable, debitAvailable } from "../lib/ledger.js";
-import { verifyEvmSignature } from "../lib/walletAuth.js";
+import crypto from "node:crypto";
+import { requireFinancialActionProof } from "../lib/financialActionAuth.js";
 import { logger } from "../lib/logger.js";
 
 const router = Router();
@@ -165,19 +166,31 @@ router.get("/lightning/invoice/:rHash", async (req, res) => {
     const status = await checkInvoice(rHash);
 
     if (status.settled) {
-      // Credit internal ledger (idempotent via DB status check above)
-      const btcAmount = (row.amount_sat / 1e8).toFixed(8);
-      await creditAvailable(row.wallet_address, "BTC", btcAmount);
-
-      // Mark DB row as settled
-      await pool.query(
-        `UPDATE lightning_invoices SET status = 'settled' WHERE r_hash = $1`,
+      // Atomically claim the pending invoice so concurrent polls credit once.
+      const claimed = await pool.query<{ wallet_address: string; amount_sat: number }>(
+        `UPDATE lightning_invoices SET status = 'settled'
+         WHERE r_hash = $1 AND status = 'pending'
+         RETURNING wallet_address, amount_sat`,
         [rHash],
       );
+      if (!claimed.rows[0]) {
+        res.json({ settled: true, amountSat: row.amount_sat, alreadyCredited: true });
+        return;
+      }
+      const btcAmount = (claimed.rows[0].amount_sat / 1e8).toFixed(8);
+      try {
+        await creditAvailable(claimed.rows[0].wallet_address, "BTC", btcAmount);
+      } catch (creditErr) {
+        await pool.query(
+          `UPDATE lightning_invoices SET status = 'pending' WHERE r_hash = $1 AND status = 'settled'`,
+          [rHash],
+        ).catch(() => undefined);
+        throw creditErr;
+      }
 
-      logger.info({ rHash, walletAddress: row.wallet_address, amountSat: row.amount_sat }, "lightning: deposit settled and credited");
+      logger.info({ rHash, walletAddress: claimed.rows[0].wallet_address, amountSat: claimed.rows[0].amount_sat }, "lightning: deposit settled and credited");
 
-      res.json({ settled: true, amountSat: status.amountSat || row.amount_sat, crediting: true });
+      res.json({ settled: true, amountSat: status.amountSat || claimed.rows[0].amount_sat, crediting: true });
     } else {
       res.json({ settled: false });
     }
@@ -211,14 +224,11 @@ router.post("/lightning/withdraw", async (req, res) => {
     return;
   }
 
-  // Verify EVM signature (only supported for EVM wallets in this route)
-  if (EVM_ADDR_RE.test(walletAddress)) {
-    try {
-      verifyEvmSignature(walletAddress, nonce, signature);
-    } catch (err: any) {
-      res.status(401).json({ error: `Signature verification failed: ${err?.message}` });
-      return;
-    }
+  // Only EVM wallets have a verifiable signature flow for this debit. BSV
+  // addresses are rejected until a Bitcoin signature proof exists.
+  if (!EVM_ADDR_RE.test(walletAddress)) {
+    res.status(400).json({ error: "Lightning withdrawals currently require an EVM (0x…) wallet." });
+    return;
   }
 
   // Decode amount from BOLT-11
@@ -227,6 +237,14 @@ router.post("/lightning/withdraw", async (req, res) => {
     res.status(400).json({ error: "Could not parse amount from BOLT-11 invoice" });
     return;
   }
+
+  // Require a server-issued, single-use proof bound to this wallet, amount and invoice.
+  const invoiceHash = crypto.createHash("sha256").update(paymentRequest, "utf8").digest("hex");
+  if (!await requireFinancialActionProof(req, res, walletAddress, {
+    action: "lightning.withdraw",
+    amountSat: String(amountSat),
+    invoiceHash,
+  })) return;
 
   const btcAmount = (amountSat / 1e8).toFixed(8);
 

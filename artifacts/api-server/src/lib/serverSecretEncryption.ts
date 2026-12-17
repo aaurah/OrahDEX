@@ -63,15 +63,18 @@ export function encryptServerSecret(
   const current = keys[0];
   if (!current) throw new Error(`No encryption key is configured for ${purpose}.`);
   const iv = randomBytes(12);
+  // Random per-envelope ID: the envelope must not expose a hash of the key
+  // material (a human-chosen secret would be open to offline guessing).
+  const envelopeKeyId = randomBytes(8).toString("hex");
   const cipher = createCipheriv("aes-256-gcm", derivePurposeKey(current.secret, purpose), iv);
-  cipher.setAAD(aad(purpose, current.id));
+  cipher.setAAD(aad(purpose, envelopeKeyId));
   const encrypted = Buffer.concat([
     cipher.update(plaintext, "utf8"),
     cipher.final(),
   ]);
   return [
     ENVELOPE_PREFIX,
-    current.id,
+    envelopeKeyId,
     iv.toString("base64url"),
     cipher.getAuthTag().toString("base64url"),
     encrypted.toString("base64url"),
@@ -92,23 +95,29 @@ export function decryptServerSecret(
   ) {
     throw new Error(`Invalid encrypted ${purpose} value.`);
   }
-  const key = keys.find(candidate => candidate.id === keyId);
-  if (!key) throw new Error(`Required encryption key for ${purpose} is not configured.`);
-
   const iv = Buffer.from(ivText, "base64url");
   const tag = Buffer.from(tagText, "base64url");
   const ciphertext = Buffer.from(encryptedText, "base64url");
   if (iv.length !== 12 || tag.length !== 16 || ciphertext.length === 0) {
     throw new Error(`Invalid encrypted ${purpose} value.`);
   }
-  const decipher = createDecipheriv(
-    "aes-256-gcm",
-    derivePurposeKey(key.secret, purpose),
-    iv,
-  );
-  decipher.setAAD(aad(purpose, keyId));
-  decipher.setAuthTag(tag);
-  return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
+  // The envelope ID is random, so try each configured key. Authenticated
+  // decryption fails closed for every key that does not match.
+  for (const key of keys) {
+    try {
+      const decipher = createDecipheriv(
+        "aes-256-gcm",
+        derivePurposeKey(key.secret, purpose),
+        iv,
+      );
+      decipher.setAAD(aad(purpose, keyId));
+      decipher.setAuthTag(tag);
+      return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
+    } catch {
+      // Try the next configured key.
+    }
+  }
+  throw new Error(`Required encryption key for ${purpose} is not configured.`);
 }
 
 export function isServerSecretEnvelope(value: string): boolean {

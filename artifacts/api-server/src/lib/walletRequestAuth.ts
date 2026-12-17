@@ -17,6 +17,7 @@ const FINANCIAL_ACTIONS = new Set([
   "prediction.claim",
   "copy.deposit",
   "copy.withdraw",
+  "lightning.withdraw",
 ]);
 
 type WalletRequestMethod = "GET" | "POST" | "DELETE";

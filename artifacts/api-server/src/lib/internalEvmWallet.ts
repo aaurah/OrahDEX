@@ -131,14 +131,27 @@ export async function getOrCreateEvmWallet(
   const { privateKey, address } = generateEvmKeypair();
   const enc = encrypt(privateKey);
 
-  await pool.query(
+  const inserted = await pool.query<{ evm_address: string }>(
     `INSERT INTO internal_evm_wallets (bsv_address, evm_address, encrypted_key)
      VALUES ($1, $2, $3)
-     ON CONFLICT (bsv_address) DO NOTHING`,
+     ON CONFLICT (bsv_address) DO NOTHING
+     RETURNING evm_address`,
     [bsvAddress, address, enc],
   );
+  if (inserted.rows[0]) {
+    return { evmAddress: inserted.rows[0].evm_address, isNew: true };
+  }
 
-  return { evmAddress: address, isNew: true };
+  // A concurrent request stored a wallet first. Return the stored address,
+  // never the freshly generated address whose key was discarded.
+  const { rows: raced } = await pool.query<{ evm_address: string }>(
+    "SELECT evm_address FROM internal_evm_wallets WHERE bsv_address = $1",
+    [bsvAddress],
+  );
+  if (raced[0]) {
+    return { evmAddress: raced[0].evm_address, isNew: false };
+  }
+  throw new Error("Failed to load the internal EVM wallet after creation.");
 }
 
 /** Retrieves just the EVM address (returns null if not yet provisioned). */

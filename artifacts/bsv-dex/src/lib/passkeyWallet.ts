@@ -142,7 +142,11 @@ async function decryptPrivateKey(
   iv: string,
   rawId: ArrayBuffer,
   prfSecret?: ArrayBuffer | null,
+  allowLegacyV1 = false,
 ): Promise<string> {
+  if (!isPrfProtectedPasskeyBackup(encryptedKey) && !allowLegacyV1) {
+    throw new Error("This older passkey wallet cannot sign. Reveal its recovery phrase and create a new passkey wallet to upgrade.");
+  }
   return decryptPasskeySecret(encryptedKey, iv, rawId, prfSecret);
 }
 
@@ -625,7 +629,7 @@ export async function loginWithPasskey(opts?: { hybrid?: boolean }): Promise<Log
   }
 
   // Decrypt the secret — may be a BIP39 mnemonic (new) or raw EVM private key (legacy)
-  const secret = await decryptPrivateKey(wallet.encryptedKey, wallet.iv, rawId, prfSecret);
+  const secret = await decryptPrivateKey(wallet.encryptedKey, wallet.iv, rawId, prfSecret, true);
 
   const isMnemonic = secret.trim().split(/\s+/).length >= 12 && !secret.startsWith("0x");
 
@@ -688,7 +692,7 @@ export async function revealPasskeyWalletSecret(address: string): Promise<string
   });
   if (!assertion) throw new Error('Authentication cancelled — tap the button again to retry.');
 
-  return decryptPrivateKey(wallet.encryptedKey, wallet.iv, assertion.rawId, getPrfSecretFromAssertion(assertion));
+  return decryptPrivateKey(wallet.encryptedKey, wallet.iv, assertion.rawId, getPrfSecretFromAssertion(assertion), true);
 }
 
 export async function generateTransferCode(credentialId: string): Promise<string> {

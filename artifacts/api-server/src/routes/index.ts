@@ -79,6 +79,7 @@ import { randomBytes } from "node:crypto";
 import {
   issuePasskeyBackupChallenge,
   verifyPasskeyBackupAssertion,
+  verifyPasskeyBackupAssertionAgainstAny,
   type PasskeyBackupAssertion,
 } from "../lib/passkeyBackupAuth.js";
 import {
@@ -559,12 +560,22 @@ router.post("/passkey/backup", passkeyBackupLimiter, async (req, res) => {
     const [existing] = await db.select().from(platformSettingsTable).where(
       drizzleSql`${platformSettingsTable.key} = ${key}`
     );
+    type BackupEntry = {
+      publicKeySpki: string;
+      algorithm: number;
+      encryptedKey: string;
+      iv: string;
+      address: string;
+      label?: string;
+      savedAt?: number;
+    };
     let existingBackup: {
       publicKeySpki?: string;
       algorithm?: number;
       encryptedKey?: string;
       iv?: string;
       address?: string;
+      alternates?: BackupEntry[];
     } | undefined;
     if (existing) {
       const parsedExisting = JSON.parse(existing.value) as NonNullable<typeof existingBackup>;
@@ -585,15 +596,23 @@ router.post("/passkey/backup", passkeyBackupLimiter, async (req, res) => {
         return;
       }
     }
-    const registeredKey = await verifyPasskeyBackupAssertion(
+    const presentedKey =
+      assertion && typeof assertion.publicKeySpki === "string" && typeof assertion.algorithm === "number"
+        ? { spki: assertion.publicKeySpki, algorithm: assertion.algorithm }
+        : undefined;
+    const existingKey = existingBackup?.publicKeySpki && existingBackup.algorithm
+      ? { spki: existingBackup.publicKeySpki, algorithm: existingBackup.algorithm }
+      : undefined;
+    const candidates = [existingKey, presentedKey].filter(
+      (candidate, index, list): candidate is { spki: string; algorithm: number } =>
+        Boolean(candidate) && list.findIndex(item => item?.spki === candidate!.spki && item.algorithm === candidate!.algorithm) === index,
+    );
+    const registeredKey = await verifyPasskeyBackupAssertionAgainstAny(
       { challengeId, credentialId, assertion },
       req.get("origin"),
-      existingBackup?.publicKeySpki && existingBackup.algorithm
-        ? { spki: existingBackup.publicKeySpki, algorithm: existingBackup.algorithm }
-        : undefined,
+      candidates,
     );
-    const value = JSON.stringify({
-      credentialId,
+    const entry = {
       encryptedKey,
       iv,
       address,
@@ -601,19 +620,49 @@ router.post("/passkey/backup", passkeyBackupLimiter, async (req, res) => {
       publicKeySpki: registeredKey.publicKeySpki,
       algorithm: registeredKey.algorithm,
       savedAt: Date.now(),
-    });
-    if (existing) {
-      if (
-        existingBackup?.encryptedKey === encryptedKey &&
-        existingBackup?.iv === iv &&
-        existingBackup?.address === address
-      ) {
+    };
+    if (existing && existingBackup) {
+      const sameKey =
+        existingBackup.publicKeySpki === registeredKey.publicKeySpki &&
+        existingBackup.algorithm === registeredKey.algorithm;
+      if (sameKey) {
+        if (
+          existingBackup.encryptedKey === encryptedKey &&
+          existingBackup.iv === iv &&
+          existingBackup.address === address
+        ) {
+          res.json({ success: true, alreadySaved: true });
+          return;
+        }
+        res.status(409).json({ error: "A passkey backup already exists and cannot be overwritten." });
+        return;
+      }
+      // A different key owns the primary slot (for example, a first-write
+      // squatter). Keep the primary entry and append this verified entry so
+      // the real credential holder can still save and restore.
+      const alternates = Array.isArray(existingBackup.alternates) ? existingBackup.alternates : [];
+      const duplicate = alternates.some(item =>
+        item.publicKeySpki === registeredKey.publicKeySpki &&
+        item.algorithm === registeredKey.algorithm &&
+        item.encryptedKey === encryptedKey &&
+        item.iv === iv &&
+        item.address === address
+      );
+      if (duplicate) {
         res.json({ success: true, alreadySaved: true });
         return;
       }
-      res.status(409).json({ error: "A passkey backup already exists and cannot be overwritten." });
+      await db
+        .update(platformSettingsTable)
+        .set({
+          value: JSON.stringify({ ...existingBackup, alternates: [...alternates, entry] }),
+          updatedAt: new Date(),
+        })
+        .where(drizzleSql`${platformSettingsTable.key} = ${key}`);
+      res.json({ success: true });
       return;
     }
+    const value = JSON.stringify({ credentialId, ...entry });
     await db.insert(platformSettingsTable)
       .values({ key, value })
       .onConflictDoNothing({ target: platformSettingsTable.key });
@@ -677,6 +726,15 @@ router.post("/passkey/backup/restore", passkeyBackupLimiter, async (req, res) =>
       address?: string;
       label?: string;
       savedAt?: number;
+      alternates?: Array<{
+        publicKeySpki?: string;
+        algorithm?: number;
+        encryptedKey?: string;
+        iv?: string;
+        address?: string;
+        label?: string;
+        savedAt?: number;
+      }>;
     };
     if (
       backup.credentialId !== credentialId ||
@@ -687,20 +745,40 @@ router.post("/passkey/backup/restore", passkeyBackupLimiter, async (req, res) =>
       res.status(410).json({ error: "This backup needs a new passkey before it can be restored." });
       return;
     }
-    await verifyPasskeyBackupAssertion(
+    const entries = [backup, ...(Array.isArray(backup.alternates) ? backup.alternates : [])]
+      .filter((item): item is typeof item & { publicKeySpki: string; algorithm: number; encryptedKey: string; iv: string; address: string } =>
+        typeof item.publicKeySpki === "string" &&
+        typeof item.algorithm === "number" &&
+        typeof item.encryptedKey === "string" &&
+        item.encryptedKey.startsWith("prf2:") &&
+        typeof item.iv === "string" &&
+        typeof item.address === "string"
+      );
+    if (entries.length === 0) {
+      res.status(410).json({ error: "This backup needs a new passkey before it can be restored." });
+      return;
+    }
+    const registeredKey = await verifyPasskeyBackupAssertionAgainstAny(
       { challengeId, credentialId, assertion },
       req.get("origin"),
-      { spki: backup.publicKeySpki, algorithm: backup.algorithm },
+      entries.map(item => ({ spki: item.publicKeySpki, algorithm: item.algorithm })),
     );
+    const matched = entries.find(item =>
+      item.publicKeySpki === registeredKey.publicKeySpki && item.algorithm === registeredKey.algorithm
+    );
+    if (!matched) {
+      res.status(410).json({ error: "This backup needs a new passkey before it can be restored." });
+      return;
+    }
     res.json({
       credentialId,
-      encryptedKey: backup.encryptedKey,
-      iv: backup.iv,
-      address: backup.address,
-      label: backup.label ?? "Passkey Wallet",
-      savedAt: backup.savedAt,
-      publicKeySpki: backup.publicKeySpki,
-      algorithm: backup.algorithm,
+      encryptedKey: matched.encryptedKey,
+      iv: matched.iv,
+      address: matched.address,
+      label: matched.label ?? "Passkey Wallet",
+      savedAt: matched.savedAt,
+      publicKeySpki: matched.publicKeySpki,
+      algorithm: matched.algorithm,
     });
   } catch (err: any) {
     const status = /challenge|assertion|credential|signature|origin|verification/i.test(err?.message ?? "") ? 401 : 500;

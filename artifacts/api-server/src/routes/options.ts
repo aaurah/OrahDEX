@@ -605,7 +605,7 @@ router.post("/options/exercise/:positionId", async (req, res) => {
       }) * BigInt(CONTRACT_MULTIPLIER);
     const collateralRaw = parseUnits(pos.collateral, LEDGER_DECIMALS);
 
-    await db
+    const exercised = await db
       .update(optionsPositionsTable)
       .set({
         status:       "exercised",
@@ -614,7 +614,17 @@ router.post("/options/exercise/:positionId", async (req, res) => {
         exercisedAt:  new Date(),
         updatedAt:    new Date(),
       })
-      .where(eq(optionsPositionsTable.id, positionId));
+      .where(
+        and(
+          eq(optionsPositionsTable.id, positionId),
+          eq(optionsPositionsTable.status, "open"),
+        ),
+      )
+      .returning({ id: optionsPositionsTable.id });
+    if (exercised.length === 0) {
+      res.status(400).json({ error: "Position is no longer open" });
+      return;
+    }
 
     // Credit profit + return collateral
     const totalCreditRaw = profitRaw + collateralRaw;
