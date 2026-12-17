@@ -77,6 +77,8 @@
   --glass-header: 216 20% 6% / 0.82;
   --glass-sheen-opacity: 0.045;
   --glass-motion-overlay-opacity: 0.42;
+  --glass-line-opacity: 0.28;
+  --glass-line-glow-opacity: 0.08;
 }
 
 /* ───── LIGHT ───── */
@@ -115,6 +117,8 @@ html.light {
   --glass-header: 195 35% 99% / 0.82;
   --glass-sheen-opacity: 0.055;
   --glass-motion-overlay-opacity: 0.2;
+  --glass-line-opacity: 0.16;
+  --glass-line-glow-opacity: 0.045;
 }
 
 /* ───── AMOLED (true black) ───── */
@@ -152,6 +156,8 @@ html.amoled {
   --glass-header: 0 0% 2% / 0.88;
   --glass-sheen-opacity: 0.065;
   --glass-motion-overlay-opacity: 0.46;
+  --glass-line-opacity: 0.28;
+  --glass-line-glow-opacity: 0.08;
 }
 
 html.amoled {
@@ -255,6 +261,34 @@ html.amoled {
     rgb(var(--glass-highlight) / 0) 58%
   );
   transition: background-color 180ms ease, border-color 180ms ease;
+}
+
+/* A narrow specular streak travels across navigation glass with the same
+   pointer/tilt coordinates as the page-wide sheen. */
+.glass-nav {
+  background-image:
+    linear-gradient(
+      90deg,
+      rgb(var(--glass-highlight) / 0) 0%,
+      rgb(var(--glass-highlight) / var(--glass-line-opacity)) 50%,
+      rgb(var(--glass-highlight) / 0) 100%
+    ),
+    linear-gradient(
+      90deg,
+      rgb(var(--glass-highlight) / 0) 0%,
+      rgb(var(--glass-highlight) / var(--glass-line-glow-opacity)) 50%,
+      rgb(var(--glass-highlight) / 0) 100%
+    ),
+    radial-gradient(
+      ellipse at
+        var(--glass-motion-x, 50%)
+        var(--glass-motion-y, 50%),
+      rgb(var(--glass-highlight) / var(--glass-sheen-opacity)) 0%,
+      rgb(var(--glass-highlight) / 0) 58%
+    );
+  background-size: clamp(150px, 42%, 260px) 2px, clamp(170px, 48%, 300px) 10px, 100% 100%;
+  background-position: var(--glass-motion-x, 50%) 50%, var(--glass-motion-x, 50%) 50%, center;
+  background-repeat: no-repeat;
 }
 
 @media (prefers-reduced-motion: reduce) {
