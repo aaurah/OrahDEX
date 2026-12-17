@@ -1,4 +1,4 @@
-import { useAdminAuthStore, getAdminHeaders } from "@/store/useAdminAuthStore";
+import { useAdminAuthStore } from "@/store/useAdminAuthStore";
 
 const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "") ?? "";
 
@@ -6,7 +6,6 @@ export async function adminFetch(path: string, init: RequestInit = {}): Promise<
   const url = path.startsWith("http") ? path : `${BASE}${path}`;
   const headers: Record<string, string> = {
     ...(init.headers as Record<string, string> ?? {}),
-    ...getAdminHeaders(),
   };
   const res = await fetch(url, { ...init, headers, credentials: "include" });
   if (res.status === 401) {

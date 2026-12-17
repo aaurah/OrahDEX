@@ -139,7 +139,8 @@ export function AdminLogin() {
 
       // 3. Verify + authenticate against server whitelist
       const ok = await loginViaWallet(signerAddress, signature);
-      if (!ok) triggerShake();
+      if (ok && useAdminAuthStore.getState().twoFaEnabled) setStep("totp");
+      else if (!ok) triggerShake();
     } catch (err: any) {
       if (err?.code === 4001 || err?.name === 'UserRejectedRequestError') {
         setWalletError('Signature request rejected. Please approve the signing request in your wallet.');

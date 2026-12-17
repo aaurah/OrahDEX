@@ -4,10 +4,16 @@ import { db } from "@workspace/db";
 import { platformSettingsTable } from "@workspace/db/schema";
 import { like, eq, or, desc } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
+import {
+  ADMIN_SESSION_TTL_MS,
+  isAdminSessionClaims,
+  isAdminSessionUnexpired,
+  type AdminSessionClaims,
+} from "./adminPolicy.js";
 
 const TOKEN_PREFIX = "admin_session_hash:";
 const LEGACY_TOKEN_PREFIX = "admin_session:";
-const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const TOKEN_TTL_MS = ADMIN_SESSION_TTL_MS;
 const MAX_ADMIN_SESSIONS = 1_000;
 
 const adminTokens = new Set<string>();
@@ -50,14 +56,19 @@ export async function hydrateAdminTokens(): Promise<void> {
     let overLimit = 0;
     for (const row of rows) {
       try {
-        const parsed = JSON.parse(row.value) as { token?: string; tokenHash?: string; expiresAt: number };
+        const parsed = JSON.parse(row.value) as {
+          token?: string;
+          tokenHash?: string;
+          expiresAt?: unknown;
+          session?: unknown;
+        };
         const tokenHash = parsed.tokenHash ?? (parsed.token ? hashToken(parsed.token) : "");
         const expiresAt = parsed.expiresAt;
         if (!tokenHash) {
           await db.delete(platformSettingsTable).where(eq(platformSettingsTable.key, row.key));
           continue;
         }
-        if (expiresAt && now > expiresAt) {
+        if (!isAdminSessionUnexpired(expiresAt, now) || !isAdminSessionClaims(parsed.session)) {
           await db.delete(platformSettingsTable).where(eq(platformSettingsTable.key, row.key));
           expired++;
         } else if (adminTokens.size >= MAX_ADMIN_SESSIONS) {
@@ -74,11 +85,11 @@ export async function hydrateAdminTokens(): Promise<void> {
             await db.insert(platformSettingsTable)
               .values({
                 key: `${TOKEN_PREFIX}${tokenHash}`,
-                value: JSON.stringify({ tokenHash, expiresAt }),
+                value: JSON.stringify({ tokenHash, expiresAt, session: parsed.session }),
               })
               .onConflictDoUpdate({
                 target: platformSettingsTable.key,
-                set: { value: JSON.stringify({ tokenHash, expiresAt }), updatedAt: new Date() },
+                set: { value: JSON.stringify({ tokenHash, expiresAt, session: parsed.session }), updatedAt: new Date() },
               });
             await db.delete(platformSettingsTable).where(eq(platformSettingsTable.key, row.key));
           }
@@ -93,7 +104,10 @@ export async function hydrateAdminTokens(): Promise<void> {
   }
 }
 
-export async function generateAdminToken(): Promise<string> {
+export async function generateAdminToken(session: AdminSessionClaims): Promise<string> {
+  if (!isAdminSessionClaims(session)) {
+    throw new Error("A valid administrator identity and role are required.");
+  }
   const now = Date.now();
   for (const [hash, expiresAt] of adminTokenExpirations) {
     if (expiresAt <= now) {
@@ -109,7 +123,7 @@ export async function generateAdminToken(): Promise<string> {
   const tokenHash = hashToken(token);
   const expiresAt = now + TOKEN_TTL_MS;
   const key = `${TOKEN_PREFIX}${tokenHash}`;
-  const value = JSON.stringify({ tokenHash, createdAt: now, expiresAt });
+  const value = JSON.stringify({ tokenHash, createdAt: now, expiresAt, session });
   try {
     await db
       .insert(platformSettingsTable)
@@ -146,9 +160,32 @@ export async function revokeAllAdminTokens(): Promise<void> {
   adminTokenExpirations.clear();
 }
 
+export async function revokeAdminSessionsForPrincipal(principal: string): Promise<void> {
+  const rows = await db
+    .select({ key: platformSettingsTable.key, value: platformSettingsTable.value })
+    .from(platformSettingsTable)
+    .where(like(platformSettingsTable.key, `${TOKEN_PREFIX}%`));
+  for (const row of rows) {
+    try {
+      const parsed = JSON.parse(row.value) as { tokenHash?: unknown; session?: unknown };
+      if (!isAdminSessionClaims(parsed.session) || parsed.session.principal !== principal) continue;
+      await db.delete(platformSettingsTable).where(eq(platformSettingsTable.key, row.key));
+      if (typeof parsed.tokenHash === "string") {
+        adminTokens.delete(parsed.tokenHash);
+        adminTokenExpirations.delete(parsed.tokenHash);
+      }
+    } catch (err) {
+      logger.warn({ err, key: row.key }, "adminAuth: failed to revoke sessions for administrator");
+      throw err;
+    }
+  }
+}
+
 type PersistedTokenStatus = "valid" | "missing" | "invalid" | "unavailable";
 
-async function verifyPersistedAdminToken(tokenHash: string): Promise<PersistedTokenStatus> {
+async function verifyPersistedAdminToken(
+  tokenHash: string,
+): Promise<{ status: PersistedTokenStatus; session?: AdminSessionClaims }> {
   const key = `${TOKEN_PREFIX}${tokenHash}`;
   try {
     const rows = await db
@@ -157,33 +194,33 @@ async function verifyPersistedAdminToken(tokenHash: string): Promise<PersistedTo
       .where(eq(platformSettingsTable.key, key))
       .limit(1);
     const row = rows[0];
-    if (!row) return "missing";
+    if (!row) return { status: "missing" };
 
-    let parsed: { tokenHash?: unknown; expiresAt?: unknown };
+    let parsed: { tokenHash?: unknown; expiresAt?: unknown; session?: unknown };
     try {
-      parsed = JSON.parse(row.value) as { tokenHash?: unknown; expiresAt?: unknown };
+      parsed = JSON.parse(row.value) as { tokenHash?: unknown; expiresAt?: unknown; session?: unknown };
     } catch {
       await db.delete(platformSettingsTable).where(eq(platformSettingsTable.key, key));
-      return "invalid";
+      return { status: "invalid" };
     }
 
     const expiresAt = parsed.expiresAt;
-    if (parsed.tokenHash !== tokenHash || typeof expiresAt !== "number" ||
-        !Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+    if (parsed.tokenHash !== tokenHash || !isAdminSessionUnexpired(expiresAt) ||
+        !isAdminSessionClaims(parsed.session)) {
       await db.delete(platformSettingsTable).where(eq(platformSettingsTable.key, key));
       adminTokens.delete(tokenHash);
       adminTokenExpirations.delete(tokenHash);
-      return "invalid";
+      return { status: "invalid" };
     }
 
     // The database row is authoritative so sessions can be created and revoked
     // consistently across API instances, not only in the process-local cache.
     adminTokens.add(tokenHash);
     adminTokenExpirations.set(tokenHash, expiresAt);
-    return "valid";
+    return { status: "valid", session: parsed.session };
   } catch (err) {
     logger.warn({ err }, "adminAuth: persisted session verification failed");
-    return "unavailable";
+    return { status: "unavailable" };
   }
 }
 
@@ -210,11 +247,9 @@ export async function requireAdminToken(req: Request, res: Response, next: NextF
     return;
   }
 
-  // Accept token from HttpOnly cookie (preferred) or X-Admin-Token header (legacy).
-  // cookie-parser must be wired in app.ts for req.cookies to be populated.
+  // Admin credentials are cookie-only; never accept a bearer token readable by page scripts.
   const cookieToken  = (req.cookies as Record<string, string> | undefined)?.admin_session ?? "";
-  const headerToken  = (req.headers["x-admin-token"] as string | undefined) ?? "";
-  const token        = cookieToken || headerToken;
+  const token        = cookieToken;
 
   if (!token) {
     res.status(401).json({ error: "Admin authentication required." });
@@ -226,15 +261,16 @@ export async function requireAdminToken(req: Request, res: Response, next: NextF
     res.status(401).json({ error: "Admin session expired. Please log in again." });
     return;
   }
-  const persistedStatus = await verifyPersistedAdminToken(tokenHash);
-  if (persistedStatus === "unavailable") {
+  const persisted = await verifyPersistedAdminToken(tokenHash);
+  if (persisted.status === "unavailable") {
     res.status(503).json({ error: "Admin session verification is temporarily unavailable." });
     return;
   }
-  if (persistedStatus !== "valid") {
+  if (persisted.status !== "valid" || !persisted.session) {
     res.status(401).json({ error: "Admin session expired or revoked. Please log in again." });
     return;
   }
+  req.adminSession = persisted.session;
   verifiedAdminRequests.add(req);
   next();
 }
@@ -246,7 +282,7 @@ export async function isValidAdminToken(token: unknown): Promise<boolean> {
     purgeExpiredToken(tokenHash);
     return false;
   }
-  return await verifyPersistedAdminToken(tokenHash) === "valid";
+  return (await verifyPersistedAdminToken(tokenHash)).status === "valid";
 }
 
 /**
@@ -255,3 +291,11 @@ export async function isValidAdminToken(token: unknown): Promise<boolean> {
  */
 export const ADMIN_COOKIE_NAME = "admin_session";
 export const ADMIN_COOKIE_TTL_MS = TOKEN_TTL_MS;
+
+declare global {
+  namespace Express {
+    interface Request {
+      adminSession?: AdminSessionClaims;
+    }
+  }
+}

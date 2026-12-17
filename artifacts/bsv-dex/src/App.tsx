@@ -246,18 +246,31 @@ function PageSkeleton() {
 }
 
 function RequireAdminAuth({ children }: { children: ReactNode }) {
-  const { isAuthenticated, token, logout } = useAdminAuthStore();
+  const { isAuthenticated, restoreSession } = useAdminAuthStore();
   const [location, navigate] = useLocation();
+  const [checkingSession, setCheckingSession] = useState(!isAuthenticated);
 
   useEffect(() => {
-    if (!isAuthenticated || !token) {
-      if (isAuthenticated && !token) logout();
+    if (isAuthenticated) {
+      setCheckingSession(false);
+      return;
+    }
+    let active = true;
+    setCheckingSession(true);
+    void restoreSession().finally(() => {
+      if (active) setCheckingSession(false);
+    });
+    return () => { active = false; };
+  }, [isAuthenticated, restoreSession]);
+
+  useEffect(() => {
+    if (!checkingSession && !isAuthenticated) {
       const redirect = location && location !== "/admin/login" ? `?redirect=${encodeURIComponent(location)}` : "";
       navigate(`/admin/login${redirect}`);
     }
-  }, [isAuthenticated, token]);
+  }, [checkingSession, isAuthenticated, location, navigate]);
 
-  if (!isAuthenticated || !token) return null;
+  if (checkingSession || !isAuthenticated) return null;
   return <>{children}</>;
 }
 

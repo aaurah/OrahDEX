@@ -4,7 +4,23 @@ import { BoundedMap } from "../lib/boundedMap.js";
 import { db, pool } from "@workspace/db";
 import { getWatcherState, getWatcherSummary } from "../lib/errorWatcher.js";
 
-import { generateAdminToken, revokeAdminToken, revokeAllAdminTokens, requireAdminToken } from "../middleware/adminAuth.js";
+import {
+  ADMIN_COOKIE_NAME,
+  ADMIN_COOKIE_TTL_MS,
+  generateAdminToken,
+  revokeAdminToken,
+  revokeAllAdminTokens,
+  revokeAdminSessionsForPrincipal,
+  requireAdminToken,
+} from "../middleware/adminAuth.js";
+import {
+  canAdminSessionAccess,
+  isAdminRole,
+  permissionsForAdminRecord,
+  requiredAdminPermission,
+  type AdminRole,
+  type AdminSessionClaims,
+} from "../middleware/adminPolicy.js";
 import { invalidateHandCashCredentialCache } from "../lib/handcashCredentials.js";
 import { marketsTable, platformSettingsTable, adminEmailsTable, ordersTable, tradesTable, walletsTable, leSwapsTable, routingProfilesTable, keeperEarningsTable } from "@workspace/db/schema";
 import { invalidatePairConfigCache } from "../lib/hybridRouter.js";
@@ -75,7 +91,19 @@ router.use((req, res, next) => {
     next();
     return;
   }
-  requireAdminToken(req, res, next);
+  requireAdminToken(req, res, () => {
+    const session = req.adminSession;
+    if (!session) {
+      res.status(401).json({ error: "Admin authentication required." });
+      return;
+    }
+    const requiredPermission = requiredAdminPermission(req.method, req.path);
+    if (!canAdminSessionAccess(session, requiredPermission)) {
+      res.status(403).json({ error: "Your administrator role does not allow this action." });
+      return;
+    }
+    next();
+  });
 });
 
 /* ─── EVM SIGNATURE RECOVERY ─────────────────────────────────────────────── */
@@ -114,7 +142,10 @@ function recoverEthAddress(message: string, sigHex: string): string {
 /* ─── WALLET AUTH NONCES (in-memory) ─────────────────────────────────────── */
 
 const pendingNonces = new BoundedMap<string, { nonce: string; message: string; expiresAt: number }>(10_000);
-const pendingTotpChallenges = new BoundedMap<string, { expiresAt: number }>(10_000);
+const pendingTotpChallenges = new BoundedMap<string, {
+  expiresAt: number;
+  session: AdminSessionClaims;
+}>(10_000);
 setInterval(() => {
   const now = Date.now();
   for (const [k, v] of pendingNonces.entries()) {
@@ -261,7 +292,7 @@ const ADMIN_COOKIE_OPTS = {
   httpOnly:  true,
   secure:    process.env.NODE_ENV === "production",
   sameSite:  "strict" as const,
-  maxAge:    30 * 24 * 60 * 60 * 1000, // 30 days (matches TOKEN_TTL_MS)
+  maxAge:    ADMIN_COOKIE_TTL_MS,
   path:      "/",
 };
 const ADMIN_TOTP_ENABLED_KEY = "admin_totp_enabled";
@@ -284,9 +315,12 @@ async function setAdminTotpEnabled(enabled: boolean): Promise<void> {
 
 /* ─── ADMIN AUTH ENDPOINTS ────────────────────────────────────────────────── */
 
-async function tryGenerateAdminToken(res: import("express").Response): Promise<string | null> {
+async function tryGenerateAdminToken(
+  res: import("express").Response,
+  session: AdminSessionClaims,
+): Promise<string | null> {
   try {
-    return await generateAdminToken();
+    return await generateAdminToken(session);
   } catch {
     res.status(503).json({ error: "Could not create a secure admin session. Retry shortly." });
     return null;
@@ -328,20 +362,23 @@ router.post("/auth", async (req, res) => {
       return;
     }
     const challengeId = crypto.randomBytes(32).toString("hex");
-    pendingTotpChallenges.set(challengeId, { expiresAt: Date.now() + 5 * 60 * 1000 });
+    pendingTotpChallenges.set(challengeId, {
+      expiresAt: Date.now() + 5 * 60 * 1000,
+      session: { principal: validEmail.trim().toLowerCase(), role: "owner", permissions: ["*"] },
+    });
     res.setHeader("Cache-Control", "no-store");
     res.json({ success: true, requiresTotp: true, twoFaEnabled: true, challengeId });
     return;
   }
-  const token = await tryGenerateAdminToken(res);
+  const token = await tryGenerateAdminToken(res, {
+    principal: validEmail.trim().toLowerCase(),
+    role: "owner",
+    permissions: ["*"],
+  });
   if (!token) return;
-  // Set HttpOnly cookie (works for same-origin / non-proxied environments).
-  // Also return token in body so the x-admin-token header path works in
-  // reverse-proxy environments (e.g. Replit) where SameSite=Strict cookies
-  // are not reliably forwarded.
-  res.cookie("admin_session", token, ADMIN_COOKIE_OPTS);
+  res.cookie(ADMIN_COOKIE_NAME, token, ADMIN_COOKIE_OPTS);
   res.setHeader("Cache-Control", "no-store");
-  res.json({ success: true, token, requiresTotp: false, twoFaEnabled: false });
+  res.json({ success: true, requiresTotp: false, twoFaEnabled: false });
 });
 
 /**
@@ -376,11 +413,11 @@ router.post("/auth/totp", async (req, res) => {
   const ok = await verifyTOTPServer(code, secret);
   if (ok) {
     pendingTotpChallenges.delete(challengeId!);
-    const token = await tryGenerateAdminToken(res);
+    const token = await tryGenerateAdminToken(res, challenge.session);
     if (!token) return;
-    res.cookie("admin_session", token, ADMIN_COOKIE_OPTS);
+    res.cookie(ADMIN_COOKIE_NAME, token, ADMIN_COOKIE_OPTS);
     res.setHeader("Cache-Control", "no-store");
-    res.json({ success: true, token });
+    res.json({ success: true });
   } else {
     recordAuthFailure(req);
     res.status(401).json({ error: "Incorrect code. Try again." });
@@ -401,7 +438,11 @@ router.post("/auth/totp/enable", requireAdminToken, async (req, res) => {
     return;
   }
   await setAdminTotpEnabled(true);
-  res.json({ success: true, twoFaEnabled: true });
+  await revokeAllAdminTokens();
+  pendingTotpChallenges.clear();
+  res.clearCookie(ADMIN_COOKIE_NAME, { path: "/", secure: ADMIN_COOKIE_OPTS.secure, sameSite: ADMIN_COOKIE_OPTS.sameSite });
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ success: true, twoFaEnabled: true, reauthenticationRequired: true });
 });
 
 router.post("/auth/totp/disable", requireAdminToken, async (req, res) => {
@@ -418,16 +459,24 @@ router.post("/auth/totp/disable", requireAdminToken, async (req, res) => {
     return;
   }
   await setAdminTotpEnabled(false);
-  res.json({ success: true, twoFaEnabled: false });
+  await revokeAllAdminTokens();
+  pendingTotpChallenges.clear();
+  res.clearCookie(ADMIN_COOKIE_NAME, { path: "/", secure: ADMIN_COOKIE_OPTS.secure, sameSite: ADMIN_COOKIE_OPTS.sameSite });
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ success: true, twoFaEnabled: false, reauthenticationRequired: true });
 });
 
 /**
  * GET /admin/auth/session
  * Confirms the existing admin token without returning account or dashboard data.
  */
-router.get("/auth/session", requireAdminToken, (_req, res) => {
+router.get("/auth/session", requireAdminToken, (req, res) => {
   res.setHeader("Cache-Control", "no-store");
-  res.json({ authenticated: true });
+  res.json({
+    authenticated: true,
+    role: req.adminSession?.role ?? "viewer",
+    permissions: req.adminSession?.permissions ?? [],
+  });
 });
 
 /**
@@ -520,22 +569,47 @@ router.post("/auth/wallet", async (req, res) => {
     res.status(403).json({ error: "Address not in admin whitelist. Contact your administrator." });
     return;
   }
+  let session: AdminSessionClaims;
+  try {
+    session = await resolveWalletAdminSession(address);
+  } catch {
+    res.status(503).json({ error: "Administrator access settings are temporarily unavailable." });
+    return;
+  }
+  if (!session) {
+    res.status(403).json({ error: "This administrator account is disabled." });
+    return;
+  }
   pendingNonces.delete(address.toLowerCase());
-  const token = await tryGenerateAdminToken(res);
+  if (await isAdminTotpEnabled()) {
+    if (!process.env.ADMIN_TOTP_SECRET) {
+      res.status(503).json({ error: "Two-factor authentication is enabled but not configured on this server." });
+      return;
+    }
+    const challengeId = crypto.randomBytes(32).toString("hex");
+    pendingTotpChallenges.set(challengeId, {
+      expiresAt: Date.now() + 5 * 60 * 1000,
+      session,
+    });
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ success: true, requiresTotp: true, twoFaEnabled: true, challengeId, address });
+    return;
+  }
+  const token = await tryGenerateAdminToken(res, session);
   if (!token) return;
-  res.cookie("admin_session", token, ADMIN_COOKIE_OPTS);
-  res.json({ success: true, token, address });
+  res.cookie(ADMIN_COOKIE_NAME, token, ADMIN_COOKIE_OPTS);
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ success: true, address });
 });
 
 /**
  * POST /admin/auth/logout — revoke all admin tokens (server-side sign-out).
  */
 router.post("/auth/logout", requireAdminToken, async (req, res) => {
-  const cookieToken = (req.cookies as Record<string, string> | undefined)?.admin_session ?? "";
-  const headerToken = (req.headers["x-admin-token"] as string | undefined) ?? "";
-  await revokeAdminToken(cookieToken || headerToken);
+  const cookieToken = (req.cookies as Record<string, string> | undefined)?.[ADMIN_COOKIE_NAME] ?? "";
+  if (cookieToken) await revokeAdminToken(cookieToken);
   // Clear the HttpOnly session cookie on the client as well
-  res.clearCookie("admin_session", { path: "/" });
+  res.clearCookie(ADMIN_COOKIE_NAME, { path: "/", secure: ADMIN_COOKIE_OPTS.secure, sameSite: ADMIN_COOKIE_OPTS.sameSite });
   res.json({ success: true });
 });
 
@@ -582,7 +656,7 @@ router.post("/auth/revoke-all", requireAdminToken, async (req, res) => {
     await revokeAllAdminTokens();
     pendingTotpChallenges.clear();
     pendingNonces.clear();
-    res.clearCookie("admin_session", { path: "/" });
+    res.clearCookie(ADMIN_COOKIE_NAME, { path: "/", secure: ADMIN_COOKIE_OPTS.secure, sameSite: ADMIN_COOKIE_OPTS.sameSite });
     res.setHeader("Cache-Control", "no-store");
     res.json({ success: true });
   } catch {
@@ -631,11 +705,17 @@ router.put("/wallet-whitelist", requireAdminToken, async (req, res) => {
       res.status(400).json({ error: "Provide at most 100 valid EVM wallet addresses." });
       return;
     }
+    const previousRows = await db.select().from(platformSettingsTable)
+      .where(eq(platformSettingsTable.key, "admin_wallet_whitelist"));
+    const previous: string[] = previousRows.length ? JSON.parse(previousRows[0].value) : [];
     const normalised = [...new Set(addresses.map((a) => a.toLowerCase().trim()))];
     const value = JSON.stringify(normalised);
     await db.insert(platformSettingsTable)
       .values({ key: "admin_wallet_whitelist", value })
       .onConflictDoUpdate({ target: platformSettingsTable.key, set: { value, updatedAt: new Date() } });
+    for (const revokedAddress of previous.map((address) => address.toLowerCase()).filter((address) => !normalised.includes(address))) {
+      await revokeAdminSessionsForPrincipal(`wallet:${revokedAddress}`);
+    }
     logger.info({ count: normalised.length }, "Admin wallet login whitelist updated after re-authentication");
     res.json({ addresses: normalised });
   } catch { res.status(500).json({ error: "Failed to save whitelist" }); }
@@ -918,6 +998,84 @@ async function loadAdmins(): Promise<any[]> {
   if (!rows.length) return [];
   try { return JSON.parse(rows[0].value); } catch { return []; }
 }
+
+async function resolveWalletAdminSession(address: string): Promise<AdminSessionClaims | null> {
+  const principal = `wallet:${address.toLowerCase()}`;
+  const records = await loadAdmins();
+  const record = records.find((admin) =>
+    typeof admin.walletAddress === "string" &&
+    admin.walletAddress.toLowerCase() === address.toLowerCase()
+  );
+  if (record && record.status !== "active") return null;
+  const role: AdminRole = record && isAdminRole(record.role) && record.role !== "owner"
+    ? record.role
+    : "viewer";
+  return {
+    principal,
+    role,
+    permissions: record ? permissionsForAdminRecord(role, record.permissions) : [],
+  };
+}
+
+const ADMIN_RECORD_ROLES: AdminRole[] = ["admin", "developer", "moderator", "analyst"];
+function validateAdminRecordInput(body: Record<string, unknown>, partial = false): {
+  ok: boolean;
+  data?: { name?: string; email?: string; role?: AdminRole; permissions?: string[]; status?: string; walletAddress?: string | null };
+  error?: string;
+} {
+  const data: {
+    name?: string;
+    email?: string;
+    role?: AdminRole;
+    permissions?: string[];
+    status?: string;
+    walletAddress?: string | null;
+  } = {};
+  if (!partial || "name" in body) {
+    if (typeof body.name !== "string" || !body.name.trim() || body.name.trim().length > 100) {
+      return { ok: false, error: "name must be 1-100 characters." };
+    }
+    data.name = body.name.trim();
+  }
+  if (!partial || "email" in body) {
+    if (typeof body.email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email.trim()) || body.email.length > 254) {
+      return { ok: false, error: "A valid email address is required." };
+    }
+    data.email = body.email.trim().toLowerCase();
+  }
+  if (!partial || "role" in body) {
+    if (typeof body.role !== "string" || !ADMIN_RECORD_ROLES.includes(body.role as AdminRole)) {
+      return { ok: false, error: "role must be admin, developer, moderator, or analyst." };
+    }
+    data.role = body.role as AdminRole;
+  }
+  if (!partial || "permissions" in body) {
+    if (!Array.isArray(body.permissions) || body.permissions.some((permission) =>
+      typeof permission !== "string" ||
+      !["users", "pairs", "orders", "api", "contracts", "reports"].includes(permission)
+    )) {
+      return { ok: false, error: "permissions must contain only supported administrator permissions." };
+    }
+    data.permissions = [...new Set(body.permissions as string[])];
+  }
+  if ("status" in body) {
+    if (body.status !== "active" && body.status !== "disabled") {
+      return { ok: false, error: "status must be active or disabled." };
+    }
+    data.status = body.status;
+  }
+  if ("walletAddress" in body) {
+    const rawAddress = body.walletAddress;
+    if (rawAddress === null || rawAddress === "") data.walletAddress = null;
+    else if (typeof rawAddress === "string" && /^0x[0-9a-fA-F]{40}$/.test(rawAddress.trim())) {
+      data.walletAddress = rawAddress.trim().toLowerCase();
+    } else {
+      return { ok: false, error: "walletAddress must be a valid EVM address or blank." };
+    }
+  }
+  return { ok: true, data };
+}
+
 async function saveAdmins(admins: any[]): Promise<void> {
   await db.insert(platformSettingsTable)
     .values({ key: ADMINS_DB_KEY, value: JSON.stringify(admins) })
@@ -1391,18 +1549,28 @@ router.get("/admins", async (_req, res) => {
 
 router.post("/admins", async (req, res) => {
   try {
-    const { name, email, role, permissions } = req.body;
+    const parsed = validateAdminRecordInput((req.body ?? {}) as Record<string, unknown>);
+    if (!parsed.ok || !parsed.data) {
+      res.status(400).json({ error: parsed.error ?? "Invalid administrator record." });
+      return;
+    }
+    parsed.data.permissions = permissionsForAdminRecord(parsed.data.role, parsed.data.permissions);
     const admins = await loadAdmins();
+    if (admins.some((admin) => admin.email?.toLowerCase() === parsed.data!.email ||
+        (parsed.data!.walletAddress && admin.walletAddress?.toLowerCase() === parsed.data!.walletAddress))) {
+      res.status(409).json({ error: "An administrator with that email or wallet already exists." });
+      return;
+    }
     const newAdmin = {
       id: `adm_${(admins.length + 1).toString().padStart(4, "0")}`,
-      name, email, role,
-      permissions: permissions || [],
+      ...parsed.data,
       lastLogin: null,
       status: "active",
       twoFa: false,
     };
     admins.push(newAdmin);
     await saveAdmins(admins);
+    if (newAdmin.walletAddress) await revokeAdminSessionsForPrincipal(`wallet:${newAdmin.walletAddress}`);
     res.status(201).json(newAdmin);
   } catch (err: any) { res.status(500).json({ error: "Internal server error" }); }
 });
@@ -1412,8 +1580,10 @@ router.delete("/admins/:id", async (req, res) => {
     const admins = await loadAdmins();
     const idx = admins.findIndex(a => a.id === req.params.id);
     if (idx === -1) { res.status(404).json({ error: "Admin not found" }); return; }
+    const walletAddress = admins[idx].walletAddress;
     admins.splice(idx, 1);
     await saveAdmins(admins);
+    if (typeof walletAddress === "string") await revokeAdminSessionsForPrincipal(`wallet:${walletAddress.toLowerCase()}`);
     res.json({ success: true });
   } catch (err: any) { res.status(500).json({ error: "Internal server error" }); }
 });
@@ -1423,37 +1593,45 @@ router.patch("/admins/:id", async (req, res) => {
     const admins = await loadAdmins();
     const admin = admins.find(a => a.id === req.params.id);
     if (!admin) { res.status(404).json({ error: "Admin not found" }); return; }
-    const { name, email, role, permissions, status } = req.body;
-    if (name !== undefined) admin.name = name;
-    if (email !== undefined) admin.email = email;
-    if (role !== undefined) admin.role = role;
-    if (permissions !== undefined) admin.permissions = permissions;
-    if (status !== undefined) admin.status = status;
+    const parsed = validateAdminRecordInput((req.body ?? {}) as Record<string, unknown>, true);
+    if (!parsed.ok || !parsed.data) {
+      res.status(400).json({ error: parsed.error ?? "Invalid administrator record." });
+      return;
+    }
+    if (parsed.data.role !== undefined || parsed.data.permissions !== undefined) {
+      const effectiveRole = parsed.data.role ?? admin.role;
+      const effectivePermissions = parsed.data.permissions ?? admin.permissions;
+      parsed.data.permissions = permissionsForAdminRecord(effectiveRole, effectivePermissions);
+    }
+    const oldWalletAddress = admin.walletAddress;
+    const duplicate = admins.some((candidate) => candidate.id !== admin.id &&
+      ((parsed.data!.email && candidate.email?.toLowerCase() === parsed.data!.email) ||
+       (parsed.data!.walletAddress && candidate.walletAddress?.toLowerCase() === parsed.data!.walletAddress)));
+    if (duplicate) {
+      res.status(409).json({ error: "An administrator with that email or wallet already exists." });
+      return;
+    }
+    Object.assign(admin, parsed.data);
     await saveAdmins(admins);
+    for (const walletAddress of [oldWalletAddress, admin.walletAddress]) {
+      if (typeof walletAddress === "string") {
+        await revokeAdminSessionsForPrincipal(`wallet:${walletAddress.toLowerCase()}`);
+      }
+    }
     res.json({ success: true, admin });
   } catch (err: any) { res.status(500).json({ error: "Internal server error" }); }
 });
 
 router.patch("/admins/:id/password", async (req, res) => {
-  try {
-    const admins = await loadAdmins();
-    const admin = admins.find(a => a.id === req.params.id);
-    if (!admin) { res.status(404).json({ error: "Admin not found" }); return; }
-    // Password field stored as hash in future; acknowledge for now
-    res.json({ success: true });
-  } catch (err: any) { res.status(500).json({ error: "Internal server error" }); }
+  res.status(410).json({
+    error: "Secondary administrator passwords are not supported. Use a whitelisted wallet sign-in instead.",
+  });
 });
 
 router.patch("/admins/:id/2fa", async (req, res) => {
-  try {
-    const admins = await loadAdmins();
-    const admin = admins.find(a => a.id === req.params.id);
-    if (!admin) { res.status(404).json({ error: "Admin not found" }); return; }
-    const { twoFa } = req.body;
-    if (typeof twoFa === "boolean") admin.twoFa = twoFa;
-    await saveAdmins(admins);
-    res.json({ success: true, admin });
-  } catch (err: any) { res.status(500).json({ error: "Internal server error" }); }
+  res.status(410).json({
+    error: "Secondary administrators use the server-enforced global TOTP requirement.",
+  });
 });
 
 /* ─── TRADE PAIRS ─── */

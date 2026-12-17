@@ -12,12 +12,12 @@ interface AdminAuthState {
   walletAddress: string | null;
   loginMethod: "credentials" | "wallet" | null;
   displayName: string;
-  token: string | null;
   pendingTotpChallengeId: string | null;
   error: string | null;
   login: (email: string, password: string) => Promise<boolean>;
   loginViaWallet: (address: string, signature: string) => Promise<boolean>;
   verifyTotp: (code: string) => Promise<boolean>;
+  restoreSession: () => Promise<boolean>;
   markSetupDone: () => void;
   enable2FA: () => void;
   disable2FA: () => void;
@@ -37,7 +37,6 @@ export const useAdminAuthStore = create<AdminAuthState>()(
       walletAddress: null,
       loginMethod: null,
       displayName: 'Admin',
-      token: null,
       pendingTotpChallengeId: null,
       error: null,
 
@@ -50,7 +49,32 @@ export const useAdminAuthStore = create<AdminAuthState>()(
           });
           const data = await res.json();
           if (res.ok && data.success) {
-            set({ isAuthenticated: true, walletAddress: address, loginMethod: "wallet", token: data.token ?? null, error: null });
+            if (data.requiresTotp === true) {
+              if (typeof data.challengeId !== "string" || !data.challengeId) {
+                set({ error: "The server did not create a two-factor sign-in challenge." });
+                return false;
+              }
+              set({
+                isAuthenticated: false,
+                walletAddress: address,
+                loginMethod: "wallet",
+                twoFaEnabled: true,
+                twoFaSetupDone: true,
+                twoFaVerified: false,
+                pendingTotpChallengeId: data.challengeId,
+                error: null,
+              });
+              return true;
+            }
+            set({
+              isAuthenticated: true,
+              walletAddress: address,
+              loginMethod: "wallet",
+              twoFaEnabled: false,
+              twoFaVerified: false,
+              pendingTotpChallengeId: null,
+              error: null,
+            });
             return true;
           }
           set({ error: data.error ?? "Wallet login failed." });
@@ -87,17 +111,12 @@ export const useAdminAuthStore = create<AdminAuthState>()(
               });
               return true;
             }
-            if (typeof data.token !== "string" || !data.token) {
-              set({ error: "The server did not return an admin session." });
-              return false;
-            }
             set({
               email,
               isAuthenticated: true,
               twoFaEnabled: false,
               twoFaSetupDone: false,
               twoFaVerified: false,
-              token: data.token,
               pendingTotpChallengeId: null,
               error: null,
             });
@@ -125,16 +144,11 @@ export const useAdminAuthStore = create<AdminAuthState>()(
           });
           const data = await res.json();
           if (res.ok && data.success) {
-            if (typeof data.token !== "string" || !data.token) {
-              set({ error: "The server did not return an admin session." });
-              return false;
-            }
             set({
               isAuthenticated: true,
               twoFaEnabled: true,
               twoFaSetupDone: true,
               twoFaVerified: true,
-              token: data.token,
               pendingTotpChallengeId: null,
               error: null,
             });
@@ -148,26 +162,40 @@ export const useAdminAuthStore = create<AdminAuthState>()(
         }
       },
 
+      restoreSession: async () => {
+        try {
+          const res = await fetch(`${API}/api/admin/auth/session`, {
+            method: "GET",
+            credentials: "include",
+            cache: "no-store",
+          });
+          if (!res.ok) {
+            set({ isAuthenticated: false });
+            return false;
+          }
+          set({ isAuthenticated: true, error: null });
+          return true;
+        } catch {
+          set({ isAuthenticated: false });
+          return false;
+        }
+      },
+
       markSetupDone: () => set({ twoFaSetupDone: true }),
       enable2FA: () => set({ twoFaEnabled: true, twoFaSetupDone: false }),
       disable2FA: () => set({ twoFaEnabled: false, twoFaSetupDone: false }),
 
       logout: () => {
-        const token = get().token;
-        if (token) {
-          fetch(`${API}/api/admin/auth/logout`, {
-            method: "POST",
-            credentials: "include",
-            headers: { "Content-Type": "application/json", "x-admin-token": token },
-          }).catch(() => {});
-        }
+        fetch(`${API}/api/admin/auth/logout`, {
+          method: "POST",
+          credentials: "include",
+        }).catch(() => {});
         set({
           isAuthenticated: false,
           twoFaVerified: false,
           email: null,
           walletAddress: null,
           loginMethod: null,
-          token: null,
           pendingTotpChallengeId: null,
           error: null,
         });
@@ -194,6 +222,5 @@ export const useAdminAuthStore = create<AdminAuthState>()(
 );
 
 export function getAdminHeaders(): Record<string, string> {
-  const token = useAdminAuthStore.getState().token;
-  return token ? { "x-admin-token": token } : {};
+  return {};
 }
