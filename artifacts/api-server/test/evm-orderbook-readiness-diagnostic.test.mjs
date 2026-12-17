@@ -65,7 +65,7 @@ test("relayer reserve diagnostic uses the same two-million-gas threshold", () =>
 });
 
 test("readiness diagnostics are exposed only through the protected admin router", () => {
-  assert.match(adminSource, /router\.use\(\(req, res, next\)[\s\S]*requireAdminToken\(req, res, next\)/);
+  assert.match(adminSource, /router\.use\(\(req, res, next\)[\s\S]*requireAdminToken\(req, res, \(\) => \{[\s\S]*if \(!session\)[\s\S]*res\.status\(401\)[\s\S]*canAdminSessionAccess\(session, requiredPermission\)[\s\S]*res\.status\(403\)/);
   assert.match(
     adminSource,
     /router\.get\("\/security-vault\/evm-orderbook-readiness", requireAdminToken/,
