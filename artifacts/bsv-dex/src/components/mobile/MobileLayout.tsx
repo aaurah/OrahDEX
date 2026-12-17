@@ -86,7 +86,7 @@ export function MobileLayout({ children }: { children: React.ReactNode }) {
   return (
     <div className="mobile-app-shell flex flex-col h-full bg-background overflow-hidden">
 
-      <div className="glass-nav relative z-50 shrink-0 bg-card">
+      <div className="glass-nav relative z-50 shrink-0">
         <div className="flex items-center h-12">
           <button
             onClick={() => navigate("/swap")}

@@ -257,8 +257,7 @@ html.amoled {
 [class*="bg-card"],
 [class*="bg-popover"],
 .glass-overlay,
-.glass-strong,
-.glass-nav {
+.glass-strong {
   background-image:
     radial-gradient(
       ellipse 145px 105px at
