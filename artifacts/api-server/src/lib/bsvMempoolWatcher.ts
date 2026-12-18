@@ -85,7 +85,7 @@ export async function ensurePendingDepositsTable_inner(): Promise<void> {
 
 // ── Main tick ─────────────────────────────────────────────────────────────────
 
-async function mempoolTick(): Promise<void> {
+export async function mempoolTick(): Promise<void> {
   // Ensure tables exist (idempotent — cheap after first run)
   await ensureHeaderTable();
   await ensurePendingDepositsTable_inner();
@@ -99,7 +99,9 @@ async function mempoolTick(): Promise<void> {
 
   // ── Phase 1: Mempool scan (round-robin) ───────────────────────────────────
   const { rows: [countRow] } = await pool.query<{ c: string }>(
-    `SELECT COUNT(*)::text AS c FROM internal_bsv_wallets WHERE bsv_address IS NOT NULL AND bsv_address <> ''`,
+    `SELECT COUNT(*)::text AS c FROM internal_bsv_wallets
+     WHERE bsv_address IS NOT NULL AND bsv_address <> ''
+       AND encrypted_key <> 'phantom-native'`,
   );
   const total = Number(countRow?.c ?? 0);
 
@@ -111,6 +113,7 @@ async function mempoolTick(): Promise<void> {
       `SELECT evm_address, bsv_address
        FROM internal_bsv_wallets
        WHERE bsv_address IS NOT NULL AND bsv_address <> ''
+         AND encrypted_key <> 'phantom-native'
        ORDER BY evm_address       -- stable ordering ensures cursor wraps correctly
        LIMIT $1 OFFSET $2`,
       [MAX_ADDRESSES_PER_TICK, offset],
@@ -169,10 +172,14 @@ async function mempoolTick(): Promise<void> {
     user_wallet: string;
     proof_tries: number;
   }>(
-    `SELECT txid, bsv_address, user_wallet, proof_tries
-     FROM bsv_pending_deposits
-     WHERE status = 'mempool' AND proof_tries < $1
-     ORDER BY detected_at ASC
+    `SELECT p.txid, p.bsv_address, p.user_wallet, p.proof_tries
+     FROM bsv_pending_deposits p
+     JOIN internal_bsv_wallets w
+       ON w.bsv_address = p.bsv_address
+      AND w.evm_address = p.user_wallet
+     WHERE p.status = 'mempool' AND p.proof_tries < $1
+       AND w.encrypted_key <> 'phantom-native'
+     ORDER BY p.detected_at ASC
      LIMIT 20`,
     [MAX_PROOF_TRIES],
   );
@@ -277,7 +284,15 @@ async function mempoolTick(): Promise<void> {
 
 // ── Entry point ───────────────────────────────────────────────────────────────
 
+// Paused until the production phantom-row audit is complete and the BSV
+// deposit credit path is independently verified.
+const BSV_MEMPOOL_WATCHER_ACTIVE = false;
+
 export function startBsvMempoolWatcher(): void {
+  if (!BSV_MEMPOOL_WATCHER_ACTIVE) {
+    logger.info("BSV mempool watcher is paused until the phantom wallet audit and deposit credit verification are complete.");
+    return;
+  }
   if (BSV_NET.isTestnet) {
     logger.info("BSV mempool watcher: testnet — SPV disabled (60 s polling mode)");
     return;

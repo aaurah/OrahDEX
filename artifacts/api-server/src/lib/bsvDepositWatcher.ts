@@ -84,6 +84,27 @@ export async function applyDeltaCredit(params: {
   try {
     await client.query("BEGIN");
 
+    // Last-line guard: only credit an address that is bound to a verified
+    // internal wallet for the same user. Legacy phantom rows
+    // (encrypted_key = 'phantom-native') and unbound addresses must never
+    // receive a ledger credit, even if a watcher variant selects them.
+    const { rows: boundWallet } = await client.query<{ ok: number }>(
+      `SELECT 1 AS ok FROM internal_bsv_wallets
+       WHERE bsv_address = $1
+         AND evm_address = $2
+         AND encrypted_key <> 'phantom-native'
+       LIMIT 1`,
+      [params.bsvAddress, params.userWallet],
+    );
+    if (boundWallet.length === 0) {
+      await client.query("ROLLBACK");
+      logger.warn(
+        { userWallet: params.userWallet, bsvAddress: params.bsvAddress },
+        "BSV deposit credit refused: address is not bound to a verified internal wallet",
+      );
+      return 0;
+    }
+
     // Insert a zero row first if absent so the subsequent SELECT FOR UPDATE
     // actually has something to lock. Without this, two concurrent ticks could
     // both compute the full delta and both credit (race on first deposit).
