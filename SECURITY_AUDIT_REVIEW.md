@@ -11,6 +11,10 @@ Source: attached static review of `aaurah/OrahDEX` at the reported Main revision
 | C2 — Personal API-key CRUD without wallet proof | **Mitigated by disabling** | Personal key list/create/delete endpoints return `410`; legacy plaintext-key authentication fails closed. The feature must not be re-enabled without signed ownership proof, hashed storage, and durable storage. |
 | C3 — Withdrawal history authorized by spoofable wallet header | **Fixed** | Withdrawal history and notification reads/deletes require a single-use signed wallet proof bound to the request. Caller-supplied wallet headers are not accepted as authorization. |
 
+### C1 status recheck — 18 December 2026
+
+A read-only GitHub metadata check found no path-history entries for the dump on the current public `Main`, but the public tag `archive/pre-main-20261203-025453/local/replit-agent` still reaches commits containing the path. At the time of the check, GitHub advertised one branch, 40 tags, and 55 pull-request head refs; the PR refs, forks, caches, and old clones were not individually checked. The incident remains open. The public incident documents still report history cleanup and credential rotation as outstanding; live secret values and production settings were not inspected. No history rewrite, force-push, credential rotation, fund movement, or notification was performed. See `docs/exposure-response-plan.md` for the approval-gated checklist.
+
 ## High findings
 
 | Finding | Status | Result |

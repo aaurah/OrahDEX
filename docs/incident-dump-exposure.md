@@ -1,6 +1,6 @@
 # Incident: production database dump published in Git history
 
-Status: **open** — the dump is in public history; the purge and the rotation are both outstanding.
+Status: **open** — a public archive tag still reaches the dump path; history cleanup is incomplete. The public incident documents say credential rotation is outstanding, but live rotation status has not been independently verified.
 Finding: C1 on `/full-audit`.
 
 `backups/orahdex_full_backup_20260701.sql.gz` (~10.5 MB) was committed and pushed. It is out of the
@@ -13,6 +13,12 @@ in every earlier commit. Assume everyone who read it has:
 - whatever the dump captured of `platform_settings`, including hashed personal API keys
 
 Treat all of it as compromised. This is not a report about a possible leak; the file is public.
+
+## Current metadata-only recheck — 18 December 2026
+
+The public GitHub `Main` path-history query returned no commits for the dump path, but the public tag `archive/pre-main-20261203-025453/local/replit-agent` still reaches commits containing it. GitHub also advertises pull-request refs; not all PR refs, forks, caches, or old clones have been checked. The incident therefore remains open.
+
+This recheck used Git/GitHub ref and commit-path metadata only. No dump contents or secret values were read, extracted, or copied. No credentials were rotated, no funds moved, no history rewritten or pushed, and no users, providers, or support teams were contacted. See `docs/exposure-response-plan.md` for the approval-gated response checklist.
 
 ---
 
