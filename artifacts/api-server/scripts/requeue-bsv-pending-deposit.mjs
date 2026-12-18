@@ -1,6 +1,10 @@
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { verifyBsvWalletRecords } from "../src/lib/bsvWalletCrypto.mjs";
+import {
+  readBsvDatabaseIdentity,
+  requireExpectedBsvDatabaseIdentity,
+} from "./bsv-database-identity.mjs";
 
 const CONFIRMATION_FLAG = "--confirm-bsv-pending-requeue";
 
@@ -12,12 +16,23 @@ function getArgumentValue(name) {
   return index >= 0 ? process.argv[index + 1] : undefined;
 }
 
+function getExpectedIdentityFromArguments() {
+  return requireExpectedBsvDatabaseIdentity({
+    databaseName: getArgumentValue("--expected-database-name"),
+    schemaName: getArgumentValue("--expected-schema-name"),
+    serverAddress: getArgumentValue("--expected-server-address"),
+    serverPort: Number(getArgumentValue("--expected-server-port")),
+    databaseUser: getArgumentValue("--expected-database-user"),
+  });
+}
+
 export async function requeueBsvPendingDeposit({
   pool,
   txid,
   bsvAddress,
   currentSecret,
   confirmed,
+  expectedIdentity,
 }) {
   if (!confirmed) throw new Error(`Refusing to requeue without ${CONFIRMATION_FLAG}.`);
   if (typeof txid !== "string" || !txid.trim()) throw new Error("An exact transaction ID is required.");
@@ -26,10 +41,15 @@ export async function requeueBsvPendingDeposit({
     throw new Error("The current BSV wallet secret is required; staged secrets are not used.");
   }
   if (!pool?.connect) throw new Error("A PostgreSQL pool is required.");
+  const expected = requireExpectedBsvDatabaseIdentity(expectedIdentity);
 
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    const { matches } = await readBsvDatabaseIdentity(client, expected);
+    if (!matches) {
+      throw new Error("Refusing requeue: database identity does not match the expected database, schema, server, and user.");
+    }
 
     // Keep lock order consistent with the credit path: wallet row first, pending row second.
     const { rows: wallets } = await client.query(
@@ -66,16 +86,19 @@ export async function requeueBsvPendingDeposit({
            confirmed_at = NULL, block_height = NULL
        WHERE txid = $1 AND bsv_address = $2
          AND status IN ('stale', 'mempool') AND proof_tries >= 8
-       RETURNING txid`,
+       RETURNING txid, detected_at AS requeued_at`,
       [txid, bsvAddress],
     );
     if (updated.length !== 1) throw new Error("Refusing requeue: pending row changed before it could be reset.");
     await client.query("COMMIT");
     return {
-      txid,
+      action: "requeued_pending_deposit",
+      txid: updated[0].txid,
       bsvAddress,
       previousStatus: pending.status,
+      previousProofTries: pending.proof_tries,
       proofTriesReset: true,
+      requeuedAt: updated[0].requeued_at,
     };
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
@@ -94,6 +117,7 @@ async function main() {
   if (!currentSecret) throw new Error("BSV_WALLET_SECRET is required; staged secrets are not used.");
   const txid = getArgumentValue("--txid");
   const bsvAddress = getArgumentValue("--bsv-address");
+  const expectedIdentity = getExpectedIdentityFromArguments();
 
   const { default: pg } = await import("pg");
   const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
@@ -104,6 +128,7 @@ async function main() {
       bsvAddress,
       currentSecret,
       confirmed: true,
+      expectedIdentity,
     });
     console.log(JSON.stringify(result, null, 2));
   } finally {

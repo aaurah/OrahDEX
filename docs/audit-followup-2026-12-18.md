@@ -138,13 +138,37 @@ secret operation, watcher activation, or fund movement was performed.
 | Duplicate BSV addresses and public-history exposure | **Still open; owner action required.** No rows were quarantined and no unique index was added because production duplicates remain unknown. C-1 rotation, history cleanup, and notifications remain undone. |
 | Deployed BSV watcher state | **Unverified; discrepancy requires owner review.** Local source has both watchers disabled, but the deployment-log feed included a `BSV deposit watcher: tick complete` entry at `2026-12-18T09:41:54`. No production investigation or change was made. |
 
-The verifier requires `--confirm-production-readonly-audit`,
-`--expected-database-name`, and `--minimum-wallet-rows`; it uses only the current
-BSV secret. The requeue script requires `--confirm-bsv-pending-requeue`,
-`--txid`, and `--bsv-address`; neither command was run.
+The verifier requires `--confirm-production-readonly-audit`, all five
+`--expected-*` identity values, and `--minimum-wallet-rows`; it uses only the
+current BSV secret. The requeue script requires
+`--confirm-bsv-pending-requeue`, the same expected identity, `--txid`, and
+`--bsv-address`; neither command was run.
+The identity flags are `--expected-database-name`, `--expected-schema-name`,
+`--expected-server-address`, `--expected-server-port`, and
+`--expected-database-user`.
 
 Verification for this follow-up: API typecheck and build passed; all 430 API
 tests passed under Node 24; all three operator `.mjs` files passed `node --check`;
 `git diff --check` passed; both BSV watcher pause gates have regression tests;
 the API workflow restarted and served `/` successfully. No production database
 query, operator script, or withdrawal was executed.
+
+## Re-audit 8 pre-verifier fixes
+
+The attached re-audit requested local safeguards before an operator runs the
+production verifier. Watchers, futures, staking, liquidity, P2P, and funding or
+profit engines remain off. No production query, verifier, requeue, repair, or
+deployment action was performed.
+
+| Finding | Current disposition |
+| --- | --- |
+| Suspect pending deposits did not report transaction IDs | **Fixed in source/tests.** The pending query selects `txid` and `status`; serialized suspect output is tested with a fixture transaction. |
+| Database identity relied on name alone | **Strengthened in source/tests.** Both operator tools require database, schema, server address/port, and database user; each pins `search_path` to the expected schema and rejects mismatches before reading or changing rows. The verifier retains its read-only snapshot, row floor, exit codes, and current-secret-only behavior. |
+| Imported `scanTick` could bypass the pause gate | **Fixed in source/tests.** A direct call now throws before touching dependencies while the watcher is paused; interval registration remains disabled. |
+| Requeue lacked an auditable result | **Fixed in source/tests.** A successful result logs the exact transaction ID, BSV address, previous status and proof-attempt count, and database timestamp. Identity mismatch prevents wallet lookup and mutation. |
+
+Verification for this follow-up: Node 24 API typecheck and build passed; all 436
+API tests passed; the verifier, requeue, and shared identity scripts passed
+`node --check`; `git diff --check` passed; and the local API workflow restarted
+successfully. No production database query, verifier, requeue, or deployment
+action was performed.

@@ -204,12 +204,18 @@ export async function applyDeltaCredit(params: {
 // _busy lock managed by guardedInterval (selfHealing.ts)
 let _cursor = 0;
 
+// Keep direct in-process calls paused as well as interval registration.
+const BSV_DEPOSIT_WATCHER_ACTIVE = false;
+
 export async function scanTick(dependencies: {
   db?: Pick<typeof pool, "query">;
   fetchBalance?: typeof fetchBalance;
   applyDeltaCredit?: typeof applyDeltaCredit;
   verifyWalletRecord?: typeof verifyInternalBsvWalletRecord;
 } = {}): Promise<void> {
+  if (!BSV_DEPOSIT_WATCHER_ACTIVE) {
+    throw new Error("BSV deposit watcher is paused; direct scanTick calls are refused.");
+  }
   const db = dependencies.db ?? pool;
   const getBalance = dependencies.fetchBalance ?? fetchBalance;
   const creditDeposit = dependencies.applyDeltaCredit ?? applyDeltaCredit;
@@ -287,9 +293,6 @@ export async function scanTick(dependencies: {
     "BSV deposit watcher: tick complete",
   );
 }
-
-// Paused until the BSV deposit credit path is independently verified.
-const BSV_DEPOSIT_WATCHER_ACTIVE = false;
 
 export function startBsvDepositWatcher(): void {
   if (!BSV_DEPOSIT_WATCHER_ACTIVE) {

@@ -19,8 +19,9 @@ const compile = source => ts.transpileModule(source, {
   },
 }).outputText;
 
-async function load(relativePath, dependencies, globals = {}) {
-  const source = await readFile(new URL(relativePath, import.meta.url), "utf8");
+async function load(relativePath, dependencies, globals = {}, transformSource) {
+  const rawSource = await readFile(new URL(relativePath, import.meta.url), "utf8");
+  const source = transformSource ? transformSource(rawSource) : rawSource;
   const exports = {};
   vm.runInNewContext(compile(source), {
     exports,
@@ -354,7 +355,7 @@ async function loadInternalWallet(db) {
   }, { process: { env: { BSV_WALLET_SECRET: TEST_SECRET } } });
 }
 
-async function loadDeposit(db, overrides = {}) {
+async function loadDeposit(db, overrides = {}, { active = false } = {}) {
   const internalWallet = await loadInternalWallet(db);
   return load("../src/lib/bsvDepositWatcher.ts", {
     "@workspace/db": { pool: db.pool },
@@ -364,7 +365,13 @@ async function loadDeposit(db, overrides = {}) {
     "./money.js": await load("../src/lib/money.ts", {}),
     "./internalBsvWallet.js": internalWallet,
     ...overrides,
-  });
+  }, {}, active
+    ? source => {
+      const pausedFlag = "const BSV_DEPOSIT_WATCHER_ACTIVE = false;";
+      assert.ok(source.includes(pausedFlag), "test fixture must preserve the production pause gate");
+      return source.replace(pausedFlag, "const BSV_DEPOSIT_WATCHER_ACTIVE = true;");
+    }
+    : undefined);
 }
 
 const ATTACKER = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -645,7 +652,7 @@ test("the balance scanTick skips phantom, NULL, and variant-marker rows before p
       { evm_address: `${ATTACKER}2`, bsv_address: "1VariantMarker", encrypted_key: "Phantom-Native" },
     ],
   });
-  const deposit = await loadDeposit(db);
+  const deposit = await loadDeposit(db, {}, { active: true });
   const providerCalls = [];
   const creditCalls = [];
 
@@ -667,7 +674,7 @@ test("the balance scanTick skips phantom, NULL, and variant-marker rows before p
 
 test("the balance scanTick fetches and submits a valid wallet for credit", async () => {
   const db = createDb({ wallets: [walletRow()] });
-  const deposit = await loadDeposit(db);
+  const deposit = await loadDeposit(db, {}, { active: true });
   const providerCalls = [];
   const creditCalls = [];
 
@@ -689,6 +696,24 @@ test("the balance scanTick fetches and submits a valid wallet for credit", async
     bsvAddress: REAL_ADDRESS,
     confirmedSat: 123_456,
   }]);
+});
+
+test("the balance scanTick refuses direct calls while its pause gate is active", async () => {
+  const db = createDb({ wallets: [walletRow()] });
+  const deposit = await loadDeposit(db);
+  let dependencyCalls = 0;
+
+  await assert.rejects(
+    deposit.scanTick({
+      db: { async query() { dependencyCalls++; return { rows: [] }; } },
+      async fetchBalance() { dependencyCalls++; return { confirmed: 1, unconfirmed: 0 }; },
+      async applyDeltaCredit() { dependencyCalls++; return { status: "credited", deltaSat: 1 }; },
+    }),
+    /deposit watcher is paused/i,
+  );
+
+  assert.equal(dependencyCalls, 0, "a paused direct call must stop before touching injected dependencies");
+  assert.equal(db.state.user_balances.size, 0);
 });
 
 test("existing BSV wallet address reads reject a stored key that derives another address", async () => {

@@ -5,6 +5,10 @@ import {
   decryptBsvWalletKey,
   privateKeyMatchesBsvAddress,
 } from "../src/lib/bsvWalletCrypto.mjs";
+import {
+  readBsvDatabaseIdentity,
+  requireExpectedBsvDatabaseIdentity,
+} from "./bsv-database-identity.mjs";
 
 const CONFIRMATION_FLAG = "--confirm-production-readonly-audit";
 
@@ -250,16 +254,14 @@ export function analyzeBsvWalletIntegrity({
 export async function runReadOnlyBsvWalletAudit({
   pool,
   currentSecret,
-  expectedDatabaseName,
+  expectedIdentity,
   minimumWalletRows,
 }) {
   if (!pool?.connect) throw new Error("A PostgreSQL pool is required.");
   if (typeof currentSecret !== "string" || !currentSecret.trim()) {
     throw new Error("The current BSV wallet secret is required for this audit.");
   }
-  if (typeof expectedDatabaseName !== "string" || !expectedDatabaseName.trim()) {
-    throw new Error("An expected database name is required before reading wallet rows.");
-  }
+  const expected = requireExpectedBsvDatabaseIdentity(expectedIdentity);
   if (!Number.isSafeInteger(minimumWalletRows) || minimumWalletRows < 1) {
     throw new Error("A positive minimum wallet-row sanity floor is required.");
   }
@@ -267,30 +269,15 @@ export async function runReadOnlyBsvWalletAudit({
   const client = await pool.connect();
   try {
     await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
-    const { rows: [identity] } = await client.query(
-      `SELECT current_database() AS database_name,
-              current_schema() AS schema_name,
-              inet_server_addr()::text AS server_address,
-              inet_server_port() AS server_port,
-              current_user AS database_user,
-              transaction_timestamp()::text AS snapshot_at`,
-    );
-    const metadata = {
-      databaseName: identity?.database_name ?? null,
-      schemaName: identity?.schema_name ?? null,
-      serverAddress: identity?.server_address ?? null,
-      serverPort: identity?.server_port ?? null,
-      databaseUser: identity?.database_user ?? null,
-      snapshotAt: identity?.snapshot_at ?? null,
-    };
-    if (metadata.databaseName !== expectedDatabaseName) {
+    const { metadata, matches } = await readBsvDatabaseIdentity(client, expected);
+    if (!matches) {
       await client.query("COMMIT");
       return {
         status: "database_identity_mismatch",
         hasSuspects: true,
         metadata,
         safety: {
-          expectedDatabaseName,
+          expectedIdentity: expected,
           minimumWalletRows,
           walletRowFloorPassed: false,
         },
@@ -310,7 +297,7 @@ export async function runReadOnlyBsvWalletAudit({
          FROM bsv_deposits_credited`,
       ),
       client.query(
-        `SELECT bsv_address, user_wallet, amount_sat::text AS amount_sat, status, proof_tries
+        `SELECT txid, bsv_address, user_wallet, amount_sat::text AS amount_sat, status, proof_tries
          FROM bsv_pending_deposits`,
       ),
     ]);
@@ -323,7 +310,7 @@ export async function runReadOnlyBsvWalletAudit({
     const walletRowFloorPassed = walletResult.rows.length >= minimumWalletRows;
     report.metadata = metadata;
     report.safety = {
-      expectedDatabaseName,
+      expectedIdentity: expected,
       minimumWalletRows,
       walletRowFloorPassed,
     };
@@ -357,6 +344,17 @@ function getArgumentValue(name) {
   return index >= 0 ? process.argv[index + 1] : undefined;
 }
 
+function getExpectedIdentityFromArguments() {
+  const expectedIdentity = {
+    databaseName: getArgumentValue("--expected-database-name"),
+    schemaName: getArgumentValue("--expected-schema-name"),
+    serverAddress: getArgumentValue("--expected-server-address"),
+    serverPort: Number(getArgumentValue("--expected-server-port")),
+    databaseUser: getArgumentValue("--expected-database-user"),
+  };
+  return requireExpectedBsvDatabaseIdentity(expectedIdentity);
+}
+
 async function main() {
   if (!process.argv.includes(CONFIRMATION_FLAG)) {
     throw new Error(`Refusing to query the database without ${CONFIRMATION_FLAG}.`);
@@ -364,11 +362,8 @@ async function main() {
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required.");
   const currentSecret = process.env.BSV_WALLET_SECRET?.trim();
   if (!currentSecret) throw new Error("BSV_WALLET_SECRET is required; staged secrets are not used.");
-  const expectedDatabaseName = getArgumentValue("--expected-database-name");
+  const expectedIdentity = getExpectedIdentityFromArguments();
   const minimumWalletRows = Number(getArgumentValue("--minimum-wallet-rows"));
-  if (!expectedDatabaseName) {
-    throw new Error("--expected-database-name is required to prevent reading the wrong database.");
-  }
   if (!Number.isSafeInteger(minimumWalletRows) || minimumWalletRows < 1) {
     throw new Error("--minimum-wallet-rows must be a positive integer sanity floor.");
   }
@@ -379,7 +374,7 @@ async function main() {
     const report = await runReadOnlyBsvWalletAudit({
       pool,
       currentSecret,
-      expectedDatabaseName,
+      expectedIdentity,
       minimumWalletRows,
     });
     console.log(JSON.stringify(report, null, 2));
