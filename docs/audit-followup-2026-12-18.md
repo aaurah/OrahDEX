@@ -122,3 +122,29 @@ Verification for this follow-up: API typecheck passed with the manual restoratio
 script included; all 415 API tests passed under Node 24; API build passed;
 `retry_withdrawals.mjs` passed `node --check`; `git diff --check` passed; the API
 workflow restarted and served requests. No operator script was executed.
+
+## Re-audit 7 follow-up
+
+The attached re-audit pinned `Main` at `20cdcd5e`. The changes below are local
+source/test updates only. No production inventory, requeue, baseline repair,
+secret operation, watcher activation, or fund movement was performed.
+
+| Finding | Current disposition |
+| --- | --- |
+| Proof-exhausted or stale deposits have no requeue path | **Controlled operator path added.** The new requeue script requires an exact transaction ID and BSV address, a confirmation flag, one current-secret-verified wallet row, and a stale/mempool row with all eight proof attempts used. It resets only that pending row. The script was tested with fixtures but not run on a database. |
+| Production verifier could report false-clean or unclear results | **Hardened in source/tests.** It requires an expected database name and minimum wallet-row floor, emits database identity and snapshot time, uses a repeatable-read read-only transaction, separates malformed/key-ID/decryption/address-mismatch reasons, includes pending transaction IDs, and exits nonzero for suspects or failed safety checks. It has not been run on production. |
+| `scanTick`, marker/NULL discovery, and manual double-run lacked behavioral coverage | **Covered in tests.** `scanTick` now accepts injected dependencies; tests cover valid wallets and marker/`NULL` rows in both scanners. A manual restoration double-run test verifies one debit and one processor call. |
+| README still overstates router performance | **Corrected.** The README now describes configured quote aggregation and avoids claiming on-chain routes consistently outperform custodial routes. |
+| Duplicate BSV addresses and public-history exposure | **Still open; owner action required.** No rows were quarantined and no unique index was added because production duplicates remain unknown. C-1 rotation, history cleanup, and notifications remain undone. |
+| Deployed BSV watcher state | **Unverified; discrepancy requires owner review.** Local source has both watchers disabled, but the deployment-log feed included a `BSV deposit watcher: tick complete` entry at `2026-12-18T09:41:54`. No production investigation or change was made. |
+
+The verifier requires `--confirm-production-readonly-audit`,
+`--expected-database-name`, and `--minimum-wallet-rows`; it uses only the current
+BSV secret. The requeue script requires `--confirm-bsv-pending-requeue`,
+`--txid`, and `--bsv-address`; neither command was run.
+
+Verification for this follow-up: API typecheck and build passed; all 430 API
+tests passed under Node 24; all three operator `.mjs` files passed `node --check`;
+`git diff --check` passed; both BSV watcher pause gates have regression tests;
+the API workflow restarted and served `/` successfully. No production database
+query, operator script, or withdrawal was executed.

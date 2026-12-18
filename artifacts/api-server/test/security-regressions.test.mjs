@@ -619,7 +619,7 @@ test("withdrawal operator scripts preserve exact amounts and stop ambiguous retr
   assert.ok(retrySrc.indexOf("typeof row.amount") < retrySrc.indexOf("UPDATE withdrawal_requests SET status = 'processing'"));
   assert.doesNotMatch(manualSrc, /parseFloat/);
   assert.match(manualSrc, /amount:\s+AMOUNT/);
-  assert.match(manualSrc, /parseUnits\(available, 18\)/);
+  assert.match(manualSrc, /parseAmount\(available, 18\)/);
   assert.match(manualSrc, /--confirm-manual-base-eth-restoration/);
   assert.match(manualSrc, /const RESTORATION_ID =/);
   assert.match(manualSrc, /This manual restoration already exists/);

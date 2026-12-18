@@ -97,14 +97,16 @@ function createDb(seed = {}) {
     if (/^SELECT COUNT\(\*\)::text AS c FROM internal_bsv_wallets/i.test(q)) {
       let wallets = state.internal_bsv_wallets;
       if (/bsv_address IS NOT NULL/i.test(q)) wallets = wallets.filter(w => w.bsv_address);
-      if (PHANTOM_PREDICATE.test(q)) wallets = wallets.filter(w => w.encrypted_key !== "phantom-native");
+      if (PHANTOM_PREDICATE.test(q)) wallets = wallets.filter(w =>
+        w.encrypted_key !== null && w.encrypted_key !== undefined && w.encrypted_key !== "phantom-native");
       if (PHANTOM_POSITIVE.test(q)) wallets = wallets.filter(w => w.encrypted_key === "phantom-native");
       return { rows: [{ c: String(wallets.length) }], rowCount: 1 };
     }
 
     if (/^SELECT evm_address, bsv_address, encrypted_key FROM internal_bsv_wallets WHERE bsv_address IS NOT NULL/i.test(q)) {
       let wallets = state.internal_bsv_wallets.filter(w => w.bsv_address);
-      if (PHANTOM_PREDICATE.test(q)) wallets = wallets.filter(w => w.encrypted_key !== "phantom-native");
+      if (PHANTOM_PREDICATE.test(q)) wallets = wallets.filter(w =>
+        w.encrypted_key !== null && w.encrypted_key !== undefined && w.encrypted_key !== "phantom-native");
       if (PHANTOM_POSITIVE.test(q)) wallets = wallets.filter(w => w.encrypted_key === "phantom-native");
       wallets = [...wallets].sort((a, b) => a.evm_address.localeCompare(b.evm_address));
       const [limit, offset] = params;
@@ -604,6 +606,91 @@ test("the mempool scanner skips provider lookups for an unverified stored key", 
   assert.equal(db.state.bsv_pending_deposits.length, 0);
 });
 
+test("mempoolTick excludes exact markers and NULL keys and refuses marker variants before providers", async () => {
+  const db = createDb({
+    wallets: [
+      { evm_address: USER, bsv_address: PHANTOM_ADDRESS, encrypted_key: "phantom-native" },
+      { evm_address: ATTACKER, bsv_address: REAL_ADDRESS, encrypted_key: null },
+      { evm_address: "0xcccccccccccccccccccccccccccccccccccccccc", bsv_address: "1VariantMarker", encrypted_key: "Phantom-Native" },
+    ],
+    pending: [
+      { txid: "tx-exact-marker", bsv_address: PHANTOM_ADDRESS, user_wallet: USER, status: "mempool", proof_tries: 0 },
+      { txid: "tx-null-key", bsv_address: REAL_ADDRESS, user_wallet: ATTACKER, status: "mempool", proof_tries: 0 },
+      { txid: "tx-marker-variant", bsv_address: "1VariantMarker", user_wallet: "0xcccccccccccccccccccccccccccccccccccccccc", status: "mempool", proof_tries: 0 },
+    ],
+  });
+  const calls = { addressHistory: 0, merkleProof: 0 };
+  const { mod } = await makeWatcherHarness(db, {
+    spv: {
+      async fetchAddressHistory() { calls.addressHistory++; return []; },
+      async fetchMerkleProof() { calls.merkleProof++; return null; },
+    },
+  });
+
+  await mod.mempoolTick();
+
+  assert.deepEqual(calls, { addressHistory: 0, merkleProof: 0 });
+  assert.equal(db.state.bsv_pending_deposits.length, 3);
+  assert.deepEqual(
+    db.state.bsv_pending_deposits.map(({ status, proof_tries }) => [status, proof_tries]),
+    Array.from({ length: 3 }, () => ["mempool", 0]),
+  );
+});
+
+test("the balance scanTick skips phantom, NULL, and variant-marker rows before provider lookup", async () => {
+  const db = createDb({
+    wallets: [
+      { evm_address: USER, bsv_address: PHANTOM_ADDRESS, encrypted_key: "phantom-native" },
+      { evm_address: ATTACKER, bsv_address: REAL_ADDRESS, encrypted_key: null },
+      { evm_address: `${ATTACKER}2`, bsv_address: "1VariantMarker", encrypted_key: "Phantom-Native" },
+    ],
+  });
+  const deposit = await loadDeposit(db);
+  const providerCalls = [];
+  const creditCalls = [];
+
+  await deposit.scanTick({
+    db: db.pool,
+    async fetchBalance(address) {
+      providerCalls.push(address);
+      return { confirmed: 100_000, unconfirmed: 0 };
+    },
+    async applyDeltaCredit(params) {
+      creditCalls.push(params);
+      return { status: "credited", deltaSat: 100_000 };
+    },
+  });
+
+  assert.deepEqual(providerCalls, []);
+  assert.deepEqual(creditCalls, []);
+});
+
+test("the balance scanTick fetches and submits a valid wallet for credit", async () => {
+  const db = createDb({ wallets: [walletRow()] });
+  const deposit = await loadDeposit(db);
+  const providerCalls = [];
+  const creditCalls = [];
+
+  await deposit.scanTick({
+    db: db.pool,
+    async fetchBalance(address) {
+      providerCalls.push(address);
+      return { confirmed: 123_456, unconfirmed: 0 };
+    },
+    async applyDeltaCredit(params) {
+      creditCalls.push(params);
+      return { status: "credited", deltaSat: 123_456 };
+    },
+  });
+
+  assert.deepEqual(providerCalls, [REAL_ADDRESS]);
+  assert.deepEqual(JSON.parse(JSON.stringify(creditCalls)), [{
+    userWallet: USER,
+    bsvAddress: REAL_ADDRESS,
+    confirmedSat: 123_456,
+  }]);
+});
+
 test("existing BSV wallet address reads reject a stored key that derives another address", async () => {
   const db = createDb({
     wallets: [walletRow({ privateKey: OTHER_PRIVATE_KEY, bsvAddress: REAL_ADDRESS })],
@@ -705,4 +792,18 @@ test("mempool watcher stays paused by default and does not register its interval
   mod.startBsvMempoolWatcher();
 
   assert.equal(intervalCalls.length, 0, "paused watcher must not schedule mempoolTick");
+});
+
+test("balance deposit watcher stays paused by default and does not register its interval", async () => {
+  const db = createDb();
+  const intervalCalls = [];
+  const deposit = await loadDeposit(db, {
+    "./selfHealing.js": {
+      guardedInterval(...args) { intervalCalls.push(args); },
+    },
+  });
+
+  deposit.startBsvDepositWatcher();
+
+  assert.equal(intervalCalls.length, 0, "paused watcher must not schedule scanTick");
 });

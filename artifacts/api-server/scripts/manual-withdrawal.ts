@@ -9,14 +9,24 @@ const NETWORK = "base";
 const RECIPIENT = WALLET;
 const NOTE = "Manual restoration of un-credited Base ETH deposit";
 const RESTORATION_ID = "manual-base-eth-restoration-2026-12-18-v1";
+const CONFIRMATION_FLAG = "--confirm-manual-base-eth-restoration";
 
-async function main() {
-  if (!process.argv.includes("--confirm-manual-base-eth-restoration")) {
-    throw new Error("Refusing to run without --confirm-manual-base-eth-restoration.");
+export async function runManualRestoration(dependencies: {
+  database?: typeof pool;
+  withdrawalProcessor?: typeof processWithdrawal;
+  parseAmount?: typeof parseUnits;
+  confirmed?: boolean;
+} = {}) {
+  const database = dependencies.database ?? pool;
+  const withdrawalProcessor = dependencies.withdrawalProcessor ?? processWithdrawal;
+  const parseAmount = dependencies.parseAmount ?? parseUnits;
+  const confirmed = dependencies.confirmed ?? process.argv.includes(CONFIRMATION_FLAG);
+  if (!confirmed) {
+    throw new Error(`Refusing to run without ${CONFIRMATION_FLAG}.`);
   }
   const id = RESTORATION_ID;
-  const amountRaw = parseUnits(AMOUNT, 18);
-  const client = await pool.connect();
+  const amountRaw = parseAmount(AMOUNT, 18);
+  const client = await database.connect();
   try {
     await client.query("BEGIN");
 
@@ -25,7 +35,7 @@ async function main() {
       [WALLET, ASSET],
     );
     const available = balRows[0]?.available ?? "0";
-    if (parseUnits(available, 18) < amountRaw) {
+    if (parseAmount(available, 18) < amountRaw) {
       throw new Error(`Insufficient balance: ${available} < ${AMOUNT}`);
     }
 
@@ -66,7 +76,7 @@ async function main() {
   }
 
   console.log(`Submitting on-chain transfer to ${RECIPIENT} on ${NETWORK} for ${AMOUNT} ${ASSET}…`);
-  const result = await processWithdrawal({
+  const result = await withdrawalProcessor({
     asset: ASSET,
     amount: AMOUNT,
     network: NETWORK,
@@ -75,7 +85,7 @@ async function main() {
   console.log("processWithdrawal result:", JSON.stringify(result, null, 2));
 
   if (result.status === "completed" && result.txid) {
-    await pool.query(
+    await database.query(
       `UPDATE withdrawal_requests SET status='completed', txid=$1, processed_at=now()
        WHERE id=$2 AND status='processing'`,
       [result.txid, id],
@@ -87,13 +97,27 @@ async function main() {
     const note = uncertain
       ? `Outcome uncertain; reconcile on-chain before retrying. ${result.note ?? ""}`.trim()
       : result.note ?? "No transaction was broadcast; request remains pending.";
-    await pool.query(
+    await database.query(
       `UPDATE withdrawal_requests SET status=$1, note=$2 WHERE id=$3 AND status='processing'`,
       [status, note, id],
     );
     console.log(`⚠️  ${uncertain ? "Reconciliation required" : "Still pending"}; ${note}`);
   }
-  await pool.end();
+  return result;
 }
 
-main().catch(async (e) => { console.error(e); try { await pool.end(); } catch {} process.exit(1); });
+async function main() {
+  try {
+    await runManualRestoration();
+  } finally {
+    await pool.end();
+  }
+}
+
+const directInvocation = /(?:^|[/\\])manual-withdrawal\.(?:[cm]?js|ts)$/.test(process.argv[1] ?? "");
+if (directInvocation) {
+  main().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}

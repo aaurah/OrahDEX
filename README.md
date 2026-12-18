@@ -39,11 +39,11 @@ OrahDEX discovers pairs from market APIs and swap providers. Counts and prices c
 ## Core Features
 
 ### Universal Swap Router
-Every swap fires all available venues in parallel and returns the best rate:
-- **Custodial route** — instant swap, deposit-address model, 6 venues competing for best rate
-- **Onchain route** — the connected wallet signs the transaction and settles directly on-chain where that route is available; this does not describe internal-ledger or server-managed payout paths
+The router requests and ranks quotes from configured routes; provider availability and quote completeness vary:
+- **Custodial route** — provider quotes and deposit-address swaps are available only when the selected provider supports the requested pair
+- **Onchain route** — a connected wallet can sign supported transactions where the exact route is available; this does not describe internal-ledger or server-managed payout paths
 
-In live testing, OrahDEX onchain routes consistently outperform custodial rates.
+Quotes are indicative. Compare final wallet-confirmed outputs and fees; OrahDEX does not claim on-chain routes consistently outperform custodial routes.
 
 ### Liquidity
 OrahDEX liquidity deposits and withdrawals are currently disabled. No virtual or off-chain pool record represents live liquidity, funded deposits, or payable rewards.

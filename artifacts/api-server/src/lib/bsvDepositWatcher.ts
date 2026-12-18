@@ -37,8 +37,8 @@ interface WocBalance {
   unconfirmed: number;
 }
 
-async function ensureTable(): Promise<void> {
-  await pool.query(`
+async function ensureTable(db: Pick<typeof pool, "query"> = pool): Promise<void> {
+  await db.query(`
     CREATE TABLE IF NOT EXISTS bsv_deposits_credited (
       bsv_address    TEXT PRIMARY KEY,
       user_wallet    TEXT NOT NULL,
@@ -46,7 +46,7 @@ async function ensureTable(): Promise<void> {
       last_seen_at   TIMESTAMPTZ DEFAULT NOW()
     )
   `);
-  await pool.query(`
+  await db.query(`
     CREATE INDEX IF NOT EXISTS bsv_deposits_credited_user_idx
     ON bsv_deposits_credited (user_wallet)
   `);
@@ -204,14 +204,23 @@ export async function applyDeltaCredit(params: {
 // _busy lock managed by guardedInterval (selfHealing.ts)
 let _cursor = 0;
 
-async function scanTick(): Promise<void> {
-  await ensureTable();
+export async function scanTick(dependencies: {
+  db?: Pick<typeof pool, "query">;
+  fetchBalance?: typeof fetchBalance;
+  applyDeltaCredit?: typeof applyDeltaCredit;
+  verifyWalletRecord?: typeof verifyInternalBsvWalletRecord;
+} = {}): Promise<void> {
+  const db = dependencies.db ?? pool;
+  const getBalance = dependencies.fetchBalance ?? fetchBalance;
+  const creditDeposit = dependencies.applyDeltaCredit ?? applyDeltaCredit;
+  const verifyWalletRecord = dependencies.verifyWalletRecord ?? verifyInternalBsvWalletRecord;
+  await ensureTable(db);
 
   // Round-robin over addresses so a large user count doesn't blow up WoC quotas
   // Never scan legacy rows that were bound to caller-supplied external
   // addresses (encrypted_key = 'phantom-native'). Those rows could credit a
   // third-party address's pre-existing balance to the caller.
-  const { rows: targets } = await pool.query<{
+  const { rows: targets } = await db.query<{
     evm_address: string;
     bsv_address: string;
     encrypted_key: string;
@@ -236,19 +245,19 @@ async function scanTick(): Promise<void> {
   let creditedSat = 0;
 
   for (const t of targets) {
-    if (!verifyInternalBsvWalletRecord(t)) {
+    if (!verifyWalletRecord(t)) {
       logger.error(
         { user: t.evm_address, bsvAddress: t.bsv_address },
         "BSV deposit watcher skipped an unverified wallet before provider lookup",
       );
       continue;
     }
-    const bal = await fetchBalance(t.bsv_address);
+    const bal = await getBalance(t.bsv_address);
     if (!bal) continue;
     scanned++;
     if (bal.confirmed <= 0) continue;
     try {
-      const result = await applyDeltaCredit({
+      const result = await creditDeposit({
         userWallet:   t.evm_address,
         bsvAddress:   t.bsv_address,
         confirmedSat: bal.confirmed,
