@@ -70,3 +70,29 @@ Do not enable real-fund volume based on these checks. Complete the open
 credential/history, legacy wallet, HTLC recovery, contract, and integration-test
 items and verify them in the environment where funds are held before changing
 that posture.
+
+## Re-audit 5 follow-up
+
+The attached re-audit pinned public `Main` at `ab223b52`. The changes below are
+repository-only repairs made after that snapshot. They do not inspect or repair
+existing production rows, and they do not change the paused state of either BSV
+deposit watcher.
+
+| Finding | Current disposition |
+| --- | --- |
+| N-2 — Overwritten BSV key still trusted as a legitimate wallet | **Fixed in current source/tests.** Wallet address reads and both BSV scanner paths now verify the decrypted private key against the stored BSV address. Deposit credits also reject missing, duplicate, wrong-owner, or mismatched key rows; SPV deposits remain pending when credit is refused. No historical production rows were inspected, repaired, or quarantined. |
+| Withdrawal retry amount precision | **Fixed in operator scripts.** The retry and manual-restoration paths preserve database/input decimal strings and use integer units for balance checks. The manual script now requires an explicit confirmation flag and blocks duplicate restorations. These scripts skip or retain ambiguous outcomes for reconciliation rather than automatically broadcasting again. Neither script was executed. |
+| Vault-to-hot-wallet fallback | **Fixed in current source/tests.** A vault error no longer triggers a second hot-wallet transfer; an uncertain outcome is queued for reconciliation. |
+| CORS allowlist validation | **Fixed in current source/tests.** Explicit origins must be bare HTTP(S) origins; production rejects local and development hosts. Local preview origins require an explicit development opt-in and are not enabled in deployment. |
+| README CopyVault readiness claim | **Corrected.** The README now distinguishes the existing UI/API from live-fund settlement, which has not been independently verified. |
+| C-1 — Public backup in repository history | **Still open; owner action required.** No key rotation, history rewrite, cache/fork review, production audit, or user/provider notification was performed. Existing owner-action tasks remain the path to those external actions. |
+
+The fixes above are not production or on-chain verification. In particular, the
+BSV watchers remain paused, legacy wallet rows still require an approved
+read-only inventory and remediation plan, and the public-history exposure still
+requires separate owner-controlled response.
+
+Verification for this follow-up: API typecheck/build passed; all 410 API tests
+passed under Node 24; the manual restoration script passed an isolated
+TypeScript check, and the withdrawal retry script passed `node --check`.
+No withdrawal/operator script or production repair was run.

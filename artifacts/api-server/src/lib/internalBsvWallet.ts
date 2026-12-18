@@ -56,6 +56,22 @@ export function decrypt(stored: string): string {
   throw new Error("Could not decrypt internal BSV wallet key with configured secrets.", { cause: lastError });
 }
 
+export function verifyInternalBsvWalletRecord(row: BsvWalletCipherRecord): boolean {
+  if (
+    !row ||
+    typeof row.evm_address !== "string" ||
+    typeof row.bsv_address !== "string" ||
+    !row.bsv_address ||
+    typeof row.encrypted_key !== "string" ||
+    !row.encrypted_key ||
+    row.encrypted_key === "phantom-native"
+  ) {
+    return false;
+  }
+  const secrets = configuredWalletSecrets();
+  return secrets.length > 0 && verifyBsvWalletRecords([row], secrets).verified === 1;
+}
+
 const MAX_BSV_WALLETS_PER_ROTATION = 500;
 
 async function getEncryptedBsvWalletRows(client: Pick<typeof pool, "query"> = pool): Promise<BsvWalletCipherRecord[]> {
@@ -335,12 +351,16 @@ export async function getOrCreateBsvWallet(
 
   const evmLower = evmAddress.toLowerCase();
 
-  const { rows } = await pool.query<{ bsv_address: string; bch_address: string; encrypted_key: string }>(
-    "SELECT bsv_address, bch_address, encrypted_key FROM internal_bsv_wallets WHERE evm_address = $1",
+  const { rows } = await pool.query<BsvWalletCipherRecord & { bch_address: string | null }>(
+    `SELECT evm_address, bsv_address, bch_address, encrypted_key
+     FROM internal_bsv_wallets WHERE evm_address = $1`,
     [evmLower],
   );
 
   if (rows.length > 0) {
+    if (rows.length !== 1 || !verifyInternalBsvWalletRecord(rows[0])) {
+      throw new Error("Stored BSV wallet key failed address verification; wallet access is paused pending review.");
+    }
     const bsvAddress = rows[0].bsv_address;
     return { bsvAddress, btcAddress: bsvAddress, bchAddress: rows[0].bch_address || bsvAddress, isNew: false };
   }
@@ -366,13 +386,17 @@ export async function getOrCreateBsvWallet(
 
   // A concurrent request stored a wallet first. Return the stored address,
   // never the freshly generated address whose key was discarded.
-  const { rows: raced } = await pool.query<{ bsv_address: string; bch_address: string }>(
-    "SELECT bsv_address, bch_address FROM internal_bsv_wallets WHERE evm_address = $1",
+  const { rows: raced } = await pool.query<BsvWalletCipherRecord & { bch_address: string | null }>(
+    `SELECT evm_address, bsv_address, bch_address, encrypted_key
+     FROM internal_bsv_wallets WHERE evm_address = $1`,
     [evmLower],
   );
-  if (raced[0]) {
+  if (raced.length === 1 && verifyInternalBsvWalletRecord(raced[0])) {
     const bsvAddress = raced[0].bsv_address;
     return { bsvAddress, btcAddress: bsvAddress, bchAddress: raced[0].bch_address || bsvAddress, isNew: false };
+  }
+  if (raced.length > 0) {
+    throw new Error("Stored BSV wallet key failed address verification; wallet access is paused pending review.");
   }
   throw new Error("Failed to load the internal BSV wallet after creation.");
 }
@@ -380,11 +404,15 @@ export async function getOrCreateBsvWallet(
 /** Retrieves addresses (returns null if not yet provisioned). */
 export async function getBsvWallet(evmAddress: string): Promise<BsvWalletResult | null> {
   await ensureTable();
-  const { rows } = await pool.query<{ bsv_address: string; bch_address: string }>(
-    "SELECT bsv_address, bch_address FROM internal_bsv_wallets WHERE evm_address = $1",
+  const { rows } = await pool.query<BsvWalletCipherRecord>(
+    `SELECT evm_address, bsv_address, encrypted_key
+     FROM internal_bsv_wallets WHERE evm_address = $1`,
     [evmAddress.toLowerCase()],
   );
   if (!rows[0]) return null;
+  if (rows.length !== 1 || !verifyInternalBsvWalletRecord(rows[0])) {
+    throw new Error("Stored BSV wallet key failed address verification; wallet access is paused pending review.");
+  }
   const bsvAddress = rows[0].bsv_address;
   return { bsvAddress, btcAddress: bsvAddress, bchAddress: bsvAddress, isNew: false };
 }

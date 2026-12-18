@@ -1,5 +1,6 @@
 import { pool } from "@workspace/db";
 import { processWithdrawal } from "../src/lib/withdrawalProcessor.js";
+import { parseUnits } from "../src/lib/money.js";
 import { randomUUID } from "node:crypto";
 
 const WALLET = "0x67C7f23eE49B6417661748F23F743C0B274039e2";
@@ -7,9 +8,14 @@ const ASSET = "ETH";
 const AMOUNT = "0.0093"; // leave ~0.00006 ETH buffer for gas
 const NETWORK = "base";
 const RECIPIENT = WALLET;
+const NOTE = "Manual restoration of un-credited Base ETH deposit";
 
 async function main() {
+  if (!process.argv.includes("--confirm-manual-base-eth-restoration")) {
+    throw new Error("Refusing to run without --confirm-manual-base-eth-restoration.");
+  }
   const id = randomUUID();
+  const amountRaw = parseUnits(AMOUNT, 18);
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -18,9 +24,23 @@ async function main() {
       `SELECT available FROM user_balances WHERE wallet_address=$1 AND asset_symbol=$2 FOR UPDATE`,
       [WALLET, ASSET],
     );
-    const available = parseFloat(balRows[0]?.available ?? "0");
-    if (available < parseFloat(AMOUNT)) {
+    const available = balRows[0]?.available ?? "0";
+    if (parseUnits(available, 18) < amountRaw) {
       throw new Error(`Insufficient balance: ${available} < ${AMOUNT}`);
+    }
+
+    const { rows: existing } = await client.query<{ id: string; status: string; txid: string | null }>(
+      `SELECT id, status, txid FROM withdrawal_requests
+       WHERE wallet_address = $1 AND asset = $2 AND amount = $3::numeric
+         AND network = $4 AND note = $5
+       ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
+      [WALLET, ASSET, AMOUNT, NETWORK, NOTE],
+    );
+    if (existing.length > 0) {
+      throw new Error(
+        `This manual restoration already exists (${existing[0].id}, ${existing[0].status}). ` +
+        "Reconcile that request before creating another.",
+      );
     }
 
     await client.query(
@@ -32,8 +52,8 @@ async function main() {
     await client.query(
       `INSERT INTO withdrawal_requests
          (id, wallet_address, asset, amount, network, network_label, recipient, status, note, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'processing', 'Manual restoration of un-credited Base ETH deposit', now())`,
-      [id, WALLET, ASSET, AMOUNT, NETWORK, "Base", RECIPIENT],
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'processing', $8, now())`,
+      [id, WALLET, ASSET, AMOUNT, NETWORK, "Base", RECIPIENT, NOTE],
     );
     await client.query("COMMIT");
     console.log(`Created withdrawal_request id=${id}, debited ${AMOUNT} ${ASSET}`);
@@ -47,7 +67,7 @@ async function main() {
   console.log(`Submitting on-chain transfer to ${RECIPIENT} on ${NETWORK} for ${AMOUNT} ${ASSET}…`);
   const result = await processWithdrawal({
     asset: ASSET,
-    amount: parseFloat(AMOUNT),
+    amount: AMOUNT,
     network: NETWORK,
     recipient: RECIPIENT,
   });
@@ -55,16 +75,22 @@ async function main() {
 
   if (result.status === "completed" && result.txid) {
     await pool.query(
-      `UPDATE withdrawal_requests SET status='completed', txid=$1, note=$2, processed_at=now() WHERE id=$3`,
+      `UPDATE withdrawal_requests SET status='completed', txid=$1, note=$2, processed_at=now()
+       WHERE id=$3 AND status='processing'`,
       [result.txid, result.explorer ?? "Manual restoration completed", id],
     );
     console.log(`✅ DONE — txid: ${result.txid}`);
   } else {
+    const uncertain = Boolean(result.txid) || result.note?.startsWith("Auto-processing failed:");
+    const status = uncertain ? "processing" : "pending";
+    const note = uncertain
+      ? `Outcome uncertain; reconcile on-chain before retrying. ${result.note ?? ""}`.trim()
+      : result.note ?? "No transaction was broadcast; request remains pending.";
     await pool.query(
-      `UPDATE withdrawal_requests SET status='pending', note=$1 WHERE id=$2`,
-      [result.note ?? "Pending — see processor logs", id],
+      `UPDATE withdrawal_requests SET status=$1, note=$2 WHERE id=$3 AND status='processing'`,
+      [status, note, id],
     );
-    console.log(`⚠️  Did not complete; status set back to pending. Note: ${result.note}`);
+    console.log(`⚠️  ${uncertain ? "Reconciliation required" : "Still pending"}; ${note}`);
   }
   await pool.end();
 }

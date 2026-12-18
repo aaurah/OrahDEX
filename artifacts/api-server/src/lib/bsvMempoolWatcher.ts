@@ -47,6 +47,7 @@ import {
   getValidatedMerkleRoot,
 } from "./bsvHeaderChain.js";
 import { applyDeltaCredit, fetchBalance } from "./bsvDepositWatcher.js";
+import { verifyInternalBsvWalletRecord } from "./internalBsvWallet.js";
 
 // ── Configuration ─────────────────────────────────────────────────────────────
 
@@ -109,8 +110,12 @@ export async function mempoolTick(): Promise<void> {
 
   if (total > 0) {
     const offset = addressCursor % total;
-    const { rows: targets } = await pool.query<{ evm_address: string; bsv_address: string }>(
-      `SELECT evm_address, bsv_address
+    const { rows: targets } = await pool.query<{
+      evm_address: string;
+      bsv_address: string;
+      encrypted_key: string;
+    }>(
+      `SELECT evm_address, bsv_address, encrypted_key
        FROM internal_bsv_wallets
        WHERE bsv_address IS NOT NULL AND bsv_address <> ''
          AND encrypted_key <> 'phantom-native'
@@ -123,6 +128,13 @@ export async function mempoolTick(): Promise<void> {
     addressCursor = (offset + targets.length) % total;
 
     for (const t of targets) {
+      if (!verifyInternalBsvWalletRecord(t)) {
+        logger.error(
+          { user: t.evm_address, bsvAddress: t.bsv_address },
+          "BSV SPV skipped an unverified wallet before provider lookup",
+        );
+        continue;
+      }
       const history = await fetchAddressHistory(t.bsv_address);
       for (const entry of history) {
         // Capture mempool txs (height=0) AND recently confirmed txs.
@@ -171,8 +183,9 @@ export async function mempoolTick(): Promise<void> {
     bsv_address: string;
     user_wallet: string;
     proof_tries: number;
+    encrypted_key: string;
   }>(
-    `SELECT p.txid, p.bsv_address, p.user_wallet, p.proof_tries
+    `SELECT p.txid, p.bsv_address, p.user_wallet, p.proof_tries, w.encrypted_key
      FROM bsv_pending_deposits p
      JOIN internal_bsv_wallets w
        ON w.bsv_address = p.bsv_address
@@ -187,6 +200,22 @@ export async function mempoolTick(): Promise<void> {
   let confirmed = 0;
 
   for (const row of pending) {
+    if (!verifyInternalBsvWalletRecord({
+      evm_address: row.user_wallet,
+      bsv_address: row.bsv_address,
+      encrypted_key: row.encrypted_key,
+    })) {
+      await pool.query(
+        `UPDATE bsv_pending_deposits SET proof_tries = proof_tries + 1
+         WHERE txid = $1 AND bsv_address = $2 AND status = 'mempool'`,
+        [row.txid, row.bsv_address],
+      );
+      logger.error(
+        { txid: row.txid, user: row.user_wallet, bsvAddress: row.bsv_address },
+        "BSV SPV skipped proof lookup for an unverified wallet",
+      );
+      continue;
+    }
     // Increment proof_tries immediately to avoid repeated expensive calls
     await pool.query(
       `UPDATE bsv_pending_deposits SET proof_tries = proof_tries + 1
@@ -226,11 +255,18 @@ export async function mempoolTick(): Promise<void> {
       const bal = await fetchBalance(row.bsv_address);
       if (!bal || bal.confirmed <= 0) continue;
 
-      const delta = await applyDeltaCredit({
+      const credit = await applyDeltaCredit({
         userWallet:   row.user_wallet,
         bsvAddress:   row.bsv_address,
         confirmedSat: bal.confirmed,
       });
+      if (credit.status === "refused") {
+        logger.error(
+          { txid: row.txid, user: row.user_wallet, bsvAddress: row.bsv_address },
+          "BSV SPV: wallet verification refused credit; deposit remains pending for review",
+        );
+        continue;
+      }
 
       // Resolve block height from our validated header (best-effort)
       const { rows: hdrRows } = await pool.query<{ height: number }>(
@@ -251,11 +287,11 @@ export async function mempoolTick(): Promise<void> {
         {
           txid:       row.txid,
           user:       row.user_wallet,
-          delta,
+          delta: credit.deltaSat,
           blockHeight,
           source:     "spv",
         },
-        delta > 0
+        credit.deltaSat > 0
           ? "BSV SPV: merkle-verified deposit credited"
           : "BSV SPV: merkle-verified — already credited by 60 s fallback",
       );

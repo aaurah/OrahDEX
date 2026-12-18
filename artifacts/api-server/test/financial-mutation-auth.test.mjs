@@ -148,15 +148,45 @@ test("production CORS defaults do not allow localhost or Replit development orig
     NODE_ENV: "development",
     REPLIT_DEV_DOMAIN: "demo.replit.dev",
   });
-  assert.ok(development.includes("https://demo.replit.dev"));
-  assert.ok(development.some((origin) => typeof origin !== "string" && origin.test("http://localhost:8080")));
-  assert.ok(development.some((origin) => typeof origin !== "string" && origin.test("http://127.0.0.1:8080")));
+  assert.equal(development.some((origin) => typeof origin !== "string" && origin.test("http://localhost:8080")), false);
+
+  const optedInDevelopment = cors.getAllowedOrigins({
+    NODE_ENV: "development",
+    ALLOW_DEV_CORS_ORIGINS: "true",
+    REPLIT_DEV_DOMAIN: "demo.replit.dev",
+  });
+  assert.ok(optedInDevelopment.includes("https://demo.replit.dev"));
+  assert.ok(optedInDevelopment.some((origin) => typeof origin !== "string" && origin.test("http://localhost:8080")));
+  assert.ok(optedInDevelopment.some((origin) => typeof origin !== "string" && origin.test("http://127.0.0.1:8080")));
+  assert.equal(cors.getAllowedOrigins({
+    NODE_ENV: "development",
+    REPLIT_DEPLOYMENT: "1",
+    ALLOW_DEV_CORS_ORIGINS: "true",
+    REPLIT_DEV_DOMAIN: "demo.replit.dev",
+  }).some((origin) => typeof origin !== "string" && origin.test("http://localhost:8080")), false);
 
   const explicit = cors.getAllowedOrigins({
     NODE_ENV: "production",
     ALLOWED_ORIGINS: "https://api.example.com, https://app.example.com",
   });
   assert.deepEqual([...explicit], ["https://api.example.com", "https://app.example.com"]);
+  assert.throws(() => cors.getAllowedOrigins({
+    NODE_ENV: "production",
+    ALLOWED_ORIGINS: "https://app.example.com/path",
+  }), /bare HTTP\(S\) origins/);
+  assert.throws(() => cors.getAllowedOrigins({
+    NODE_ENV: "production",
+    ALLOWED_ORIGINS: "http://localhost:8080",
+  }), /cannot include localhost/);
+  assert.throws(() => cors.getAllowedOrigins({
+    NODE_ENV: "development",
+    ALLOWED_ORIGINS: "http://localhost:8080",
+  }), /require ALLOW_DEV_CORS_ORIGINS/);
+  assert.deepEqual([...cors.getAllowedOrigins({
+    NODE_ENV: "development",
+    ALLOW_DEV_CORS_ORIGINS: "true",
+    ALLOWED_ORIGINS: "http://localhost:8080",
+  })], ["http://localhost:8080"]);
 });
 
 test("unauthorized options, prediction, and CopyVault mutations stop before database access", async () => {
@@ -371,6 +401,8 @@ test("withdrawal processor accepts only assets registered for the selected chain
     money.parseUnits("9007199254740993.123456", 18).toString(),
   );
   assert.equal(processor.normalizeWithdrawalAmount("USDT", "eth", "1.0000001"), null);
+  assert.equal(processor.normalizeWithdrawalAmount("USDT", "eth", "1.2300000").amount, "1.23");
+  assert.equal(processor.normalizeWithdrawalAmount("USDT", "eth", "1.2300001"), null);
   assert.equal(processor.normalizeWithdrawalAmount("USDT", "eth", 1), null);
   assert.equal(processor.normalizeWithdrawalAmount("USDT", "bsv", "1"), null);
   const oneSatoshi = processor.normalizeWithdrawalAmount("BSV", "bsv", "0.00000001");
@@ -394,4 +426,42 @@ test("withdrawal processor accepts only assets registered for the selected chain
   assert.equal(tooPrecise.status, "pending");
   assert.match(tooPrecise.note, /Invalid amount for USDT precision/);
   assert.equal(broadcastAttempts, 0);
+});
+
+test("vault withdrawal errors never trigger a second hot-wallet transfer", async () => {
+  const money = await load("../src/lib/money.ts", {});
+  let hotWalletAttempts = 0;
+  const processor = await load("../src/lib/withdrawalProcessor.ts", {
+    viem: {
+      createPublicClient() {}, createWalletClient() {}, http() {},
+      parseAbi() { return []; }, parseUnits() { return 0n; },
+    },
+    "viem/accounts": { privateKeyToAccount() {} },
+    "./bsvWallet.js": {},
+    "./exchangeHotWallet.js": {
+      async getOrCreateEvmHotWallet() {
+        hotWalletAttempts++;
+        throw new Error("hot wallet must not be used after vault error");
+      },
+    },
+    "./orahVault.js": {
+      isVaultConfigured() { return true; },
+      async vaultWithdraw() { throw new Error("ambiguous provider error after broadcast"); },
+    },
+    "./logger.js": { logger: { info() {}, warn() {}, error() {} } },
+    "./bsvNetworkConfig.js": { BSV_NET: { isTestnet: false } },
+    "./solanaWallet.js": {},
+    "./money.js": money,
+  });
+
+  const result = await processor.processWithdrawal({
+    asset: "USDT",
+    amount: "1",
+    network: "eth",
+    recipient: "0x1111111111111111111111111111111111111111",
+  });
+
+  assert.equal(result.status, "pending");
+  assert.match(result.note, /Auto-processing failed/);
+  assert.equal(hotWalletAttempts, 0);
 });

@@ -59,6 +59,8 @@ const supportSettingsPath = path.join(__dirname, "..", "..", "bsv-dex", "src", "
 const manualImportSheetPath = path.join(__dirname, "..", "..", "bsv-dex", "src", "components", "wallet", "ManualImportSheet.tsx");
 const passkeyWalletPath = path.join(__dirname, "..", "..", "bsv-dex", "src", "lib", "passkeyWallet.ts");
 const supportRoutesPath = path.join(__dirname, "..", "src", "routes", "support.ts");
+const withdrawalRetryScriptPath = path.join(__dirname, "..", "retry_withdrawals.mjs");
+const manualWithdrawalScriptPath = path.join(__dirname, "..", "scripts", "manual-withdrawal.ts");
 const platformSecretsPath = path.join(__dirname, "..", "src", "lib", "platformSecrets.ts");
 const depositRoutesPath = path.join(__dirname, "..", "src", "routes", "deposit.ts");
 const withdrawSheetPath = path.join(__dirname, "..", "..", "bsv-dex", "src", "components", "WithdrawSheet.tsx");
@@ -601,6 +603,24 @@ test("withdrawal signatures bind the account, asset, amount, network and recipie
   assert.match(routeSrc, /typeof amount !== "string"/);
   assert.match(sheetSrc, /network:   requestNetwork,/);
   assert.match(sheetSrc, /\.\.\.challengeFields/);
+});
+
+test("withdrawal operator scripts preserve exact amounts and stop ambiguous retries", async () => {
+  const [retrySrc, manualSrc] = await Promise.all([
+    read(withdrawalRetryScriptPath),
+    read(manualWithdrawalScriptPath),
+  ]);
+  assert.doesNotMatch(retrySrc, /parseFloat/);
+  assert.match(retrySrc, /amount:\s+row\.amount/);
+  assert.match(retrySrc, /row\.txid \|\| \/auto-processing failed\|uncertain\|reconcile\/i/);
+  assert.match(retrySrc, /WHERE id = \$1 AND status = 'pending'/);
+  assert.match(retrySrc, /outcome may be uncertain; reconcile before another broadcast/i);
+  assert.doesNotMatch(manualSrc, /parseFloat/);
+  assert.match(manualSrc, /amount:\s+AMOUNT/);
+  assert.match(manualSrc, /parseUnits\(available, 18\)/);
+  assert.match(manualSrc, /--confirm-manual-base-eth-restoration/);
+  assert.match(manualSrc, /This manual restoration already exists/);
+  assert.match(manualSrc, /Outcome uncertain; reconcile on-chain before retrying/);
 });
 
 test("legacy API keys are hashed off the event loop", async () => {

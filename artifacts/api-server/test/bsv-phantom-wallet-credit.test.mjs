@@ -5,6 +5,10 @@ import { createRequire } from "node:module";
 import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
+import {
+  bsvAddressFromPrivateKey,
+  encryptBsvWalletKey,
+} from "../src/lib/bsvWalletCrypto.mjs";
 
 const nodeRequire = createRequire(import.meta.url);
 const compile = source => ts.transpileModule(source, {
@@ -98,14 +102,16 @@ function createDb(seed = {}) {
       return { rows: [{ c: String(wallets.length) }], rowCount: 1 };
     }
 
-    if (/^SELECT evm_address, bsv_address FROM internal_bsv_wallets/i.test(q)) {
+    if (/^SELECT evm_address, bsv_address, encrypted_key FROM internal_bsv_wallets WHERE bsv_address IS NOT NULL/i.test(q)) {
       let wallets = state.internal_bsv_wallets.filter(w => w.bsv_address);
       if (PHANTOM_PREDICATE.test(q)) wallets = wallets.filter(w => w.encrypted_key !== "phantom-native");
       if (PHANTOM_POSITIVE.test(q)) wallets = wallets.filter(w => w.encrypted_key === "phantom-native");
       wallets = [...wallets].sort((a, b) => a.evm_address.localeCompare(b.evm_address));
       const [limit, offset] = params;
       const rows = wallets.slice(offset ?? 0, (offset ?? 0) + (limit ?? wallets.length))
-        .map(w => ({ evm_address: w.evm_address, bsv_address: w.bsv_address }));
+        .map(w => ({
+          evm_address: w.evm_address, bsv_address: w.bsv_address, encrypted_key: w.encrypted_key,
+        }));
       return { rows, rowCount: rows.length };
     }
 
@@ -128,7 +134,7 @@ function createDb(seed = {}) {
       return { rows: [], rowCount: exists ? 0 : 1 };
     }
 
-    if (/^SELECT p\.txid, p\.bsv_address, p\.user_wallet, p\.proof_tries FROM bsv_pending_deposits p/i.test(q)) {
+    if (/^SELECT p\.txid, p\.bsv_address, p\.user_wallet, p\.proof_tries, w\.encrypted_key FROM bsv_pending_deposits p/i.test(q)) {
       const usesWalletJoin = /JOIN internal_bsv_wallets w/i.test(q);
       const requiresUserMatch = /w\.evm_address\s*=\s*p\.user_wallet/i.test(q);
       const excludesPhantom = /w\.encrypted_key\s*<>\s*'phantom-native'/i.test(q);
@@ -142,9 +148,14 @@ function createDb(seed = {}) {
       }
       pending = [...pending].sort((a, b) => String(a.detected_at).localeCompare(String(b.detected_at))).slice(0, 20);
       return {
-        rows: pending.map(p => ({
-          txid: p.txid, bsv_address: p.bsv_address, user_wallet: p.user_wallet, proof_tries: p.proof_tries,
-        })),
+        rows: pending.map(p => {
+          const wallet = state.internal_bsv_wallets.find(w =>
+            w.bsv_address === p.bsv_address && w.evm_address === p.user_wallet);
+          return {
+            txid: p.txid, bsv_address: p.bsv_address, user_wallet: p.user_wallet,
+            proof_tries: p.proof_tries, encrypted_key: wallet?.encrypted_key,
+          };
+        }),
         rowCount: pending.length,
       };
     }
@@ -175,17 +186,30 @@ function createDb(seed = {}) {
       return { rows: [], rowCount: 0 };
     }
 
-    if (/^SELECT 1 AS ok FROM internal_bsv_wallets/i.test(q)) {
-      const checksAddress = /bsv_address\s*=\s*\$1/i.test(q);
-      const checksUser = /evm_address\s*=\s*\$2/i.test(q);
-      const excludesPhantom = /encrypted_key\s*<>\s*'phantom-native'/i.test(q);
-      const requiresPhantom = /encrypted_key\s*=\s*'phantom-native'/i.test(q);
-      const match = state.internal_bsv_wallets.find(w =>
-        (!checksAddress || w.bsv_address === params[0])
-        && (!checksUser || w.evm_address === params[1])
-        && (!excludesPhantom || (w.encrypted_key !== null && w.encrypted_key !== undefined && w.encrypted_key !== "phantom-native"))
-        && (!requiresPhantom || w.encrypted_key === "phantom-native"));
-      const rows = match ? [{ ok: 1 }] : [];
+    if (/^CREATE TABLE IF NOT EXISTS internal_bsv_wallets/i.test(q)) return { rows: [], rowCount: 0 };
+    if (/^ALTER TABLE internal_bsv_wallets/i.test(q)) return { rows: [], rowCount: 0 };
+    if (/^CREATE INDEX IF NOT EXISTS idx_internal_bsv_wallets/i.test(q)) return { rows: [], rowCount: 0 };
+
+    if (/^SELECT evm_address, bsv_address, encrypted_key FROM internal_bsv_wallets WHERE bsv_address = \$1 FOR UPDATE/i.test(q)) {
+      const rows = state.internal_bsv_wallets
+        .filter(w => w.bsv_address === params[0])
+        .map(({ evm_address, bsv_address, encrypted_key }) => ({ evm_address, bsv_address, encrypted_key }));
+      return { rows, rowCount: rows.length };
+    }
+
+    if (/^SELECT evm_address, bsv_address, encrypted_key FROM internal_bsv_wallets WHERE evm_address = \$1/i.test(q)) {
+      const rows = state.internal_bsv_wallets
+        .filter(w => w.evm_address === params[0])
+        .map(({ evm_address, bsv_address, encrypted_key }) => ({ evm_address, bsv_address, encrypted_key }));
+      return { rows, rowCount: rows.length };
+    }
+
+    if (/^SELECT evm_address, bsv_address, bch_address, encrypted_key FROM internal_bsv_wallets WHERE evm_address = \$1/i.test(q)) {
+      const rows = state.internal_bsv_wallets
+        .filter(w => w.evm_address === params[0])
+        .map(({ evm_address, bsv_address, bch_address, encrypted_key }) => ({
+          evm_address, bsv_address, bch_address: bch_address ?? null, encrypted_key,
+        }));
       return { rows, rowCount: rows.length };
     }
 
@@ -198,9 +222,12 @@ function createDb(seed = {}) {
       return { rows: [], rowCount: 1 };
     }
 
-    if (/^SELECT total_satoshis::text FROM bsv_deposits_credited/i.test(q)) {
+    if (/^SELECT user_wallet, total_satoshis::text FROM bsv_deposits_credited/i.test(q)) {
       const row = state.bsv_deposits_credited.get(params[0]);
-      return { rows: row ? [{ total_satoshis: String(row.total_satoshis) }] : [], rowCount: row ? 1 : 0 };
+      return {
+        rows: row ? [{ user_wallet: row.user_wallet, total_satoshis: String(row.total_satoshis) }] : [],
+        rowCount: row ? 1 : 0,
+      };
     }
 
     if (/^INSERT INTO bsv_deposits_credited .* DO UPDATE SET last_seen_at = now\(\)/i.test(q)) {
@@ -259,10 +286,11 @@ function createDb(seed = {}) {
   return { pool, state };
 }
 
-function makeWatcherHarness(db, overrides = {}) {
+async function makeWatcherHarness(db, overrides = {}) {
   const logger = { info() {}, warn() {}, error() {}, debug() {} };
   const intervalCalls = [];
-  return load("../src/lib/bsvMempoolWatcher.ts", {
+  const internalWallet = await loadInternalWallet(db);
+  const mod = await load("../src/lib/bsvMempoolWatcher.ts", {
     "@workspace/db": { pool: db.pool },
     "./logger.js": { logger },
     "./bsvNetworkConfig.js": { BSV_NET: { isTestnet: false, wocBase: "http://woc.invalid" } },
@@ -289,15 +317,27 @@ function makeWatcherHarness(db, overrides = {}) {
       async fetchBalance() { return { confirmed: 100_000, unconfirmed: 0 }; },
       ...overrides.deposit,
     },
-  }).then(mod => ({ mod, logger, intervalCalls }));
+    "./internalBsvWallet.js": internalWallet,
+  });
+  return { mod, logger, intervalCalls };
+}
+
+async function loadInternalWallet(db) {
+  return load("../src/lib/internalBsvWallet.ts", {
+    "@workspace/db": { pool: db.pool },
+    "./bsvWalletCrypto.mjs": await import("../src/lib/bsvWalletCrypto.mjs"),
+  }, { process: { env: { BSV_WALLET_SECRET: TEST_SECRET } } });
 }
 
 async function loadDeposit(db, overrides = {}) {
+  const internalWallet = await loadInternalWallet(db);
   return load("../src/lib/bsvDepositWatcher.ts", {
     "@workspace/db": { pool: db.pool },
     "./logger.js": { logger: { info() {}, warn() {}, error() {}, debug() {} } },
     "./bsvNetworkConfig.js": { BSV_NET: { isTestnet: false, wocBase: "http://woc.invalid" } },
     "./selfHealing.js": { guardedInterval() {} },
+    "./money.js": await load("../src/lib/money.ts", {}),
+    "./internalBsvWallet.js": internalWallet,
     ...overrides,
   });
 }
@@ -305,7 +345,27 @@ async function loadDeposit(db, overrides = {}) {
 const ATTACKER = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const USER = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const PHANTOM_ADDRESS = "1PhantomThirdPartyAddress";
-const REAL_ADDRESS = "1ServerGeneratedUserAddress";
+const TEST_SECRET = "test-only BSV wallet encryption secret";
+const TEST_PRIVATE_KEY = "0000000000000000000000000000000000000000000000000000000000000001";
+const OTHER_PRIVATE_KEY = "0000000000000000000000000000000000000000000000000000000000000002";
+const REAL_ADDRESS = bsvAddressFromPrivateKey(TEST_PRIVATE_KEY);
+
+function walletRow({
+  evmAddress = USER,
+  privateKey = TEST_PRIVATE_KEY,
+  bsvAddress = bsvAddressFromPrivateKey(privateKey),
+} = {}) {
+  return {
+    evm_address: evmAddress,
+    bsv_address: bsvAddress,
+    encrypted_key: encryptBsvWalletKey(privateKey, TEST_SECRET),
+  };
+}
+
+function assertCreditResult(actual, status, deltaSat) {
+  assert.equal(actual.status, status);
+  assert.equal(actual.deltaSat, deltaSat);
+}
 
 test("phantom-native wallet and its pending deposit never receive a ledger credit", async () => {
   const db = createDb({
@@ -341,6 +401,7 @@ test("pending deposit for an address with no bound wallet row is never credited"
 
   assert.equal(db.state.user_balances.size, 0);
   assert.equal(db.state.bsv_deposits_credited.size, 0);
+  assert.equal(db.state.bsv_pending_deposits[0].status, "mempool", "unbound deposits must not be marked confirmed");
 });
 
 test("applyDeltaCredit refuses a phantom address and credits nothing", async () => {
@@ -349,37 +410,37 @@ test("applyDeltaCredit refuses a phantom address and credits nothing", async () 
   });
   const deposit = await loadDeposit(db);
 
-  const delta = await deposit.applyDeltaCredit({
+  const result = await deposit.applyDeltaCredit({
     userWallet: ATTACKER,
     bsvAddress: PHANTOM_ADDRESS,
     confirmedSat: 100_000,
   });
 
-  assert.equal(delta, 0);
+  assertCreditResult(result, "refused", 0);
   assert.equal(db.state.user_balances.size, 0);
   assert.equal(db.state.bsv_deposits_credited.size, 0);
 });
 
 test("applyDeltaCredit refuses a wallet row bound to a different user", async () => {
   const db = createDb({
-    wallets: [{ evm_address: USER, bsv_address: REAL_ADDRESS, encrypted_key: "enc:v1:server-generated" }],
+    wallets: [walletRow()],
   });
   const deposit = await loadDeposit(db);
 
-  const delta = await deposit.applyDeltaCredit({
+  const result = await deposit.applyDeltaCredit({
     userWallet: ATTACKER,
     bsvAddress: REAL_ADDRESS,
     confirmedSat: 100_000,
   });
 
-  assert.equal(delta, 0);
+  assertCreditResult(result, "refused", 0);
   assert.equal(db.state.user_balances.size, 0);
   assert.equal(db.state.bsv_deposits_credited.size, 0);
 });
 
 test("a legitimate server-generated wallet still credits normally", async () => {
   const db = createDb({
-    wallets: [{ evm_address: USER, bsv_address: REAL_ADDRESS, encrypted_key: "enc:v1:server-generated" }],
+    wallets: [walletRow()],
   });
   const deposit = await loadDeposit(db);
   const { mod } = await makeWatcherHarness(db, { applyDeltaCredit: deposit.applyDeltaCredit });
@@ -397,19 +458,110 @@ test("a legitimate server-generated wallet still credits normally", async () => 
   assert.equal(pending.status, "confirmed");
 });
 
-test("applyDeltaCredit credits a legitimate server-generated wallet directly", async () => {
+test("an overwritten legitimate wallet key is refused and its pending deposit stays unconfirmed", async () => {
   const db = createDb({
-    wallets: [{ evm_address: USER, bsv_address: REAL_ADDRESS, encrypted_key: "enc:v1:server-generated" }],
+    wallets: [walletRow({ privateKey: OTHER_PRIVATE_KEY, bsvAddress: REAL_ADDRESS })],
+    pending: [{
+      txid: "tx-overwritten", bsv_address: REAL_ADDRESS, user_wallet: USER,
+      amount_sat: 100_000, status: "mempool", proof_tries: 0,
+    }],
+  });
+  const deposit = await loadDeposit(db);
+  const { mod } = await makeWatcherHarness(db, { applyDeltaCredit: deposit.applyDeltaCredit });
+
+  await mod.mempoolTick();
+
+  assert.equal(db.state.user_balances.size, 0);
+  assert.equal(db.state.bsv_deposits_credited.size, 0);
+  assert.equal(db.state.bsv_pending_deposits[0].status, "mempool");
+});
+
+test("the mempool scanner skips provider lookups for an unverified stored key", async () => {
+  const db = createDb({
+    wallets: [walletRow({ privateKey: OTHER_PRIVATE_KEY, bsvAddress: REAL_ADDRESS })],
+  });
+  const calls = { addressHistory: 0, merkleProof: 0 };
+  const { mod } = await makeWatcherHarness(db, {
+    spv: {
+      async fetchAddressHistory() { calls.addressHistory++; return []; },
+      async fetchMerkleProof() { calls.merkleProof++; return null; },
+    },
+  });
+
+  await mod.mempoolTick();
+
+  assert.deepEqual(calls, { addressHistory: 0, merkleProof: 0 });
+  assert.equal(db.state.bsv_pending_deposits.length, 0);
+});
+
+test("existing BSV wallet address reads reject a stored key that derives another address", async () => {
+  const db = createDb({
+    wallets: [walletRow({ privateKey: OTHER_PRIVATE_KEY, bsvAddress: REAL_ADDRESS })],
+  });
+  const internalWallet = await loadInternalWallet(db);
+
+  await assert.rejects(
+    internalWallet.getOrCreateBsvWallet(USER),
+    /failed address verification/,
+  );
+  await assert.rejects(
+    internalWallet.getBsvWallet(USER),
+    /failed address verification/,
+  );
+});
+
+test("duplicate wallet rows for one BSV address are refused before any credit", async () => {
+  const db = createDb({
+    wallets: [walletRow(), walletRow({ evmAddress: ATTACKER })],
   });
   const deposit = await loadDeposit(db);
 
-  const delta = await deposit.applyDeltaCredit({
+  const result = await deposit.applyDeltaCredit({
     userWallet: USER,
     bsvAddress: REAL_ADDRESS,
     confirmedSat: 100_000,
   });
 
-  assert.equal(delta, 100_000);
+  assertCreditResult(result, "refused", 0);
+  assert.equal(db.state.user_balances.size, 0);
+  assert.equal(db.state.bsv_deposits_credited.size, 0);
+});
+
+test("a credited-balance baseline bound to another user is not reassigned", async () => {
+  const db = createDb({
+    wallets: [walletRow()],
+    credited: [{
+      bsv_address: REAL_ADDRESS,
+      user_wallet: ATTACKER,
+      total_satoshis: 50_000,
+    }],
+  });
+  const deposit = await loadDeposit(db);
+
+  const result = await deposit.applyDeltaCredit({
+    userWallet: USER,
+    bsvAddress: REAL_ADDRESS,
+    confirmedSat: 100_000,
+  });
+
+  assertCreditResult(result, "refused", 0);
+  assert.equal(db.state.user_balances.size, 0);
+  assert.equal(db.state.bsv_deposits_credited.get(REAL_ADDRESS).user_wallet, ATTACKER);
+});
+
+test("applyDeltaCredit credits a legitimate server-generated wallet directly", async () => {
+  const db = createDb({
+    wallets: [walletRow()],
+  });
+  const deposit = await loadDeposit(db);
+
+  const result = await deposit.applyDeltaCredit({
+    userWallet: USER,
+    bsvAddress: REAL_ADDRESS,
+    confirmedSat: 100_000,
+  });
+
+  assertCreditResult(result, "credited", 100_000);
   assert.equal(Number(db.state.user_balances.get(`${USER}|BSV`).available), 0.001);
   assert.equal(db.state.bsv_deposits_credited.get(REAL_ADDRESS).total_satoshis, 100_000);
 });

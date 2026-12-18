@@ -1,18 +1,16 @@
 /**
  * bsvDepositWatcher.ts — OrahDEX
  *
- * Polls WhatsOnChain every 60 s and detects new BSV deposits to each user's
- * per-user custodial deposit address (rows in `internal_bsv_wallets`).
+ * When explicitly enabled, polls WhatsOnChain every 60 s for server-managed
+ * BSV wallet addresses. It remains disabled until the deposit-credit route is
+ * independently verified.
  *
  * When a user's on-chain confirmed balance exceeds the amount we have already
  * credited to them, the delta is credited atomically to `user_balances` (asset
  * "BSV") and the running total is recorded so the same coins never double-credit.
  *
- * Sweep-to-hot-wallet is intentionally NOT performed here — funds remain at the
- * per-user deposit address until an operator chooses to sweep. The user's
- * internal exchange balance is credited regardless, so they can immediately
- * trade or queue withdrawals; the operator just needs to keep the BSV hot
- * wallet funded for outgoing payouts.
+ * Sweep-to-hot-wallet is intentionally NOT performed here. The watcher checks
+ * encrypted-key/address ownership before querying a provider or crediting funds.
  *
  * Schema (auto-created on first run):
  *   bsv_deposits_credited (
@@ -27,13 +25,13 @@ import { pool } from "@workspace/db";
 import { logger } from "./logger.js";
 import { BSV_NET } from "./bsvNetworkConfig.js";
 import { guardedInterval } from "./selfHealing.js";
+import { formatUnits } from "./money.js";
+import { verifyInternalBsvWalletRecord } from "./internalBsvWallet.js";
 
 const POLL_INTERVAL_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 8_000;
 /** Max addresses to scan per tick — protects WoC rate limits. */
 const MAX_ADDRESSES_PER_TICK = 50;
-const SAT_PER_BSV = 100_000_000;
-
 interface WocBalance {
   confirmed:   number;  // satoshis
   unconfirmed: number;
@@ -73,37 +71,56 @@ export async function fetchBalance(addr: string): Promise<WocBalance | null> {
 /**
  * Atomically credit a delta to a user's BSV balance and bump the running total.
  * If the on-chain confirmed balance has not increased since the last tick, no
- * credit is applied. Returns the credited delta in satoshis (0 = no-op).
+ * credit is applied. Refused rows remain distinguishable from valid no-ops so
+ * SPV processing cannot mark an unverified wallet deposit as confirmed.
  */
+export type DeltaCreditResult = {
+  status: "credited" | "unchanged" | "refused";
+  deltaSat: number;
+};
+
 export async function applyDeltaCredit(params: {
   userWallet:   string;
   bsvAddress:   string;
   confirmedSat: number;
-}): Promise<number> {
+}): Promise<DeltaCreditResult> {
+  if (!Number.isSafeInteger(params.confirmedSat) || params.confirmedSat < 0) {
+    return { status: "refused", deltaSat: 0 };
+  }
+
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
 
-    // Last-line guard: only credit an address that is bound to a verified
-    // internal wallet for the same user. Legacy phantom rows
-    // (encrypted_key = 'phantom-native') and unbound addresses must never
-    // receive a ledger credit, even if a watcher variant selects them.
-    const { rows: boundWallet } = await client.query<{ ok: number }>(
-      `SELECT 1 AS ok FROM internal_bsv_wallets
+    // Lock and verify every row for this address. A marker check alone is not
+    // proof of ownership: an overwritten or duplicate row must never receive
+    // an internal ledger credit.
+    const { rows: boundWallets } = await client.query<{
+      evm_address: string;
+      bsv_address: string;
+      encrypted_key: string;
+    }>(
+      `SELECT evm_address, bsv_address, encrypted_key
+       FROM internal_bsv_wallets
        WHERE bsv_address = $1
-         AND evm_address = $2
-         AND encrypted_key <> 'phantom-native'
-       LIMIT 1`,
-      [params.bsvAddress, params.userWallet],
+       FOR UPDATE`,
+      [params.bsvAddress],
     );
-    if (boundWallet.length === 0) {
+    const boundWallet = boundWallets[0];
+    const walletVerified =
+      boundWallets.length === 1 &&
+      boundWallet !== undefined &&
+      boundWallet.evm_address.toLowerCase() === params.userWallet.toLowerCase() &&
+      verifyInternalBsvWalletRecord(boundWallet);
+    if (!walletVerified) {
       await client.query("ROLLBACK");
       logger.warn(
         { userWallet: params.userWallet, bsvAddress: params.bsvAddress },
-        "BSV deposit credit refused: address is not bound to a verified internal wallet",
+        "BSV deposit credit refused: wallet key/address binding is missing, duplicated, or unverified",
       );
-      return 0;
+      return { status: "refused", deltaSat: 0 };
     }
+    const ownerWallet = boundWallet.evm_address;
 
     // Insert a zero row first if absent so the subsequent SELECT FOR UPDATE
     // actually has something to lock. Without this, two concurrent ticks could
@@ -112,37 +129,58 @@ export async function applyDeltaCredit(params: {
       `INSERT INTO bsv_deposits_credited (bsv_address, user_wallet, total_satoshis, last_seen_at)
        VALUES ($1, $2, 0, now())
        ON CONFLICT (bsv_address) DO NOTHING`,
-      [params.bsvAddress, params.userWallet],
+      [boundWallet.bsv_address, ownerWallet],
     );
 
-    const { rows } = await client.query<{ total_satoshis: string }>(
-      `SELECT total_satoshis::text FROM bsv_deposits_credited
+    const { rows } = await client.query<{ user_wallet: string; total_satoshis: string }>(
+      `SELECT user_wallet, total_satoshis::text FROM bsv_deposits_credited
        WHERE bsv_address = $1 FOR UPDATE`,
-      [params.bsvAddress],
+      [boundWallet.bsv_address],
     );
-    const previouslyCredited = rows[0] ? parseInt(rows[0].total_satoshis, 10) : 0;
-    const deltaSat = params.confirmedSat - previouslyCredited;
+    const creditedRow = rows[0];
+    if (
+      !creditedRow ||
+      creditedRow.user_wallet.toLowerCase() !== ownerWallet.toLowerCase()
+    ) {
+      await client.query("ROLLBACK");
+      logger.warn(
+        { userWallet: ownerWallet, bsvAddress: boundWallet.bsv_address },
+        "BSV deposit credit refused: credited-balance owner does not match verified wallet",
+      );
+      return { status: "refused", deltaSat: 0 };
+    }
+    const previouslyCredited = BigInt(creditedRow.total_satoshis);
+    if (previouslyCredited < 0n) {
+      await client.query("ROLLBACK");
+      logger.error(
+        { userWallet: ownerWallet, bsvAddress: boundWallet.bsv_address },
+        "BSV deposit credit refused: stored credited balance is invalid",
+      );
+      return { status: "refused", deltaSat: 0 };
+    }
+    const confirmedSat = BigInt(params.confirmedSat);
+    const deltaSat = confirmedSat - previouslyCredited;
 
-    if (deltaSat <= 0) {
+    if (deltaSat <= 0n) {
       // Touch last_seen_at even on no-op so we know the address is being scanned.
       await client.query(
         `INSERT INTO bsv_deposits_credited (bsv_address, user_wallet, total_satoshis, last_seen_at)
          VALUES ($1, $2, $3, now())
          ON CONFLICT (bsv_address) DO UPDATE SET last_seen_at = now()`,
-        [params.bsvAddress, params.userWallet, params.confirmedSat],
+        [boundWallet.bsv_address, ownerWallet, params.confirmedSat],
       );
       await client.query("COMMIT");
-      return 0;
+      return { status: "unchanged", deltaSat: 0 };
     }
 
-    const deltaBsv = (deltaSat / SAT_PER_BSV).toFixed(18);
+    const deltaBsv = formatUnits(deltaSat, 8);
 
     await client.query(
       `INSERT INTO bsv_deposits_credited (bsv_address, user_wallet, total_satoshis, last_seen_at)
        VALUES ($1, $2, $3, now())
        ON CONFLICT (bsv_address) DO UPDATE
          SET total_satoshis = EXCLUDED.total_satoshis, last_seen_at = now()`,
-      [params.bsvAddress, params.userWallet, params.confirmedSat],
+      [boundWallet.bsv_address, ownerWallet, params.confirmedSat],
     );
 
     await client.query(
@@ -150,11 +188,11 @@ export async function applyDeltaCredit(params: {
        VALUES ($1, 'BSV', $2, '0', now())
        ON CONFLICT (wallet_address, asset_symbol)
        DO UPDATE SET available = user_balances.available + $2, updated_at = now()`,
-      [params.userWallet, deltaBsv],
+      [ownerWallet, deltaBsv],
     );
 
     await client.query("COMMIT");
-    return deltaSat;
+    return { status: "credited", deltaSat: Number(deltaSat) };
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
     throw err;
@@ -173,8 +211,12 @@ async function scanTick(): Promise<void> {
   // Never scan legacy rows that were bound to caller-supplied external
   // addresses (encrypted_key = 'phantom-native'). Those rows could credit a
   // third-party address's pre-existing balance to the caller.
-  const { rows: targets } = await pool.query<{ evm_address: string; bsv_address: string }>(
-    `SELECT evm_address, bsv_address
+  const { rows: targets } = await pool.query<{
+    evm_address: string;
+    bsv_address: string;
+    encrypted_key: string;
+  }>(
+    `SELECT evm_address, bsv_address, encrypted_key
      FROM internal_bsv_wallets
      WHERE bsv_address IS NOT NULL AND bsv_address <> ''
        AND encrypted_key <> 'phantom-native'
@@ -194,21 +236,35 @@ async function scanTick(): Promise<void> {
   let creditedSat = 0;
 
   for (const t of targets) {
+    if (!verifyInternalBsvWalletRecord(t)) {
+      logger.error(
+        { user: t.evm_address, bsvAddress: t.bsv_address },
+        "BSV deposit watcher skipped an unverified wallet before provider lookup",
+      );
+      continue;
+    }
     const bal = await fetchBalance(t.bsv_address);
     if (!bal) continue;
     scanned++;
     if (bal.confirmed <= 0) continue;
     try {
-      const delta = await applyDeltaCredit({
+      const result = await applyDeltaCredit({
         userWallet:   t.evm_address,
         bsvAddress:   t.bsv_address,
         confirmedSat: bal.confirmed,
       });
-      if (delta > 0) {
+      if (result.status === "refused") {
+        logger.error(
+          { user: t.evm_address, bsvAddress: t.bsv_address },
+          "BSV deposit watcher: wallet verification refused credit",
+        );
+        continue;
+      }
+      if (result.deltaSat > 0) {
         credited++;
-        creditedSat += delta;
+        creditedSat += result.deltaSat;
         logger.info(
-          { user: t.evm_address, bsvAddress: t.bsv_address, deltaSat: delta, totalSat: bal.confirmed },
+          { user: t.evm_address, bsvAddress: t.bsv_address, deltaSat: result.deltaSat, totalSat: bal.confirmed },
           "BSV deposit credited",
         );
       }

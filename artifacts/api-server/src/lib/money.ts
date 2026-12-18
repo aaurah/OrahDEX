@@ -30,11 +30,12 @@ export function parseUnits(value: string, decimals: number, allowNegative = fals
   const unsigned = negative ? v.slice(1) : v;
   const [intPart, fracPart = ""] = unsigned.split(".");
 
-  if (fracPart.length > decimals) {
+  if (fracPart.length > decimals && /[1-9]/.test(fracPart.slice(decimals))) {
     throw new Error(`Too many decimals for ${decimals}-decimal asset: ${value}`);
   }
 
-  const scaledFraction = fracPart.padEnd(decimals, "0") || "0";
+  const precisionSafeFraction = fracPart.slice(0, decimals);
+  const scaledFraction = precisionSafeFraction.padEnd(decimals, "0") || "0";
   const raw = BigInt(intPart || "0") * pow10(decimals) + BigInt(scaledFraction);
   return negative ? -raw : raw;
 }

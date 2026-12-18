@@ -343,8 +343,17 @@ async function processEvmWithdrawal(params: {
       logger.info({ txHash: result.txHash, vault: result.vault, asset: assetUp, chainId }, "EVM withdrawal via vault");
       return { txid: result.txHash, explorer: result.explorer };
     } catch (vaultErr: any) {
-      // If vault throws because this token isn't in the vault registry, fall through to direct transfer
-      logger.warn({ err: vaultErr?.message, asset: assetUp, chainId }, "vault.withdraw failed — falling back to direct ERC-20 transfer");
+      // A provider error can happen after a broadcast. Never send the same
+      // withdrawal from the hot wallet unless the vault result is proven not
+      // to have moved funds.
+      logger.error(
+        { err: vaultErr?.message, asset: assetUp, chainId },
+        "vault withdrawal failed or is uncertain; refusing hot-wallet fallback",
+      );
+      throw new Error(
+        "Vault withdrawal failed or has an uncertain outcome. Reconcile on-chain before retrying.",
+        { cause: vaultErr },
+      );
     }
   }
 

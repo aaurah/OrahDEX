@@ -78,7 +78,7 @@ GET /api/lifi/supported?from=WBTC&to=AVAX        — quick pair coverage check
 ```
 
 ### CopyVault
-On-chain copy trading — followers mirror leader positions with configurable allocation. Every execution recorded as a BSV OP_RETURN proof.
+The copy-trading interface and API are present, but deposits, withdrawals, mirrored execution, and BSV OP_RETURN proofs have not been independently verified for live funds. Do not treat the feature as production-ready.
 
 ### P2P Market
 P2P offer posting and fills are currently disabled because wallet funding, escrow settlement, and recovery are not verified. No demo offers are shown; older off-chain intents did not move funds and cannot be filled.
@@ -263,7 +263,7 @@ PORT=20180 pnpm --filter @workspace/bsv-dex run dev
 | Perpetual Futures | ⚠️ External references only; execution and background settlement are disabled |
 | Cross-Chain Bridge (HTLC) | ⚠️ Route-specific; verify the route before use |
 | Multichain Wallet | ⚠️ Route-specific support; native Android creation and import are disabled |
-| CopyVault | ✅ Complete |
+| CopyVault | ⚠️ Live-fund deposits, execution, and settlement are not independently verified |
 | P2P Market | ⚠️ Posting and fills are disabled; saved records are read-only |
 | OrahNFT | 🚧 In Progress |
 | Fiat On-Ramp | ⚠️ Partial |

@@ -2,11 +2,59 @@ export type CorsEnvironment = {
   ALLOWED_ORIGINS?: string;
   NODE_ENV?: string;
   REPLIT_DEV_DOMAIN?: string;
+  REPLIT_DEPLOYMENT?: string;
+  ALLOW_DEV_CORS_ORIGINS?: string;
 };
 
+function parseOrigin(value: string): URL {
+  let url: URL;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    throw new Error(`Invalid CORS origin: ${value}`);
+  }
+  if (
+    !["http:", "https:"].includes(url.protocol) ||
+    !url.hostname ||
+    url.username ||
+    url.password ||
+    url.pathname !== "/" ||
+    url.search ||
+    url.hash ||
+    url.origin === "null"
+  ) {
+    throw new Error(`CORS entries must be bare HTTP(S) origins: ${value}`);
+  }
+  return url;
+}
+
+function isDevelopmentHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return host === "localhost" || host === "127.0.0.1" || host === "[::1]" ||
+    host.endsWith(".replit.dev") || host.endsWith(".repl.co");
+}
+
+function isProductionRuntime(env: CorsEnvironment): boolean {
+  return env.NODE_ENV === "production" ||
+    env.REPLIT_DEPLOYMENT === "1" ||
+    env.REPLIT_DEPLOYMENT === "true";
+}
+
 export function getAllowedOrigins(env: CorsEnvironment = process.env): (string | RegExp)[] {
-  if (env.ALLOWED_ORIGINS) {
-    return env.ALLOWED_ORIGINS.split(",").map((origin) => origin.trim()).filter(Boolean);
+  if (env.ALLOWED_ORIGINS?.trim()) {
+    const origins = env.ALLOWED_ORIGINS.split(",").map((value) => parseOrigin(value));
+    const includesDevelopmentHost = origins.some((origin) => isDevelopmentHost(origin.hostname));
+    if (isProductionRuntime(env) && includesDevelopmentHost) {
+      throw new Error("Production CORS allowlists cannot include localhost or development hosts.");
+    }
+    if (
+      includesDevelopmentHost &&
+      !((env.NODE_ENV === "development" || env.NODE_ENV === "test") &&
+        env.ALLOW_DEV_CORS_ORIGINS === "true")
+    ) {
+      throw new Error("Development CORS origins require ALLOW_DEV_CORS_ORIGINS=true outside production.");
+    }
+    return [...new Set(origins.map((origin) => origin.origin))];
   }
 
   const origins: (string | RegExp)[] = [
@@ -14,10 +62,22 @@ export function getAllowedOrigins(env: CorsEnvironment = process.env): (string |
     "https://www.orahdex.com",
   ];
 
-  if (env.NODE_ENV === "development" || env.NODE_ENV === "test") {
-    if (env.REPLIT_DEV_DOMAIN) origins.push(`https://${env.REPLIT_DEV_DOMAIN}`);
+  const allowDevelopment =
+    (env.NODE_ENV === "development" || env.NODE_ENV === "test") &&
+    env.ALLOW_DEV_CORS_ORIGINS === "true" &&
+    !isProductionRuntime(env);
+  if (allowDevelopment) {
+    if (env.REPLIT_DEV_DOMAIN) {
+      const domain = parseOrigin(`https://${env.REPLIT_DEV_DOMAIN}`);
+      const hostname = domain.hostname.toLowerCase();
+      if (!hostname.endsWith(".replit.dev") && !hostname.endsWith(".repl.co")) {
+        throw new Error("REPLIT_DEV_DOMAIN must be a Replit workspace preview hostname.");
+      }
+      origins.push(domain.origin);
+    }
     origins.push(/^https?:\/\/localhost(:\d+)?$/);
     origins.push(/^https?:\/\/127\.0\.0\.1(:\d+)?$/);
+    origins.push(/^https?:\/\/\[::1\](:\d+)?$/);
   }
 
   return origins;
