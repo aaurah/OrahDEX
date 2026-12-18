@@ -3,7 +3,8 @@ import { db, pool } from "@workspace/db";
 import { withdrawalRequestsTable, platformSettingsTable } from "@workspace/db/schema";
 import { eq, desc } from "drizzle-orm";
 import crypto from "node:crypto";
-import { requireAdminToken, isValidAdminToken } from "../middleware/adminAuth.js";
+import { requireAdminToken, getAdminSessionFromToken } from "../middleware/adminAuth.js";
+import { canAdminSessionAccess, requiredAdminPermission } from "../middleware/adminPolicy.mjs";
 import {
   isSupportedWithdrawalAssetNetwork,
   normalizeWithdrawalNetwork,
@@ -87,14 +88,16 @@ router.post("/withdraw/challenge", (req, res) => {
   }
   const fields = { account: walletAddress, asset, amount: String(amount), network, recipient };
   if (/^0x[0-9a-fA-F]{40}$/.test(walletAddress)) {
-    // Passkey wallets doing a BSV withdrawal supply bsvAddress so the challenge is
-    // keyed on the BSV address (verified via Bitcoin message signature) while the
-    // internal DEX balance remains tracked under the EVM address.
-    if (bsvAddress && isBsvSignableAddress(bsvAddress)) {
-      res.json(issueBsvWithdrawChallenge(bsvAddress, fields));
-    } else {
-      res.json(issueWithdrawChallenge(walletAddress, fields));
+    // The EVM account that owns the balance must sign its own challenge.
+    // A separate BSV signer address is not bound to the EVM account, so it is
+    // rejected until a verified server-side binding exists.
+    if (bsvAddress) {
+      res.status(400).json({
+        error: "BSV signer withdrawals are disabled until the BSV address is bound to the EVM account. Sign with the EVM wallet that owns the balance.",
+      });
+      return;
     }
+    res.json(issueWithdrawChallenge(walletAddress, fields));
   } else if (isBsvSignableAddress(walletAddress)) {
     res.json(issueBsvWithdrawChallenge(walletAddress, fields));
   } else if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(walletAddress)) {
@@ -176,11 +179,15 @@ router.post("/withdrawals", async (req, res) => {
 
   // Require wallet ownership proof for all external wallet types.
   if (walletAddress.startsWith("0x")) {
-    // EVM wallet.
-    // Passkey wallets withdrawing BSV supply a bsvSignerAddress — the Bitcoin P2PKH
-    // address of the passkey-derived BSV key. The challenge was issued to that address
-    // and must be verified with a Bitcoin message signature, while the DEX internal
-    // balance remains tracked under the EVM address.
+    // EVM wallet. The EVM account that owns the balance must sign its own
+    // challenge. A supplied BSV signer address is not bound to this account
+    // and must never authorize a debit of the EVM account's balance.
+    if (bsvSignerAddress) {
+      res.status(400).json({
+        error: "BSV signer withdrawals are disabled until the BSV address is bound to the EVM account. Sign with the EVM wallet that owns the balance.",
+      });
+      return;
+    }
     if (!signature) {
       res.status(401).json({
         error: "signature is required for EVM wallet withdrawals. " +
@@ -189,24 +196,11 @@ router.post("/withdrawals", async (req, res) => {
       });
       return;
     }
-    const isBsvWithdrawal =
-      isBsvNetwork &&
-      typeof bsvSignerAddress === "string" &&
-      isBsvSignableAddress(bsvSignerAddress);
-    if (isBsvWithdrawal) {
-      try {
-        verifyBsvWithdrawSignature(bsvSignerAddress, signature, signedFields);
-      } catch (authErr: any) {
-        res.status(401).json({ error: authErr.message });
-        return;
-      }
-    } else {
-      try {
-        verifyWithdrawSignature(walletAddress, signature, signedFields);
-      } catch (authErr: any) {
-        res.status(401).json({ error: authErr.message });
-        return;
-      }
+    try {
+      verifyWithdrawSignature(walletAddress, signature, signedFields);
+    } catch (authErr: any) {
+      res.status(401).json({ error: authErr.message });
+      return;
     }
   } else if (isBsvSignableAddress(walletAddress)) {
     // BSV P2PKH / P2SH wallet
@@ -846,7 +840,10 @@ router.get("/withdrawals/:walletAddress", async (req, res) => {
   const headerToken = req.headers["x-admin-token"] as string | undefined;
   const rawWallet = req.params.walletAddress?.trim() ?? "";
   const paramWallet = /^0x[0-9a-fA-F]{40}$/.test(rawWallet) ? rawWallet.toLowerCase() : rawWallet;
-  const isAdmin = await isValidAdminToken(cookieToken || headerToken);
+  const adminSession = await getAdminSessionFromToken(cookieToken || headerToken);
+  const isAdmin = adminSession
+    ? canAdminSessionAccess(adminSession, requiredAdminPermission("GET", `/withdrawals/${paramWallet}`))
+    : false;
   if (!isAdmin) {
     try {
       await verifyWalletRequestProof({

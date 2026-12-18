@@ -34,6 +34,9 @@ function deriveKeyV2(salt: Buffer): Buffer {
 }
 
 function encrypt(plaintext: string): string {
+  if (!EVM_SECRET) {
+    throw new Error("EVM_WALLET_SECRET is not configured; refusing to encrypt deposit keys without a secret.");
+  }
   // v2 format: salt:iv:tag:ciphertext (4 hex parts, per-key random salt)
   const salt   = randomBytes(32);
   const key    = deriveKeyV2(salt);
@@ -130,14 +133,27 @@ export async function getOrCreateDepositAddress(
   const { privateKey, address } = generateEvmKeypair();
   const enc = encrypt(privateKey);
 
-  await pool.query(
+  const inserted = await pool.query<{ deposit_address: string }>(
     `INSERT INTO evm_deposit_addresses (user_wallet, deposit_address, encrypted_key)
      VALUES ($1, $2, $3)
-     ON CONFLICT (user_wallet) DO NOTHING`,
+     ON CONFLICT (user_wallet) DO NOTHING
+     RETURNING deposit_address`,
     [userWallet, address, enc],
   );
+  if (inserted.rows[0]) {
+    return { depositAddress: inserted.rows[0].deposit_address, isNew: true };
+  }
 
-  return { depositAddress: address, isNew: true };
+  // A concurrent request stored an address first. Return the stored address,
+  // never the freshly generated address whose key was discarded.
+  const { rows: raced } = await pool.query<{ deposit_address: string }>(
+    "SELECT deposit_address FROM evm_deposit_addresses WHERE user_wallet = $1",
+    [userWallet],
+  );
+  if (raced[0]) {
+    return { depositAddress: raced[0].deposit_address, isNew: false };
+  }
+  throw new Error("Failed to load the EVM deposit address after creation.");
 }
 
 /** Returns just the deposit address (null if not yet provisioned). */

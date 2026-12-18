@@ -6,8 +6,10 @@ import { like, eq, or, desc } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
 import {
   ADMIN_SESSION_TTL_MS,
+  canAdminSessionAccess,
   isAdminSessionClaims,
   isAdminSessionUnexpired,
+  requiredAdminPermission,
   type AdminSessionClaims,
 } from "./adminPolicy.mjs";
 
@@ -241,6 +243,13 @@ function hasMatchingAdminToken(token: string): boolean {
   return found;
 }
 
+function adminRelativePath(req: Request): string {
+  const base = req.baseUrl || "";
+  const path = req.path || "/";
+  if (base.toLowerCase().endsWith("/admin")) return path;
+  return path.replace(/^\/admin(?=\/|$)/i, "") || "/";
+}
+
 export async function requireAdminToken(req: Request, res: Response, next: NextFunction): Promise<void> {
   if (verifiedAdminRequests.has(req)) {
     next();
@@ -270,9 +279,26 @@ export async function requireAdminToken(req: Request, res: Response, next: NextF
     res.status(401).json({ error: "Admin session expired or revoked. Please log in again." });
     return;
   }
+  const requiredPermission = requiredAdminPermission(req.method, adminRelativePath(req));
+  if (!canAdminSessionAccess(persisted.session, requiredPermission)) {
+    res.status(403).json({ error: "Your administrator role does not allow this action." });
+    return;
+  }
   req.adminSession = persisted.session;
   verifiedAdminRequests.add(req);
   next();
+}
+
+/** Resolve a valid admin session from a raw session token, including role checks by caller. */
+export async function getAdminSessionFromToken(token: unknown): Promise<AdminSessionClaims | null> {
+  if (typeof token !== "string" || token.length === 0) return null;
+  const tokenHash = hashToken(token);
+  if (hasMatchingAdminToken(token) && hasTokenExpired(tokenHash)) {
+    purgeExpiredToken(tokenHash);
+    return null;
+  }
+  const persisted = await verifyPersistedAdminToken(tokenHash);
+  return persisted.status === "valid" ? persisted.session ?? null : null;
 }
 
 export async function isValidAdminToken(token: unknown): Promise<boolean> {

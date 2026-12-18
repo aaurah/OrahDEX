@@ -110,14 +110,14 @@ test("staking and LP write routes fail closed before route handlers", async () =
   const staking = await loadRouter("../src/routes/staking.ts");
   const lp = await loadRouter("../src/routes/lpStaking.ts");
 
-  for (const path of ["/staking/challenge", "/staking/stake", "/staking/unstake/position-1"]) {
+  for (const path of ["/staking/challenge", "/staking/stake", "/staking/unstake/position-1", "/STAKING/STAKE", "/staking/stake/", "/Staking/Unstake/position-1/"]) {
     const { res, nextCalled } = runMiddleware(staking.middleware[0], { method: "POST", path });
     assert.equal(res.statusCode, 503, path);
     assert.match(res.body.code, /STAKING_SETTLEMENT_UNAVAILABLE/);
     assert.equal(nextCalled, false, "blocked staking writes must not reach their handlers");
   }
 
-  for (const path of ["/lp/deposit", "/lp/withdraw/position-1"]) {
+  for (const path of ["/lp/deposit", "/lp/withdraw/position-1", "/LP/DEPOSIT", "/lp/deposit/", "/Lp/Withdraw/position-1/"]) {
     const { res, nextCalled } = runMiddleware(lp.middleware[0], { method: "POST", path });
     assert.equal(res.statusCode, 503, path);
     assert.match(res.body.code, /LP_SETTLEMENT_UNAVAILABLE/);
@@ -131,6 +131,9 @@ test("futures order, margin, and close mutations fail closed", async () => {
     ["POST", "/futures/positions"],
     ["DELETE", "/futures/positions/position-1"],
     ["POST", "/futures/margin/deposit"],
+    ["POST", "/FUTURES/POSITIONS"],
+    ["DELETE", "/FUTURES/POSITIONS/position-1/"],
+    ["POST", "/Futures/Margin/Deposit/"],
   ]) {
     const { res, nextCalled } = runMiddleware(futures.middleware[0], { method, path });
     assert.equal(res.statusCode, 503, `${method} ${path}`);
@@ -151,6 +154,17 @@ test("futures funding and liquidation background workers stay stopped", async ()
   assert.match(source, /FUTURES_SETTLEMENT_ACTIVE = false/);
 });
 
+test("funding rate engine stays stopped until futures settlement is verified", async () => {
+  const source = await readFile(new URL("../src/lib/fundingRateEngine.ts", import.meta.url), "utf8");
+  const start = source.slice(source.indexOf("export function startFundingRateEngine"));
+  const guard = start.indexOf("if (!FUTURES_SETTLEMENT_ACTIVE)");
+  const scheduler = start.indexOf("guardedInterval(");
+  assert.notEqual(guard, -1);
+  assert.notEqual(scheduler, -1);
+  assert.ok(guard < scheduler, "the disabled guard must return before registering the funding worker");
+  assert.match(source, /FUTURES_SETTLEMENT_ACTIVE = false/);
+});
+
 test("P2P posting and fill challenges are blocked while cancellation remains reachable", async () => {
   const p2p = await loadRouter("../src/routes/p2pIntents.ts");
   for (const request of [
@@ -158,6 +172,9 @@ test("P2P posting and fill challenges are blocked while cancellation remains rea
     { method: "POST", path: "/p2p/challenge", body: { action: "fill" } },
     { method: "POST", path: "/p2p/intents" },
     { method: "POST", path: "/p2p/intents/intent-1/fill" },
+    { method: "POST", path: "/P2P/INTENTS" },
+    { method: "POST", path: "/p2p/intents/" },
+    { method: "POST", path: "/P2P/INTENTS/intent-1/FILL/" },
   ]) {
     const { res, nextCalled } = runMiddleware(p2p.middleware[0], request);
     assert.equal(res.statusCode, 503);

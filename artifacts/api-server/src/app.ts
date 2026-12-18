@@ -263,9 +263,19 @@ app.use(helmet({
   contentSecurityPolicy: false,
   crossOriginEmbedderPolicy: false,
 }));
-const sharedSecurityHeaders = JSON.parse(
-  fs.readFileSync(new URL("../../bsv-dex/security-headers.json", import.meta.url), "utf8"),
-) as Record<string, string>;
+let sharedSecurityHeaders: Record<string, string>;
+try {
+  sharedSecurityHeaders = JSON.parse(
+    fs.readFileSync(new URL("../../bsv-dex/security-headers.json", import.meta.url), "utf8"),
+  ) as Record<string, string>;
+} catch (err) {
+  logger.warn({ err }, "security-headers.json could not be loaded; using baseline headers");
+  sharedSecurityHeaders = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+  };
+}
 app.use((_req, res, next) => {
   for (const [name, value] of Object.entries(sharedSecurityHeaders)) res.setHeader(name, value);
   next();

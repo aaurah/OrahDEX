@@ -12,6 +12,7 @@ import { logger } from "../lib/logger.js";
 import { blackScholes, getTimeToExpiry } from "../lib/optionsPricing.js";
 import { parseUnits, formatUnits, mulPriceQty } from "../lib/money.js";
 import { requireFinancialActionProof } from "../lib/financialActionAuth.js";
+import { requireAdminToken } from "../middleware/adminAuth.js";
 
 const router: IRouter = Router();
 
@@ -152,13 +153,7 @@ router.get("/options/contracts", async (req, res) => {
 });
 
 // ── POST /options/contracts (admin only) ──────────────────────────────────────
-router.post("/options/contracts", async (req, res) => {
-  const adminToken = req.headers["x-admin-token"];
-  if (!adminToken || adminToken !== process.env.ADMIN_TOKEN) {
-    res.status(403).json({ error: "Forbidden" });
-    return;
-  }
-
+router.post("/options/contracts", requireAdminToken, async (req, res) => {
   try {
     const { underlyingSymbol, optionType, strike, expiry, impliedVolatility } = req.body;
     if (!underlyingSymbol || !optionType || !strike || !expiry || !impliedVolatility) {
@@ -643,6 +638,101 @@ router.post("/options/exercise/:positionId", async (req, res) => {
     });
   } catch (err) {
     logger.error({ err }, "Failed to exercise option");
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// ── POST /options/cancel/:orderId ─────────────────────────────────────────────
+// Cancel an open option order and return its reserved collateral to the owner.
+router.post("/options/cancel/:orderId", async (req, res) => {
+  try {
+    const orderId = String(req.params.orderId ?? "").trim();
+    const walletAddress = typeof req.body?.walletAddress === "string" ? req.body.walletAddress.trim() : "";
+    if (!orderId || !walletAddress) {
+      res.status(400).json({ error: "orderId and walletAddress are required." });
+      return;
+    }
+    if (!await requireFinancialActionProof(req, res, walletAddress, {
+      action: "options.cancel",
+      orderId,
+    })) return;
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const { rows } = await client.query<{
+        id: string; wallet_address: string; side: string; quantity: string;
+        limit_premium: string | null; status: string;
+      }>(
+        `SELECT id, wallet_address, side, quantity, limit_premium, status
+           FROM options_orders
+          WHERE id = $1 AND wallet_address = $2
+          FOR UPDATE`,
+        [orderId, walletAddress],
+      );
+      const order = rows[0];
+      if (!order) {
+        await client.query("ROLLBACK");
+        res.status(404).json({ error: "Order not found" });
+        return;
+      }
+      if (order.status !== "open") {
+        await client.query("ROLLBACK");
+        res.status(400).json({ error: `Order is already ${order.status}` });
+        return;
+      }
+
+      const qtyRaw = parseUnits(order.quantity, LEDGER_DECIMALS);
+      const premiumRaw = parseUnits(order.limit_premium ?? "0", LEDGER_DECIMALS);
+      const premiumQtyRaw = mulPriceQty({
+        priceRaw: premiumRaw,
+        priceDecimals: LEDGER_DECIMALS,
+        quantityRaw: qtyRaw,
+        quantityDecimals: LEDGER_DECIMALS,
+        outputDecimals: LEDGER_DECIMALS,
+        rounding: "ceil",
+      });
+      const collateralRaw =
+        premiumQtyRaw *
+        BigInt(order.side === "buy" ? CONTRACT_MULTIPLIER : CONTRACT_MULTIPLIER * 10);
+      const collateralStr = formatUnits(collateralRaw, LEDGER_DECIMALS);
+
+      const updated = await client.query<{ id: string }>(
+        `UPDATE options_orders
+            SET status = 'cancelled'
+          WHERE id = $1 AND wallet_address = $2 AND status = 'open'
+          RETURNING id`,
+        [orderId, walletAddress],
+      );
+      if (updated.rows.length === 0) {
+        await client.query("ROLLBACK");
+        res.status(400).json({ error: "Order is no longer open" });
+        return;
+      }
+
+      if (collateralRaw > 0n) {
+        await client.query(
+          `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, updated_at)
+           VALUES ($1, 'USDT', $2, 0, now())
+           ON CONFLICT (wallet_address, asset_symbol)
+           DO UPDATE SET available = user_balances.available + $2, updated_at = now()`,
+          [walletAddress.toLowerCase(), collateralStr],
+        );
+      }
+      await client.query("COMMIT");
+      res.json({
+        orderId,
+        cancelled: true,
+        refundedCollateral: Number(collateralStr),
+      });
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    logger.error({ err }, "Failed to cancel option order");
     res.status(500).json({ error: "Internal server error" });
   }
 });

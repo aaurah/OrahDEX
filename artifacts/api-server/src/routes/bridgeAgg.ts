@@ -88,6 +88,7 @@ export const BRIDGE_TOKENS: Record<number, { symbol: string; name: string; addre
 
 function toWei(amount: string, decimals: number): string | null {
   try {
+    if (amount.length > 80) return null;
     if (!/^\d+(?:\.\d+)?$/.test(amount)) return null;
     const parts = amount.split(".");
     const whole = parts[0];
@@ -257,6 +258,10 @@ router.post("/build-tx", async (req: Request, res: Response) => {
     }
     if (!isUnsignedEvmQuantity(tx.value)) {
       throw new Error("Bridge provider returned an invalid native-token amount.");
+    }
+    const expectedValue = fromToken.isNative ? amountInWei : "0";
+    if (BigInt(tx.value) !== BigInt(expectedValue)) {
+      throw new Error("Bridge provider returned a transaction value that does not match the quoted amount.");
     }
     res.json({ tx });
   } catch (e: unknown) {

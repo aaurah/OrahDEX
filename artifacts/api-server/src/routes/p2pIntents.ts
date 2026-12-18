@@ -47,11 +47,11 @@ const P2P_SETTLEMENT_DISABLED = {
 };
 
 router.use((req, res, next) => {
-  const isDisabledWrite = req.method === "POST" && (
-    (req.path === "/p2p/challenge" && ["post", "fill"].includes(req.body?.action)) ||
-    req.path === "/p2p/intents" ||
-    /^\/p2p\/intents\/[^/]+\/fill$/.test(req.path)
-  );
+  // Express routes case-insensitively and tolerates trailing slashes, so the
+  // gate must normalize the path before matching. All POST writes under /p2p
+  // are disabled; DELETE cancellation remains available.
+  const path = (req.path || "/").toLowerCase().replace(/\/+/g, "/").replace(/\/+$/, "") || "/";
+  const isDisabledWrite = req.method === "POST" && (path === "/p2p" || path.startsWith("/p2p/"));
   if (isDisabledWrite) return res.status(503).json(P2P_SETTLEMENT_DISABLED);
   return next();
 });

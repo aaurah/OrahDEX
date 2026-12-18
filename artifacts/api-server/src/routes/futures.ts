@@ -17,10 +17,16 @@ const router: IRouter = Router();
 
 // Futures execution is disabled until wallet funding, settlement, and recovery
 // are independently verified. A read-only external reference feed is separate.
-const TRADING_PATHS = ["/futures/open", "/futures/close", "/futures/deposit", "/futures/positions", "/futures/margin/deposit"];
+function normalizedGatePath(path: string): string {
+  return (path || "/").toLowerCase().replace(/\/+/g, "/").replace(/\/+$/, "") || "/";
+}
+
 router.use((req, res, next) => {
   // Allow read-only inspection of preserved rows; every futures mutation is blocked.
-  const isTrading = req.method !== "GET" && TRADING_PATHS.some(p => req.path.startsWith(p));
+  // Express routes case-insensitively and tolerates trailing slashes, so the gate
+  // must normalize the path before matching.
+  const path = normalizedGatePath(req.path);
+  const isTrading = req.method !== "GET" && (path === "/futures" || path.startsWith("/futures/"));
   if (isTrading) {
     return res.status(503).json({
       error: "Futures trading is unavailable until wallet funding, settlement, and recovery are verified.",
@@ -249,6 +255,18 @@ router.post("/futures/positions", async (req, res) => {
     const entryPrice: number = parseFloat(rawEntry);
     const leverage  = parseFloat(body.leverage);
     const quantity  = parseFloat(body.quantity);
+    if (body.side !== "long" && body.side !== "short") {
+      res.status(400).json({ error: "side must be 'long' or 'short'" });
+      return;
+    }
+    if (!Number.isFinite(leverage) || leverage < 1 || leverage > 100) {
+      res.status(400).json({ error: "leverage must be between 1 and 100" });
+      return;
+    }
+    if (!Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(entryPrice) || entryPrice <= 0) {
+      res.status(400).json({ error: "quantity and entry price must be positive numbers" });
+      return;
+    }
     const margin    = (entryPrice * quantity) / leverage;
 
     const walletSource = body.walletSource === "external" ? "external"

@@ -321,38 +321,19 @@ export interface BsvWalletResult {
 }
 
 /**
- * Returns existing or freshly-generated addresses for an EVM wallet.
+ * Returns existing or freshly-generated custodial addresses for an EVM wallet.
  *
- * If `phantomBtcAddress` is provided (from Phantom's Bitcoin provider),
- * that address is used for all three forks instead of generating a random
- * custodial key. This ensures the BTC address shown in OrahDEX matches
- * what the user sees in their Phantom wallet.
+ * Caller-supplied external addresses are never accepted here: binding a
+ * third-party address to an EVM account would let the deposit watcher credit
+ * that address's existing balance to the caller. Only server-generated keys
+ * are stored.
  */
 export async function getOrCreateBsvWallet(
   evmAddress: string,
-  phantomBtcAddress?: string,
 ): Promise<BsvWalletResult> {
   await ensureTable();
 
   const evmLower = evmAddress.toLowerCase();
-
-  const BTC_ADDR_RE = /^(1[1-9A-HJ-NP-Za-km-z]{25,34}|3[1-9A-HJ-NP-Za-km-z]{25,34}|bc1[a-zA-HJ-NP-Z0-9]{25,90}|tb1[a-zA-HJ-NP-Z0-9]{25,90})$/;
-
-  if (phantomBtcAddress && BTC_ADDR_RE.test(phantomBtcAddress)) {
-    await pool.query(
-      `INSERT INTO internal_bsv_wallets (evm_address, bsv_address, bch_address, encrypted_key)
-       VALUES ($1, $2, $2, 'phantom-native')
-       ON CONFLICT (evm_address)
-       DO UPDATE SET bsv_address = $2, bch_address = $2`,
-      [evmLower, phantomBtcAddress],
-    );
-    return {
-      bsvAddress: phantomBtcAddress,
-      btcAddress: phantomBtcAddress,
-      bchAddress: phantomBtcAddress,
-      isNew: false,
-    };
-  }
 
   const { rows } = await pool.query<{ bsv_address: string; bch_address: string; encrypted_key: string }>(
     "SELECT bsv_address, bch_address, encrypted_key FROM internal_bsv_wallets WHERE evm_address = $1",
@@ -361,20 +342,39 @@ export async function getOrCreateBsvWallet(
 
   if (rows.length > 0) {
     const bsvAddress = rows[0].bsv_address;
-    return { bsvAddress, btcAddress: bsvAddress, bchAddress: bsvAddress, isNew: false };
+    return { bsvAddress, btcAddress: bsvAddress, bchAddress: rows[0].bch_address || bsvAddress, isNew: false };
   }
 
   const { privateKeyHex, legacyAddress, bchAddress } = generateKeypair();
   const enc = encrypt(privateKeyHex);
 
-  await pool.query(
+  const inserted = await pool.query<{ bsv_address: string; bch_address: string }>(
     `INSERT INTO internal_bsv_wallets (evm_address, bsv_address, bch_address, encrypted_key)
      VALUES ($1, $2, $3, $4)
-     ON CONFLICT (evm_address) DO NOTHING`,
+     ON CONFLICT (evm_address) DO NOTHING
+     RETURNING bsv_address, bch_address`,
     [evmLower, legacyAddress, bchAddress, enc],
   );
+  if (inserted.rows[0]) {
+    return {
+      bsvAddress: inserted.rows[0].bsv_address,
+      btcAddress: inserted.rows[0].bsv_address,
+      bchAddress: inserted.rows[0].bch_address || inserted.rows[0].bsv_address,
+      isNew: true,
+    };
+  }
 
-  return { bsvAddress: legacyAddress, btcAddress: legacyAddress, bchAddress, isNew: true };
+  // A concurrent request stored a wallet first. Return the stored address,
+  // never the freshly generated address whose key was discarded.
+  const { rows: raced } = await pool.query<{ bsv_address: string; bch_address: string }>(
+    "SELECT bsv_address, bch_address FROM internal_bsv_wallets WHERE evm_address = $1",
+    [evmLower],
+  );
+  if (raced[0]) {
+    const bsvAddress = raced[0].bsv_address;
+    return { bsvAddress, btcAddress: bsvAddress, bchAddress: raced[0].bch_address || bsvAddress, isNew: false };
+  }
+  throw new Error("Failed to load the internal BSV wallet after creation.");
 }
 
 /** Retrieves addresses (returns null if not yet provisioned). */

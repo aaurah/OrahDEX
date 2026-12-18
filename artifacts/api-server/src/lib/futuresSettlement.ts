@@ -359,6 +359,9 @@ export async function openFuturesPosition(
     margin, quantity, entryPrice, fundingRef,
   } = params;
 
+  if (side !== "long" && side !== "short") {
+    throw new Error(`INVALID_SIDE: side must be long or short, got ${String(side)}`);
+  }
   const leverageNumber = Number(leverage);
   if (!Number.isFinite(leverageNumber) || leverageNumber < 1 || leverageNumber > MAX_FUTURES_LEVERAGE) {
     throw new Error(
@@ -495,6 +498,9 @@ export async function closeFuturesPosition(
     const quantityRaw = parseUnits(pos.quantity, QTY_DECIMALS);
     const marginRaw = moneyRaw(pos.margin);
 
+    if (pos.side !== "long" && pos.side !== "short") {
+      throw new Error(`INVALID_SIDE:${pos.side}`);
+    }
     const priceDiffRaw = markRaw - entryRaw;
     const absDiffRaw = priceDiffRaw < 0n ? -priceDiffRaw : priceDiffRaw;
     const absolutePnlRaw = mulPriceQty({
@@ -505,7 +511,9 @@ export async function closeFuturesPosition(
       outputDecimals: MONEY_DECIMALS,
       rounding: "floor",
     });
-    const realizedPnlRaw = pos.side === "long" ? absolutePnlRaw : -absolutePnlRaw;
+    // Long profits when price rises; short profits when price falls.
+    const favorable = pos.side === "long" ? priceDiffRaw >= 0n : priceDiffRaw <= 0n;
+    const realizedPnlRaw = favorable ? absolutePnlRaw : -absolutePnlRaw;
 
     const takerFeeRate = await getTakerFeeRate(pos.symbol);
     const notionalRaw = mulPriceQty({

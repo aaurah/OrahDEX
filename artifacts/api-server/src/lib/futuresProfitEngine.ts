@@ -272,7 +272,9 @@ async function runLiquidationCycle(): Promise<void> {
         outputDecimals: MONEY_DECIMALS,
         rounding: "floor",
       });
-      const upnlRaw = pos.side === "long" ? absPnlRaw : -absPnlRaw;
+      // Long profits when price rises; short profits when price falls.
+      const favorable = pos.side === "long" ? priceDiffRaw >= 0n : priceDiffRaw <= 0n;
+      const upnlRaw = favorable ? absPnlRaw : -absPnlRaw;
       const upnlPct = (Number(formatUnits(upnlRaw, MONEY_DECIMALS)) / Number(formatUnits(marginRaw, MONEY_DECIMALS))) * 100;
       try {
         await withRetry(() => pool.query(

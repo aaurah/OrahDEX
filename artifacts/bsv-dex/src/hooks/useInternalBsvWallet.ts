@@ -16,45 +16,11 @@ import { useEffect, useRef } from "react";
 import { useWalletStore } from "@/store/useWalletStore";
 import { API_BASE } from "@/lib/api";
 
-const BTC_ADDR_RE = /^(1[1-9A-HJ-NP-Za-km-z]{25,34}|3[1-9A-HJ-NP-Za-km-z]{25,34}|bc1[a-zA-HJ-NP-Z0-9]{25,90}|tb1[a-zA-HJ-NP-Z0-9]{25,90})$/;
-
-async function getPhantomBtcAddress(): Promise<string | null> {
-  try {
-    const btcProvider = (window as any).phantom?.bitcoin;
-    if (!btcProvider) return null;
-
-    const accounts: Array<{ address: string; addressType: string } | string> =
-      await btcProvider.requestAccounts();
-    if (!accounts?.length) return null;
-
-    let addr: string | null = null;
-
-    if (typeof accounts[0] === "string") {
-      addr = accounts[0];
-    } else {
-      const typed = accounts as Array<{ address: string; addressType: string }>;
-      addr =
-        typed.find(a => a.addressType === "p2wpkh")?.address ??
-        typed.find(a => a.addressType === "p2tr")?.address ??
-        typed.find(a => a.addressType !== "p2sh")?.address ??
-        typed[0]?.address ??
-        null;
-    }
-
-    if (!addr || !BTC_ADDR_RE.test(addr)) return null;
-    return addr;
-  } catch {
-    return null;
-  }
-}
-
-async function persistToServer(evmAddress: string, phantomBtcAddr?: string) {
-  const body: Record<string, string> = { evmAddress };
-  if (phantomBtcAddr) body.phantomBtcAddress = phantomBtcAddr;
+async function persistToServer(evmAddress: string) {
   const r = await fetch(`${API_BASE}/user/bsv-wallet`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ evmAddress }),
   });
   if (!r.ok) throw r.status;
   return r.json() as Promise<{ bsvAddress: string; btcAddress: string; bchAddress: string; isNew: boolean }>;
@@ -78,38 +44,13 @@ export function useInternalBsvWallet() {
       return;
     }
 
-    const hasPhantomBitcoin = !!(window as any).phantom?.bitcoin;
-
-    const refKey = `${address}:${hasPhantomBitcoin ? "phantom" : "custodial"}`;
+    const refKey = `${address}:custodial`;
     if (provisionedFor.current === refKey) return;
     provisionedFor.current = refKey;
 
     let cancelled = false;
 
     (async () => {
-      if (hasPhantomBitcoin) {
-        const phantomBtcAddr = await getPhantomBtcAddress();
-        if (cancelled) return;
-
-        if (phantomBtcAddr) {
-          if (phantomBtcAddr === internalBtcAddress &&
-              phantomBtcAddr === internalBsvAddress &&
-              phantomBtcAddr === internalBchAddress) {
-            return;
-          }
-          try {
-            await persistToServer(address, phantomBtcAddr);
-          } catch (err) {
-            console.warn("[OrahDEX] Failed to persist Phantom BTC address:", err);
-          }
-          if (cancelled) return;
-          setInternalBtc(phantomBtcAddr);
-          setInternalBsv(phantomBtcAddr);
-          setInternalBch(phantomBtcAddr);
-          return;
-        }
-      }
-
       const allPresent = !!internalBsvAddress && !!internalBtcAddress && !!internalBchAddress;
       if (allPresent) return;
 

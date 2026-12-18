@@ -176,7 +176,17 @@ export async function settleFundingPayments(symbol: string): Promise<void> {
   }
 }
 
+// Keep funding settlement and liquidation off until futures funding and
+// settlement are independently verified. This is an explicit code gate, not a
+// client or environment switch.
+const FUTURES_SETTLEMENT_ACTIVE = false;
+
 export function startFundingRateEngine(): void {
+  if (!FUTURES_SETTLEMENT_ACTIVE) {
+    logger.info("Funding rate engine is disabled until verified futures settlement is available.");
+    return;
+  }
+
   const TICK_INTERVAL_MS = 60_000; // 1 minute
 
   const run = async () => {

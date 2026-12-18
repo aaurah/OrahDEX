@@ -13,6 +13,7 @@ export type WalletRequestResource =
 const FINANCIAL_ACTIONS = new Set([
   "options.order",
   "options.exercise",
+  "options.cancel",
   "prediction.bet",
   "prediction.claim",
   "copy.deposit",

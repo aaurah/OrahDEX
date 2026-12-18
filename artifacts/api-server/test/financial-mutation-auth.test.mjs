@@ -162,6 +162,7 @@ test("unauthorized options, prediction, and CopyVault mutations stop before data
       mulPriceQty() { return 0n; },
     },
     "../lib/financialActionAuth.js": unauthorizedFinancialProof(),
+    "../middleware/adminAuth.js": { requireAdminToken() {} },
   });
 
   const optionsOrder = response();
@@ -219,7 +220,8 @@ test("unauthorized options, prediction, and CopyVault mutations stop before data
     "../lib/logger.js": { logger },
     "../lib/settlement.js": { buildSettlement() {} },
     "../lib/feeCollector.js": { recordPlatformFee() {} },
-    "../middleware/adminAuth.js": { requireAdminToken() {}, isValidAdminToken: async () => false },
+    "../middleware/adminAuth.js": { requireAdminToken() {}, getAdminSessionFromToken: async () => null },
+    "../middleware/adminPolicy.mjs": { canAdminSessionAccess: () => false, requiredAdminPermission: () => "owner:manage" },
     "../lib/financialActionAuth.js": unauthorizedFinancialProof(),
   });
   for (const [path, body] of [
@@ -253,7 +255,8 @@ test("withdrawal asset/network mismatches fail before signature checks or balanc
     "@workspace/db/schema": { withdrawalRequestsTable: {}, platformSettingsTable: {} },
     "drizzle-orm": { eq() {}, desc() {} },
     "node:crypto": crypto,
-    "../middleware/adminAuth.js": { requireAdminToken() {}, isValidAdminToken: async () => false },
+    "../middleware/adminAuth.js": { requireAdminToken() {}, getAdminSessionFromToken: async () => null },
+    "../middleware/adminPolicy.mjs": { canAdminSessionAccess: () => false, requiredAdminPermission: () => "owner:manage" },
     "../lib/withdrawalProcessor.js": {
       processWithdrawal() {},
       EVM_USE_TESTNET: false,

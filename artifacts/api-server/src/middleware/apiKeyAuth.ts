@@ -45,11 +45,19 @@ export async function loadStoredApiKeys(): Promise<StoredApiKey[]> {
   try {
     parsed = JSON.parse(rows[0].value);
   } catch {
-    throw new Error("Stored API key data is malformed.");
+    logger.error("apiKeyAuth: stored API key data is malformed; ignoring it");
+    return [];
   }
-  if (!Array.isArray(parsed)) throw new Error("Stored API key data is not a list.");
+  if (!Array.isArray(parsed)) {
+    logger.error("apiKeyAuth: stored API key data is not a list; ignoring it");
+    return [];
+  }
+  const valid: StoredApiKey[] = [];
   for (const item of parsed) {
-    if (!item || typeof item !== "object") throw new Error("Stored API key entry is malformed.");
+    if (!item || typeof item !== "object") {
+      logger.warn("apiKeyAuth: skipping malformed API key entry");
+      continue;
+    }
     const key = item as Partial<StoredApiKey>;
     if (typeof key.id !== "string" || !key.id ||
         typeof key.name !== "string" ||
@@ -57,16 +65,20 @@ export async function loadStoredApiKeys(): Promise<StoredApiKey[]> {
         !Number.isSafeInteger(key.rateLimit) || (key.rateLimit ?? 0) < 1 || (key.rateLimit ?? 0) > 10_000 ||
         (key.status !== "active" && key.status !== "revoked") ||
         typeof key.keyHash !== "string" || !/^[a-f0-9]{64}$/i.test(key.keyHash)) {
-      throw new Error("Stored API key entry failed validation.");
+      logger.warn({ id: key.id }, "apiKeyAuth: skipping invalid API key entry");
+      continue;
     }
     if (key.rateWindowStart !== undefined && (!Number.isSafeInteger(key.rateWindowStart) || key.rateWindowStart < 0)) {
-      throw new Error("Stored API key rate window is malformed.");
+      logger.warn({ id: key.id }, "apiKeyAuth: skipping API key with malformed rate window");
+      continue;
     }
     if (key.rateWindowCount !== undefined && (!Number.isSafeInteger(key.rateWindowCount) || key.rateWindowCount < 0)) {
-      throw new Error("Stored API key rate count is malformed.");
+      logger.warn({ id: key.id }, "apiKeyAuth: skipping API key with malformed rate count");
+      continue;
     }
+    valid.push(key as StoredApiKey);
   }
-  return parsed as StoredApiKey[];
+  return valid;
 }
 
 export async function saveStoredApiKeys(keys: StoredApiKey[]): Promise<void> {

@@ -149,10 +149,14 @@ async function scanTick(): Promise<void> {
   await ensureTable();
 
   // Round-robin over addresses so a large user count doesn't blow up WoC quotas
+  // Never scan legacy rows that were bound to caller-supplied external
+  // addresses (encrypted_key = 'phantom-native'). Those rows could credit a
+  // third-party address's pre-existing balance to the caller.
   const { rows: targets } = await pool.query<{ evm_address: string; bsv_address: string }>(
     `SELECT evm_address, bsv_address
      FROM internal_bsv_wallets
      WHERE bsv_address IS NOT NULL AND bsv_address <> ''
+       AND encrypted_key <> 'phantom-native'
      ORDER BY created_at NULLS LAST
      LIMIT $1 OFFSET $2`,
     [MAX_ADDRESSES_PER_TICK, _cursor],
@@ -198,7 +202,14 @@ async function scanTick(): Promise<void> {
   );
 }
 
+// Paused until the BSV deposit credit path is independently verified.
+const BSV_DEPOSIT_WATCHER_ACTIVE = false;
+
 export function startBsvDepositWatcher(): void {
+  if (!BSV_DEPOSIT_WATCHER_ACTIVE) {
+    logger.info("BSV deposit watcher is paused until deposit credit verification is complete.");
+    return;
+  }
   logger.info(
     { intervalMs: POLL_INTERVAL_MS, batch: MAX_ADDRESSES_PER_TICK },
     "BSV deposit watcher starting",

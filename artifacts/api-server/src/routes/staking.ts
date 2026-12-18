@@ -31,11 +31,10 @@ const STAKING_DISABLED = {
 };
 
 router.use((req, res, next) => {
-  const isDisabledWrite = req.method === "POST" && (
-    req.path === "/staking/challenge" ||
-    req.path === "/staking/stake" ||
-    /^\/staking\/unstake\/[^/]+$/.test(req.path)
-  );
+  // Express routes case-insensitively and tolerates trailing slashes, so the
+  // gate must normalize the path before matching.
+  const path = (req.path || "/").toLowerCase().replace(/\/+/g, "/").replace(/\/+$/, "") || "/";
+  const isDisabledWrite = req.method !== "GET" && (path === "/staking" || path.startsWith("/staking/"));
   if (isDisabledWrite) return res.status(503).json(STAKING_DISABLED);
   return next();
 });

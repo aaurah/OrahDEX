@@ -1340,11 +1340,14 @@ router.post("/user/bsv-wallet", async (req, res) => {
     res.status(400).json({ error: "evmAddress required" });
     return;
   }
+  if (phantomBtcAddress !== undefined) {
+    res.status(400).json({
+      error: "External BSV/BTC address binding is disabled. Use the server-provisioned custodial address.",
+    });
+    return;
+  }
   try {
-    const result = await getOrCreateBsvWallet(
-      evmAddress.trim(),
-      phantomBtcAddress?.trim() || undefined,
-    );
+    const result = await getOrCreateBsvWallet(evmAddress.trim());
     res.status(result.isNew ? 201 : 200).json(result);
   } catch (err) {
     logger.error({ err }, "Failed to provision internal BSV wallet");

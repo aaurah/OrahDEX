@@ -25,10 +25,10 @@ const LP_DISABLED = {
 };
 
 router.use((req, res, next) => {
-  const isDisabledWrite = req.method === "POST" && (
-    req.path === "/lp/deposit" ||
-    /^\/lp\/withdraw\/[^/]+$/.test(req.path)
-  );
+  // Express routes case-insensitively and tolerates trailing slashes, so the
+  // gate must normalize the path before matching.
+  const path = (req.path || "/").toLowerCase().replace(/\/+/g, "/").replace(/\/+$/, "") || "/";
+  const isDisabledWrite = req.method !== "GET" && (path === "/lp" || path.startsWith("/lp/"));
   if (isDisabledWrite) return res.status(503).json(LP_DISABLED);
   return next();
 });

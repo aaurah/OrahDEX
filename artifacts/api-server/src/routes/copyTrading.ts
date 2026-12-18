@@ -9,8 +9,10 @@ import { eq, and, desc, sql } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
 import { buildSettlement, type TradeSettlement } from "../lib/settlement.js";
 import { recordPlatformFee } from "../lib/feeCollector.js";
-import { requireAdminToken, isValidAdminToken } from "../middleware/adminAuth.js";
+import { requireAdminToken, getAdminSessionFromToken } from "../middleware/adminAuth.js";
+import { canAdminSessionAccess, requiredAdminPermission } from "../middleware/adminPolicy.mjs";
 import { requireFinancialActionProof } from "../lib/financialActionAuth.js";
+import { timingSafeEqual } from "node:crypto";
 
 // OrahDEX takes 10% of the vault manager's performance fee as platform revenue
 const PLATFORM_COPY_FEE_SHARE = 0.10;
@@ -28,8 +30,14 @@ function vaultLockKey(vaultId: string): string {
 
 function verifyOrchestratorSecret(secret: unknown): boolean {
   const expected = process.env.ORCHESTRATOR_SECRET;
-  if (!expected || expected.length < 16) return false;
-  return typeof secret === "string" && secret === expected;
+  if (!expected || expected.length < 16 || typeof secret !== "string") return false;
+  const a = Buffer.from(secret);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) {
+    timingSafeEqual(Buffer.alloc(1), Buffer.alloc(1));
+    return false;
+  }
+  return timingSafeEqual(a, b);
 }
 
 const router: IRouter = Router();
@@ -563,8 +571,11 @@ router.post("/copy/vaults/:id/trade", async (req, res) => {
 router.post("/copy/vaults/:id/sync-price", async (req, res) => {
   try {
     const { newTvl, secret, status } = req.body ?? {};
-    const adminToken = req.headers["x-admin-token"];
-    if (!await isValidAdminToken(adminToken) && !verifyOrchestratorSecret(secret)) {
+    const adminSession = await getAdminSessionFromToken((req.cookies as Record<string, string> | undefined)?.admin_session);
+    const adminAllowed = adminSession
+      ? canAdminSessionAccess(adminSession, requiredAdminPermission("POST", `/copy/vaults/${req.params.id}/sync-price`))
+      : false;
+    if (!adminAllowed && !verifyOrchestratorSecret(secret)) {
       res.status(403).json({ error: "Forbidden" });
       return;
     }
