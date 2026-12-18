@@ -14,27 +14,25 @@ Live at **[orahdex.com](https://orahdex.com)**
 | **Cross-Chain Bridges** | 34 bridge protocols |
 | **EVM Chains** | 69 chains — Ethereum, Base, Arbitrum, Optimism, BNB, Polygon, Avalanche, and more |
 | **Instant Swap Venues** | 6 integrated custodial swap venues |
-| **Perpetual Futures** | 931 markets, real-time feed (~150 ms), mark price, OI, funding |
-| **Settlement Layer** | Bitcoin SV (BSV) — immutable OP_RETURN proofs for every trade |
+| **Perpetual Futures** | Read-only external market references; OrahDEX execution is disabled |
+| **Settlement Layer** | Route-specific; support depends on independently verified wallet settlement |
 | **Wallets** | EVM, BSV, TRON, Bitcoin, Solana |
 
 ---
 
 ## Trading Pairs
 
-OrahDEX aggregates pairs from multiple sources into a single unified market catalog:
+OrahDEX discovers pairs from market APIs and swap providers. Counts and prices change over time. A listing or quote is not proof of executable order-book depth, wallet funding, or settlement.
 
 | Source | Pairs | Unique Coins | Live Price |
 |---|---|---|---|
-| **OrahDEX Swap Network** | 2,035,957 | 3,396 | 390,000+ |
-| **OrahDEX Catalog** | 535,244 | 1,249 | 27,668 |
-| **Extended Swap Routes** | 55,111 | 2,975 | 3,447 |
-| **Spot Orderbook** | 3,985 | 205 | 3,985 (100%) |
-| **Perpetual Futures** | 931 | 931 | 931 (100%, real-time) |
-| **Onchain Routes** | Unlimited | 1,252+ per chain × 69 chains | Live per quote |
-| **Total** | **~2.15M** | **3,396+** | — |
+| **Market references** | Varies by source | Varies by source | Only when a current priced response is available |
+| **Swap providers** | Provider-dependent | Provider-dependent | Returned per provider quote |
+| **Spot orderbook** | Enabled per verified pair and network | — | Not implied by market discovery |
+| **Perpetual futures** | External Hyperliquid references only | — | No OrahDEX order execution |
+| **On-chain routes** | Route-dependent | — | Requires a verified wallet-signing and settlement path |
 
-**Quote currencies:** USDT · BTC · BNB · BSV · ETH · USDC · DOGE · SOL · TRX · XRP
+**Quote currencies:** Shown per available market or provider route.
 
 ---
 
@@ -47,24 +45,22 @@ Every swap fires all available venues in parallel and returns the best rate:
 
 In live testing, OrahDEX onchain routes consistently outperform custodial rates.
 
-### Genesis Liquidity Engine (Virtual AMM)
-Proprietary linear bonding curve that makes every listed asset instantly tradeable — no initial liquidity provider required and no impermanent loss.
+### Liquidity
+OrahDEX liquidity deposits and withdrawals are currently disabled. No virtual or off-chain pool record represents live liquidity, funded deposits, or payable rewards.
 
 ### Perpetual Futures
-- **931 perpetual markets** with real-time price feed at ~150 ms latency
-- Mark price, open interest (USD), funding rates, and liquidation engine
-- Up to 100× leverage
+- Read-only Hyperliquid reference prices and funding rates when that feed is available
+- OrahDEX futures orders, margin, positions, and settlement are disabled
+- External reference data is not an OrahDEX position or an executable order
 
 ### Spot Orderbook
-- **3,985 live trading pairs** with 100% price coverage
-- **10 quote currencies** — USDT, BTC, BNB, BSV, ETH, USDC, DOGE, SOL, TRX, XRP
-- Limit, market, stop, and advanced conditional orders
-- On-chain settlement via BSV OP_RETURN proofs
+- Market discovery shows current priced API and provider references; a listed pair is not proof of an executable orderbook route
+- Wallet-funded orders require a verified, enabled settlement route for that exact pair and network
+- Unavailable routes fail closed; provider quotes and displayed market prices do not represent escrow depth
 
 ### Cross-Chain Swaps
-- **2M+ swap pairs** across 6 integrated venues
-- Best rate auto-selected in parallel — if one route fails, the next is tried automatically
-- 3,396 unique coins supported
+- Provider routes are separate from wallet-funded orderbook trading
+- Pair availability and current quotes depend on the selected provider and network
 
 ### Cross-Chain Bridge
 - Trustless atomic swaps via Hash Time-Locked Contracts (HTLC)
@@ -85,14 +81,15 @@ GET /api/lifi/supported?from=WBTC&to=AVAX        — quick pair coverage check
 On-chain copy trading — followers mirror leader positions with configurable allocation. Every execution recorded as a BSV OP_RETURN proof.
 
 ### P2P Market
-Peer-to-peer fiat ↔ crypto trading with escrow-based settlement and dispute resolution.
+P2P offer posting and fills are currently disabled because wallet funding, escrow settlement, and recovery are not verified. No demo offers are shown; older off-chain intents did not move funds and cannot be filled.
 
 ### OrahNFT
 Social NFT marketplace — posts are BSV inscriptions permanently anchored on-chain. Tradeable creator coins for each profile.
 
 ### Multichain Wallet
 - EVM: 69+ chains, WalletConnect compatible
-- BSV: native key derivation
+- Native Android wallet creation and import are temporarily disabled; external wallet handoff remains separate from a connected native session
+- Web passkey wallet access is separate from the native Android wallet
 - TRON: full address and transaction support
 - Bitcoin: native wallet connectivity
 - Solana: integrated
@@ -181,16 +178,17 @@ All background services run via `guardedInterval()` — automatic lock release, 
 | POST | `/api/order/place` | Place limit/stop order |
 | POST | `/api/order/cancel` | Cancel an order |
 | GET | `/api/orderbook/:pair` | Orderbook depth |
-| GET | `/api/markets` | All markets (3,985 spot + 2M+ swap pairs) |
+| GET | `/api/markets` | Market discovery; listings and reference prices do not imply trade support |
 | GET | `/api/markets/:symbol` | Single market data |
 
 ### Futures
 | Method | Endpoint | Description |
 |---|---|---|
-| POST | `/api/futures/position/open` | Open perpetual position |
-| POST | `/api/futures/position/close` | Close a position |
-| GET | `/api/futures/positions` | Open positions |
-| GET | `/api/futures/funding-rate` | Current funding rate |
+| POST | `/api/futures/open` | Disabled until wallet funding and settlement are verified (503) |
+| POST | `/api/futures/close` | Disabled until wallet funding and settlement are verified (503) |
+| GET | `/api/futures/positions` | Read-only legacy history, labelled as unfunded simulation |
+| GET | `/api/futures/funding-rates` | External reference data only; no OrahDEX settlement |
+| GET | `/api/futures/markets` | External market references only; not orderbook depth |
 
 ### Bridge (HTLC)
 | Method | Endpoint | Description |
@@ -257,16 +255,16 @@ PORT=20180 pnpm --filter @workspace/bsv-dex run dev
 
 | Module | Status |
 |---|---|
-| Spot Orderbook (3,985 pairs) | ✅ Stable |
-| Genesis VAMM | ✅ Stable |
+| Spot Orderbook | ⚠️ Only verified, enabled settlement pairs can be traded |
+| Genesis VAMM | ⚠️ Not verified for live-fund trading |
 | Universal Swap Router (custodial + onchain) | ✅ Live |
 | Onchain Routing (69 chains, 34 bridges, 36 DEXes) | ✅ Live |
 | Custodial Venues (2M+ pairs, 3,396 coins) | ✅ Live — 6 venues |
-| Perpetual Futures (931 markets, real-time) | ✅ Live |
-| Cross-Chain Bridge (HTLC) | ✅ Complete |
+| Perpetual Futures | ⚠️ External references only; execution and background settlement are disabled |
+| Cross-Chain Bridge (HTLC) | ⚠️ Route-specific; verify the route before use |
 | Multichain Wallet (EVM + BSV + TRON) | ✅ Complete |
 | CopyVault | ✅ Complete |
-| P2P Market | ✅ Complete |
+| P2P Market | ⚠️ Posting and fills are disabled; saved records are read-only |
 | OrahNFT | 🚧 In Progress |
 | Fiat On-Ramp | ⚠️ Partial |
 

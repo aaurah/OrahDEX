@@ -13,7 +13,6 @@ import {
   ChevronDown, TrendingUp, TrendingDown, Zap, History, AlertTriangle,
   Check, X, Timer, DollarSign, Shield, Target, ArrowRightLeft,
 } from "lucide-react";
-import { generateMockCandles, MOCK_TICKER } from "@/lib/mock-data";
 
 const Chart = lazy(() => import("@/components/trading/Chart").then(m => ({ default: m.Chart })));
 
@@ -484,15 +483,21 @@ export function PredictionTrading() {
           {/* Chart tab */}
           {tab === "chart" && (
             <div className="relative h-[44vh] lg:h-auto lg:flex-1 lg:min-h-[360px]">
-              <Suspense fallback={<div className="flex items-center justify-center h-full text-muted-foreground text-sm">Loading chart...</div>}>
-                <Chart
-                  symbol={symbol}
-                  interval={candleInterval}
-                  onIntervalChange={setCandleInterval}
-                  disableAutoInterval
-                  data={currentPrice > 0 ? undefined : generateMockCandles(MOCK_TICKER[symbol]?.lastPrice ?? 14.35)}
-                />
-              </Suspense>
+              {currentPrice > 0 ? (
+                <Suspense fallback={<div className="flex items-center justify-center h-full text-muted-foreground text-sm">Loading chart...</div>}>
+                  <Chart
+                    symbol={symbol}
+                    interval={candleInterval}
+                    onIntervalChange={setCandleInterval}
+                    disableAutoInterval
+                  />
+                </Suspense>
+              ) : (
+                <div className="h-full flex flex-col items-center justify-center gap-2 px-6 text-center text-sm text-muted-foreground">
+                  <AlertTriangle className="w-5 h-5 text-yellow-400" />
+                  <span>Chart unavailable: no verified live price is available for this market.</span>
+                </div>
+              )}
             </div>
           )}
 

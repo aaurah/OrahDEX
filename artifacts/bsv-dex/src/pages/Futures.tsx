@@ -3,12 +3,10 @@ import { useParams, useLocation } from "wouter";
 import { CoinLogo } from "@/components/CoinLogo";
 import { useSEO } from "@/hooks/useSEO";
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
-import { useGetTicker, useGetOrderBook, useGetOrders } from "@workspace/api-client-react";
+import { useGetOrders } from "@workspace/api-client-react";
 import { useMutation } from "@tanstack/react-query";
 import { buildOrderActionMessage, signWalletMessage } from "@/lib/tradeAuth";
 import { Chart } from "@/components/trading/Chart";
-import { OrderBook } from "@/components/trading/OrderBook";
-import { MOCK_TICKER, generateMockOrderBook, FUTURES_MARKETS } from "@/lib/mock-data";
 import { formatPrice, formatPercent, cn } from "@/lib/utils";
 import { X, ChevronDown, AlertTriangle, Wallet, Loader2, Search } from "lucide-react";
 import { useWalletStore } from "@/store/useWalletStore";
@@ -122,6 +120,8 @@ function useFundingCountdown() {
 export function FuturesTrading() {
   const { symbol: rawSymbol = "BSV-USDT-PERP" } = useParams();
   const symbol = rawSymbol.replace(/^([^-]+)-([^-]+)(-PERP)?$/, "$1/$2$3");
+  const base = symbol.split("/")[0];
+  const quote = symbol.split("/")[1]?.replace("-PERP", "") ?? "USDT";
   const seoBase = rawSymbol.split("-")[0];
 
   const { address, network, balance, chainId: walletChainId, provider, internalBsvAddress, internalEvmAddress } = useWalletStore();
@@ -138,22 +138,18 @@ export function FuturesTrading() {
       : null;
 
   useSEO({
-    title: `${seoBase} Perpetual Futures — Up to 100x Leverage`,
-    description: `Trade ${seoBase} perpetual futures on OrahDEX with up to 100x leverage. Real-time funding rate, mark price, and liquidation tools. Cross & isolated margin.`,
+    title: `${seoBase} Futures Market Reference`,
+    description: `View external ${seoBase} perpetual-market reference data. OrahDEX futures trading is currently unavailable.`,
     keywords: `${seoBase} futures, ${seoBase} perpetual, ${seoBase} leverage, crypto futures, perp trading, ${rawSymbol}, OrahDEX futures`,
     url: `/futures/${rawSymbol}`,
     jsonLd: {
       "@context": "https://schema.org",
       "@type": "WebPage",
-      "name": `${seoBase} Perpetual Futures on OrahDEX`,
-      "description": `${seoBase} perpetual futures with up to 100x leverage, cross and isolated margin`,
+      "name": `${seoBase} Futures Reference on OrahDEX`,
+      "description": "External reference data only; OrahDEX futures execution is disabled.",
     "url": `https://orahdex.com/futures/${rawSymbol}`
     }
   });
-
-  const noStoreRequest = { cache: "no-store" as const };
-  const { data: apiTicker } = useGetTicker(encodeURIComponent(symbol), { request: noStoreRequest });
-  const { data: apiOrderBook } = useGetOrderBook(encodeURIComponent(symbol), { depth: 50 }, { request: noStoreRequest });
 
   const defaultLeverage = useSettingsStore((s) => s.defaultLeverage);
   const setDefaultLeverage = useSettingsStore((s) => s.setDefaultLeverage);
@@ -243,10 +239,14 @@ export function FuturesTrading() {
   useEffect(() => {
     fetch(`${API_BASE}/futures/markets`)
       .then(r => r.ok ? r.json() : null)
-      .then(data => { if (Array.isArray(data) && data.length > 0) setLiveMarkets(data); })
+      .then(data => { setLiveMarkets(Array.isArray(data) ? data : []); })
       .catch(() => {});
   }, []);
-  const futuresMarketList = liveMarkets.length > 0 ? liveMarkets : FUTURES_MARKETS;
+  const futuresMarketList = liveMarkets.filter(m =>
+    m?.source === "hyperliquid" &&
+    m?.executionAvailable === false &&
+    Number(m.lastPrice) > 0
+  );
 
   const fetchPositions = useCallback(async () => {
     if (!address) { setPositions([]); return; }
@@ -302,8 +302,6 @@ export function FuturesTrading() {
       setClosingPositionId(null);
     }
   };
-
-  const countdown = useFundingCountdown();
 
   const isEvm = !address || network === "evm" || address.startsWith("0x");
   const nativeBal = balance ? parseFloat(balance) : 0;
@@ -391,24 +389,14 @@ export function FuturesTrading() {
     }
   };
 
-  const ticker = (apiTicker?.lastPrice && apiTicker.lastPrice > 0 ? apiTicker : null)
-    ?? MOCK_TICKER[rawSymbol]
-    ?? MOCK_TICKER["BSV-USDT"];
-  const isPositive = ticker.priceChangePercent >= 0;
-
-  function toEntries(raw: number[][], descending: boolean) {
-    const sorted = [...raw].sort((a, b) => descending ? b[0] - a[0] : a[0] - b[0]);
-    let cum = 0;
-    return sorted.map(([p, q]) => { cum += p * q; return { price: p, quantity: q, total: cum }; });
-  }
-  const rawOB = apiOrderBook as any;
-  const hasRealOB = rawOB?.bids?.length > 0 || rawOB?.asks?.length > 0;
-  const orderBook = (hasRealOB && Array.isArray(rawOB.bids[0])
-    ? { bids: toEntries(rawOB.bids, true), asks: toEntries(rawOB.asks, false) }
-    : (hasRealOB ? apiOrderBook : generateMockOrderBook(ticker.lastPrice))) as import("@workspace/api-client-react").OrderBook;
-
-  const base = symbol.split("/")[0];
-  const quote = symbol.split("/")[1]?.replace("-PERP", "") ?? "USDT";
+  const ticker = futuresMarketList.find(m => m.baseAsset === base) ?? {
+    lastPrice: 0, markPrice: null, indexPrice: null, volume24h: null,
+    openInterest: null, fundingRatePct: null, maxLeverage: null,
+    priceChangePercent24h: null,
+  };
+  const isPositive = Number(ticker.priceChangePercent24h ?? 0) >= 0;
+  const formatReferencePrice = (value: unknown) =>
+    Number(value) > 0 ? formatPrice(Number(value)) : "—";
 
   const notional = parseFloat(size || "0") * parseFloat(price || String(ticker.lastPrice));
   const margin = notional / leverage;
@@ -431,6 +419,10 @@ export function FuturesTrading() {
 
       <div className="flex flex-col h-[calc(100vh-4rem)] bg-background overflow-hidden">
 
+        <div role="status" className="px-4 py-2 border-b border-yellow-500/20 bg-yellow-500/5 text-xs text-yellow-200">
+          OrahDEX futures trading is unavailable. Prices are external references only; no OrahDEX futures orders or positions can be opened or closed.
+        </div>
+
         {/* ── Ticker header ── */}
         <div className="flex items-center gap-6 px-4 py-2.5 border-b border-border bg-card shrink-0 overflow-x-auto">
           {/* Pair selector with dropdown */}
@@ -440,7 +432,7 @@ export function FuturesTrading() {
               className="flex flex-col items-start group"
             >
               <div className="flex items-center gap-1.5">
-                <h1 className="text-lg font-bold group-hover:text-primary transition-colors">{base}/USDT Perpetual</h1>
+              <h1 className="text-lg font-bold group-hover:text-primary transition-colors">{base}/{quote} Perpetual reference</h1>
                 <ChevronDown className={cn(
                   "w-4 h-4 text-muted-foreground group-hover:text-primary transition-all shrink-0",
                   pairDropOpen && "rotate-180"
@@ -448,9 +440,9 @@ export function FuturesTrading() {
                 <span className="px-1.5 py-0.5 bg-primary/20 text-primary text-[10px] font-black rounded">PERP</span>
               </div>
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <span className="font-mono text-primary">Funding {countdown}</span>
-                <span>· Rate: <span className={cn("font-mono", ((ticker as any).fundingRatePct ?? 0.01) >= 0 ? "text-green-400" : "text-red-400")}>
-                  {((ticker as any).fundingRatePct ?? 0.0100) >= 0 ? "+" : ""}{((ticker as any).fundingRatePct ?? 0.0100).toFixed(4)}%
+                <span className="text-primary">External reference only</span>
+                <span>· Rate: <span className="font-mono">
+                  {typeof ticker.fundingRatePct === "number" ? `${ticker.fundingRatePct >= 0 ? "+" : ""}${ticker.fundingRatePct.toFixed(4)}%` : "—"}
                 </span></span>
               </div>
             </button>
@@ -494,7 +486,8 @@ export function FuturesTrading() {
                     return rows.map(m => {
                       const perpSymbol = `${m.baseAsset}-USDT-PERP`;
                       const isActive = perpSymbol === rawSymbol;
-                      const isUp = (m.priceChangePercent24h ?? m.priceChangePercent ?? 0) >= 0;
+                      const hasChange = Number.isFinite(Number(m.priceChangePercent24h));
+                      const isUp = Number(m.priceChangePercent24h ?? 0) >= 0;
                       return (
                         <button
                           key={m.symbol}
@@ -513,7 +506,7 @@ export function FuturesTrading() {
                             {formatPrice(m.lastPrice)}
                           </span>
                           <span className={cn("w-14 text-right text-[10px] font-bold tabular-nums", isUp ? "text-green-400" : "text-red-400")}>
-                            {isUp ? "+" : ""}{(m.priceChangePercent24h ?? m.priceChangePercent ?? 0).toFixed(2)}%
+                            {hasChange ? `${isUp ? "+" : ""}${Number(m.priceChangePercent24h).toFixed(2)}%` : "—"}
                           </span>
                         </button>
                       );
@@ -526,20 +519,22 @@ export function FuturesTrading() {
 
           <div className="flex flex-col shrink-0 border-l border-border pl-5">
             <span className={cn("text-xl font-mono font-bold", isPositive ? "text-green-500" : "text-red-500")}>
-              {formatPrice(ticker.lastPrice)}
+              {formatReferencePrice(ticker.lastPrice)}
             </span>
             <span className={cn("text-xs font-mono", isPositive ? "text-green-500" : "text-red-500")}>
-              {isPositive ? "+" : ""}{formatPercent(ticker.priceChangePercent)}
+              {typeof ticker.priceChangePercent24h === "number"
+                ? `${isPositive ? "+" : ""}${formatPercent(ticker.priceChangePercent24h)}`
+                : "—"}
             </span>
           </div>
 
           {[
-            { label: "Mark Price", val: formatPrice((ticker as any).markPrice ?? ticker.lastPrice) },
-            { label: "Index Price", val: formatPrice((ticker as any).indexPrice ?? ticker.lastPrice) },
-            { label: "24h High", val: formatPrice((ticker as any).high24h ?? ticker.highPrice ?? ticker.lastPrice * 1.02) },
-            { label: "24h Low", val: formatPrice((ticker as any).low24h ?? ticker.lowPrice ?? ticker.lastPrice * 0.98) },
-            { label: "24h Volume", val: (() => { const v = (ticker as any).volume24h ?? ticker.volume; return v ? `${(v / 1e6).toFixed(1)}M` : "—"; })() },
-            { label: "Open Interest", val: (() => { const oi = (ticker as any).openInterest; return oi ? `$${(oi / 1e6).toFixed(1)}M` : `$${(ticker.lastPrice * 4200 / 1e6).toFixed(1)}M`; })() },
+            { label: "Mark Price", val: formatReferencePrice(ticker.markPrice) },
+            { label: "Index Price", val: formatReferencePrice(ticker.indexPrice) },
+            { label: "24h High", val: "—" },
+            { label: "24h Low", val: "—" },
+            { label: "24h Volume", val: (() => { const v = (ticker as any).volume24h; return v ? `${(v / 1e6).toFixed(1)}M` : "—"; })() },
+            { label: "Open Interest", val: (() => { const oi = ticker.openInterest; return oi ? `$${(oi / 1e6).toFixed(1)}M` : "—"; })() },
           ].map((s) => (
             <div key={s.label} className="flex flex-col shrink-0">
               <span className="text-[10px] text-muted-foreground">{s.label}</span>
@@ -552,7 +547,9 @@ export function FuturesTrading() {
           {/* ── Left: Order book ── */}
           <div className="w-[280px] border-r border-border shrink-0 flex flex-col min-h-0">
             <div className="flex-1 min-h-0">
-              <OrderBook data={orderBook} lastPrice={ticker.lastPrice} symbol={symbol} />
+              <div className="h-full flex items-center justify-center px-4 text-center text-xs text-muted-foreground">
+                OrahDEX futures order-book data is unavailable.
+              </div>
             </div>
           </div>
 
@@ -570,8 +567,6 @@ export function FuturesTrading() {
               <div className="flex gap-0 px-3 border-b border-border text-xs font-medium shrink-0">
                 {([
                   { key: "positions", label: `Positions (${positions.length})` },
-                  { key: "orders",    label: `Open Orders (${openOrders.length})` },
-                  { key: "history",   label: `Trade History (${filledOrders.length})` },
                 ] as { key: "positions" | "orders" | "history"; label: string }[]).map((t) => (
                   <button
                     key={t.key}
@@ -603,56 +598,20 @@ export function FuturesTrading() {
                     </div>
                   ) : positions.length === 0 ? (
                     <div className="h-full flex items-center justify-center text-muted-foreground text-sm">
-                      No open positions · Place a trade to get started
+                      No legacy position records. Futures trading is unavailable.
                     </div>
                   ) : (
-                    <table className="w-full text-left text-xs font-mono">
-                      <thead className="sticky top-0 bg-card">
-                        <tr className="text-muted-foreground font-sans border-b border-border">
-                          <th className="p-2 font-medium">Pair</th>
-                          <th className="p-2 font-medium">Side</th>
-                          <th className="p-2 font-medium text-right">Size</th>
-                          <th className="p-2 font-medium text-right">Entry</th>
-                          <th className="p-2 font-medium text-right">Mark</th>
-                          <th className="p-2 font-medium text-right">Liq.</th>
-                          <th className="p-2 font-medium text-right">PnL</th>
-                          <th className="p-2 font-medium text-right">Margin</th>
-                          <th className="p-2 font-medium text-right">Action</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-border">
-                        {positions.map((p: any) => {
-                          const pnl = parseFloat(p.unrealizedPnl ?? "0");
-                          const mark = String(p.markPrice);
-                          const isClosing = closingPositionId === p.id;
-                          return (
-                            <tr key={p.id} className="hover:bg-white/5 transition-colors">
-                              <td className="p-2">{p.symbol}</td>
-                              <td className={cn("p-2 font-semibold capitalize", p.side === "long" ? "text-green-400" : "text-red-400")}>
-                                {p.side} {p.leverage}×
-                              </td>
-                              <td className="p-2 text-right">{Number(p.quantity).toFixed(4)}</td>
-                              <td className="p-2 text-right">{formatPrice(parseFloat(p.entryPrice))}</td>
-                              <td className="p-2 text-right">{formatPrice(Number(mark))}</td>
-                              <td className="p-2 text-right text-orange-400">{formatPrice(parseFloat(p.liquidationPrice))}</td>
-                              <td className={cn("p-2 text-right font-bold", pnl >= 0 ? "text-green-400" : "text-red-400")}>
-                                {pnl >= 0 ? "+" : ""}{pnl.toFixed(2)}
-                              </td>
-                              <td className="p-2 text-right">{Number(p.margin).toFixed(2)}</td>
-                              <td className="p-2 text-right">
-                                <button
-                                  onClick={() => handleClosePosition(p.id, mark)}
-                                  disabled={isClosing}
-                                  className="text-[10px] font-semibold px-2 py-0.5 rounded border border-red-500/40 text-red-400 hover:bg-red-500/10 hover:border-red-500 transition-all disabled:opacity-40 whitespace-nowrap"
-                                >
-                                  {isClosing ? <Loader2 className="w-3 h-3 animate-spin inline" /> : "Close"}
-                                </button>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
+                    <div className="p-3 space-y-2">
+                      <div className="rounded-lg border border-yellow-500/20 bg-yellow-500/5 p-2 text-[11px] text-yellow-200">
+                        These are legacy off-chain records only. They do not represent funded positions, verified PnL, or withdrawable money.
+                      </div>
+                      {positions.map((p: any) => (
+                        <div key={p.id} className="flex items-center justify-between rounded-lg border border-border/60 px-3 py-2 text-xs">
+                          <span>{p.symbol} · {p.side}</span>
+                          <span className="text-yellow-300">Unfunded simulation</span>
+                        </div>
+                      ))}
+                    </div>
                   )
                 )}
 
@@ -746,6 +705,15 @@ export function FuturesTrading() {
           </div>
 
           {/* ── Right: Order form ── */}
+          <div className="w-[300px] shrink-0 flex flex-col min-h-0 border-l border-border bg-card p-4">
+            <div className="rounded-xl border border-yellow-500/20 bg-yellow-500/5 p-4 text-xs leading-relaxed text-yellow-100">
+              <div className="font-semibold">Futures orders are disabled</div>
+              <p className="mt-2 text-yellow-100/75">
+                OrahDEX has no verified wallet-funded futures settlement or recovery route. This page will not request a wallet signature or accept an order.
+              </p>
+            </div>
+          </div>
+          <div className="hidden" aria-hidden="true">
           <div className="w-[300px] shrink-0 flex flex-col min-h-0 border-l border-border bg-card overflow-y-auto">
 
             {/* Margin mode + Leverage */}
@@ -958,6 +926,7 @@ export function FuturesTrading() {
                 Positions settle on-chain via BSV smart contract · Funding every 8h
               </p>
             </div>
+          </div>
           </div>
         </div>
       </div>

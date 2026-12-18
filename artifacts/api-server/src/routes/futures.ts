@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
 import { futuresPositionsTable, marketsTable, fundingRatesTable, fundingPaymentsTable } from "@workspace/db/schema";
-import { eq, and, desc, inArray } from "drizzle-orm";
+import { eq, and, desc } from "drizzle-orm";
 import crypto from "crypto";
 import {
   openFuturesPosition,
@@ -15,178 +15,90 @@ import { fetchHlMarkets } from "../lib/hyperliquid.js";
 
 const router: IRouter = Router();
 
-// Data-read routes (markets, funding-rates, ticker) are always available.
-// Trading stays closed until every mutation has signed intents and replay-safe
-// accounting. The previous environment switch alone was not authorization.
+// Futures execution is disabled until wallet funding, settlement, and recovery
+// are independently verified. A read-only external reference feed is separate.
 const TRADING_PATHS = ["/futures/open", "/futures/close", "/futures/deposit", "/futures/positions", "/futures/margin/deposit"];
 router.use((req, res, next) => {
-  // Keep read-only position queries available so users can still inspect open
-  // positions while signed, replay-safe futures mutations are being completed.
+  // Allow read-only inspection of preserved rows; every futures mutation is blocked.
   const isTrading = req.method !== "GET" && TRADING_PATHS.some(p => req.path.startsWith(p));
   if (isTrading) {
-    return res.status(503).json({ error: "Futures trading is temporarily unavailable pending signed wallet authorization." });
+    return res.status(503).json({
+      error: "Futures trading is unavailable until wallet funding, settlement, and recovery are verified.",
+      code: "FUTURES_SETTLEMENT_UNAVAILABLE",
+    });
   }
   return next();
 });
 
-const FUNDING_RATES = [
-  { symbol: "BSV/USDT", fundingRate: 0.0001, interval: "8h" },
-  { symbol: "BTC/USDT", fundingRate: 0.00015, interval: "8h" },
-  { symbol: "ETH/USDT", fundingRate: 0.00012, interval: "8h" },
-  { symbol: "SOL/USDT", fundingRate: 0.00008, interval: "8h" },
-  { symbol: "XRP/USDT", fundingRate: 0.00006, interval: "8h" },
-  { symbol: "BNB/USDT", fundingRate: 0.00010, interval: "8h" },
-  { symbol: "ADA/USDT", fundingRate: 0.00004, interval: "8h" },
-];
-
 // ── GET /futures/markets ─────────────────────────────────────────────────────
-// Returns the list of supported perpetual markets with live prices from the
-// sovereign price engine.
-const PERP_SYMBOLS = [
-  "BSV/USDT","BTC/USDT","ETH/USDT","SOL/USDT","XRP/USDT","BNB/USDT",
-  "ADA/USDT","DOGE/USDT","DOT/USDT","AVAX/USDT","MATIC/USDT","LINK/USDT",
-  "ARB/USDT","OP/USDT","SUI/USDT","INJ/USDT","NEAR/USDT","APT/USDT",
-];
-
+// Hyperliquid supplies reference data only. OrahDEX does not execute futures.
 router.get("/futures/markets", async (_req, res) => {
   try {
-    // Fetch DB prices and HL live data in parallel
-    const [perpMarkets, hlMarkets] = await Promise.all([
-      db.select().from(marketsTable).where(inArray(marketsTable.symbol, PERP_SYMBOLS)),
-      fetchHlMarkets().catch(() => [] as Awaited<ReturnType<typeof fetchHlMarkets>>),
-    ]);
-
-    const priceMap: Record<string, (typeof perpMarkets)[0]> = {};
-    for (const m of perpMarkets) priceMap[m.symbol] = m;
-
-    // Build a map of coin → HL market for O(1) lookup
-    const hlMap: Record<string, (typeof hlMarkets)[0]> = {};
-    for (const h of hlMarkets) hlMap[h.coin] = h;
-
-    function nextFundingTime(): string {
-      const d = new Date(); const h = d.getHours();
-      const nh = h < 8 ? 8 : h < 16 ? 16 : 24;
-      d.setHours(nh % 24, 0, 0, 0);
-      if (nh === 24) d.setDate(d.getDate() + 1);
-      return d.toISOString();
-    }
-
-    const markets = PERP_SYMBOLS.map((sym) => {
-      const m    = priceMap[sym];
-      const base = sym.split("/")[0];
-      const hl   = hlMap[base];
-
-      // Prefer HL mark/oracle prices; fall back to DB last price
-      const dbLast   = m ? parseFloat(m.lastPrice) : 0;
-      const markPrice  = hl?.markPrice  > 0 ? hl.markPrice  : dbLast;
-      const indexPrice = hl?.oraclePrice > 0 ? hl.oraclePrice : markPrice;
-
-      const chg        = m ? parseFloat(m.priceChangePercent24h ?? "0") : 0;
-      const dbVol      = m ? parseFloat(m.volume24h ?? "0") : 0;
-
-      // HL volume/OI in USD; fall back to DB volume estimate
-      const volume24h    = hl?.volume24h    > 0 ? hl.volume24h    : dbVol;
-      const openInterest = hl?.openInterest > 0 ? hl.openInterest : dbVol * 0.15;
-
-      // Real HL funding rate; fall back to static table
-      const staticRate  = FUNDING_RATES.find((r) => r.symbol === sym);
-      const fundingRate = hl?.fundingRate !== undefined
-        ? hl.fundingRate
-        : (staticRate?.fundingRate ?? 0.0001);
-
-      return {
-        symbol:                `${base}/USDT-PERP`,
-        baseAsset:             base,
-        quoteAsset:            "USDT",
-        lastPrice:             markPrice,
-        markPrice,
-        indexPrice,
-        priceChangePercent:    chg,
-        priceChangePercent24h: chg,
-        volume:                volume24h,
-        volume24h,
-        openInterest,
-        fundingRate,
-        fundingRatePct:        fundingRate * 100,
-        nextFundingTime:       nextFundingTime(),
-        maxLeverage:           hl?.maxLeverage ?? 100,
-        type:                  "futures",
-        source:                hl ? "hyperliquid" : "internal",
-      };
-    });
-
+    const hlMarkets = await fetchHlMarkets();
+    const markets = hlMarkets
+      .filter(m => Number.isFinite(m.markPrice) && m.markPrice > 0)
+      .map(m => ({
+        symbol: m.symbol,
+        baseAsset: m.coin,
+        quoteAsset: "USDT",
+        lastPrice: m.markPrice,
+        markPrice: m.markPrice,
+        indexPrice: m.oraclePrice > 0 ? m.oraclePrice : null,
+        volume24h: m.volume24h > 0 ? m.volume24h : null,
+        openInterest: m.openInterest > 0 ? m.openInterest : null,
+        fundingRate: m.fundingRate,
+        fundingRatePct: m.fundingRate * 100,
+        maxLeverage: m.maxLeverage,
+        type: "futures",
+        source: "hyperliquid",
+        executionAvailable: false,
+      }));
+    res.setHeader("Cache-Control", "no-store");
     res.json(markets);
   } catch (err) {
     res.status(500).json({ error: "Internal server error" });
   }
 });
 
-router.get("/futures/funding-rates", (_req, res) => {
-  const now = new Date();
-  const nextFunding = new Date(now.getTime());
-  const hours = nextFunding.getHours();
-  const nextHour = hours < 8 ? 8 : hours < 16 ? 16 : 24;
-  nextFunding.setHours(nextHour % 24, 0, 0, 0);
-  if (nextHour === 24) nextFunding.setDate(nextFunding.getDate() + 1);
-
-  res.json(
-    FUNDING_RATES.map((r) => ({
-      ...r,
-      nextFundingTime: nextFunding.toISOString(),
-      lastFundingRate: r.fundingRate,
-      predictedFundingRate: r.fundingRate,
-    }))
-  );
+router.get("/futures/funding-rates", async (_req, res) => {
+  try {
+    const markets = await fetchHlMarkets();
+    res.setHeader("Cache-Control", "no-store");
+    res.json(markets.map(m => ({
+      symbol: m.symbol,
+      fundingRate: m.fundingRate,
+      lastFundingRate: m.fundingRate,
+      predictedFundingRate: m.fundingRate,
+      interval: "8h",
+      source: "hyperliquid",
+      executionAvailable: false,
+    })));
+  } catch {
+    res.status(503).json({ error: "External funding references are unavailable." });
+  }
 });
 
-// ── GET /futures/funding-rate/:symbol (dynamic — from DB) ─────────────────────
+// ── GET /futures/funding-rate/:symbol (external reference only) ────────────────
 router.get("/futures/funding-rate/:symbol", async (req, res) => {
   try {
-    const symbol = decodeURIComponent(req.params.symbol).replace("-PERP", "").replace("-", "/");
-    const [latest] = await db
-      .select()
-      .from(fundingRatesTable)
-      .where(eq(fundingRatesTable.symbol, symbol))
-      .orderBy(desc(fundingRatesTable.createdAt))
-      .limit(1);
-
-    if (!latest) {
-      // Fall back to static data if the engine hasn't run yet
-      const staticRate = FUNDING_RATES.find((r) => r.symbol === symbol);
-      if (!staticRate) {
-        res.status(404).json({ error: "Symbol not found" });
-        return;
-      }
-      const now = new Date();
-      const nextFunding = new Date(now.getTime());
-      const hours = nextFunding.getHours();
-      const nextHour = hours < 8 ? 8 : hours < 16 ? 16 : 24;
-      nextFunding.setHours(nextHour % 24, 0, 0, 0);
-      if (nextHour === 24) nextFunding.setDate(nextFunding.getDate() + 1);
-      res.json({
-        symbol,
-        fundingRate:          staticRate.fundingRate,
-        fundingRatePct:       staticRate.fundingRate * 100,
-        markPrice:            null,
-        indexPrice:           null,
-        premium:              null,
-        nextFundingAt:        nextFunding.toISOString(),
-        lastFundingAt:        null,
-        source:               "static",
-      });
+    const requested = decodeURIComponent(req.params.symbol).replace("-PERP", "").replace("-", "/");
+    const market = (await fetchHlMarkets()).find(m =>
+      m.symbol === requested || m.symbol.replace("-PERP", "") === requested,
+    );
+    if (!market || !(market.markPrice > 0)) {
+      res.status(404).json({ error: "No external funding reference is available for this symbol." });
       return;
     }
-
+    res.setHeader("Cache-Control", "no-store");
     res.json({
-      symbol:               latest.symbol,
-      fundingRate:          parseFloat(latest.rate),
-      fundingRatePct:       parseFloat(latest.rate) * 100,
-      markPrice:            parseFloat(latest.markPrice),
-      indexPrice:           parseFloat(latest.indexPrice),
-      premium:              parseFloat(latest.premium),
-      nextFundingAt:        latest.nextFundingAt.toISOString(),
-      lastFundingAt:        latest.createdAt.toISOString(),
-      source:               "dynamic",
+      symbol: market.symbol,
+      fundingRate: market.fundingRate,
+      fundingRatePct: market.fundingRate * 100,
+      markPrice: market.markPrice,
+      indexPrice: market.oraclePrice > 0 ? market.oraclePrice : null,
+      premium: market.premium,
+      source: "hyperliquid",
+      executionAvailable: false,
     });
   } catch (err) {
     req.log.error({ err }, "Failed to get funding rate");
@@ -207,6 +119,7 @@ router.get("/futures/funding-history/:symbol", async (req, res) => {
       .orderBy(desc(fundingRatesTable.createdAt))
       .limit(limit);
 
+    res.setHeader("Cache-Control", "no-store");
     res.json(
       rows.map((r) => ({
         symbol:        r.symbol,
@@ -217,6 +130,9 @@ router.get("/futures/funding-history/:symbol", async (req, res) => {
         premium:       parseFloat(r.premium),
         nextFundingAt: r.nextFundingAt.toISOString(),
         timestamp:     r.createdAt.toISOString(),
+        simulation:    true,
+        verified:      false,
+        notice:        "Legacy off-chain reference record; not a settled funding payment.",
       })),
     );
   } catch (err) {
@@ -251,6 +167,10 @@ router.get("/futures/funding-payments", async (req, res) => {
         payment:      parseFloat(p.payment),
         direction:    p.direction,
         settledAt:    p.settledAt.toISOString(),
+        simulation:   true,
+        funded:       false,
+        payable:      false,
+        notice:       "Legacy off-chain funding record; no payment was settled on-chain.",
       })),
     );
   } catch (err) {
@@ -270,7 +190,7 @@ router.get("/futures/positions", async (req, res) => {
     const positions = await db
       .select()
       .from(futuresPositionsTable)
-      .where(and(eq(futuresPositionsTable.walletAddress, walletAddress), eq(futuresPositionsTable.status, "open")));
+      .where(eq(futuresPositionsTable.walletAddress, walletAddress));
 
     // Disable caching so the UI always gets fresh position data after trades
     res.setHeader("Cache-Control", "no-store");
@@ -290,10 +210,16 @@ router.get("/futures/positions", async (req, res) => {
         unrealizedPnlPercent: parseFloat(p.unrealizedPnlPercent),
         realizedPnl: parseFloat(p.realizedPnl),
         fundingFee: parseFloat(p.fundingFee),
-        status: p.status,
+        legacyStatus: p.status,
+        status: "simulation",
         txid: p.txid,
         openedAt: p.openedAt.toISOString(),
         closedAt: p.closedAt?.toISOString(),
+        simulation: true,
+        funded: false,
+        settlementAvailable: false,
+        payoutEligible: false,
+        notice: "Legacy off-chain position record. No verified futures margin or settlement backs this data.",
       }))
     );
   } catch (err) {

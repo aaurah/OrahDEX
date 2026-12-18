@@ -18,6 +18,7 @@ import { useAdminAuthStore } from "@/store/useAdminAuthStore";
 const MobileMarkets         = lazy(() => import("@/pages/mobile/MobileMarkets").then(m => ({ default: m.MobileMarkets })));
 const ExplorerPage          = lazy(() => import("@/pages/Explorer").then(m => ({ default: m.ExplorerPage })));
 const MobileTrade           = lazy(() => import("@/pages/mobile/MobileTrade").then(m => ({ default: m.MobileTrade })));
+const MobileFuturesReference = lazy(() => import("@/pages/mobile/MobileFuturesReference").then(m => ({ default: m.MobileFuturesReference })));
 const MobileWalletPortfolio = lazy(() => import("@/pages/mobile/MobileWalletPortfolio").then(m => ({ default: m.MobileWalletPortfolio })));
 const MobileSettings        = lazy(() => import("@/pages/mobile/MobileSettings").then(m => ({ default: m.MobileSettings })));
 const MobileStaking         = lazy(() => import("@/pages/mobile/MobileStaking").then(m => ({ default: m.MobileStaking })));
@@ -187,7 +188,7 @@ export function MobileTabKeeper() {
       {vis("markets")    && <Tab active={act("markets")}>    <Suspense fallback={<Skeleton />}><MobileMarkets active={act("markets")} /></Suspense></Tab>}
       {vis("swap")       && <Tab active={act("swap")}>       <Suspense fallback={<Skeleton />}><SwapPage /></Suspense></Tab>}
       {vis("trade")      && <Tab active={act("trade")}>      <Suspense fallback={<Skeleton />}><MobileTrade symbol={tradeSymbol} /></Suspense></Tab>}
-      {vis("futures")    && <Tab active={act("futures")}>    <Suspense fallback={<Skeleton />}><MobileTrade symbol={futuresSymbol} /></Suspense></Tab>}
+      {vis("futures")    && <Tab active={act("futures")}>    <Suspense fallback={<Skeleton />}><MobileFuturesReference symbol={futuresSymbol} /></Suspense></Tab>}
       {vis("wallet")     && <Tab active={act("wallet")}>     <Suspense fallback={<Skeleton />}><MobileWalletPortfolio defaultTab={location === "/wallet" ? "wallet" : location === "/portfolio" ? "portfolio" : undefined} /></Suspense></Tab>}
       {vis("settings")   && <Tab active={act("settings")}>   <Suspense fallback={<Skeleton />}><MobileSettings /></Suspense></Tab>}
       {vis("staking")    && <Tab active={act("staking")}>    <Suspense fallback={<Skeleton />}><MobileStaking /></Suspense></Tab>}

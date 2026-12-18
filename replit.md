@@ -93,11 +93,13 @@ lib/
 - Historical Ethereum fill discovery is disabled by default. `EVM_ORDERBOOK_SETTLEMENT_DISCOVERY_ENABLED=true` explicitly opts into bounded receipt-only backfill for existing local order pairs; obtain separate approval before enabling production data repair. It never broadcasts transactions or imports unknown wallets' orders.
 - BSV and other non-EVM settlement paths must be verified independently; provider quotes do not count as wallet-to-wallet escrow.
 - CopyVault ERC4626-style copy trading
-- AMM liquidity pools (OrahPair/Factory/Router on Sepolia)
-- Native HD wallet (BIP39/44: EVM, BTC, BSV, SOL, XRP, LTC, DOGE) — passkey-encrypted, named on import
+- AMM liquidity deposits and withdrawals are disabled until funded balances and real settlement are verified; legacy pool records are not funds or rewards
+- Native Android wallet create/import is disabled because the former derivation did not create secure signing keys; external wallet handoff remains available, and browser passkey wallets are a separate session
 - Fiat on-ramp via Stripe → LetsExchange / SimpleSwap
 - Social NFT marketplace (BSV inscriptions)
-- **Staking Hub** (`/staking`): 43 PoS coins, 10 external providers (Lido, Everstake, Validatrium, Ankr, Chorus One, Rocket Pool, Marinade, Stakefish, Figment, P2P.org) with deep-link staking URLs; OrahDEX-native fixed-APY staking with lock periods (30/60/90/180d bonus rates) backed by `staking_positions` DB table
+- **Staking Hub** (`/staking`): native staking deposits, withdrawals, and rewards are disabled until wallet funding and settlement are verified; legacy position rows are marked as simulations. External provider terms and rates are not verified by OrahDEX.
+- Futures execution and P2P offer posting/fills are disabled until wallet-funded settlement and recovery are verified; any external futures data is reference-only.
+- Market prices, listings, and provider quotes are not order-book depth or proof of trade readiness; do not restore static mock fallbacks.
 - Admin panel with routing profiles, fee management, and system health
 
 ## User preferences

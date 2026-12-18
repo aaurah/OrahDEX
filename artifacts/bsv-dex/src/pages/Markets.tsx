@@ -4,14 +4,7 @@ import { CoinLogo } from "@/components/CoinLogo";
 import { useStagedMarkets as useGetMarkets, useMarketSearch, useVenueCatalog } from "@/hooks/useStagedMarkets";
 import { useSEO } from "@/hooks/useSEO";
 import {
-  USDT_MARKETS, USDC_MARKETS, TUSD_MARKETS, USDD_MARKETS,
-  BSV_MARKETS, BTC_MARKETS, ETH_MARKETS, BCH_MARKETS, BNB_MARKETS,
-  MATIC_MARKETS, AVAX_MARKETS, ARB_MARKETS, OP_MARKETS, FTM_MARKETS, CRO_MARKETS,
-  BASE_MARKETS, LINEA_MARKETS, ZK_MARKETS, SCR_MARKETS, MNT_MARKETS,
-  AI_MARKETS, SOL_MARKETS, MEME_MARKETS, DEFI_MARKETS, NEW_MARKETS,
-  FUTURES_MARKETS,
-  GAMING_MARKETS, COSMOS_MARKETS,
-  RWA_MARKETS, EXCHANGE_MARKETS, DEPIN_MARKETS, BRC20_MARKETS,
+  NEW_MARKETS,
   UNISWAP_MARKETS, PANCAKE_MARKETS,
 } from "@/lib/mock-data";
 import { formatPrice, formatVolume, cn } from "@/lib/utils";
@@ -69,7 +62,7 @@ const TAB_META: TabMeta[] = [
   { id: "new",       label: "NEW",          color: "text-green-400",   desc: "Recently listed" },
   { id: "usd",       label: "USD",          color: "text-blue-400",    desc: "Stablecoin markets" },
   { id: "btc",       label: "BTC",          color: "text-orange-400",  desc: "All pairs quoted in BTC" },
-  { id: "bsv",       label: "BSV",          color: "text-green-400",   desc: "All pairs quoted in BSV · On-chain settlement" },
+  { id: "bsv",       label: "BSV",          color: "text-green-400",   desc: "Priced market references quoted in BSV" },
   { id: "eth",       label: "ETH",          color: "text-violet-400",  desc: "All pairs quoted in ETH" },
   { id: "bnb",       label: "BNB",          color: "text-green-400",  desc: "All pairs quoted in BNB · BSC" },
   { id: "matic",     label: "MATIC",        color: "text-purple-400",  desc: "All pairs quoted in MATIC · Polygon" },
@@ -78,7 +71,7 @@ const TAB_META: TabMeta[] = [
   { id: "op",        label: "OP",           color: "text-red-400",     desc: "All pairs quoted in OP · Optimism" },
   { id: "ftm",       label: "FTM",          color: "text-blue-400",    desc: "All pairs quoted in FTM · Fantom" },
   { id: "cro",       label: "CRO",          color: "text-indigo-400",  desc: "All pairs quoted in CRO · Cronos" },
-  { id: "base",      label: "BASE",         color: "text-blue-400",    desc: "Curated Base L2 pairs · Live prices via DexScreener" },
+  { id: "base",      label: "BASE",         color: "text-blue-400",    desc: "Base pairs with a current provider price" },
   { id: "linea",     label: "LINEA",        color: "text-violet-400",  desc: "All pairs quoted in LINEA · MetaMask L2" },
   { id: "zk",        label: "ZK",           color: "text-indigo-300",  desc: "All pairs quoted in ZK · zkSync Era" },
   { id: "scr",       label: "SCROLL",       color: "text-orange-300",  desc: "All pairs quoted in SCR · Scroll L2" },
@@ -96,7 +89,7 @@ const TAB_META: TabMeta[] = [
   { id: "rwa",       label: "RWA",          color: "text-yellow-400",  desc: "Real World Assets · tokenized gold, T-bills, real estate" },
   { id: "exchange",  label: "EXCHANGE",     color: "text-orange-400",  desc: "Exchange tokens · CEX utility & governance tokens" },
   { id: "brc20",     label: "BRC-20",       color: "text-orange-400",  desc: "BRC-20 tokens & Bitcoin Ordinals · on-chain Bitcoin assets" },
-  { id: "futures",   label: "Futures",      color: "text-red-400",     desc: "Perpetual futures · Up to 100× leverage" },
+  { id: "futures",   label: "Futures",      color: "text-red-400",     desc: "External reference data only · OrahDEX trading unavailable" },
 ];
 
 function normalise(m: any): any {
@@ -117,31 +110,17 @@ function normalise(m: any): any {
 }
 
 
-const STABLE_MOCK: Record<UsdSub, any[]> = {
-  USDT: USDT_MARKETS, USDC: USDC_MARKETS, TUSD: TUSD_MARKETS, USDD: USDD_MARKETS,
-};
-
-const ALL_MOCK = () => [
-  ...USDT_MARKETS, ...USDC_MARKETS, ...TUSD_MARKETS, ...USDD_MARKETS,
-  ...BSV_MARKETS, ...BTC_MARKETS, ...ETH_MARKETS, ...BCH_MARKETS,
-  ...AI_MARKETS, ...DEPIN_MARKETS, ...MEME_MARKETS, ...DEFI_MARKETS,
-  ...UNISWAP_MARKETS, ...PANCAKE_MARKETS,
-  ...BASE_MARKETS,
-  ...GAMING_MARKETS, ...COSMOS_MARKETS,
-  ...RWA_MARKETS, ...EXCHANGE_MARKETS, ...BRC20_MARKETS,
-].map(normalise);
-
 export function Markets() {
   useSEO({
-    title: "Crypto Markets — 500+ Trading Pairs · Every Coin",
-    description: "Trade every cryptocurrency on OrahDEX — 500+ spot pairs across BTC, ETH, SOL, all Layer 1s, Layer 2s, DeFi, Gaming, Cosmos, AI/DePIN, Meme, RWA, BRC-20 & more. Live prices from CoinGecko.",
+    title: "Live Crypto Market References",
+    description: "Browse currently priced market references from configured market and provider feeds. A displayed quote does not mean OrahDEX trading is enabled for that pair.",
     keywords: "crypto markets, bitcoin price, ethereum price, BSV price, live crypto prices, spot trading pairs, OrahDEX markets",
     url: "/",
     jsonLd: {
       "@context": "https://schema.org",
       "@type": "ItemList",
       "name": "OrahDEX Cryptocurrency Markets",
-      "description": "Live cryptocurrency trading pairs on OrahDEX",
+      "description": "Priced cryptocurrency market references; route availability is checked separately.",
       "url": "https://orahdex.com/"
     }
   });
@@ -298,39 +277,12 @@ export function Markets() {
    * Build a symbol → live-price map from the API response.
    * Mock data always provides the FULL pair list; API prices enrich it.
    */
-  const livePrice = new Map<string, any>(raw.map((m: any) => [m.symbol, m]));
-
   // Live on-chain data from GeckoTerminal (chain/category tabs, cached 90s)
   const { data: geckoRows } = useGeckoTerminalPools(tab);
   // Full Base chain token catalog from CoinGecko (base tab only, cached 1h)
   const { data: baseTokenList } = useBaseTokenList(tab === "base");
   // DexScreener prices for catalog tokens not covered by GeckoTerminal (cached 60s)
   const basePrices = useBaseTokenPrices(baseTokenList, tab === "base" && baseTokenList.length > 0);
-
-  /** Enrich a mock pair list with live prices from the API where available. */
-  const enrich = (mock: any[]): any[] =>
-    mock.map(m => {
-      const live = livePrice.get(m.symbol);
-      if (!live) return m;
-      return { ...m, lastPrice: live.lastPrice, priceChangePercent24h: live.priceChangePercent24h, volume24h: live.volume24h, marketCap: live.marketCap ?? m.marketCap };
-    });
-
-  /** Live markets from API grouped by quote asset (for full pair display). */
-  const liveByQuote = (quote: string) => {
-    const live = raw.filter(m => m.quoteAsset === quote && m.type !== "futures");
-    return live.length > 0 ? live : null;
-  };
-  const liveBsv   = liveByQuote("BSV");
-  const liveBtc   = liveByQuote("BTC");
-  const liveEth   = liveByQuote("ETH");
-  const liveBnb   = liveByQuote("BNB");
-  const liveBch   = liveByQuote("BCH");
-  const liveMatic = liveByQuote("MATIC");
-  const liveAvax  = liveByQuote("AVAX");
-  const liveArb   = liveByQuote("ARB");
-  const liveOp    = liveByQuote("OP");
-  const liveFtm   = liveByQuote("FTM");
-  const liveCro   = liveByQuote("CRO");
 
   /** Only show pairs that are in the DB and have a real price (tradeable) */
   const tradeable = (arr: any[]) =>
@@ -414,27 +366,28 @@ export function Markets() {
       case "ftm":     return dbByQuote("FTM");
       case "cro":     return dbByQuote("CRO");
       case "base": {
-        let all = enrich(BASE_MARKETS.map(normalise));
-        // Gecko merge: update prices + append priced tokens not in the static list
-        if (geckoRows.length) {
-          const geckoByBase = new Map(geckoRows.map((g: any) => [g.base, g]));
-          const updated = all.map((r: any) => { const g = geckoByBase.get(r.baseAsset); return g && g.price > 0 ? { ...r, lastPrice: g.price, priceChangePercent24h: g.chg } : r; });
-          const existingBases = new Set(updated.map((r: any) => r.baseAsset));
-          const extra = geckoRows.filter((g: any) => !existingBases.has(g.base) && g.price > 0).map((g: any) => normalise({ symbol: g.symbol, baseAsset: g.base, quoteAsset: g.quote, lastPrice: g.price, priceChangePercent24h: g.chg, volume24h: g.vol, type: "spot" }));
-          all = [...updated, ...extra];
+        const bySymbol = new Map<string, any>();
+        raw
+          .filter((m: any) => String(m.network ?? "").toLowerCase().includes("base") && Number(m.lastPrice) > 0)
+          .forEach((m: any) => bySymbol.set(m.symbol, normalise(m)));
+        geckoRows
+          .filter((g: any) => g.price > 0)
+          .forEach((g: any) => bySymbol.set(g.symbol, normalise({
+            symbol: g.symbol, baseAsset: g.base, quoteAsset: g.quote,
+            lastPrice: g.price, priceChangePercent24h: g.chg,
+            volume24h: g.vol, type: "spot",
+          })));
+        for (const token of baseTokenList) {
+          const price = basePrices.get(token.symbol);
+          if (!price || price.price <= 0) continue;
+          const symbol = `${token.symbol}/USDC`;
+          if (!bySymbol.has(symbol)) bySymbol.set(symbol, normalise({
+            symbol, baseAsset: token.symbol, quoteAsset: "USDC",
+            lastPrice: price.price, priceChangePercent24h: price.chg,
+            volume24h: price.vol, type: "spot",
+          }));
         }
-        // Base token list: append all ~2300 Base chain catalog tokens not already shown
-        if (baseTokenList.length) {
-          const existingBases = new Set(all.map((r: any) => r.baseAsset));
-          const listExtra = baseTokenList
-            .filter(t => !existingBases.has(t.symbol))
-            .map(t => {
-              const dp = basePrices.get(t.symbol);
-              return normalise({ symbol: `${t.symbol}/USDC`, baseAsset: t.symbol, quoteAsset: "USDC", lastPrice: dp?.price ?? 0, priceChangePercent24h: dp?.chg ?? 0, volume24h: dp?.vol ?? 0, type: "spot" });
-            });
-          all = [...all, ...listExtra];
-        }
-        return all;
+        return [...bySymbol.values()];
       }
       case "linea":   return dbByQuote("LINEA");
       case "zk":      return dbByQuote("ZK");
@@ -498,7 +451,7 @@ export function Markets() {
       case "op":        return dbQ("OP");
       case "ftm":       return dbQ("FTM");
       case "cro":       return dbQ("CRO");
-      case "base":      return dbS(BASE_MARKETS);
+      case "base":      return getMarkets().length;
       case "linea":     return dbQ("LINEA");
       case "zk":        return dbQ("ZK");
       case "scr":       return dbQ("SCR");
@@ -578,27 +531,23 @@ export function Markets() {
 
   /* ── Cross-rate: BTC price & BSV price for every row ── */
   const { prices: liveCrossRates } = useWalletPrices();
-  const BTC_USD = liveCrossRates.BTC.usd || 83000;
-  const BSV_USD = liveCrossRates.BSV.usd || 14;
-  const ETH_USD = liveCrossRates.ETH.usd || 2400;
+  const BTC_USD = liveCrossRates.BTC?.usd ?? 0;
+  const BSV_USD = liveCrossRates.BSV?.usd ?? 0;
 
-  const QUOTE_USD: Record<string, number> = {
-    USDT: 1, USDC: 1, TUSD: 1, USDD: 1, FDUSD: 1,
-    BTC: BTC_USD, ETH: ETH_USD, BSV: BSV_USD,
-    BNB: 580, BCH: 320, SOL: 130, MATIC: 0.32,
-    AVAX: 18, ARB: 0.42, OP: 0.70, FTM: 0.51,
-    CRO: 0.085, TRX: 0.24, DOT: 6.8, ATOM: 4.2,
-    NEAR: 2.4, SUI: 2.2, APT: 5.0, INJ: 16,
-    XRP: 0.52, ADA: 0.44, DOGE: 0.12, LINK: 14.5,
-    UNI: 6.2, SAND: 0.25, MANA: 0.25,
-  };
+  const QUOTE_USD: Record<string, number> = Object.fromEntries(
+    Object.entries(liveCrossRates).map(([symbol, price]) => [
+      symbol,
+      Number(price?.usd) > 0 ? Number(price?.usd) : 0,
+    ]),
+  );
 
   function toUSD(price: number, quoteAsset: string): number {
-    return price * (QUOTE_USD[quoteAsset] ?? 1);
+    const quoteRate = QUOTE_USD[quoteAsset];
+    return quoteRate && quoteRate > 0 ? price * quoteRate : 0;
   }
 
   function fmtBTC(usd: number): string {
-    if (!usd) return "—";
+    if (!usd || !BTC_USD) return "—";
     const v = usd / BTC_USD;
     if (v >= 1)      return v.toFixed(4);
     if (v >= 0.001)  return v.toFixed(6);
@@ -606,7 +555,7 @@ export function Markets() {
   }
 
   function fmtBSV(usd: number): string {
-    if (!usd) return "—";
+    if (!usd || !BSV_USD) return "—";
     const v = usd / BSV_USD;
     if (v >= 1000)  return v.toLocaleString(undefined, { maximumFractionDigits: 2 });
     if (v >= 1)     return v.toFixed(4);

@@ -145,7 +145,7 @@ export function usePageMeta() {
       const pair = futuresMatch[1].replace(/-PERP$/, "").replace(/-/g, "/");
       meta = {
         title: `${pair} Perpetual Futures${S}`,
-        description: `Trade ${pair} perpetual futures on OrahDEX. Up to 100x leverage, real-time funding rates, deep liquidity.`,
+        description: `View external ${pair} perpetual futures references on OrahDEX. Futures order execution is currently disabled.`,
       };
     } else if (portfolioCoinMatch) {
       const coin = portfolioCoinMatch[1].toUpperCase();

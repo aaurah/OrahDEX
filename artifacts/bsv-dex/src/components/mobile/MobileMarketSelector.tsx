@@ -5,12 +5,10 @@ import { CoinInfoSheet } from "@/components/mobile/CoinInfoSheet";
 import { useLocation } from "wouter";
 import { CoinLogo } from "@/components/CoinLogo";
 import {
-  USDT_MARKETS, USDC_MARKETS, TUSD_MARKETS, USDD_MARKETS,
   BSV_MARKETS, BTC_MARKETS, ETH_MARKETS, BCH_MARKETS, BNB_MARKETS,
   MATIC_MARKETS, AVAX_MARKETS, ARB_MARKETS, OP_MARKETS, FTM_MARKETS, CRO_MARKETS,
   MNT_MARKETS, ZK_MARKETS, SCR_MARKETS, LINEA_MARKETS,
   AI_MARKETS, SOL_MARKETS, MEME_MARKETS, DEFI_MARKETS, NEW_MARKETS,
-  FUTURES_MARKETS,
   GAMING_MARKETS, COSMOS_MARKETS,
   RWA_MARKETS, EXCHANGE_MARKETS,
   DEPIN_MARKETS, BRC20_MARKETS, UNISWAP_MARKETS, PANCAKE_MARKETS,
@@ -58,10 +56,6 @@ function tickerEndpointSymbol(symbol: string): string {
 }
 
 const USD_SUBS: UsdSub[] = ["USDT", "USDC", "TUSD", "USDD"];
-const STABLE_MOCK: Record<UsdSub, any[]> = {
-  USDT: USDT_MARKETS, USDC: USDC_MARKETS, TUSD: TUSD_MARKETS, USDD: USDD_MARKETS,
-};
-
 type Cat = "all" | "favorites" | "usd" | "new" | "btc" | "eth" | "reown" | "bnb" | "matic" | "avax" | "arb" | "op" | "ftm" | "cro" | "bch" | "bsv" | "ai" | "sol" | "meme" | "defi" | "mnt" | "zk" | "scr" | "linea" | "futures" | "gaming" | "cosmos" | "rwa" | "exchange" | "depin" | "brc20" | "uniswap" | "pancake";
 
 const CATS: { id: Cat; label: string }[] = [
@@ -141,31 +135,6 @@ const TOPIC_TABS: { id: Cat; label: string }[] = [
   { id: "futures",   label: "📈 Futures" },
 ];
 
-const ALL_POOL = [
-  ...USDT_MARKETS, ...USDC_MARKETS, ...TUSD_MARKETS, ...USDD_MARKETS,
-  ...BSV_MARKETS, ...BTC_MARKETS, ...ETH_MARKETS, ...BCH_MARKETS,
-  ...BNB_MARKETS, ...MATIC_MARKETS, ...AVAX_MARKETS, ...ARB_MARKETS,
-  ...OP_MARKETS, ...FTM_MARKETS, ...CRO_MARKETS,
-  ...MNT_MARKETS, ...ZK_MARKETS, ...SCR_MARKETS, ...LINEA_MARKETS,
-  ...AI_MARKETS, ...DEPIN_MARKETS, ...SOL_MARKETS, ...MEME_MARKETS, ...DEFI_MARKETS,
-  ...UNISWAP_MARKETS, ...PANCAKE_MARKETS,
-  ...GAMING_MARKETS, ...COSMOS_MARKETS,
-  ...RWA_MARKETS, ...EXCHANGE_MARKETS, ...BRC20_MARKETS,
-  ...NEW_MARKETS, ...FUTURES_MARKETS,
-];
-
-function dedupePool(pool: any[]) {
-  const seen = new Set<string>();
-  return pool.filter(m => {
-    const sym = m.symbol ?? `${m.baseAsset ?? m.base}-${m.quoteAsset ?? m.quote ?? "USDT"}`;
-    if (seen.has(sym)) return false;
-    seen.add(sym);
-    return true;
-  });
-}
-
-const ALL_POOL_DEDUPED = dedupePool(ALL_POOL);
-
 // Maps each OrahDEX chain category to keywords found in LE network names.
 const CAT_NETWORKS: Partial<Record<Cat, string[]>> = {
   btc:     ["bitcoin", "btc"],
@@ -222,14 +191,14 @@ function getRows(
   aosPairs: NormRow[],   // swap-only (AOS) pairs from LetsExchange
   apiRows: NormRow[],    // all DB pairs normalised
   reownRows: NormRow[],
+  futuresRows: NormRow[],
 ) {
-  const enrich = (mock: any[]): NormRow[] =>
-    mock.map(m => {
+  const enrichFromLiveCatalog = (catalog: any[]): NormRow[] =>
+    catalog.flatMap(m => {
       const n = normalise(m);
-      const live = livePrice.get(n.symbol);
-      if (!live) return n;
-      const chg = live.chg !== 0 ? live.chg : n.chg;
-      return { ...n, price: live.price, chg };
+      const live = livePrice.get(n.symbol) ?? livePrice.get(tickerEndpointSymbol(n.symbol));
+      if (!live || live.price <= 0) return [];
+      return [{ ...n, symbol: live.symbol, price: live.price, chg: live.chg }];
     });
 
   /** All DB spot pairs for a given quote currency, priced > 0, sorted by base */
@@ -271,14 +240,13 @@ function getRows(
   };
 
   /**
-   * Chain-quote tab: use all DB pairs for `quote`, supplement with AOS extras
-   * that belong to this chain's network. Falls back to static enrich if DB is empty.
+   * Chain-quote tab: use priced DB pairs and live AOS references for that network.
    */
   const chainFromDB = (quote: string, c: Cat, fallbackMock: any[]): NormRow[] => {
     const db            = dbByQuote(quote);
     const keywords      = CAT_NETWORKS[c] ?? [];
     const quotePriority = CAT_PREFERRED_QUOTE[c] ?? ["USDT", "USDC"];
-    const native        = db.length > 0 ? db : enrich(fallbackMock);
+    const native        = db.length > 0 ? db : enrichFromLiveCatalog(fallbackMock);
     return mergeAOS(native, keywords, quotePriority);
   };
 
@@ -288,7 +256,7 @@ function getRows(
    */
   const quoteAllPairs = (quote: string, fallbackMock: any[]): NormRow[] => {
     const db     = dbByQuote(quote);
-    const native = db.length > 0 ? db : enrich(fallbackMock).filter(m => m.price > 0);
+    const native = db.length > 0 ? db : enrichFromLiveCatalog(fallbackMock);
     const seenSymbols = new Set(native.map(r => r.symbol));
     const seenBases   = new Set(native.map(r => r.base));
     // Deduplicate within AOS pairs by base — same coin on multiple chains → show once (best price)
@@ -303,9 +271,9 @@ function getRows(
     return [...native, ...aos];
   };
 
-  /** Category/topic tabs that are NOT chain-quote based — keep using static enrich + AOS */
+  /** Category tabs use catalog membership only when an exact current price exists. */
   const chainRows = (mock: any[], c: Cat): NormRow[] => {
-    const native        = enrich(mock);
+    const native        = enrichFromLiveCatalog(mock);
     const keywords      = CAT_NETWORKS[c];
     const quotePriority = CAT_PREFERRED_QUOTE[c] ?? ["USDT", "USDC"];
     if (!keywords) return native;
@@ -313,8 +281,8 @@ function getRows(
   };
 
   // "All" pool = all native spot + AOS pairs not already native (priced only)
-  const nativeSymbols = new Set(ALL_POOL_DEDUPED.map((m: any) => normalise(m).symbol));
-  const nativeBases   = new Set(ALL_POOL_DEDUPED.map((m: any) => normalise(m).base));
+  const nativeSymbols = new Set(apiRows.filter(m => m.type !== "futures").map(m => m.symbol));
+  const nativeBases   = new Set(apiRows.filter(m => m.type !== "futures").map(m => m.base));
   // Deduplicate AOS by base coin — LE lists the same coin on multiple chains.
   // Keep one entry per base (highest price = most liquid network).
   const aosOnly = (() => {
@@ -332,12 +300,7 @@ function getRows(
     for (const m of apiRows) {
       if (m.type !== "futures") merged.set(m.symbol, m);
     }
-    // 2. Static-mock enriched rows — fills coins not yet in DB
-    for (const m of enrich(ALL_POOL_DEDUPED)) {
-      if (m.type !== "futures" && m.price > 0 && !merged.has(m.symbol))
-        merged.set(m.symbol, m);
-    }
-    // 3. AOS swap-only pairs not already covered by DB or mock
+    // 2. AOS swap-only pairs not already covered by the API.
     for (const m of aosOnly) {
       if (!merged.has(m.symbol)) merged.set(m.symbol, m);
     }
@@ -347,7 +310,7 @@ function getRows(
   switch (cat) {
     case "all":       return allSpot();
     case "favorites": return allSpot().filter(m => favorites.has(m.symbol));
-    case "usd":       return enrich(STABLE_MOCK[usdSub]);
+    case "usd":       return quoteAllPairs(usdSub, []);
     case "new":       return chainRows(NEW_MARKETS,   cat);
     // ── Chain-quote tabs: DB-backed ────────────────────────────────────────────
     case "btc":       return quoteAllPairs("BTC",   BTC_MARKETS);
@@ -373,13 +336,13 @@ function getRows(
     case "defi":      return chainRows(DEFI_MARKETS,     cat);
     case "gaming":    return chainRows(GAMING_MARKETS,   cat);
     case "cosmos":    return chainRows(COSMOS_MARKETS,   cat);
-    case "rwa":       return enrich(RWA_MARKETS);
-    case "exchange":  return enrich(EXCHANGE_MARKETS);
+    case "rwa":       return enrichFromLiveCatalog(RWA_MARKETS);
+    case "exchange":  return enrichFromLiveCatalog(EXCHANGE_MARKETS);
     case "depin":     return chainRows(DEPIN_MARKETS,    cat);
     case "brc20":     return chainRows(BRC20_MARKETS,    cat);
     case "uniswap":   return chainRows(UNISWAP_MARKETS,  cat);
     case "pancake":   return chainRows(PANCAKE_MARKETS,  cat);
-    case "futures":   return enrich(FUTURES_MARKETS);
+    case "futures":   return futuresRows;
     default:          return [];
   }
 }
@@ -518,6 +481,19 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
     refetchInterval: 30_000,
   });
 
+  const { data: futuresData = [] } = useQuery({
+    queryKey: ["futures-reference-markets"],
+    queryFn: async () => {
+      const response = await fetch(`${API_BASE}/futures/markets`, { cache: "no-store" });
+      if (!response.ok) throw new Error("External futures references unavailable");
+      return response.json();
+    },
+    enabled: open && mode === "futures",
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+    retry: false,
+  });
+
   const tickerSymbol = currentSymbol ? tickerEndpointSymbol(currentSymbol) : "";
   const { data: selectedTicker } = useQuery({
     queryKey: ["ticker", tickerSymbol],
@@ -603,6 +579,19 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
     return [...merged.values()];
   }, [rawApiRows, reownRows]);
 
+  const futuresRows = useMemo<NormRow[]>(() =>
+    (Array.isArray(futuresData) ? futuresData : [])
+      .filter((market: any) =>
+        market?.source === "hyperliquid" &&
+        market?.executionAvailable === false &&
+        Number(market.lastPrice) > 0
+      )
+      .map((market: any) => ({
+        ...normalise(market),
+        changeStatus: "unavailable" as const,
+      })),
+  [futuresData]);
+
   const livePrice = useMemo(() => new Map(
     apiRows.map((m: NormRow) => [m.symbol, m])
   ), [apiRows]);
@@ -638,7 +627,7 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
       // Use the full (no-base-dedup) pool so any starred symbol is always found,
       // regardless of whether it was the "best quote" for its base coin.
       ? fullPool.filter(m => favorites.has(m.symbol)).sort((a, b) => a.base.localeCompare(b.base))
-      : getRows(cat, usdSub, livePrice, favorites, aosPairs, apiRows, reownRows);
+      : getRows(cat, usdSub, livePrice, favorites, aosPairs, apiRows, reownRows, futuresRows);
 
   // Merge GeckoTerminal live data: update prices for known tokens, append new ones
   if (!search && geckoRows.length > 0) {

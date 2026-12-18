@@ -472,7 +472,7 @@ test("advanced order workers stay disabled until signed funding is supported", a
 test("futures mutations fail closed and NFT routes can be disabled", async () => {
   const [futuresSrc, nftSrc] = await Promise.all([read(futuresPath), read(nftPath)]);
 
-  assert.match(futuresSrc, /temporarily unavailable pending signed wallet authorization/);
+  assert.match(futuresSrc, /FUTURES_SETTLEMENT_UNAVAILABLE/);
   assert.match(nftSrc, /process\.env\.NFT_ENABLED === "false"/);
 });
 

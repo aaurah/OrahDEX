@@ -28,7 +28,6 @@ import { useWalletPrices } from "@/hooks/useWalletPrices";
 import { useSettingsStore, convertFromUsd, getCurrencySymbol, FIAT_CURRENCIES } from "@/store/useSettingsStore";
 import { CHAIN_DISPLAY, ADDRESS_PLACEHOLDERS, getAssetNativeChain, walletCanReceive } from "@/lib/crossChain";
 import { MIN_QUICK_FILL_QTY } from "@/lib/tradeConstants";
-import { generateMockOrderBook, MOCK_TICKER } from "@/lib/mock-data";
 import { useEscrow } from "@/hooks/useEscrow";
 import { LockFundsDialog } from "@/components/trading/LockFundsDialog";
 import { HtlcLockRecovery } from "@/components/trading/HtlcLockRecovery";
@@ -1396,7 +1395,8 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     }, 0);
 
   const tickerChange = Number(ticker?.priceChangePercent ?? ticker?.priceChangePercent24h);
-  const change = Number.isFinite(tickerChange) ? tickerChange : 0;
+  const hasTickerChange = Number.isFinite(tickerChange);
+  const change = hasTickerChange ? tickerChange : 0;
   const high24 = parseFloat(ticker?.highPrice) || 0;
   const low24  = parseFloat(ticker?.lowPrice)  || 0;
   const vol24  = parseFloat(ticker?.volume)    || 0;
@@ -1431,13 +1431,12 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
             ? "Contains completed OrahDEX fills plus zero-volume order-book quote observations; quotes are not trades."
             : "Sparse best-bid/ask observations from verified open orders. These are not executed trades; candle volume is zero."
           : undefined;
-  // Ensure order book always shows data
+  // Show only API-returned order-book entries; an unavailable book stays empty.
   const rawOB = orderBook as any;
   // Bridge pairs cannot synthesize fillable depth, but confirmed wallet-escrow
   // orders returned by the API are real and must remain visible.
   const hasRealOB = rawOB?.bids?.length > 0 || rawOB?.asks?.length > 0;
   const chartPrice = fallbackPrice;
-  // Memoized so the mock order book (which uses Math.random) doesn't regenerate on every render
   const effectiveOrderBook = useMemo(
     () => hasRealOB ? orderBook : { bids: [], asks: [] },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2131,19 +2130,21 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
         <div className="mobile-trade-price px-4 pb-2">
           <div className="flex items-baseline gap-3">
             <span className={cn("text-3xl font-bold tabular-nums", change >= 0 ? "text-green-500" : "text-red-500")}>
-              {fmt(lastPrice)}
+              {lastPrice > 0 ? fmt(lastPrice) : "—"}
             </span>
             <span className={cn("text-sm font-semibold", change >= 0 ? "text-green-500" : "text-red-500")}>
-              {change >= 0 ? "+" : ""}{change.toFixed(2)}%
+              {hasTickerChange ? `${change >= 0 ? "+" : ""}${change.toFixed(2)}%` : "—"}
             </span>
           </div>
           {/* Quote currency + cross rates — spot only */}
           {!isFutures && (
             <div className="flex items-center gap-3 mt-0.5 flex-wrap">
               <p className="text-xs text-muted-foreground">
-                {convertedPrice !== null
-                  ? `≈${quoteSym}${fmt(convertedPrice)}`
-                  : `≈$${fmt(priceUSD)}`}
+                {lastPrice <= 0
+                  ? "Reference price unavailable"
+                  : convertedPrice !== null
+                    ? `≈${quoteSym}${fmt(convertedPrice)}`
+                    : `≈$${fmt(priceUSD)}`}
               </p>
               {crossBTC > 0 && !isBTCBase && (
                 <span className="text-[11px] text-orange-400 tabular-nums font-medium">
@@ -2163,19 +2164,19 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
           <div className="grid grid-cols-2 gap-x-4 gap-y-0.5 mt-2">
             <div className="flex justify-between text-[11px]">
               <span className="text-muted-foreground">24h High</span>
-              <span className="font-medium text-foreground">{fmt(high24)}</span>
+               <span className="font-medium text-foreground">{high24 > 0 ? fmt(high24) : "—"}</span>
             </div>
             <div className="flex justify-between text-[11px]">
               <span className="text-muted-foreground">24h Low</span>
-              <span className="font-medium text-foreground">{fmt(low24)}</span>
+               <span className="font-medium text-foreground">{low24 > 0 ? fmt(low24) : "—"}</span>
             </div>
             <div className="flex justify-between text-[11px]">
               <span className="text-muted-foreground">Vol({base})</span>
-              <span className="font-medium text-foreground">{fmtVol(vol24)}</span>
+               <span className="font-medium text-foreground">{vol24 > 0 ? fmtVol(vol24) : "—"}</span>
             </div>
             <div className="flex justify-between text-[11px]">
               <span className="text-muted-foreground">Vol({quote})</span>
-              <span className="font-medium text-foreground">{fmtVol(volQuote)}</span>
+               <span className="font-medium text-foreground">{volQuote > 0 ? fmtVol(volQuote) : "—"}</span>
             </div>
           </div>
         </div>
@@ -2417,13 +2418,13 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
               <div className="flex items-center justify-center gap-2 py-2 border-y border-border/50 mx-0 my-0.5 bg-secondary/30 flex-wrap">
                 <span className={cn(
                   "text-sm font-bold tabular-nums",
-                  change >= 0 ? "text-green-400" : "text-red-400"
+                  hasTickerChange && change >= 0 ? "text-green-400" : "text-red-400"
                 )}>
-                  {change >= 0 ? "▲" : "▼"} {fmt(lastPrice)}
+                  {lastPrice > 0 ? `${hasTickerChange ? (change >= 0 ? "▲" : "▼") : ""} ${fmt(lastPrice)}` : "—"}
                 </span>
                 <span className="text-[11px] text-muted-foreground">≈</span>
                 <span className="text-[11px] text-muted-foreground tabular-nums">
-                  {convertedPrice !== null ? `${quoteSym}${fmt(convertedPrice)}` : `$${fmt(priceUSD)}`}
+                  {lastPrice > 0 ? (convertedPrice !== null ? `${quoteSym}${fmt(convertedPrice)}` : `$${fmt(priceUSD)}`) : "—"}
                 </span>
                 {!isBTCBase && crossBTC > 0 && (
                   <span className="text-[10px] text-orange-400 tabular-nums font-medium">
@@ -2437,9 +2438,9 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                 )}
                 <span className={cn(
                   "text-[10px] font-semibold px-1.5 py-0.5 rounded",
-                  change >= 0 ? "bg-green-500/15 text-green-400" : "bg-red-500/15 text-red-400"
+                  !hasTickerChange ? "text-muted-foreground" : change >= 0 ? "bg-green-500/15 text-green-400" : "bg-red-500/15 text-red-400"
                 )}>
-                  {change >= 0 ? "+" : ""}{change.toFixed(2)}%
+                  {hasTickerChange ? `${change >= 0 ? "+" : ""}${change.toFixed(2)}%` : "—"}
                 </span>
               </div>
             </div>

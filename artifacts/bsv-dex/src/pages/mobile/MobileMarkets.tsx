@@ -16,14 +16,7 @@ import { ContractAddressBadge } from "@/components/ContractAddressBadge";
 import { MobileBaseMarket } from "@/components/mobile/MobileBaseMarket";
 import { MobileCoinVote } from "@/components/mobile/MobileCoinVote";
 import {
-  USDT_MARKETS, USDC_MARKETS, TUSD_MARKETS, USDD_MARKETS,
-  BSV_MARKETS, BTC_MARKETS, ETH_MARKETS, BCH_MARKETS, BNB_MARKETS,
-  MATIC_MARKETS, AVAX_MARKETS, ARB_MARKETS, OP_MARKETS, FTM_MARKETS, CRO_MARKETS,
-  LINEA_MARKETS, ZK_MARKETS, SCR_MARKETS, MNT_MARKETS,
-  AI_MARKETS, SOL_MARKETS, MEME_MARKETS, DEFI_MARKETS, NEW_MARKETS,
-  FUTURES_MARKETS,
-  GAMING_MARKETS, COSMOS_MARKETS,
-  RWA_MARKETS, EXCHANGE_MARKETS, DEPIN_MARKETS, BRC20_MARKETS,
+  NEW_MARKETS,
   UNISWAP_MARKETS, PANCAKE_MARKETS,
 } from "@/lib/mock-data";
 import { useLetsExchangePairs } from "@/hooks/useLetsExchangePairs";
@@ -85,10 +78,6 @@ type UsdSub  = "USDT" | "USDC" | "TUSD" | "USDD";
 
 const USD_SUBS: UsdSub[] = ["USDT", "USDC", "TUSD", "USDD"];
 
-const STABLE_MOCK: Record<UsdSub, any[]> = {
-  USDT: USDT_MARKETS, USDC: USDC_MARKETS, TUSD: TUSD_MARKETS, USDD: USDD_MARKETS,
-};
-
 type Cat = "all" | "favorites" | "new" | "usd" | "btc" | "eth" | "bnb" | "matic" | "avax" | "arb" | "op" | "ftm" | "cro" | "linea" | "zk" | "scr" | "mnt" | "bch" | "bsv" | "sol" | "ai" | "meme" | "defi" | "futures" | "vote" | "gaming" | "cosmos" | "rwa" | "exchange" | "depin" | "brc20" | "uniswap" | "pancake" | "base" | "zora";
 
 const CATS: { id: Cat; label: string }[] = [
@@ -127,108 +116,68 @@ const CATS: { id: Cat; label: string }[] = [
   { id: "futures",   label: "FUTURES" },
 ];
 
-/**
- * Always use mock data as the full pair list; enrich prices from API where available.
- * This ensures all pairs are visible even when the API DB only tracks a small subset.
- */
-// Complete, deduplicated pool — used for Favorites and "All" tabs
-const _ALL_POOL_RAW = [
-  ...USDT_MARKETS, ...USDC_MARKETS, ...TUSD_MARKETS, ...USDD_MARKETS,
-  ...BSV_MARKETS, ...BTC_MARKETS, ...ETH_MARKETS, ...BCH_MARKETS,
-  ...BNB_MARKETS, ...MATIC_MARKETS, ...AVAX_MARKETS, ...ARB_MARKETS,
-  ...OP_MARKETS, ...FTM_MARKETS, ...CRO_MARKETS,
-  ...LINEA_MARKETS, ...ZK_MARKETS, ...SCR_MARKETS, ...MNT_MARKETS,
-  ...AI_MARKETS, ...SOL_MARKETS, ...MEME_MARKETS, ...DEFI_MARKETS,
-  ...GAMING_MARKETS, ...COSMOS_MARKETS,
-  ...RWA_MARKETS, ...EXCHANGE_MARKETS, ...DEPIN_MARKETS, ...BRC20_MARKETS,
-  ...UNISWAP_MARKETS, ...PANCAKE_MARKETS,
-  ...NEW_MARKETS, ...FUTURES_MARKETS,
-];
-const MOBILE_ALL_POOL: any[] = Array.from(
-  new Map(_ALL_POOL_RAW.map(m => [m.symbol ?? `${m.baseAsset}-${m.quoteAsset}`, m])).values()
-);
-
 function getCatRows(
   cat: Cat,
   usdSub: UsdSub,
-  livePrice: Map<string, MktRow>,
   favorites: Set<string>,
   leAllPairs: MktRow[],
   lePairs: MktRow[],      // LetsExchange BSV-quoted pairs
   leBtcPairs: MktRow[],   // LetsExchange BTC-quoted pairs
   apiRows: MktRow[],      // All live DB pairs (normalised)
 ): MktRow[] {
-  const enrich = (mock: any[]): MktRow[] =>
-    mock.map(m => {
-      const n = normalise(m);
-      const live = livePrice.get(n.symbol);
-      if (!live) return n;
-      const chg = live.chg !== null && live.chg !== 0 ? live.chg : n.chg;
-      return { ...n, price: live.price, chg, vol: live.vol };
-    });
-
   /** All DB pairs for a given quote, priced > 0 */
   const dbByQuote = (quote: string): MktRow[] =>
     apiRows.filter(m => m.quote === quote && m.type !== "futures" && m.price > 0);
+
+  const dbBySymbols = (catalog: any[]): MktRow[] => {
+    const symbols = new Set(catalog.map(m => normalise(m).symbol));
+    return apiRows.filter(m => symbols.has(m.symbol) && m.price > 0);
+  };
 
   /** All DB pairs matching a category tag, priced > 0 — same logic as desktop */
   const dbByCat = (tag: string): MktRow[] =>
     apiRows.filter(m => m.type !== "futures" && m.price > 0 && hasCategory(m.base, tag));
 
   switch (cat) {
-    case "all":       return enrich(MOBILE_ALL_POOL).filter(m => m.type !== "futures" && m.price > 0);
+    case "all":       return [...apiRows.filter(m => m.type !== "futures" && m.price > 0), ...leAllPairs.filter(m => m.price > 0)];
     case "favorites": return [
-      ...enrich(MOBILE_ALL_POOL).filter(m => favorites.has(m.symbol)),
-      ...leAllPairs.filter(p => favorites.has(p.symbol)),
+      ...apiRows.filter(m => favorites.has(m.symbol) && m.price > 0),
+      ...leAllPairs.filter(p => favorites.has(p.symbol) && p.price > 0),
     ];
-    case "new":       return NEW_MARKETS.map(normalise);
-    case "usd": {
-      const dbUsd = dbByQuote(usdSub);
-      return dbUsd.length > 0 ? dbUsd : enrich(STABLE_MOCK[usdSub]);
+    case "new": {
+      const symbols = new Set(NEW_MARKETS.map(m => normalise(m).symbol));
+      return apiRows.filter(m => symbols.has(m.symbol) && m.price > 0);
     }
+    case "usd":       return dbByQuote(usdSub);
     case "btc": {
       const dbBtc = dbByQuote("BTC");
-      if (dbBtc.length > 0) {
-        const dbBtcBases = new Set(dbBtc.map(r => r.base));
-        const leBtcExtra = leBtcPairs.filter(p => !dbBtcBases.has(p.base) && p.price > 0);
-        return [...dbBtc, ...leBtcExtra];
-      }
-      const native = enrich(BTC_MARKETS);
-      const seenBtcBases = new Set(native.map(r => r.base));
-      const seenBtcSymbols = new Set(native.map(r => r.symbol));
+      const dbBtcBases = new Set(dbBtc.map(r => r.base));
       const extraBtc = leBtcPairs
-        .filter(p => !seenBtcBases.has(p.base) && !seenBtcSymbols.has(p.symbol) && p.price > 0)
+        .filter(p => !dbBtcBases.has(p.base) && p.price > 0)
         .sort((a, b) => a.base.localeCompare(b.base));
-      return [...native, ...extraBtc];
+      return [...dbBtc, ...extraBtc];
     }
     case "eth": {
       const dbEth = dbByQuote("ETH");
       const leEthPairs = leAllPairs.filter(p => p.quote === "ETH" && p.price > 0);
-      if (dbEth.length > 0) {
-        const seenBases = new Set(dbEth.map(r => r.base));
-        const leExtra = leEthPairs.filter(p => !seenBases.has(p.base)).sort((a, b) => a.base.localeCompare(b.base));
-        return [...dbEth, ...leExtra];
-      }
-      const native = enrich(ETH_MARKETS);
-      const seenBases = new Set(native.map(r => r.base));
-      const seenSymbols = new Set(native.map(r => r.symbol));
+      const seenBases = new Set(dbEth.map(r => r.base));
       const extra = leEthPairs
-        .filter(p => !seenBases.has(p.base) && !seenSymbols.has(p.symbol))
+        .filter(p => !seenBases.has(p.base))
         .sort((a, b) => a.base.localeCompare(b.base));
-      return [...native, ...extra];
+      return [...dbEth, ...extra];
     }
-    case "bnb":   return dbByQuote("BNB").length   > 0 ? dbByQuote("BNB")   : enrich(BNB_MARKETS);
-    case "matic": return dbByQuote("MATIC").length > 0 ? dbByQuote("MATIC") : enrich(MATIC_MARKETS);
-    case "avax":  return dbByQuote("AVAX").length  > 0 ? dbByQuote("AVAX")  : enrich(AVAX_MARKETS);
-    case "arb":   return dbByQuote("ARB").length   > 0 ? dbByQuote("ARB")   : enrich(ARB_MARKETS);
-    case "op":    return dbByQuote("OP").length    > 0 ? dbByQuote("OP")    : enrich(OP_MARKETS);
-    case "ftm":   return dbByQuote("FTM").length   > 0 ? dbByQuote("FTM")   : enrich(FTM_MARKETS);
-    case "cro":   return dbByQuote("CRO").length   > 0 ? dbByQuote("CRO")   : enrich(CRO_MARKETS);
-    case "linea": return dbByQuote("LINEA").length > 0 ? dbByQuote("LINEA") : enrich(LINEA_MARKETS);
-    case "zk":    return dbByQuote("ZK").length    > 0 ? dbByQuote("ZK")    : enrich(ZK_MARKETS);
-    case "scr":   return dbByQuote("SCR").length   > 0 ? dbByQuote("SCR")   : enrich(SCR_MARKETS);
-    case "mnt":   return dbByQuote("MNT").length   > 0 ? dbByQuote("MNT")   : enrich(MNT_MARKETS);
-    case "bch":   return dbByQuote("BCH").length   > 0 ? dbByQuote("BCH")   : enrich(BCH_MARKETS);
+    case "bnb":   return dbByQuote("BNB");
+    case "matic": return dbByQuote("MATIC");
+    case "avax":  return dbByQuote("AVAX");
+    case "arb":   return dbByQuote("ARB");
+    case "op":    return dbByQuote("OP");
+    case "ftm":   return dbByQuote("FTM");
+    case "cro":   return dbByQuote("CRO");
+    case "linea": return dbByQuote("LINEA");
+    case "zk":    return dbByQuote("ZK");
+    case "scr":   return dbByQuote("SCR");
+    case "mnt":   return dbByQuote("MNT");
+    case "bch":   return dbByQuote("BCH");
     case "bsv": {
       const dbBsv = dbByQuote("BSV");
       const dbBsvBases  = new Set(dbBsv.map(r => r.base));
@@ -237,13 +186,10 @@ function getCatRows(
         const leExtra = lePairs.filter(p => !dbBsvBases.has(p.base) && !dbBsvSymbols.has(p.symbol) && p.price > 0);
         return [...dbBsv, ...leExtra];
       }
-      const native = enrich(BSV_MARKETS).filter(m => m.price > 0);
-      const seenBases = new Set(native.map(r => r.base));
-      const seenSymbols = new Set(native.map(r => r.symbol));
       const extra = lePairs
-        .filter(p => !seenBases.has(p.base) && !seenSymbols.has(p.symbol) && p.price > 0)
+        .filter(p => p.price > 0)
         .sort((a, b) => a.base.localeCompare(b.base));
-      return [...native, ...extra];
+      return extra;
     }
     case "sol": {
       const dbSol = dbByCat("sol_eco");
@@ -251,23 +197,22 @@ function getCatRows(
         const net = String((p as any).network ?? "").toLowerCase();
         return net.includes("sol");
       });
-      const base = dbSol.length > 0 ? dbSol : enrich(SOL_MARKETS);
-      const baseBases = new Set(base.map(r => r.base));
+      const baseBases = new Set(dbSol.map(r => r.base));
       const extraSol = leSolPairs.filter(p => !baseBases.has(p.base) && p.price > 0);
-      return [...base, ...extraSol];
+      return [...dbSol, ...extraSol];
     }
-    case "ai":       { const db = dbByCat("ai");       return db.length > 0 ? db : enrich(AI_MARKETS);       }
-    case "depin":    { const db = dbByCat("depin");    return db.length > 0 ? db : enrich(DEPIN_MARKETS);    }
-    case "meme":     { const db = dbByCat("meme");     return db.length > 0 ? db : enrich(MEME_MARKETS);     }
-    case "defi":     { const db = dbByCat("defi");     return db.length > 0 ? db : enrich(DEFI_MARKETS);     }
-    case "gaming":   { const db = dbByCat("gaming");   return db.length > 0 ? db : enrich(GAMING_MARKETS);   }
-    case "cosmos":   { const db = dbByCat("cosmos");   return db.length > 0 ? db : enrich(COSMOS_MARKETS);   }
-    case "rwa":      { const db = dbByCat("rwa");      return db.length > 0 ? db : enrich(RWA_MARKETS);      }
-    case "exchange": { const db = dbByCat("exchange"); return db.length > 0 ? db : enrich(EXCHANGE_MARKETS); }
-    case "brc20":    { const db = dbByCat("brc20");    return db.length > 0 ? db : enrich(BRC20_MARKETS);    }
-    case "uniswap":  return enrich(UNISWAP_MARKETS);
-    case "pancake":  return enrich(PANCAKE_MARKETS);
-    case "futures":  return enrich(FUTURES_MARKETS);
+    case "ai":       return dbByCat("ai");
+    case "depin":    return dbByCat("depin");
+    case "meme":     return dbByCat("meme");
+    case "defi":     return dbByCat("defi");
+    case "gaming":   return dbByCat("gaming");
+    case "cosmos":   return dbByCat("cosmos");
+    case "rwa":      return dbByCat("rwa");
+    case "exchange": return dbByCat("exchange");
+    case "brc20":    return dbByCat("brc20");
+    case "uniswap":  return dbBySymbols(UNISWAP_MARKETS);
+    case "pancake":  return dbBySymbols(PANCAKE_MARKETS);
+    case "futures":  return apiRows.filter(m => m.type === "futures" && m.price > 0);
     default:         return [];
   }
 }
@@ -297,27 +242,33 @@ export function MobileMarkets({ active = true }: { active?: boolean }) {
   const { address, network, chainId } = useWalletStore();
   const { quoteCurrency } = useSettingsStore();
   const { prices: crossPrices } = useWalletPrices();
+  const BTC_USD = crossPrices.BTC?.usd ?? 0;
+  const BSV_USD = crossPrices.BSV?.usd ?? 0;
   const coinChanges = useCoinChangeMap(active);
-  const BTC_USD = crossPrices.BTC.usd || 83000;
-  const BSV_USD = crossPrices.BSV.usd || 14;
-  const ETH_USD = crossPrices.ETH.usd || 2400;
   const CROSS_QUOTE_USD: Record<string, number> = {
-    USDT: 1, USDC: 1, TUSD: 1, USDD: 1, FDUSD: 1, BUSD: 1,
-    BTC: BTC_USD, ETH: ETH_USD, BSV: BSV_USD,
-    BNB:   crossPrices.BNB?.usd   || 580,
-    BCH:   crossPrices.BCH?.usd   || 320,
-    SOL:   crossPrices.SOL?.usd   || 130,
-    MATIC: crossPrices.MATIC?.usd || 0.32,
-    AVAX:  crossPrices.AVAX?.usd  || 18,
-    ARB:   crossPrices.ARB?.usd   || 0.42,
-    OP:    crossPrices.OP?.usd    || 0.70,
-    FTM:   crossPrices.FTM?.usd   || 0.20,
-    CRO:   crossPrices.CRO?.usd   || 0.09,
-    BASE:  crossPrices.BASE?.usd  || 0.85,
-    LINEA: crossPrices.LINEA?.usd || 0.05,
-    ZK:    crossPrices.ZK?.usd    || 0.15,
-    SCR:   crossPrices.SCR?.usd   || 0.52,
-    MNT:   crossPrices.MNT?.usd   || 1.02,
+    USDT: crossPrices.USDT?.usd ?? 0,
+    USDC: crossPrices.USDC?.usd ?? 0,
+    TUSD: crossPrices.TUSD?.usd ?? 0,
+    USDD: crossPrices.USDD?.usd ?? 0,
+    FDUSD: crossPrices.FDUSD?.usd ?? 0,
+    BUSD: crossPrices.BUSD?.usd ?? 0,
+    BTC: crossPrices.BTC?.usd ?? 0,
+    ETH: crossPrices.ETH?.usd ?? 0,
+    BSV: crossPrices.BSV?.usd ?? 0,
+    BNB: crossPrices.BNB?.usd ?? 0,
+    BCH: crossPrices.BCH?.usd ?? 0,
+    SOL: crossPrices.SOL?.usd ?? 0,
+    MATIC: crossPrices.MATIC?.usd ?? 0,
+    AVAX: crossPrices.AVAX?.usd ?? 0,
+    ARB: crossPrices.ARB?.usd ?? 0,
+    OP: crossPrices.OP?.usd ?? 0,
+    FTM: crossPrices.FTM?.usd ?? 0,
+    CRO: crossPrices.CRO?.usd ?? 0,
+    BASE: crossPrices.BASE?.usd ?? 0,
+    LINEA: crossPrices.LINEA?.usd ?? 0,
+    ZK: crossPrices.ZK?.usd ?? 0,
+    SCR: crossPrices.SCR?.usd ?? 0,
+    MNT: crossPrices.MNT?.usd ?? 0,
   };
 
   const showWalletBanner = false;
@@ -392,10 +343,6 @@ export function MobileMarkets({ active = true }: { active?: boolean }) {
     }).filter((market) => market.price > 0),
     [apiData, coinChanges]
   );
-  const livePrice = useMemo(() => new Map<string, MktRow>(
-    apiRows.map((m: MktRow) => [m.symbol, m])
-  ), [apiRows]);
-
   // Live on-chain data from GeckoTerminal (chain/category tabs, cached 90s)
   const { data: geckoRows } = useGeckoTerminalPools(active ? cat : "inactive");
   // Live Zora Coins API data (zora tab only)
@@ -408,13 +355,13 @@ export function MobileMarkets({ active = true }: { active?: boolean }) {
   const globalRows = useMemo(() => Array.from(new Map(
     [
       ...apiRows,
-      ...CATS.flatMap(c => getCatRows(c.id, usdSub, livePrice, favorites, leAllPairs, lePairs, leBtcPairs, apiRows)),
+      ...CATS.flatMap(c => getCatRows(c.id, usdSub, favorites, leAllPairs, lePairs, leBtcPairs, apiRows)),
     ].map((m: MktRow) => [m.symbol, m])
-  ).values()), [apiRows, usdSub, livePrice, favorites, leAllPairs, lePairs, leBtcPairs]);
+  ).values()), [apiRows, usdSub, favorites, leAllPairs, lePairs, leBtcPairs]);
 
   let rows = search
     ? []
-    : getCatRows(cat, usdSub, livePrice, favorites, leAllPairs, lePairs, leBtcPairs, apiRows);
+    : getCatRows(cat, usdSub, favorites, leAllPairs, lePairs, leBtcPairs, apiRows);
   let searchHasMore = false;
 
   const applyLiveMerge = (rows: MktRow[], src: any[]): MktRow[] => {
@@ -672,7 +619,7 @@ export function MobileMarkets({ active = true }: { active?: boolean }) {
                   quoteCurrency={quoteCurrency}
                   btcUSD={BTC_USD}
                   bsvUSD={BSV_USD}
-                  quoteUSD={CROSS_QUOTE_USD[m.quote] ?? 1}
+                  quoteUSD={CROSS_QUOTE_USD[m.quote] ?? 0}
                   isFav={favorites.has(m.symbol)}
                   onFav={() => toggleFav(m.symbol)}
                   onTrade={() => goTrade(m)}
@@ -733,8 +680,8 @@ function MexcRow({
   const priceUSD = m.price * quoteUSD;
   const isBTCBase = m.base === "BTC";
   const isBSVBase = m.base === "BSV";
-  const priceBTC  = isBTCBase ? 1 : (priceUSD > 0 ? priceUSD / btcUSD : 0);
-  const priceBSV  = isBSVBase ? 1 : (priceUSD > 0 ? priceUSD / bsvUSD : 0);
+  const priceBTC  = isBTCBase ? 1 : (priceUSD > 0 && btcUSD > 0 ? priceUSD / btcUSD : 0);
+  const priceBSV  = isBSVBase ? 1 : (priceUSD > 0 && bsvUSD > 0 ? priceUSD / bsvUSD : 0);
 
   return (
     <div ref={rowRef} className="flex items-center px-4 py-[9px] active:bg-secondary/30 transition-colors">

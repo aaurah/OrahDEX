@@ -343,8 +343,16 @@ async function runLiquidationCycle(): Promise<void> {
 /* ── Public start function ──────────────────────────────────────────────── */
 const EIGHT_HOURS    = 8 * 60 * 60 * 1000;
 const NINETY_SECONDS = 90 * 1000;
+// Keep these background mutations off while futures funding and settlement
+// are unavailable. This is an explicit code gate, not a client/env switch.
+const FUTURES_SETTLEMENT_ACTIVE = false;
 
 export function startFuturesProfitEngine(): void {
+  if (!FUTURES_SETTLEMENT_ACTIVE) {
+    logger.info("Futures funding and liquidation workers are disabled until verified settlement is available.");
+    return;
+  }
+
   logger.info("Futures profit engine starting — funding rates & liquidations active");
 
   // funding: first run deferred to guardedInterval (no immediate fire) so

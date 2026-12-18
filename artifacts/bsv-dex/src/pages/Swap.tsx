@@ -27,7 +27,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
 import { CoinLogo } from "@/components/CoinLogo";
-import { ALL_SPOT_MOCK } from "@/lib/mock-data";
 import { createPublicClient, createWalletClient, http, parseUnits, formatUnits, encodeFunctionData, erc20Abi } from "viem";
 import type { Account } from "viem";
 import { writeContract as coreWriteContract, sendTransaction as coreSendTransaction, signMessage } from "@wagmi/core";
@@ -1081,23 +1080,8 @@ const EXCHANGE_ASSETS = [
   "WETH","WIF","WLD","WSTETH","XAUT","XLM","XMR","XRP","YFI","ZEC","ZEN","ZK","ZORA","ZRO",
 ];
 
-// ─── All market pairs (from ALL_SPOT_MOCK, deduplicated) ─────────────────────
-const EXCHANGE_PAIRS: { base: string; quote: string; symbol: string }[] = (() => {
-  const seen = new Set<string>();
-  const result: { base: string; quote: string; symbol: string }[] = [];
-  for (const m of ALL_SPOT_MOCK) {
-    const base  = (m.baseAsset  as string)?.toUpperCase();
-    const quote = (m.quoteAsset as string)?.toUpperCase();
-    if (!base || !quote) continue;
-    // Strip -PERP / futures
-    if (m.type === "futures" || m.symbol?.includes("PERP")) continue;
-    const key = `${base}/${quote}`;
-    if (!seen.has(key)) { seen.add(key); result.push({ base, quote, symbol: key }); }
-  }
-  return result.sort((a, b) => a.symbol.localeCompare(b.symbol));
-})();
-
-// Searchable pair picker — shows all defined trading pairs, sets both From & To
+// Searchable pair picker — use currently priced market records, not the
+// synthetic pair catalogue. Unpriced swap routes stay in their own selectors.
 function ExchangePairPicker({
   onSelect,
 }: {
@@ -1106,16 +1090,41 @@ function ExchangePairPicker({
   const [open, setOpen]       = useState(false);
   const [search, setSearch]   = useState("");
   const inputRef              = useRef<HTMLInputElement>(null);
+  const [pairs, setPairs] = useState<{ base: string; quote: string; symbol: string }[]>([]);
+
+  useEffect(() => {
+    let alive = true;
+    fetch(`${API_BASE}/markets?pricedOnly=true`, { cache: "no-store" })
+      .then(async response => {
+        if (!response.ok) throw new Error("Market list unavailable");
+        return response.json();
+      })
+      .then((markets: any[]) => {
+        if (!alive || !Array.isArray(markets)) return;
+        const bySymbol = new Map<string, { base: string; quote: string; symbol: string }>();
+        for (const market of markets) {
+          if (market?.type === "futures" || !(Number(market?.lastPrice ?? market?.price) > 0)) continue;
+          const base = String(market?.baseAsset ?? market?.base ?? "").toUpperCase();
+          const quote = String(market?.quoteAsset ?? market?.quote ?? "").toUpperCase();
+          if (!base || !quote) continue;
+          const symbol = `${base}/${quote}`;
+          bySymbol.set(symbol, { base, quote, symbol });
+        }
+        setPairs([...bySymbol.values()].sort((a, b) => a.symbol.localeCompare(b.symbol)));
+      })
+      .catch(() => { if (alive) setPairs([]); });
+    return () => { alive = false; };
+  }, []);
 
   const filtered = useMemo(() => {
     const q = search.toUpperCase().replace(/[-/ ]/g, "");
-    if (!q) return EXCHANGE_PAIRS;
-    return EXCHANGE_PAIRS.filter(p =>
+    if (!q) return pairs;
+    return pairs.filter(p =>
       p.symbol.replace("/", "").includes(q) ||
       p.base.includes(q) ||
       p.quote.includes(q),
     );
-  }, [search]);
+  }, [search, pairs]);
 
   useEffect(() => {
     if (open) setTimeout(() => inputRef.current?.focus(), 50);
@@ -1129,7 +1138,7 @@ function ExchangePairPicker({
         className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-border/50 bg-muted/30 hover:bg-muted/60 text-xs font-semibold text-muted-foreground hover:text-foreground transition-colors"
       >
         <ArrowUpDown className="w-3.5 h-3.5" />
-        <span>Browse {EXCHANGE_PAIRS.length} pairs</span>
+        <span>Browse {pairs.length} priced pairs</span>
         <ChevronDown className="w-3 h-3 ml-0.5" />
       </button>
 
@@ -1146,7 +1155,7 @@ function ExchangePairPicker({
             />
             <input
               ref={inputRef}
-              placeholder={`Search ${EXCHANGE_PAIRS.length} pairs…`}
+              placeholder={`Search ${pairs.length} priced pairs…`}
               value={search}
               onChange={e => setSearch(e.target.value)}
               className="flex-1 bg-transparent text-xs outline-none placeholder:text-muted-foreground/60"
@@ -1181,7 +1190,7 @@ function ExchangePairPicker({
 
           {/* Footer count */}
           <div className="px-3 py-1.5 border-t border-border/40 text-[10px] text-muted-foreground/60 text-center">
-            {filtered.length} of {EXCHANGE_PAIRS.length} pairs
+            {filtered.length} of {pairs.length} priced pairs
           </div>
         </div>
       )}

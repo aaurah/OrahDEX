@@ -867,6 +867,82 @@ const FIATS: Fiat[] = ["USD", "EUR", "GBP", "AUD", "NGN", "INR", "BRL", "CAD", "
 
 export function P2P() {
   useSEO({
+    title: "P2P Trading Unavailable",
+    description: "OrahDEX P2P offers and fills are disabled until wallet-funded settlement and recovery are verified.",
+    keywords: "OrahDEX P2P status",
+    url: "/p2p",
+  });
+  const recordsQuery = useQuery<{
+    intents: Array<{
+      intentId: string;
+      makerAddress: string;
+      tokenIn: string;
+      tokenOut: string;
+      amountIn: string;
+      minAmountOut: string;
+      status: string;
+      fillable: false;
+      fundsEscrowed: false;
+    }>;
+  }>({
+    queryKey: ["p2p-off-chain-records"],
+    queryFn: async () => {
+      const response = await fetch(`${BASE}/api/p2p/intents?status=&limit=50`, { cache: "no-store" });
+      if (!response.ok) throw new Error("Could not load existing P2P records");
+      return response.json();
+    },
+    retry: false,
+  });
+
+  return (
+    <main className="min-h-full w-full bg-background px-4 py-10">
+      <section className="mx-auto max-w-3xl rounded-2xl border border-yellow-500/20 bg-yellow-500/5 p-6">
+        <div className="flex items-start gap-3">
+          <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-yellow-400" />
+          <div>
+            <h1 className="text-lg font-semibold text-foreground">P2P trading is unavailable</h1>
+            <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
+              OrahDEX is not showing demo offers. New offer posting and fills are disabled because this service does not verify wallet funding, escrow settlement, or recovery.
+            </p>
+            <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+              Existing intent records are preserved below, but they are off-chain only. They do not prove that funds moved or entered escrow; no record can be filled here.
+            </p>
+          </div>
+        </div>
+        <div className="mt-5 border-t border-yellow-500/15 pt-4">
+          <h2 className="text-sm font-semibold text-foreground">Existing P2P intent records</h2>
+          {recordsQuery.isLoading ? (
+            <p className="mt-3 text-xs text-muted-foreground">Loading saved records…</p>
+          ) : recordsQuery.isError ? (
+            <p className="mt-3 text-xs text-muted-foreground">Saved records could not be loaded. No sample offers are shown.</p>
+          ) : (recordsQuery.data?.intents ?? []).length === 0 ? (
+            <p className="mt-3 text-xs text-muted-foreground">No saved records were returned.</p>
+          ) : (
+            <div className="mt-3 space-y-2">
+              {recordsQuery.data!.intents.map((intent) => (
+                <div key={intent.intentId} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/60 bg-background/60 p-3 text-xs">
+                  <div>
+                    <div className="font-semibold text-foreground">{intent.tokenIn} → {intent.tokenOut}</div>
+                    <div className="mt-1 text-muted-foreground">
+                      Requested {intent.amountIn} · minimum {intent.minAmountOut} · maker {intent.makerAddress.slice(0, 8)}…
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-yellow-300">Off-chain · not fillable</div>
+                    <div className="mt-1 text-muted-foreground">Status: {intent.status}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+    </main>
+  );
+}
+
+function LegacyP2P() {
+  useSEO({
     title: "P2P Trading — Buy & Sell Crypto Peer-to-Peer",
     description: "Buy and sell Bitcoin, Ethereum, BSV and more with 0 fees on OrahDEX P2P. Escrow-secured trades, 100+ payment methods, global merchants.",
     keywords: "P2P crypto, peer to peer bitcoin, buy BTC, sell ETH, crypto OTC, escrow trading, zero fee P2P, OrahDEX P2P",

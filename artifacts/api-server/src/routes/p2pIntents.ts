@@ -4,8 +4,9 @@
  * Implements the intent model from the OrahDEX architecture document:
  *   "I will swap up to X of token A for token B at price P or better."
  *
- * Intents are signed off-chain, matched off-chain, settled on-chain.
- * This API handles the off-chain part: posting, listing, filling, cancelling.
+ * This API stores off-chain intent records only; it does not provide escrow
+ * or on-chain settlement. New offers and fills are disabled until those
+ * funding and recovery paths are verified.
  *
  * Auth model (mirrors liquidity.ts):
  *   External EVM wallets (0x…) MUST sign a server-issued challenge bound to
@@ -32,7 +33,6 @@ import { db } from "@workspace/db";
 import { p2pIntentsTable } from "@workspace/db/schema";
 import { eq, and, desc, count, sql as drizzleSql } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
-import { FALLBACK_PRICES } from "../lib/priceUpdater.js";
 import {
   issueP2PChallenge,
   verifyP2PSignature,
@@ -41,6 +41,20 @@ import {
 import { isInternalEvmWallet } from "../lib/internalEvmWallet.js";
 
 const router = Router();
+const P2P_SETTLEMENT_DISABLED = {
+  error: "P2P offer posting and fills are unavailable until wallet-funded settlement and recovery are verified.",
+  code: "P2P_SETTLEMENT_UNAVAILABLE",
+};
+
+router.use((req, res, next) => {
+  const isDisabledWrite = req.method === "POST" && (
+    (req.path === "/p2p/challenge" && ["post", "fill"].includes(req.body?.action)) ||
+    req.path === "/p2p/intents" ||
+    /^\/p2p\/intents\/[^/]+\/fill$/.test(req.path)
+  );
+  if (isDisabledWrite) return res.status(503).json(P2P_SETTLEMENT_DISABLED);
+  return next();
+});
 
 // ── Whitelists & limits ──────────────────────────────────────────────────────
 //
@@ -345,18 +359,7 @@ router.post("/p2p/intents", async (req, res) => {
     const addr      = makerAddress.toLowerCase();
     const expiresAt = new Date(Date.now() + ttlMs);
 
-    // Derive implied price if the client did not provide one. Prefer the
-    // current price-oracle snapshot; if that's unavailable, leave the field
-    // null rather than baking in a stale fallback or a misleading placeholder
-    // (the column is nullable per schema).
     let impliedPrice: string | null = priceStr || null;
-    if (!impliedPrice) {
-      const inPrice  = FALLBACK_PRICES[tokenIn]  ?? 0;
-      const outPrice = FALLBACK_PRICES[tokenOut] ?? 0;
-      if (inPrice > 0 && outPrice > 0) {
-        impliedPrice = (inPrice / outPrice).toFixed(18).replace(/0+$/, "").replace(/\.$/, "");
-      }
-    }
 
     const intentId = randomUUID();
     const [intent] = await db.insert(p2pIntentsTable).values({
@@ -420,7 +423,17 @@ router.get("/p2p/intents", async (req, res) => {
       .orderBy(desc(p2pIntentsTable.createdAt))
       .limit(limitN);
 
-    res.json({ intents, total: intents.length });
+    res.set("Cache-Control", "no-store");
+    res.json({
+      intents: intents.map(intent => ({
+        ...intent,
+        fillable: false,
+        fundsEscrowed: false,
+        settlementAvailable: false,
+        settlementStatus: "off-chain-intent-only",
+      })),
+      total: intents.length,
+    });
   } catch (err: any) {
     logger.error({ err: err?.message }, "GET /p2p/intents failed");
     res.status(500).json({ error: "Failed to list intents" });
@@ -436,7 +449,13 @@ router.get("/p2p/intents/:id", async (req, res) => {
       .where(eq(p2pIntentsTable.intentId, id));
 
     if (!intent) { res.status(404).json({ error: "Intent not found" }); return; }
-    res.json(intent);
+    res.json({
+      ...intent,
+      fillable: false,
+      fundsEscrowed: false,
+      settlementAvailable: false,
+      settlementStatus: "off-chain-intent-only",
+    });
   } catch (err: any) {
     res.status(500).json({ error: "Failed to fetch intent" });
   }

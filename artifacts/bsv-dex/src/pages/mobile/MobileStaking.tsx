@@ -2,7 +2,7 @@ import { useRememberedView } from "@/hooks/useRememberedView";
 import { useState, useEffect, useCallback } from "react";
 import {
   Flame, ExternalLink, Search, ChevronRight, Lock, Unlock,
-  TrendingUp, Star, Clock, Coins, CheckCircle2, Loader2,
+  TrendingUp, Clock, Coins, CheckCircle2, Loader2,
   AlertTriangle, RefreshCw, Shield, Zap, Info, Droplets,
   ArrowDownToLine, ArrowUpFromLine, ChevronDown,
 } from "lucide-react";
@@ -19,10 +19,10 @@ const API_BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 interface PosCoin {
   symbol: string;
   name: string;
-  apy: number;
-  nativeApy: number;
-  lockDays: number;
-  minStake: number;
+  apy?: number | null;
+  nativeApy?: number | null;
+  lockDays?: number | null;
+  minStake?: number | null;
   chain: string;
   providers: ProviderRef[];
 }
@@ -32,8 +32,7 @@ interface ProviderRef {
   name: string;
   logo: string;
   url: string;
-  tvl: string;
-  rating: number;
+  description?: string;
 }
 
 interface Provider {
@@ -43,8 +42,6 @@ interface Provider {
   url: string;
   description: string;
   coins: string[];
-  tvl: string;
-  rating: number;
 }
 
 interface StakingPosition {
@@ -63,8 +60,8 @@ interface StakingPosition {
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
-function fmtApy(apy: number) {
-  return `${apy.toFixed(1)}%`;
+function fmtApy(apy: number | null | undefined) {
+  return typeof apy === "number" && Number.isFinite(apy) ? `${apy.toFixed(1)}%` : "Not verified";
 }
 
 function fmtAmount(a: string | number, decimals = 6) {
@@ -74,23 +71,40 @@ function fmtAmount(a: string | number, decimals = 6) {
   return n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: decimals });
 }
 
-function StarRating({ rating }: { rating: number }) {
-  return (
-    <span className="flex items-center gap-0.5 text-yellow-400 text-xs">
-      <Star size={10} fill="currentColor" />
-      <span className="text-[var(--color-text-secondary)]">{rating.toFixed(1)}</span>
-    </span>
-  );
-}
-
 // ── Main component ───────────────────────────────────────────────────────────
 
 export function MobileStaking() {
   const [tab, setTab] = useRememberedView<"liquidity" | "earn" | "providers">("staking.tab", "liquidity", ["liquidity", "earn", "providers"]);
+  const { address } = useWalletStore();
+  const [legacyPositions, setLegacyPositions] = useState<any[] | null>(null);
+  const [legacyPositionsFailed, setLegacyPositionsFailed] = useState(false);
+
+  useEffect(() => {
+    if (tab !== "earn" || !address) {
+      setLegacyPositions(null);
+      setLegacyPositionsFailed(false);
+      return;
+    }
+    let cancelled = false;
+    setLegacyPositions(null);
+    setLegacyPositionsFailed(false);
+    fetch(`${API_BASE}/api/staking/positions?walletAddress=${encodeURIComponent(address)}`, { cache: "no-store" })
+      .then(async response => {
+        if (!response.ok) throw new Error("Could not load legacy staking records");
+        return response.json();
+      })
+      .then(data => {
+        if (!cancelled) setLegacyPositions(Array.isArray(data) ? data : []);
+      })
+      .catch(() => {
+        if (!cancelled) setLegacyPositionsFailed(true);
+      });
+    return () => { cancelled = true; };
+  }, [tab, address]);
 
   const TABS = [
     { id: "liquidity" as const, label: "Liquidity", icon: <Droplets size={13} /> },
-    { id: "earn"      as const, label: "Earn",      icon: <Flame size={13} />    },
+    { id: "earn"      as const, label: "Staking",   icon: <Flame size={13} />    },
     { id: "providers" as const, label: "Providers", icon: <Shield size={13} />   },
   ];
 
@@ -100,7 +114,7 @@ export function MobileStaking() {
       <div className="px-4 pt-4 pb-2 border-b border-[var(--color-border)]">
         <div className="flex items-center gap-2 mb-3">
           <Droplets size={20} className="text-blue-400" />
-          <h1 className="text-lg font-bold text-[var(--color-text)]">Earn &amp; Stake</h1>
+          <h1 className="text-lg font-bold text-[var(--color-text)]">Staking &amp; Liquidity</h1>
         </div>
         {/* Tab bar */}
         <div className="flex gap-1 bg-[var(--color-surface)] rounded-xl p-1">
@@ -122,9 +136,63 @@ export function MobileStaking() {
       </div>
 
       <div className="flex-1 overflow-y-auto">
-        {tab === "liquidity" ? <LiquidityTab /> :
-         tab === "earn"      ? <EarnTab />       :
-                               <ProvidersTab />  }
+        {tab === "liquidity" ? (
+          <UnavailableFeature title="Liquidity deposits are disabled">
+            No live liquidity pool, wallet balance check, or on-chain deposit and withdrawal settlement is configured. No funds or rewards are held here.
+          </UnavailableFeature>
+        ) : tab === "earn" ? (
+          <>
+            <UnavailableFeature title="Native staking is disabled">
+              OrahDEX cannot verify a funded staking deposit or pay rewards. Existing position records are off-chain simulations and are not withdrawable.
+            </UnavailableFeature>
+            <div className="px-5 pb-5">
+              <h3 className="mb-2 text-sm font-semibold text-[var(--color-text)]">Saved staking records</h3>
+              {!address ? (
+                <p className="text-xs text-[var(--color-text-secondary)]">Connect the wallet used for these records to inspect its saved history. No sample positions are shown.</p>
+              ) : legacyPositions === null && !legacyPositionsFailed ? (
+                <p className="text-xs text-[var(--color-text-secondary)]">Loading saved records…</p>
+              ) : legacyPositionsFailed ? (
+                <p className="text-xs text-[var(--color-text-secondary)]">Saved records could not be loaded.</p>
+              ) : legacyPositions?.length ? (
+                <div className="space-y-2">
+                  {legacyPositions.map((position, index) => (
+                    <div key={position.id ?? index} className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-[var(--color-text)]">{position.coin} · {position.amount} recorded</span>
+                        <span className="text-yellow-400">Simulation · unfunded</span>
+                      </div>
+                      <div className="mt-1 text-[var(--color-text-secondary)]">
+                        No verified deposit, rewards, or unstake is available. Saved status: {position.legacyStatus ?? "unknown"}.
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-[var(--color-text-secondary)]">No saved staking records were found for this wallet.</p>
+              )}
+            </div>
+          </>
+        ) : (
+          <UnavailableFeature title="Provider listings are not verified">
+            OrahDEX does not verify provider availability, rates, eligibility, or custody terms. No provider recommendations or estimated returns are shown here.
+          </UnavailableFeature>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function UnavailableFeature({ title, children }: { title: string; children: string }) {
+  return (
+    <div className="p-5">
+      <div className="rounded-2xl border border-yellow-500/25 bg-yellow-500/5 p-4">
+        <div className="flex items-start gap-3">
+          <AlertTriangle size={18} className="mt-0.5 shrink-0 text-yellow-400" />
+          <div>
+            <h2 className="text-sm font-semibold text-[var(--color-text)]">{title}</h2>
+            <p className="mt-1 text-xs leading-relaxed text-[var(--color-text-secondary)]">{children}</p>
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -552,14 +620,14 @@ function ProvidersTab() {
             <div className="text-xs text-[var(--color-text-secondary)]">{selectedCoin.symbol} · {selectedCoin.chain} network</div>
           </div>
           <div className="text-right">
-            <div className="text-xl font-bold text-green-400">{fmtApy(selectedCoin.apy)}</div>
-            <div className="text-xs text-[var(--color-text-secondary)]">Est. APY</div>
+            <div className="text-sm font-semibold text-[var(--color-text-secondary)]">Not verified</div>
+            <div className="text-xs text-[var(--color-text-secondary)]">Check provider</div>
           </div>
         </div>
 
         <div className="grid grid-cols-3 gap-2">
-          <StatCard label="Lock Period" value={selectedCoin.lockDays === 0 ? "None" : `${selectedCoin.lockDays}d`} />
-          <StatCard label="Min Stake" value={`${selectedCoin.minStake} ${selectedCoin.symbol}`} />
+          <StatCard label="Lock Period" value={typeof selectedCoin.lockDays === "number" ? (selectedCoin.lockDays === 0 ? "None" : `${selectedCoin.lockDays}d`) : "Provider terms"} />
+          <StatCard label="Min Stake" value={typeof selectedCoin.minStake === "number" ? `${selectedCoin.minStake} ${selectedCoin.symbol}` : "Provider terms"} />
           <StatCard label="Providers" value={String(coinProviders.length)} />
         </div>
 
@@ -585,7 +653,7 @@ function ProvidersTab() {
         <div className="p-3 rounded-xl bg-blue-500/10 border border-blue-500/20 text-xs text-blue-300 flex items-start gap-2">
           <Info size={14} className="mt-0.5 flex-shrink-0 text-blue-400" />
           <span>
-            Clicking "Stake" will open the provider's website. OrahDEX does not custody funds for external providers — you interact directly with the protocol.
+            Provider pages are external. Verify supported networks, current rates, eligibility, and custody terms before continuing. OrahDEX does not verify or track these positions.
           </span>
         </div>
       </div>
@@ -609,7 +677,7 @@ function ProvidersTab() {
       <div className="grid grid-cols-3 gap-2">
         <StatCard label="PoS Coins" value={String(coins.length)} icon={<Coins size={12} />} />
         <StatCard label="Providers" value={String(providers.length)} icon={<Shield size={12} />} />
-        <StatCard label="Best APY" value={fmtApy(Math.max(...coins.map(c => c.apy)))} icon={<TrendingUp size={12} />} />
+        <StatCard label="OrahDEX staking" value="Unavailable" icon={<AlertTriangle size={12} />} />
       </div>
 
       {/* Coin list */}
@@ -636,10 +704,8 @@ function ProvidersTab() {
               <div className="text-xs text-[var(--color-text-secondary)]">{coin.name} · {coin.providers.length} provider{coin.providers.length !== 1 ? "s" : ""}</div>
             </div>
             <div className="text-right flex-shrink-0">
-              <div className="text-sm font-bold text-green-400">{fmtApy(coin.apy)}</div>
-              <div className="text-[10px] text-[var(--color-text-secondary)]">
-                {coin.lockDays === 0 ? "no lock" : `${coin.lockDays}d lock`}
-              </div>
+              <div className="text-xs font-semibold text-[var(--color-text-secondary)]">Rate not verified</div>
+              <div className="text-[10px] text-[var(--color-text-secondary)]">Check provider terms</div>
             </div>
             <ChevronRight size={15} className="text-[var(--color-text-secondary)] group-hover:text-[var(--color-text)] transition-colors flex-shrink-0" />
           </button>
@@ -650,7 +716,6 @@ function ProvidersTab() {
 }
 
 function ProviderCard({ provider, coin }: { provider: Provider; coin: string }) {
-  const coinIdx = provider.coins.indexOf(coin);
   const stakeUrl = buildStakeUrl(provider.id, coin);
 
   return (
@@ -665,10 +730,6 @@ function ProviderCard({ provider, coin }: { provider: Provider; coin: string }) 
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="font-semibold text-[var(--color-text)] text-sm">{provider.name}</span>
-            <StarRating rating={provider.rating} />
-            <span className="text-[10px] text-[var(--color-text-secondary)] bg-[var(--color-bg)] px-1.5 py-0.5 rounded-full border border-[var(--color-border)]">
-              TVL ${provider.tvl}
-            </span>
           </div>
           <div className="text-xs text-[var(--color-text-secondary)] mt-0.5 line-clamp-2">{provider.description}</div>
         </div>
@@ -679,7 +740,7 @@ function ProviderCard({ provider, coin }: { provider: Provider; coin: string }) 
         rel="noopener noreferrer"
         className="mt-3 flex items-center justify-center gap-1.5 w-full py-2 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-sm font-medium transition-colors"
       >
-        Stake {coin}
+        Open provider site
         <ExternalLink size={13} />
       </a>
     </div>
@@ -744,7 +805,7 @@ function EarnTab() {
 
   // Derived APY with lock bonus
   const selectedPeriod = LOCK_PERIODS.find(p => p.days === lockDays) ?? LOCK_PERIODS[0];
-  const effectiveApy = selectedCoin ? selectedCoin.nativeApy + selectedPeriod.bonus : 0;
+  const effectiveApy = selectedCoin ? (selectedCoin.nativeApy ?? 0) + selectedPeriod.bonus : 0;
   const estimatedReward = selectedCoin && amount
     ? parseFloat(amount) * (effectiveApy / 100) * (lockDays / 365)
     : 0;
@@ -781,8 +842,9 @@ function EarnTab() {
     if (!selectedCoin || !amount || parseFloat(amount) <= 0) {
       toast({ title: "Enter an amount", variant: "destructive" }); return;
     }
-    if (parseFloat(amount) < selectedCoin.minStake) {
-      toast({ title: `Minimum stake is ${selectedCoin.minStake} ${selectedCoin.symbol}`, variant: "destructive" }); return;
+    const minimumStake = selectedCoin.minStake ?? 0;
+    if (minimumStake > 0 && parseFloat(amount) < minimumStake) {
+      toast({ title: `Minimum stake is ${minimumStake} ${selectedCoin.symbol}`, variant: "destructive" }); return;
     }
     setStaking(true);
     try {

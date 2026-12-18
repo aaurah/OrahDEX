@@ -14,11 +14,24 @@
 import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
 import { lpPositionsTable } from "@workspace/db/schema";
-import { eq, and, sql } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
 import crypto from "node:crypto";
 
 const router: IRouter = Router();
+const LP_DISABLED = {
+  error: "Liquidity deposits are unavailable until wallet-funded settlement and withdrawals are verified.",
+  code: "LP_SETTLEMENT_UNAVAILABLE",
+};
+
+router.use((req, res, next) => {
+  const isDisabledWrite = req.method === "POST" && (
+    req.path === "/lp/deposit" ||
+    /^\/lp\/withdraw\/[^/]+$/.test(req.path)
+  );
+  if (isDisabledWrite) return res.status(503).json(LP_DISABLED);
+  return next();
+});
 
 // ── Pool catalogue ────────────────────────────────────────────────────────────
 // baseApy is an off-chain estimate only; no trading-fee or reward payout is made here.
@@ -92,42 +105,29 @@ const MIN_DEPOSIT: Record<string, number> = {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-function calcReward(amount: number, apy: number, startedAt: Date): number {
-  const elapsedDays = (Date.now() - startedAt.getTime()) / (1000 * 60 * 60 * 24);
-  return amount * (apy / 100) * (elapsedDays / 365);
+function calcReward(_amount: number, _apy: number, _startedAt: Date): number {
+  return 0;
 }
 
 // ── GET /api/lp/pools ─────────────────────────────────────────────────────────
 router.get("/lp/pools", async (_req, res) => {
   try {
-    // Aggregate active positions per pool for real TVL
-    const tvlRows = await db
-      .select({
-        pool:   lpPositionsTable.pool,
-        coin:   lpPositionsTable.coin,
-        total:  sql<string>`SUM(${lpPositionsTable.amount})`,
-        count:  sql<number>`COUNT(*)`,
-      })
-      .from(lpPositionsTable)
-      .where(eq(lpPositionsTable.status, "active"))
-      .groupBy(lpPositionsTable.pool, lpPositionsTable.coin);
-
-    const tvlMap: Record<string, Record<string, number>> = {};
-    for (const row of tvlRows) {
-      if (!tvlMap[row.pool]) tvlMap[row.pool] = {};
-      tvlMap[row.pool][row.coin] = parseFloat(row.total ?? "0");
-    }
-
     const pools = LP_POOLS.map(p => ({
-      ...p,
-      lockTiers: LP_LOCK_TIERS,
-      minDeposit: {
-        [p.coinA]: MIN_DEPOSIT[p.coinA] ?? 1,
-        [p.coinB]: MIN_DEPOSIT[p.coinB] ?? 5,
-      },
-      tvl: tvlMap[p.id] ?? {},
+      id: p.id,
+      coinA: p.coinA,
+      coinB: p.coinB,
+      label: p.label,
+      description: "Unavailable: this is not a live liquidity pool and no deposits or rewards are supported.",
+      enabled: false,
+      simulation: true,
+      funded: false,
+      baseApy: null,
+      lockTiers: [],
+      minDeposit: {},
+      tvl: {},
     }));
 
+    res.setHeader("Cache-Control", "no-store");
     res.json(pools);
   } catch (err: any) {
     logger.error({ err }, "lp /pools failed");
@@ -149,21 +149,20 @@ router.get("/lp/positions", async (req, res) => {
       .where(eq(lpPositionsTable.walletAddress, walletAddress))
       .orderBy(lpPositionsTable.startedAt);
 
-    const positions = rows.map(r => {
-      const amt       = parseFloat(String(r.amount));
-      const apy       = parseFloat(String(r.apy));
-      const startedAt = new Date(r.startedAt);
-      const unlocksAt = new Date(r.unlocksAt);
-      const reward    = r.status === "active" ? calcReward(amt, apy, startedAt) : parseFloat(String(r.rewardAccrued));
-      const daysLeft  = Math.max(0, Math.ceil((unlocksAt.getTime() - Date.now()) / (1000 * 60 * 60 * 24)));
-      return {
-        ...r,
-        rewardAccrued: reward.toFixed(8),
-        daysRemaining: daysLeft,
-        canWithdraw:   r.status === "active" && new Date(r.unlocksAt) <= new Date(),
-      };
-    });
+    const positions = rows.map(r => ({
+      ...r,
+      legacyStatus: r.status,
+      status: "simulation",
+      simulation: true,
+      funded: false,
+      claimable: false,
+      canWithdraw: false,
+      daysRemaining: 0,
+      rewardAccrued: "0",
+      notice: "Legacy off-chain record only. No funds were transferred or rewards paid.",
+    }));
 
+    res.setHeader("Cache-Control", "no-store");
     res.json(positions);
   } catch (err: any) {
     logger.error({ err }, "lp /positions failed");

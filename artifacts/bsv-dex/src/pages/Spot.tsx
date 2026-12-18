@@ -13,7 +13,6 @@ import { OrderBook } from "@/components/trading/OrderBook";
 import type { ExternalFlash } from "@/components/trading/OrderBook";
 import { OrderForm } from "@/components/trading/OrderForm";
 import { TradingRouteReadiness } from "@/components/trading/TradingRouteReadiness";
-import { ALL_SPOT_MOCK } from "@/lib/mock-data";
 import { formatPrice, formatPercent, cn, formatVolume, marketMatchesQuery } from "@/lib/utils";
 import { useWalletStore } from "@/store/useWalletStore";
 import { useToast } from "@/hooks/use-toast";
@@ -558,35 +557,25 @@ export function SpotTrading() {
   const openOrders = allOrders.filter(isActiveOrder);
   const filledOrders = allOrders.filter(o => !isActiveOrder(o));
 
-  // Market list for pair selector — base is the full mock catalogue (all chains/quotes)
-  // then API data replaces any matching pair with live data.
-  // Then server-provided LetsExchange pairs are merged in (API wins over LE).
+  // Pair discovery uses current priced API/provider rows only. Static mock
+  // catalogues must never supply prices or change percentages in the live UI.
   const allMarkets = useMemo(() => {
     const apiNorm = ((apiMarkets && (apiMarkets as any[]).length > 0) ? (apiMarkets as any[]) : [])
       .map(normalise)
-      .filter(m => m.type === "spot");
-    const mockNorm = ALL_SPOT_MOCK.map(normalise);
-    // deduplicate: API wins on price, mock fills the rest.
-    // If API returns exactly 0 change (unseeded pair), prefer the mock's realistic change.
+      .filter(m => m.type === "spot" && m.lastPrice > 0);
     const deduped = new Map<string, ReturnType<typeof normalise>>();
-    mockNorm.forEach(m => { if (!deduped.has(m.symbol)) deduped.set(m.symbol, m); });
-    apiNorm.forEach(m => {
-      const mock = deduped.get(m.symbol);
-      const chg = m.priceChangePercent24h !== 0
-        ? m.priceChangePercent24h
-        : (mock?.priceChangePercent24h ?? 0);
-      deduped.set(m.symbol, { ...m, priceChangePercent24h: chg });
-    });
+    apiNorm.forEach(m => deduped.set(m.symbol, m));
 
     // Merge the current server-side venue search page. Full-catalog results are
     // discoverable without retaining the entire database in the client.
     catalogSearchResults.forEach((p: any) => {
       if (!deduped.has(p.symbol)) {
-        deduped.set(p.symbol, normalise({
+        const normalized = normalise({
           ...p,
           leSource: p.type === "letsexchange",
           ssSource: p.type === "simpleswap",
-        }));
+        });
+        if (normalized.lastPrice > 0) deduped.set(p.symbol, normalized);
       }
     });
 
@@ -595,17 +584,18 @@ export function SpotTrading() {
       const sym = `${t.symbol}/USDC`;
       if (!deduped.has(sym)) {
         const dp = basePrices.get(t.symbol);
-        deduped.set(sym, normalise({
+        const normalized = normalise({
           symbol: sym, baseAsset: t.symbol, quoteAsset: "USDC",
           lastPrice: dp?.price ?? 0, priceChangePercent24h: dp?.chg ?? 0,
           network: "base-network", type: "spot",
-        }));
+        });
+        if (normalized.lastPrice > 0) deduped.set(sym, normalized);
       }
     });
 
     // Merge all Zora coins
     zoraRows.forEach(z => {
-      if (!deduped.has(z.symbol)) {
+      if (!deduped.has(z.symbol) && z.price > 0) {
         deduped.set(z.symbol, normalise({
           symbol: z.symbol, baseAsset: z.base, quoteAsset: z.quote,
           lastPrice: z.price, priceChangePercent24h: z.chg,
@@ -614,7 +604,7 @@ export function SpotTrading() {
       }
     });
 
-    return Array.from(deduped.values());
+    return Array.from(deduped.values()).filter(m => m.lastPrice > 0);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apiMarkets, catalogSearchResults, baseTokenList, basePrices, zoraRows]);
 

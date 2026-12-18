@@ -15,15 +15,15 @@ export interface WalletPrices {
   [key: string]: TokenPrice | undefined;
 }
 
-const FALLBACK: WalletPrices = {
-  BTC:  { usd: 65000, change24h: 0 },
-  ETH:  { usd: 3200,  change24h: 0 },
-  BSV:  { usd: 14,    change24h: 0 },
-  USDT: { usd: 1,     change24h: 0 },
+const EMPTY_PRICES: WalletPrices = {
+  BTC:  { usd: 0, change24h: 0 },
+  ETH:  { usd: 0, change24h: 0 },
+  BSV:  { usd: 0, change24h: 0 },
+  USDT: { usd: 0, change24h: 0 },
 };
 
 function normalizePrices(data: unknown): WalletPrices {
-  const merged: WalletPrices = { ...FALLBACK };
+  const merged: WalletPrices = { ...EMPTY_PRICES };
   if (!data || typeof data !== "object") return merged;
 
   for (const [symbol, value] of Object.entries(data as Record<string, unknown>)) {
@@ -43,12 +43,11 @@ function normalizePrices(data: unknown): WalletPrices {
     }
   }
 
-  merged.USDT = { usd: 1, change24h: 0 };
   return merged;
 }
 
 export function useWalletPrices(refreshMs = 60_000) {
-  const [prices, setPrices] = useState<WalletPrices>(FALLBACK);
+  const [prices, setPrices] = useState<WalletPrices>(EMPTY_PRICES);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {

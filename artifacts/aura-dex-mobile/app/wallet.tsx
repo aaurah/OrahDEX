@@ -32,7 +32,7 @@ const BSV_WALLETS = [
   { id: "yours", name: "Yours Wallet", icon: "💛", desc: "Open-source BSV wallet", network: "bsv" as const },
 ];
 
-type WalletView = "landing" | "create" | "import" | "connect" | "pinSetup";
+type WalletView = "landing" | "connect" | "pinSetup";
 type ConnectTab = "evm" | "bsv";
 type WalletNetwork = "evm" | "bsv";
 
@@ -57,8 +57,6 @@ export default function WalletScreen() {
 
   const getTitle = () => {
     if (view === "landing") return "Get Started";
-    if (view === "create") return "Create Wallet";
-    if (view === "import") return "Import Wallet";
     if (view === "pinSetup") return "Secure Wallet";
     return "Connect Wallet";
   };
@@ -90,8 +88,6 @@ export default function WalletScreen() {
       </View>
 
       {view === "landing" && <LandingView onSelect={setView} wallet={wallet} disconnect={disconnect} />}
-      {view === "create" && <CreateView onWalletReady={handleWalletReady} />}
-      {view === "import" && <ImportView onWalletReady={handleWalletReady} />}
       {view === "connect" && <ConnectView connect={connect} onDone={handleClose} />}
       {view === "pinSetup" && (
         <PinSetupView pendingWallet={pendingWallet} onDone={handleClose} />
@@ -105,7 +101,9 @@ function LandingView({
 }: { onSelect: (v: WalletView) => void; wallet: any; disconnect: () => void }) {
   return (
     <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false} contentContainerStyle={{ padding: 20, gap: 12, paddingBottom: 40 }}>
-      <Text style={styles.landingSubtitle}>Non-custodial · On-chain settlement · No registration</Text>
+      <Text style={styles.landingSubtitle}>
+        Connect an external wallet to continue. Native wallet creation and import are temporarily unavailable.
+      </Text>
       <TouchableOpacity testID="wallet-passkey" style={styles.connectedCard} onPress={() => void openPasskeyWallet().catch(() => Alert.alert("Passkey wallet", "Could not open the secure browser. Please retry."))}>
         <Feather name="key" size={22} color={C.primary} />
         <View style={{ flex: 1 }}>
@@ -131,22 +129,6 @@ function LandingView({
       )}
 
       {[
-        {
-          view: "create" as WalletView,
-          icon: "plus-circle", iconColor: C.primary, bgColor: C.primary + "18",
-          title: "Create New Wallet",
-          desc: "Generate a new wallet with a secure 12 or 24-word seed phrase. Works on BSV and EVM chains.",
-          tags: ["BIP39", "BSV", "EVM"],
-          tagColor: C.primary,
-        },
-        {
-          view: "import" as WalletView,
-          icon: "download", iconColor: "#A78BFA", bgColor: "#7C3AED18",
-          title: "Import Existing Wallet",
-          desc: "Restore access using your 12 or 24-word seed phrase from any BIP39-compatible wallet.",
-          tags: ["Seed Phrase", "12 or 24 words"],
-          tagColor: "#A78BFA",
-        },
         {
           view: "connect" as WalletView,
           icon: "link", iconColor: "#60A5FA", bgColor: "#3B82F618",
@@ -185,8 +167,8 @@ function LandingView({
       <View style={styles.infoCard}>
         <Feather name="shield" size={15} color={C.primary} />
         <Text style={styles.infoText}>
-          <Text style={{ fontFamily: "Inter_700Bold", color: C.primary }}>Non-custodial & Trustless. </Text>
-          Orah DEX never holds your funds or stores your seed phrase. All trades settle on-chain.
+          <Text style={{ fontFamily: "Inter_700Bold", color: C.primary }}>External wallet handoff. </Text>
+          The native app does not create, import, or store wallet keys. Opening a wallet app does not confirm a connection.
         </Text>
       </View>
     </ScrollView>

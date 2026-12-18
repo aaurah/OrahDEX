@@ -1111,7 +1111,7 @@ export function DexHub() {
             ))}
           </div>
           <div className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-primary text-primary-foreground font-bold text-sm hover:bg-primary/90 transition-colors sm:ml-auto whitespace-nowrap">
-            <Zap size={14} /> Provide Liquidity
+            <Zap size={14} /> View liquidity status
           </div>
         </div>
       </div>
@@ -1850,7 +1850,7 @@ export function DexHub() {
                         </div>
                         <div className="flex-1 min-w-0">
                           <p className="font-bold text-base">{selectedCoin.symbol}/USDT Perp</p>
-                          <p className="text-sm text-muted-foreground mt-0.5">Futures · Up to 100× leverage</p>
+                          <p className="text-sm text-muted-foreground mt-0.5">Futures · External reference only · execution disabled</p>
                         </div>
                         <ArrowUpRight className="w-5 h-5 text-muted-foreground shrink-0" />
                       </button>

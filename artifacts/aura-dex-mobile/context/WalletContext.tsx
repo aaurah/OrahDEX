@@ -232,8 +232,17 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       if (rawWallet) {
         try {
           const w: ConnectedWallet = JSON.parse(rawWallet);
-          setWallet(w);
-          walletRef.current = w;
+          if (w.provider === "aura-wallet") {
+            // Old native "wallets" were demo addresses without private keys.
+            // Remove only this known synthetic provider; preserve external
+            // wallet sessions and all unrelated app data.
+            await AsyncStorage.removeItem(STORAGE_KEYS.WALLET);
+            setWallet(null);
+            walletRef.current = null;
+          } else {
+            setWallet(w);
+            walletRef.current = w;
+          }
         } catch {
           // corrupted storage — ignore
         }

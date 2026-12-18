@@ -5,8 +5,8 @@
  *   1. Providers directory — for each PoS coin, list external staking providers
  *      (Validatrium, Everstake, Lido, Ankr, …) with deep-link URLs.
  *      Mirrors the LetsExchange "Staking providers" widget.
- *   2. Native staking — users lock their OrahDEX balance for a fixed APY;
- *      positions are tracked in the staking_positions table.
+ *   2. Native staking is unavailable until deposits and withdrawals settle
+ *      through a verified on-chain path.
  *
  * Routes:
  *   GET  /api/staking/coins              — all stakeable PoS coins with APY + providers
@@ -25,6 +25,20 @@ import { issueStakeChallenge, verifyStakeSignature } from "../lib/walletAuth.js"
 import crypto from "node:crypto";
 
 const router: IRouter = Router();
+const STAKING_DISABLED = {
+  error: "Staking is unavailable until wallet-funded deposits, settlement, and recovery are verified.",
+  code: "STAKING_SETTLEMENT_UNAVAILABLE",
+};
+
+router.use((req, res, next) => {
+  const isDisabledWrite = req.method === "POST" && (
+    req.path === "/staking/challenge" ||
+    req.path === "/staking/stake" ||
+    /^\/staking\/unstake\/[^/]+$/.test(req.path)
+  );
+  if (isDisabledWrite) return res.status(503).json(STAKING_DISABLED);
+  return next();
+});
 
 // ── PoS coin catalogue ───────────────────────────────────────────────────────
 // apy: estimated on-chain APY (%), lockDays: unbonding period (0 = liquid)
@@ -183,40 +197,44 @@ const PROVIDERS = [
   },
 ];
 
+function publicProvider(p: typeof PROVIDERS[number]) {
+  return {
+    id: p.id,
+    name: p.name,
+    logo: p.logo,
+    url: p.url,
+    coins: p.coins,
+    description: "External provider. OrahDEX does not verify current rates, eligibility, or custody terms.",
+  };
+}
+
 // ── GET /api/staking/coins ────────────────────────────────────────────────────
 router.get("/staking/coins", (_req, res) => {
   const coins = POS_COINS.map(c => ({
-    ...c,
+    symbol: c.symbol,
+    name: c.name,
+    chain: c.chain,
+    apy: null,
+    nativeApy: null,
+    lockDays: null,
+    minStake: null,
+    nativeStakingEnabled: false,
     providers: PROVIDERS
       .filter(p => p.coins.includes(c.symbol))
-      .map(p => ({ id: p.id, name: p.name, logo: p.logo, url: p.url, tvl: p.tvl, rating: p.rating })),
+      .map(publicProvider),
   }));
-  res.set("Cache-Control", "public, max-age=300");
-  res.json({
-    coins,
-    dataSource: "static",
-    custodialDisclosure: {
-      nativeStaking: {
-        type: "off-chain-custodial",
-        description:
-          "The current native staking endpoint records positions and calculates rewards off-chain. " +
-          "It does not transfer or lock EVM tokens in a staking contract, and it does not collect " +
-          "an on-chain staking fee. This is not permissionless on-chain DeFi staking.",
-        riskWarning:
-          "Do not treat an off-chain position record as an on-chain deposit. Consider the listed " +
-          "third-party providers for non-custodial staking.",
-      },
-    },
-  });
+  res.set("Cache-Control", "no-store");
+  res.set("X-Staking-Status", "disabled");
+  res.json(coins);
 });
 
 // ── GET /api/staking/providers ────────────────────────────────────────────────
 router.get("/staking/providers", (req, res) => {
   const coin = typeof req.query.coin === "string" ? req.query.coin.toUpperCase() : null;
-  const result = coin
+  const result = (coin
     ? PROVIDERS.filter(p => p.coins.includes(coin))
-    : PROVIDERS;
-  res.set("Cache-Control", "public, max-age=300");
+    : PROVIDERS).map(publicProvider);
+  res.set("Cache-Control", "no-store");
   res.json(result);
 });
 
@@ -230,23 +248,19 @@ router.get("/staking/positions", async (req, res) => {
       .from(stakingPositionsTable)
       .where(eq(stakingPositionsTable.walletAddress, walletAddress));
 
-    const now = Date.now();
-    const enriched = positions.map(p => {
-      const started    = p.startedAt.getTime();
-      const unlocks    = p.unlocksAt.getTime();
-      const elapsedMs  = Math.max(0, now - started);
-      const elapsedDays = elapsedMs / (1000 * 60 * 60 * 24);
-      const amount     = parseFloat(String(p.amount));
-      const apy        = parseFloat(String(p.apy));
-      const rewardAccrued = amount * (apy / 100) * (elapsedDays / 365);
-      const daysRemaining = Math.max(0, Math.ceil((unlocks - now) / (1000 * 60 * 60 * 24)));
-      return {
-        ...p,
-        rewardAccrued: rewardAccrued.toFixed(8),
-        daysRemaining,
-        canUnstake: daysRemaining === 0 && p.status === "active",
-      };
-    });
+    const enriched = positions.map(p => ({
+      ...p,
+      legacyStatus: p.status,
+      status: "simulation",
+      simulation: true,
+      funded: false,
+      claimable: false,
+      canUnstake: false,
+      daysRemaining: 0,
+      rewardAccrued: "0",
+      notice: "Legacy off-chain record only. No funds were transferred or rewards paid.",
+    }));
+    res.set("Cache-Control", "no-store");
     res.json(enriched);
   } catch (err: any) {
     logger.error({ err }, "staking /positions failed");
