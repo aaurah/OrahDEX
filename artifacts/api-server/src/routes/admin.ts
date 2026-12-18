@@ -3984,7 +3984,7 @@ router.post("/retry-pending-withdrawals", requireAdminToken, async (req, res) =>
 
         const result = await processWithdrawal({
           asset:     row.asset,
-          amount:    parseFloat(row.amount),
+          amount:    String(row.amount),
           network:   row.network,
           recipient: row.recipient,
         });

@@ -1,8 +1,25 @@
 # Security Notes
 
+## Reporting a vulnerability
+
+Do not post exploit details, credentials, or user data in a public issue. Use
+GitHub's private vulnerability reporting or Security Advisories for this
+repository if the feature is enabled. This repository does not currently
+publish a dedicated security contact, supported-release policy, or response
+timeline; maintainers must configure those before promising a reporting SLA.
+Until then, do not assume older releases receive security fixes.
+
+## Known data-exposure incident
+
+`docs/incident-dump-exposure.md` records a production database dump that
+remains reachable from public Git history. Until history cleanup, credential
+rotation, and required user notifications are independently confirmed, treat
+the affected records and credentials as exposed. No production credentials,
+history rewrite, or notification should be changed through this document.
+
 ## Critical Open Items (from audit)
 
-- **Financial arithmetic**: Prefer `money.ts` (BigInt / `parseUnits` / `formatUnits`) over `Number`/`parseFloat`/`toFixed` for all balances, prices, fees, and fills. Residual uses remain in some paths.
+- **Financial arithmetic**: Withdrawal debits, sends, retries, and admin balance adjustments now use exact decimal strings and `money.ts` (BigInt / `parseUnits` / `formatUnits`). Residual `Number`/`parseFloat`/`toFixed` uses remain elsewhere.
 - **Settlement atomicity**: HTLC lock + session + order visibility must be atomic or fail closed. BSV HTLC amounts must be bound to the full trade value.
 - **Demo financial records**: Do not rely on `DEMO_MODE` alone. Staking, liquidity, futures, and P2P write paths are blocked until wallet funding and settlement are verified; legacy off-chain records are explicitly marked unfunded and non-payable.
 - **Native mobile wallet**: Native seed-phrase creation/import is disabled. The old native address derivation was not BIP-39/BIP-44 and did not create signing keys; old synthetic `aura-wallet` sessions are cleared during hydration.

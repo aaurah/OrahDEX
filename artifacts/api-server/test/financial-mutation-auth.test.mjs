@@ -136,6 +136,29 @@ test("financial-action challenges bind a canonical exact action and are single-u
   }), /details are invalid/);
 });
 
+test("production CORS defaults do not allow localhost or Replit development origins", async () => {
+  const cors = await load("../src/lib/corsOrigins.ts", {});
+  const production = cors.getAllowedOrigins({
+    NODE_ENV: "production",
+    REPLIT_DEV_DOMAIN: "demo.replit.dev",
+  });
+  assert.deepEqual([...production], ["https://orahdex.com", "https://www.orahdex.com"]);
+
+  const development = cors.getAllowedOrigins({
+    NODE_ENV: "development",
+    REPLIT_DEV_DOMAIN: "demo.replit.dev",
+  });
+  assert.ok(development.includes("https://demo.replit.dev"));
+  assert.ok(development.some((origin) => typeof origin !== "string" && origin.test("http://localhost:8080")));
+  assert.ok(development.some((origin) => typeof origin !== "string" && origin.test("http://127.0.0.1:8080")));
+
+  const explicit = cors.getAllowedOrigins({
+    NODE_ENV: "production",
+    ALLOWED_ORIGINS: "https://api.example.com, https://app.example.com",
+  });
+  assert.deepEqual([...explicit], ["https://api.example.com", "https://app.example.com"]);
+});
+
 test("unauthorized options, prediction, and CopyVault mutations stop before database access", async () => {
   const table = {};
   const failDb = new Proxy({}, {
@@ -260,10 +283,15 @@ test("withdrawal asset/network mismatches fail before signature checks or balanc
     "../lib/withdrawalProcessor.js": {
       processWithdrawal() {},
       EVM_USE_TESTNET: false,
+      normalizeWithdrawalAmount() { return null; },
       isSupportedWithdrawalAssetNetwork(asset, network) {
         return asset.toUpperCase() === "BSV" && network.toLowerCase() === "bsv";
       },
       normalizeWithdrawalNetwork(network) { return network.toLowerCase(); },
+    },
+    "../lib/money.js": {
+      parseUnits() { throw new Error("unexpected amount parsing for rejected asset/network"); },
+      formatUnits() { throw new Error("unexpected amount formatting for rejected asset/network"); },
     },
     "../lib/exchangeHotWallet.js": { getEvmHotWalletAddress() {} },
     "../lib/bsvWallet.js": {
@@ -303,6 +331,7 @@ test("withdrawal asset/network mismatches fail before signature checks or balanc
 });
 
 test("withdrawal processor accepts only assets registered for the selected chain", async () => {
+  const money = await load("../src/lib/money.ts", {});
   let broadcastAttempts = 0;
   const processor = await load("../src/lib/withdrawalProcessor.ts", {
     viem: {
@@ -318,6 +347,7 @@ test("withdrawal processor accepts only assets registered for the selected chain
     "./logger.js": { logger: { info() {}, warn() {} } },
     "./bsvNetworkConfig.js": { BSV_NET: { isTestnet: false } },
     "./solanaWallet.js": {},
+    "./money.js": money,
   });
   assert.equal(processor.isSupportedWithdrawalAssetNetwork("ETH", "evm"), true);
   assert.equal(processor.isSupportedWithdrawalAssetNetwork("USDT", "eth"), true);
@@ -329,13 +359,39 @@ test("withdrawal processor accepts only assets registered for the selected chain
   assert.equal(processor.isSupportedWithdrawalAssetNetwork("ETH", "bnb"), false);
   assert.equal(processor.isSupportedWithdrawalAssetNetwork("BCH", "bch"), false);
   assert.equal(processor.isSupportedWithdrawalAssetNetwork("DOGE", "evm"), false);
+  const exactUsdt = processor.normalizeWithdrawalAmount(
+    "USDT",
+    "eth",
+    "9007199254740993.123456",
+  );
+  assert.equal(exactUsdt.amount, "9007199254740993.123456");
+  assert.equal(exactUsdt.ledgerAmount, "9007199254740993.123456");
+  assert.equal(
+    exactUsdt.ledgerRaw.toString(),
+    money.parseUnits("9007199254740993.123456", 18).toString(),
+  );
+  assert.equal(processor.normalizeWithdrawalAmount("USDT", "eth", "1.0000001"), null);
+  assert.equal(processor.normalizeWithdrawalAmount("USDT", "eth", 1), null);
+  assert.equal(processor.normalizeWithdrawalAmount("USDT", "bsv", "1"), null);
+  const oneSatoshi = processor.normalizeWithdrawalAmount("BSV", "bsv", "0.00000001");
+  assert.equal(oneSatoshi.amount, "0.00000001");
+  assert.equal(oneSatoshi.ledgerRaw.toString(), money.parseUnits("0.00000001", 18).toString());
   const rejected = await processor.processWithdrawal({
     asset: "USDT",
-    amount: 1,
+    amount: "1",
     network: "bsv",
     recipient: "1BoatSLRHtKNngkdXEeobR76b53LETtpyT",
   });
   assert.equal(rejected.status, "pending");
   assert.match(rejected.note, /Unsupported asset\/network combination/);
+  assert.equal(broadcastAttempts, 0);
+  const tooPrecise = await processor.processWithdrawal({
+    asset: "USDT",
+    amount: "1.0000001",
+    network: "eth",
+    recipient: "0x1111111111111111111111111111111111111111",
+  });
+  assert.equal(tooPrecise.status, "pending");
+  assert.match(tooPrecise.note, /Invalid amount for USDT precision/);
   assert.equal(broadcastAttempts, 0);
 });

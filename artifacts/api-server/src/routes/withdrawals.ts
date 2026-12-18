@@ -7,10 +7,12 @@ import { requireAdminToken, getAdminSessionFromToken } from "../middleware/admin
 import { canAdminSessionAccess, requiredAdminPermission } from "../middleware/adminPolicy.mjs";
 import {
   isSupportedWithdrawalAssetNetwork,
+  normalizeWithdrawalAmount,
   normalizeWithdrawalNetwork,
   processWithdrawal,
   EVM_USE_TESTNET,
 } from "../lib/withdrawalProcessor.js";
+import { formatUnits, parseUnits } from "../lib/money.js";
 import { getEvmHotWalletAddress } from "../lib/exchangeHotWallet.js";
 import { getOrCreateWallet, fetchWalletBalance, isBsvAddress } from "../lib/bsvWallet.js";
 import { BSV_NET } from "../lib/bsvNetworkConfig.js";
@@ -63,7 +65,7 @@ router.post("/withdraw/challenge", (req, res) => {
     walletAddress?: string;
     bsvAddress?: string;
     asset?: string;
-    amount?: string | number;
+    amount?: string;
     network?: string;
     recipient?: string;
   };
@@ -73,7 +75,7 @@ router.post("/withdraw/challenge", (req, res) => {
   }
   if (
     typeof asset !== "string" || !asset.trim() ||
-    amount == null || !String(amount).trim() ||
+    typeof amount !== "string" || !amount.trim() ||
     typeof network !== "string" || !network.trim() ||
     typeof recipient !== "string" || !recipient.trim()
   ) {
@@ -86,7 +88,11 @@ router.post("/withdraw/challenge", (req, res) => {
     res.status(400).json({ error: `Unsupported withdrawal asset/network combination: ${asset} on ${network}.` });
     return;
   }
-  const fields = { account: walletAddress, asset, amount: String(amount), network, recipient };
+  if (!normalizeWithdrawalAmount(asset, network, amount)) {
+    res.status(400).json({ error: `Amount is invalid or exceeds ${asset} precision.` });
+    return;
+  }
+  const fields = { account: walletAddress, asset, amount, network, recipient };
   if (/^0x[0-9a-fA-F]{40}$/.test(walletAddress)) {
     // The EVM account that owns the balance must sign its own challenge.
     // A separate BSV signer address is not bound to the EVM account, so it is
@@ -118,7 +124,7 @@ router.post("/withdrawals", async (req, res) => {
   const { walletAddress, asset, amount, network, networkLabel, recipient, signature, bsvSignerAddress } = req.body;
   if (walletAddress && !checkWithdrawRateLimit(req, res, String(walletAddress).toLowerCase())) return;
 
-  if (!walletAddress || !asset || !amount || !network || !recipient) {
+  if (!walletAddress || !asset || typeof amount !== "string" || !amount.trim() || !network || !recipient) {
     res.status(400).json({ error: "Missing required fields: walletAddress, asset, amount, network, recipient" });
     return;
   }
@@ -132,6 +138,11 @@ router.post("/withdrawals", async (req, res) => {
 
   // Validate the recipient and server network against the exact supported route.
   const processorNetwork = normalizeWithdrawalNetwork(String(network));
+  const normalizedAmount = normalizeWithdrawalAmount(String(asset), processorNetwork, amount);
+  if (!normalizedAmount) {
+    res.status(400).json({ error: `Amount is invalid or exceeds ${String(asset)} precision.` });
+    return;
+  }
   const isBsvTestNetwork = processorNetwork === "bsv-test";
   const isBsvNetwork = processorNetwork === "bsv" || isBsvTestNetwork;
   const isSolNetwork = processorNetwork === "sol";
@@ -161,12 +172,6 @@ router.post("/withdrawals", async (req, res) => {
     return;
   }
 
-  const parsed = parseFloat(amount);
-  if (isNaN(parsed) || parsed <= 0) {
-    res.status(400).json({ error: "Amount must be a positive number" });
-    return;
-  }
-
   // The old endpoint accepted a client-controlled fee but never charged it.
   // Do not trust or record client fee amounts; until a server-side fee schedule
   // is configured, withdrawals have a zero platform fee and debit exactly amount.
@@ -174,7 +179,7 @@ router.post("/withdrawals", async (req, res) => {
   // The signed challenge must name the account and the exact asset, amount, network and recipient.
   const signedFields = {
     account: String(walletAddress),
-    asset: String(asset), amount: String(amount), network: String(network), recipient: String(recipient),
+    asset: String(asset), amount, network: String(network), recipient: String(recipient),
   };
 
   // Require wallet ownership proof for all external wallet types.
@@ -255,19 +260,19 @@ router.post("/withdrawals", async (req, res) => {
       [walletAddress, asset],
     );
 
-    const available = parseFloat(balRows[0]?.available ?? "0");
+    const availableRaw = parseUnits(balRows[0]?.available ?? "0", 18);
     // `seeded` is platform-owned liquidity — users may trade with it but cannot withdraw it.
     // Only admin withdrawals bypass this check.
-    const seeded      = parseFloat(balRows[0]?.seeded ?? "0");
-    const withdrawable = Math.max(0, available - seeded);
+    const seededRaw = parseUnits(balRows[0]?.seeded ?? "0", 18);
+    const withdrawableRaw = availableRaw > seededRaw ? availableRaw - seededRaw : 0n;
+    const withdrawableText = formatUnits(withdrawableRaw, 18);
 
-    if (withdrawable < parsed) {
+    if (withdrawableRaw < normalizedAmount.ledgerRaw) {
       await client.query("ROLLBACK");
-      const realBalance = withdrawable.toFixed(8);
       res.status(400).json({
-        error: withdrawable <= 0
+        error: withdrawableRaw <= 0n
           ? `Your ${asset} balance is platform liquidity and cannot be withdrawn. Deposit real ${asset} to withdraw.`
-          : `Insufficient withdrawable balance. You can withdraw up to ${realBalance} ${asset} (your deposited/earned balance).`,
+          : `Insufficient withdrawable balance. You can withdraw up to ${withdrawableText} ${asset} (your deposited/earned balance).`,
       });
       return;
     }
@@ -277,7 +282,7 @@ router.post("/withdrawals", async (req, res) => {
       `UPDATE user_balances
        SET available = available - $1, updated_at = now()
        WHERE wallet_address = $2 AND asset_symbol = $3`,
-      [parsed.toString(), walletAddress, asset],
+      [normalizedAmount.ledgerAmount, walletAddress, asset],
     );
 
     // Record the withdrawal request (using same client so it's in the same transaction)
@@ -285,12 +290,12 @@ router.post("/withdrawals", async (req, res) => {
       `INSERT INTO withdrawal_requests
          (id, wallet_address, asset, amount, network, network_label, recipient, fee, status, created_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'processing', now())`,
-       [id, walletAddress, asset, parsed.toString(), processorNetwork, networkLabel ?? network, recipient, "0"],
+        [id, walletAddress, asset, normalizedAmount.amount, processorNetwork, networkLabel ?? network, recipient, "0"],
     );
 
     await client.query("COMMIT");
 
-    req.log.info({ id, walletAddress, asset, amount: parsed, network, recipient }, "withdrawals: request created and balance deducted");
+    req.log.info({ id, walletAddress, asset, amount: normalizedAmount.amount, network, recipient }, "withdrawals: request created and balance deducted");
 
     // ── Attempt immediate on-chain processing ─────────────────────────────────
     // Marked processing before this asynchronous send so an admin retry cannot
@@ -301,7 +306,7 @@ router.post("/withdrawals", async (req, res) => {
       try {
         result = await processWithdrawal({
           asset,
-          amount: parsed,
+          amount: normalizedAmount.amount,
           network: processorNetwork,
           recipient,
         });
@@ -364,7 +369,8 @@ router.post("/withdrawals", async (req, res) => {
       message: "Withdrawal submitted — processing on-chain now. Check withdrawal history for live status.",
       walletAddress,
       asset,
-      amount: parsed,
+      amount: Number(normalizedAmount.amount),
+      amountExact: normalizedAmount.amount,
       network: processorNetwork,
       recipient,
       createdAt: new Date().toISOString(),
@@ -411,6 +417,7 @@ router.get("/admin/withdrawals", requireAdminToken, async (req, res) => {
       walletAddress: r.wallet_address,
       asset:        r.asset,
       amount:       parseFloat(r.amount),
+      amountExact:  String(r.amount),
       network:      r.network,
       networkLabel: r.network_label,
       recipient:    r.recipient,
@@ -472,6 +479,15 @@ router.post("/admin/withdrawals/:id/retry", requireAdminToken, async (req, res) 
       return;
     }
 
+    const normalizedAmount = normalizeWithdrawalAmount(wr.asset, wr.network, wr.amount);
+    if (!normalizedAmount) {
+      await client.query("ROLLBACK");
+      res.status(409).json({
+        error: "This withdrawal amount is invalid for its asset/network precision and cannot be retried automatically.",
+      });
+      return;
+    }
+
     // If the row was cancelled, the user's balance was refunded earlier — we
     // need to re-debit before re-trying so we don't pay them twice.
     if (wr.status === "cancelled") {
@@ -480,13 +496,12 @@ router.post("/admin/withdrawals/:id/retry", requireAdminToken, async (req, res) 
           WHERE wallet_address = $1 AND asset_symbol = $2 FOR UPDATE`,
         [wr.wallet_address, wr.asset],
       );
-      const available = parseFloat(balRows[0]?.available ?? "0");
-      const amount = parseFloat(wr.amount);
-      if (available < amount) {
+      const availableRaw = parseUnits(balRows[0]?.available ?? "0", 18);
+      if (availableRaw < normalizedAmount.ledgerRaw) {
         await client.query("ROLLBACK");
         res.status(400).json({
-          error: `Cannot retry: user only has ${available} ${wr.asset} available, ` +
-                 `but withdrawal needs ${amount}. Refund was already credited; ` +
+          error: `Cannot retry: user only has ${formatUnits(availableRaw, 18)} ${wr.asset} available, ` +
+                 `but withdrawal needs ${normalizedAmount.ledgerAmount}. Refund was already credited; ` +
                  `they may have spent it.`,
         });
         return;
@@ -494,7 +509,7 @@ router.post("/admin/withdrawals/:id/retry", requireAdminToken, async (req, res) 
       await client.query(
         `UPDATE user_balances SET available = available - $1, updated_at = now()
           WHERE wallet_address = $2 AND asset_symbol = $3`,
-        [amount.toString(), wr.wallet_address, wr.asset],
+        [normalizedAmount.ledgerAmount, wr.wallet_address, wr.asset],
       );
     }
 
@@ -510,7 +525,7 @@ router.post("/admin/withdrawals/:id/retry", requireAdminToken, async (req, res) 
       try {
         result = await processWithdrawal({
           asset:     wr.asset,
-          amount:    parseFloat(wr.amount),
+          amount:    normalizedAmount.amount,
           network:   wr.network,
           recipient: wr.recipient,
         });
@@ -784,11 +799,20 @@ router.post("/admin/balance-adjust", requireAdminToken, async (req, res) => {
     res.status(400).json({ error: "type must be 'credit' or 'deduct'" });
     return;
   }
-  const parsed = parseFloat(amount);
-  if (isNaN(parsed) || parsed <= 0) {
+  let amountRaw: bigint;
+  try {
+    const amountText = String(amount ?? "").trim();
+    if (!amountText || amountText.length > 80) throw new Error("invalid amount");
+    amountRaw = parseUnits(amountText, 18);
+  } catch {
     res.status(400).json({ error: "amount must be a positive number" });
     return;
   }
+  if (amountRaw <= 0n) {
+    res.status(400).json({ error: "amount must be a positive number" });
+    return;
+  }
+  const amountExact = formatUnits(amountRaw, 18);
 
   const client = await pool.connect();
   try {
@@ -799,16 +823,18 @@ router.post("/admin/balance-adjust", requireAdminToken, async (req, res) => {
         `SELECT available FROM user_balances WHERE wallet_address = $1::varchar AND asset_symbol = $2::varchar FOR UPDATE`,
         [walletAddress, asset],
       );
-      const available = parseFloat(rows[0]?.available ?? "0");
-      if (available < parsed) {
+      const availableRaw = parseUnits(rows[0]?.available ?? "0", 18);
+      if (availableRaw < amountRaw) {
         await client.query("ROLLBACK");
-        res.status(400).json({ error: `Insufficient balance: ${available} ${asset} available` });
+        res.status(400).json({
+          error: `Insufficient balance: ${formatUnits(availableRaw, 18)} ${asset} available`,
+        });
         return;
       }
       await client.query(
         `UPDATE user_balances SET available = available - $1::numeric, updated_at = now()
          WHERE wallet_address = $2::varchar AND asset_symbol = $3::varchar`,
-        [parsed.toString(), walletAddress, asset],
+        [amountExact, walletAddress, asset],
       );
     } else {
       await client.query(
@@ -816,13 +842,13 @@ router.post("/admin/balance-adjust", requireAdminToken, async (req, res) => {
          VALUES ($1::varchar, $2::varchar, $3::numeric, now())
          ON CONFLICT (wallet_address, asset_symbol)
          DO UPDATE SET available = user_balances.available + EXCLUDED.available, updated_at = now()`,
-        [walletAddress, asset, parsed.toString()],
+        [walletAddress, asset, amountExact],
       );
     }
 
     await client.query("COMMIT");
-    req.log.info({ walletAddress, asset, amount: parsed, type, reason }, "admin: manual balance adjustment");
-    res.json({ success: true, walletAddress, asset, amount: parsed, type });
+    req.log.info({ walletAddress, asset, amount: amountExact, type, reason }, "admin: manual balance adjustment");
+    res.json({ success: true, walletAddress, asset, amount: Number(amountExact), amountExact, type });
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
     req.log.error({ err }, "admin/balance-adjust: failed");
@@ -883,6 +909,7 @@ router.get("/withdrawals/:walletAddress", async (req, res) => {
       id:           r.id,
       asset:        r.asset,
       amount:       parseFloat(r.amount),
+      amountExact:  r.amount,
       network:      r.network,
       networkLabel: r.networkLabel,
       recipient:    r.recipient,

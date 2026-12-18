@@ -124,7 +124,7 @@ export interface VaultWithdrawResult {
   explorer: string;
   vault:    string;
   asset:    string;
-  amount:   number;
+  amount:   string;
   to:       string;
   chainId:  number;
 }
@@ -139,7 +139,7 @@ export interface VaultWithdrawResult {
  */
 export async function vaultWithdraw(params: {
   asset:     string;
-  amount:    number;   // in human-readable units (e.g. 1.5 USDC)
+  amount:    string;   // exact human-readable units (e.g. "1.5" USDC)
   recipient: string;   // destination wallet address
   chainId?:  number;   // override — defaults to VAULT_CHAIN_ID env var
 }): Promise<VaultWithdrawResult> {
@@ -187,7 +187,7 @@ export async function vaultWithdraw(params: {
   const walletClient = createWalletClient({ account, chain: viemChain, transport: http(chainCfg.rpcUrl) });
 
   // Convert human amount → token smallest unit
-  const rawAmount = parseUnits(String(params.amount), tokenInfo.decimals);
+  const rawAmount = parseUnits(params.amount, tokenInfo.decimals);
 
   logger.info({
     vault:   vaultAddress,

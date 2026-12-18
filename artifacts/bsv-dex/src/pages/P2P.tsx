@@ -72,6 +72,7 @@ type Side = "buy" | "sell";
 
 type Coin = "BTC" | "ETH" | "BSV" | "USDT" | "BNB" | "SOL";
 type Fiat = "USD" | "EUR" | "GBP" | "AUD" | "NGN" | "INR" | "BRL" | "CAD" | "JPY" | "ZAR";
+const P2P_SETTLEMENT_ENABLED = false;
 
 interface Offer {
   id: string;
@@ -84,10 +85,10 @@ interface Offer {
     trades: number;
     completion: number;
     rating: number;
+    statsAvailable: boolean;
     verified: boolean;
     topTrader: boolean;
     online: boolean;
-    responseTime: string;
     joinedYear: number;
   };
   price: number;
@@ -115,11 +116,6 @@ const ALL_PAYMENT_METHODS = [
   "SEPA", "Strike", "Interac e-Transfer",
 ];
 
-const AVATARS = [
-  "CK", "FT", "AH", "SD", "MR", "LV", "PB", "KJ", "RN", "OM",
-  "DW", "YT", "BE", "CF", "QM",
-];
-
 const AVATAR_COLORS = [
   "from-violet-600 to-purple-700",
   "from-blue-600 to-cyan-600",
@@ -128,101 +124,6 @@ const AVATAR_COLORS = [
   "from-pink-600 to-rose-600",
   "from-teal-600 to-cyan-700",
   "from-indigo-600 to-violet-600",
-];
-
-function makeOffer(
-  id: string, side: Side, coin: Coin, fiat: Fiat,
-  pricePct: number, availMult: number, payments: string[],
-  trader: Partial<Offer["trader"]> & { name: string },
-  terms: string
-): Offer {
-  const base = COIN_PRICES[coin];
-  const price = parseFloat((base * pricePct).toFixed(fiat === "USD" ? 2 : 0));
-  const available = parseFloat((availMult).toFixed(4));
-  return {
-    id, side, coin, fiat, price, available,
-    minLimit: Math.round(price * available * 0.02),
-    maxLimit: Math.round(price * available * 0.8),
-    paymentMethods: payments,
-    terms,
-    trader: {
-      trades: 0, completion: 0, rating: 0, verified: false,
-      topTrader: false, online: true, responseTime: "< 5 min",
-      joinedYear: 2020,
-      ...trader,
-    },
-  };
-}
-
-const OFFERS: Offer[] = [
-  // ── BTC / USD Buy offers ──
-  makeOffer("b1","buy","BTC","USD",1.002,1.25,["Bank Transfer","PayPal"],
-    {name:"CryptoKing99",avatar:"CK",trades:1234,completion:98.2,rating:4.9,verified:true,topTrader:true,online:true,responseTime:"< 2 min",joinedYear:2019},
-    "I trade fast. Send payment within 15 minutes of starting a trade. Include your name in the reference. No chargebacks accepted."),
-  makeOffer("b2","buy","BTC","USD",0.999,2.10,["Wise","Revolut","SEPA"],
-    {name:"FastSwapper",avatar:"FT",trades:567,completion:96.8,rating:4.7,verified:true,topTrader:false,online:true,responseTime:"< 5 min",joinedYear:2021},
-    "Wise transfers preferred. Please initiate payment within 30 minutes. I'll release crypto as soon as payment is confirmed."),
-  makeOffer("b3","buy","BTC","USD",1.005,0.85,["Zelle","Cash App","Venmo"],
-    {name:"AlphaHodler",avatar:"AH",trades:342,completion:97.5,rating:4.8,verified:true,topTrader:false,online:false,responseTime:"< 15 min",joinedYear:2020},
-    "US buyers only. Zelle preferred. Must be verified user with at least 5 completed trades on the platform."),
-  makeOffer("b4","buy","BTC","USD",0.997,3.40,["Bank Transfer"],
-    {name:"SatoshiDealer",avatar:"SD",trades:2891,completion:99.1,rating:5.0,verified:true,topTrader:true,online:true,responseTime:"< 1 min",joinedYear:2018},
-    "Bank transfer only. I have been trading since 2018. Very fast, very reliable. Release within seconds of payment confirmation."),
-  makeOffer("b5","buy","BTC","USD",1.001,0.62,["Apple Pay","Google Pay"],
-    {name:"MoonRider",avatar:"MR",trades:189,completion:95.2,rating:4.5,verified:false,topTrader:false,online:true,responseTime:"< 10 min",joinedYear:2022},
-    "Apple Pay and Google Pay accepted. Trade during business hours EST. Maximum $2000 per trade."),
-  makeOffer("b6","buy","BTC","USD",1.003,1.90,["PayPal","Venmo"],
-    {name:"LegacyVault",avatar:"LV",trades:743,completion:98.0,rating:4.8,verified:true,topTrader:false,online:false,responseTime:"< 20 min",joinedYear:2020},
-    "PayPal Friends & Family only (no goods & services). Trades under $500 welcome. Fast and reliable since 2020."),
-  makeOffer("b7","buy","BTC","USD",0.998,4.50,["Interac e-Transfer","Bank Transfer"],
-    {name:"PolarBTC",avatar:"PB",trades:1102,completion:97.8,rating:4.9,verified:true,topTrader:true,online:true,responseTime:"< 3 min",joinedYear:2019},
-    "Canadian trades welcome. Interac e-Transfer preferred. I trade CAD/USD both. Auto-release enabled for verified traders."),
-  // ── ETH / USD Buy offers ──
-  makeOffer("be1","buy","ETH","USD",1.001,12.5,["Bank Transfer","SEPA","Wise"],
-    {name:"EthWhale",avatar:"KJ",trades:876,completion:98.5,rating:4.9,verified:true,topTrader:true,online:true,responseTime:"< 3 min",joinedYear:2020},
-    "Large ETH volumes available. SEPA preferred for EU traders. Speak English or Spanish."),
-  makeOffer("be2","buy","ETH","USD",0.998,5.8,["PayPal","Revolut"],
-    {name:"RapidNode",avatar:"RN",trades:423,completion:96.0,rating:4.6,verified:true,topTrader:false,online:true,responseTime:"< 8 min",joinedYear:2021},
-    "Revolut instant transfers preferred. EU and UK buyers welcome. I respond quickly."),
-  // ── BSV / USD Buy offers ──
-  makeOffer("bb1","buy","BSV","USD",1.015,500.0,["PayPal","Wise","Bank Transfer"],
-    {name:"OnChainOm",avatar:"OM",trades:312,completion:97.1,rating:4.7,verified:true,topTrader:false,online:true,responseTime:"< 5 min",joinedYear:2021},
-    "BSV specialist. I support the BSV ecosystem. Fair prices, fast trades. Happy to explain BSV to new users."),
-  makeOffer("bb2","buy","BSV","USD",1.008,1200.0,["Bank Transfer","Strike"],
-    {name:"DataChain",avatar:"DW",trades:654,completion:98.9,rating:4.9,verified:true,topTrader:true,online:true,responseTime:"< 2 min",joinedYear:2019},
-    "Large BSV volumes. Strike payments instant. Bank transfer same day. Serious buyers only."),
-  // ── USDT / USD Buy offers ──
-  makeOffer("bt1","buy","USDT","USD",1.001,25000.0,["Bank Transfer","Zelle","SEPA"],
-    {name:"StablePro",avatar:"YT",trades:3421,completion:99.5,rating:5.0,verified:true,topTrader:true,online:true,responseTime:"< 1 min",joinedYear:2018},
-    "USDT volume trader. Instant bank releases. Best rates in town. 5000+ satisfied customers."),
-  // ── BTC / USD Sell offers ──
-  makeOffer("s1","sell","BTC","USD",0.998,0.95,["Bank Transfer","PayPal"],
-    {name:"BlockVendor",avatar:"BE",trades:987,completion:97.4,rating:4.8,verified:true,topTrader:true,online:true,responseTime:"< 3 min",joinedYear:2019},
-    "I buy BTC fast. Send payment proof and I'll mark complete instantly. Reliable since 2019."),
-  makeOffer("s2","sell","BTC","USD",0.995,2.30,["Wise","Revolut"],
-    {name:"CoinFlex",avatar:"CF",trades:445,completion:95.8,rating:4.6,verified:true,topTrader:false,online:true,responseTime:"< 10 min",joinedYear:2021},
-    "EU buyers preferred. Wise instant. No chargebacks. Please don't open disputes without messaging first."),
-  makeOffer("s3","sell","BTC","USD",0.999,1.60,["Zelle","Cash App"],
-    {name:"QuickMerchant",avatar:"QM",trades:1567,completion:98.7,rating:4.9,verified:true,topTrader:true,online:false,responseTime:"< 5 min",joinedYear:2020},
-    "US only. I pay immediately. Large trades split into multiple if needed. Message before starting."),
-  makeOffer("s4","sell","BTC","USD",0.993,5.00,["Bank Transfer"],
-    {name:"CryptoKing99",avatar:"CK",trades:1234,completion:98.2,rating:4.9,verified:true,topTrader:true,online:true,responseTime:"< 2 min",joinedYear:2019},
-    "Selling my BTC holdings. Bank wire only for trades over $10k. Fastest releases guaranteed."),
-  makeOffer("s5","sell","BTC","USD",0.996,0.75,["PayPal","Venmo","Cash App"],
-    {name:"FastSwapper",avatar:"FT",trades:567,completion:96.8,rating:4.7,verified:true,topTrader:false,online:true,responseTime:"< 5 min",joinedYear:2021},
-    "Quick buys welcome. Friends & family PayPal only. Max $1,500 per trade."),
-  // ── ETH / USD Sell offers ──
-  makeOffer("se1","sell","ETH","USD",0.997,18.0,["Bank Transfer","SEPA"],
-    {name:"EthWhale",avatar:"KJ",trades:876,completion:98.5,rating:4.9,verified:true,topTrader:true,online:true,responseTime:"< 3 min",joinedYear:2020},
-    "Large ETH buy orders. SEPA preferred. EUR or USD accepted."),
-  // ── BSV Sell offers ──
-  makeOffer("bs1","sell","BSV","USD",0.99,2000.0,["PayPal","Bank Transfer"],
-    {name:"OnChainOm",avatar:"OM",trades:312,completion:97.1,rating:4.7,verified:true,topTrader:false,online:true,responseTime:"< 5 min",joinedYear:2021},
-    "BSV buy orders welcome. Message me before starting. I respond within 5 min during business hours."),
-  // ── USDT Sell offers ──
-  makeOffer("st1","sell","USDT","USD",0.999,50000.0,["Bank Transfer","Zelle","SEPA"],
-    {name:"StablePro",avatar:"YT",trades:3421,completion:99.5,rating:5.0,verified:true,topTrader:true,online:true,responseTime:"< 1 min",joinedYear:2018},
-    "Largest USDT volume on the platform. Verified top trader. Guaranteed fastest release."),
 ];
 
 // ─── Sub-components ───────────────────────────────────────────────────────────
@@ -255,6 +156,19 @@ function StarRating({ rating }: { rating: number }) {
   );
 }
 
+function TraderHistory({ trader }: { trader: Offer["trader"] }) {
+  if (!trader.statsAvailable) {
+    return <span className="text-xs text-muted-foreground">Trader history unavailable</span>;
+  }
+  return (
+    <div className="flex items-center gap-2 text-xs text-muted-foreground">
+      <span>{trader.trades.toLocaleString()} trades</span>
+      <span>{trader.completion}% completion</span>
+      <StarRating rating={trader.rating} />
+    </div>
+  );
+}
+
 // ─── Trade Modal ──────────────────────────────────────────────────────────────
 
 function TradeModal({ offer, side, onClose }: { offer: Offer; side: Side; onClose: () => void }) {
@@ -262,11 +176,12 @@ function TradeModal({ offer, side, onClose }: { offer: Offer; side: Side; onClos
   const [step, setStep] = useState<"form" | "confirm">("form");
   const [addrCopied, setAddrCopied] = useState(false);
   const cryptoAmount = amountFiat ? (parseFloat(amountFiat) / offer.price).toFixed(6) : "";
-  const avatarIdx = AVATARS.indexOf(offer.trader.avatar ?? "") % AVATAR_COLORS.length;
+  const avatarIdx = (offer.trader.name.charCodeAt(0) || 0) % AVATAR_COLORS.length;
   const { address: walletAddress } = useWalletStore();
   const { open: openWalletModal } = useWalletModalStore();
 
   const handleConfirm = () => {
+    if (!P2P_SETTLEMENT_ENABLED) return;
     if (!walletAddress) { openWalletModal(); return; }
     setStep("confirm");
   };
@@ -318,13 +233,7 @@ function TradeModal({ offer, side, onClose }: { offer: Offer; side: Side; onClos
                   {offer.trader.verified && <Shield className="w-3.5 h-3.5 text-blue-400" />}
                   {offer.trader.topTrader && <Zap className="w-3.5 h-3.5 text-green-400" />}
                 </div>
-                <div className="flex items-center gap-3 text-xs text-muted-foreground mt-0.5">
-                  <span>{offer.trader.trades} trades</span>
-                  <span className={offer.trader.completion >= 98 ? "text-green-400" : "text-green-400"}>
-                    {offer.trader.completion}% completion
-                  </span>
-                  <StarRating rating={offer.trader.rating} />
-                </div>
+                <TraderHistory trader={offer.trader} />
               </div>
               <div className="text-right">
                 <div className="text-xs text-muted-foreground">Rate</div>
@@ -387,7 +296,7 @@ function TradeModal({ offer, side, onClose }: { offer: Offer; side: Side; onClos
               </button>
               <button
                 onClick={handleConfirm}
-                disabled={!amountFiat || parseFloat(amountFiat) < offer.minLimit || parseFloat(amountFiat) > offer.maxLimit}
+                disabled={!P2P_SETTLEMENT_ENABLED || !amountFiat || parseFloat(amountFiat) < offer.minLimit || parseFloat(amountFiat) > offer.maxLimit}
                 className={cn(
                   "flex-1 py-3 rounded-xl text-white font-semibold text-sm transition-all",
                   side === "buy"
@@ -1144,20 +1053,25 @@ function LegacyP2P() {
     staleTime: 15_000,
   });
 
-  // Convert live intents to Offer-compatible objects for display
+  // Convert only priced, positive live intents. Never invent a fallback quote
+  // or display fabricated trader history.
   const liveOffers: (Offer & { isLive?: boolean })[] = useMemo(() => {
     if (!intentsQ.data?.intents) return [];
-    const coinPrice = COIN_PRICES[coin] ?? 1;
-    return intentsQ.data.intents.map((intent, idx) => {
-      const price = parseFloat(intent.price ?? "0") || coinPrice;
-      const amtIn = parseFloat(intent.amountIn);
+    return intentsQ.data.intents.flatMap((intent) => {
+      const price = Number(intent.price);
+      const amountIn = Number(intent.amountIn);
       const available = side === "buy"
-        ? parseFloat(intent.minAmountOut)
-        : amtIn;
+        ? Number(intent.minAmountOut)
+        : amountIn;
+      if (
+        !Number.isFinite(price) || price <= 0 ||
+        !Number.isFinite(available) || available <= 0
+      ) return [];
+
       const shortAddr = intent.makerAddress.length > 10
         ? `${intent.makerAddress.slice(0, 6)}…${intent.makerAddress.slice(-4)}`
         : intent.makerAddress;
-      return {
+      return [{
         id: intent.intentId,
         side,
         coin,
@@ -1166,48 +1080,33 @@ function LegacyP2P() {
         available,
         minLimit: Math.max(10, Math.round(price * available * 0.02)),
         maxLimit: Math.round(price * available * 0.9),
-        paymentMethods: intent.paymentMethods ? intent.paymentMethods.split(",").map(s => s.trim()).filter(Boolean) : ["Any"],
+        paymentMethods: intent.paymentMethods ? intent.paymentMethods.split(",").map(s => s.trim()).filter(Boolean) : [],
         terms: intent.terms || "",
         isLive: true,
         trader: {
           name: shortAddr,
           trades: 0,
-          completion: 100,
-          rating: 5.0,
+          completion: 0,
+          rating: 0,
+          statsAvailable: false,
           verified: false,
           topTrader: false,
-          online: true,
-          responseTime: "< 10 min",
+          online: false,
           joinedYear: 2024,
         },
-      } as Offer & { isLive?: boolean };
+      } as Offer & { isLive?: boolean }];
     });
   }, [intentsQ.data, side, coin, fiat]);
 
   const filtered = useMemo(() => {
-    let mockList = OFFERS.filter(o => o.side === side && o.coin === coin && o.fiat === fiat);
-    if (payFilter !== "All methods") mockList = mockList.filter(o => o.paymentMethods.includes(payFilter));
+    let liveList = liveOffers;
+    if (payFilter !== "All methods") liveList = liveList.filter(o => o.paymentMethods.includes(payFilter));
     if (amountFilter) {
       const amt = parseFloat(amountFilter);
-      mockList = mockList.filter(o => !isNaN(amt) && amt >= o.minLimit && amt <= o.maxLimit);
+      liveList = liveList.filter(o => !isNaN(amt) && amt >= o.minLimit && amt <= o.maxLimit);
     }
-    // Live intents go first, then mock offers
-    const combined: (Offer & { isLive?: boolean })[] = [
-      ...liveOffers,
-      ...mockList.map(o => ({ ...o, isLive: false as const })),
-    ];
-    return combined.sort((a, b) => {
-      if (a.isLive && !b.isLive) return -1;
-      if (!a.isLive && b.isLive) return 1;
-      return side === "buy" ? a.price - b.price : b.price - a.price;
-    });
+    return [...liveList].sort((a, b) => side === "buy" ? a.price - b.price : b.price - a.price);
   }, [side, coin, fiat, payFilter, amountFilter, liveOffers]);
-
-  // stats for hero
-  const totalVolume24h = 48_900_000;
-  const activeTraders = 12_843;
-  const countries = 187;
-  const completedTrades = 2_341_092;
 
   const allPayMethods = ["All methods", ...ALL_PAYMENT_METHODS];
 
@@ -1226,36 +1125,19 @@ function LegacyP2P() {
                 Trade Crypto Peer-to-Peer
               </h1>
               <p className="text-muted-foreground text-sm lg:text-base">
-                Buy and sell directly with verified traders. Funds secured by OrahDEX escrow.
+                Browse user-posted intents. OrahDEX does not verify trader history or secure off-chain payments.
               </p>
             </div>
             <button
-              onClick={() => setShowPostAd(true)}
-              className="shrink-0 flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-semibold hover:bg-primary/90 transition-colors"
+              onClick={() => { if (P2P_SETTLEMENT_ENABLED) setShowPostAd(true); }}
+              disabled={!P2P_SETTLEMENT_ENABLED}
+              title="P2P posting is disabled until wallet-funded settlement and recovery are verified."
+              className="shrink-0 flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-semibold hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              <Plus className="w-4 h-4" /> Post a Trade
+              <Plus className="w-4 h-4" /> Posting disabled
             </button>
           </div>
 
-          {/* Stats */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            {[
-              { icon: TrendingUp, label: "Volume 24h", value: `$${(totalVolume24h/1e6).toFixed(1)}M`, color: "text-green-400" },
-              { icon: Users2, label: "Active Traders", value: activeTraders.toLocaleString(), color: "text-blue-400" },
-              { icon: Globe, label: "Countries", value: countries.toString(), color: "text-violet-400" },
-              { icon: Activity, label: "Completed Trades", value: `${(completedTrades/1e6).toFixed(2)}M`, color: "text-green-400" },
-            ].map(({ icon: Icon, label, value, color }) => (
-              <div key={label} className="bg-card border border-border rounded-xl p-3 lg:p-4 flex items-center gap-3">
-                <div className={cn("w-8 h-8 rounded-lg bg-secondary flex items-center justify-center", color)}>
-                  <Icon className="w-4 h-4" />
-                </div>
-                <div>
-                  <div className="text-xs text-muted-foreground">{label}</div>
-                  <div className={cn("font-bold text-base", color)}>{value}</div>
-                </div>
-              </div>
-            ))}
-          </div>
         </div>
       </div>
 
@@ -1794,15 +1676,20 @@ function LegacyP2P() {
             <Search className="w-10 h-10 text-muted-foreground/40 mb-3" />
             <div className="font-semibold text-foreground mb-1">No offers found</div>
             <div className="text-sm text-muted-foreground mb-4">Try adjusting your filters or post your own trade.</div>
-            <button onClick={() => setShowPostAd(true)} className="flex items-center gap-2 px-4 py-2 rounded-xl bg-primary text-primary-foreground text-sm font-semibold">
-              <Plus className="w-4 h-4" /> Post a Trade
+            <button
+              onClick={() => { if (P2P_SETTLEMENT_ENABLED) setShowPostAd(true); }}
+              disabled={!P2P_SETTLEMENT_ENABLED}
+              title="P2P posting is disabled until wallet-funded settlement and recovery are verified."
+              className="flex items-center gap-2 px-4 py-2 rounded-xl bg-primary text-primary-foreground text-sm font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <Plus className="w-4 h-4" /> Posting disabled
             </button>
           </div>
         ) : (
           <div className="space-y-2">
             {filtered.map((offer, idx) => {
               const offerWithLive = offer as Offer & { isLive?: boolean };
-              const avatarIdx = AVATARS.indexOf(offer.trader.avatar ?? "") % AVATAR_COLORS.length;
+              const avatarIdx = (offer.trader.name.charCodeAt(0) || 0) % AVATAR_COLORS.length;
               return (
                 <div key={offer.id}
                   className={cn(
@@ -1830,11 +1717,7 @@ function LegacyP2P() {
                             {offer.trader.verified && <Shield className="w-3.5 h-3.5 text-blue-400" />}
                             {offer.trader.topTrader && <Zap className="w-3.5 h-3.5 text-green-400" />}
                           </div>
-                          <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                            <span>{offer.trader.trades} trades</span>
-                            <span className={offer.trader.completion >= 98 ? "text-green-400" : "text-green-400"}>{offer.trader.completion}%</span>
-                            <StarRating rating={offer.trader.rating} />
-                          </div>
+                          <TraderHistory trader={offer.trader} />
                         </div>
                       </div>
                       <div className="text-right">
@@ -1851,11 +1734,18 @@ function LegacyP2P() {
                         <span className="ml-3">Avail: <span className="text-foreground">{offer.available} {offer.coin}</span></span>
                       </div>
                       <button
-                        onClick={() => { setTradeOffer(offer); setTradeSide(side); }}
+                        onClick={() => {
+                          if (P2P_SETTLEMENT_ENABLED) {
+                            setTradeOffer(offer);
+                            setTradeSide(side);
+                          }
+                        }}
+                        disabled={!P2P_SETTLEMENT_ENABLED}
+                        title="P2P fills are disabled until wallet-funded settlement and recovery are verified."
                         className={cn("px-4 py-2 rounded-xl text-white text-sm font-semibold transition-all",
                           side === "buy" ? "bg-green-600 hover:bg-green-500" : "bg-red-600 hover:bg-red-500"
                         )}>
-                        {side === "buy" ? "Buy" : "Sell"} {offer.coin}
+                        {P2P_SETTLEMENT_ENABLED ? `${side === "buy" ? "Buy" : "Sell"} ${offer.coin}` : "Unavailable"}
                       </button>
                     </div>
                   </div>
@@ -1879,16 +1769,7 @@ function LegacyP2P() {
                             </span>
                           )}
                         </div>
-                        <div className="flex items-center gap-2 text-xs text-muted-foreground mt-0.5">
-                          <span>{offer.trader.trades.toLocaleString()} trades</span>
-                          <span className={cn("font-medium", offer.trader.completion >= 98 ? "text-green-400" : "text-green-400")}>
-                            {offer.trader.completion}% completion
-                          </span>
-                          <StarRating rating={offer.trader.rating} />
-                        </div>
-                        <div className="flex items-center gap-1 text-xs text-muted-foreground mt-0.5">
-                          <Clock className="w-3 h-3" /> {offer.trader.responseTime}
-                        </div>
+                        <TraderHistory trader={offer.trader} />
                       </div>
                     </div>
 
@@ -1920,14 +1801,21 @@ function LegacyP2P() {
 
                     {/* Action */}
                     <button
-                      onClick={() => { setTradeOffer(offer); setTradeSide(side); }}
+                      onClick={() => {
+                        if (P2P_SETTLEMENT_ENABLED) {
+                          setTradeOffer(offer);
+                          setTradeSide(side);
+                        }
+                      }}
+                      disabled={!P2P_SETTLEMENT_ENABLED}
+                      title="P2P fills are disabled until wallet-funded settlement and recovery are verified."
                       className={cn(
                         "px-5 py-2.5 rounded-xl text-white text-sm font-semibold transition-all whitespace-nowrap shadow-sm",
                         side === "buy"
                           ? "bg-green-600 hover:bg-green-500 hover:shadow-green-500/25 hover:shadow-lg"
                           : "bg-red-600 hover:bg-red-500 hover:shadow-red-500/25 hover:shadow-lg"
                       )}>
-                      {side === "buy" ? "Buy" : "Sell"} {offer.coin}
+                      {P2P_SETTLEMENT_ENABLED ? `${side === "buy" ? "Buy" : "Sell"} ${offer.coin}` : "Unavailable"}
                     </button>
                   </div>
                 </div>
@@ -1936,23 +1824,8 @@ function LegacyP2P() {
           </div>
         )}
 
-        {/* Trust badges */}
-        <div className="mt-10 grid grid-cols-1 lg:grid-cols-3 gap-4">
-          {[
-            { icon: Lock, title: "Escrow Protection", desc: "All crypto is held in OrahDEX smart-contract escrow until payment is confirmed by both parties." },
-            { icon: Shield, title: "Verified Traders", desc: "Our verification system ensures you trade with trustworthy counterparties with proven track records." },
-            { icon: MessageSquare, title: "Real-time Chat", desc: "Built-in encrypted chat for every trade. Resolve disputes quickly with our moderation team." },
-          ].map(({ icon: Icon, title, desc }) => (
-            <div key={title} className="flex items-start gap-4 p-5 bg-card border border-border rounded-2xl">
-              <div className="w-10 h-10 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-center shrink-0">
-                <Icon className="w-5 h-5 text-primary" />
-              </div>
-              <div>
-                <div className="font-semibold text-foreground mb-1">{title}</div>
-                <div className="text-xs text-muted-foreground leading-relaxed">{desc}</div>
-              </div>
-            </div>
-          ))}
+        <div className="mt-10 rounded-2xl border border-amber-500/30 bg-amber-500/5 p-4 text-sm text-amber-100/90">
+          These listings are peer-posted intents only. OrahDEX does not hold assets in escrow, verify fiat transfers, or validate trader history for this page.
         </div>
       </div>
       )}

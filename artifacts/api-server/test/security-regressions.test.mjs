@@ -597,7 +597,8 @@ test("withdrawal signatures bind the account, asset, amount, network and recipie
     "all three wallet types must compare the signed fields",
   );
   assert.match(sheetSrc, /asset:     wAsset,/);
-  assert.match(sheetSrc, /amount:    String\(parsedAmt\),/);
+  assert.match(sheetSrc, /amount:\s+nonEvmSendAmount\.trim\(\),/);
+  assert.match(routeSrc, /typeof amount !== "string"/);
   assert.match(sheetSrc, /network:   requestNetwork,/);
   assert.match(sheetSrc, /\.\.\.challengeFields/);
 });

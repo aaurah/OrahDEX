@@ -74,3 +74,10 @@ A read-only GitHub metadata check found no path-history entries for the dump on 
 ## Not performed
 
 No Git-history rewrite, push, secret rotation, user notification, contract deployment, mainnet configuration change, fund movement, or published-app change was performed. The signed-in admin UI was not visually tested; its API authorization paths were covered by regression tests.
+
+## Follow-up to the 18 December 2026 audit
+
+The newer repository-wide static audit has a separate finding-by-finding
+disposition in [`docs/audit-followup-2026-12-18.md`](docs/audit-followup-2026-12-18.md).
+It distinguishes source fixes from production/on-chain work that this workspace
+cannot verify. The follow-up does not change the real-fund warning above.

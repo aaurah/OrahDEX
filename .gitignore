@@ -68,6 +68,15 @@ Thumbs.db
 !.env.example
 .local/changelly-keys.txt
 
+# Private key material and cloud service-account credentials
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+*service-account*.json
+
 # Database and local backup artifacts must never be committed.
 backups/
 secure-recovery/

@@ -18,10 +18,69 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - name: Backend typecheck
         run: pnpm --filter @workspace/api-server typecheck
       - name: Backend regression suite
         run: pnpm --filter @workspace/api-server test
+      - name: Workspace security dependency rules
+        run: pnpm run test:security-dependencies
       - name: Backend build
         run: pnpm --filter @workspace/api-server build
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.26.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Frontend typecheck
+        run: pnpm --filter @workspace/bsv-dex typecheck
+      - name: Frontend production build
+        run: pnpm --filter @workspace/bsv-dex build
+
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.26.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Offline contract security tests
+        run: pnpm --filter @workspace/orahdex-contracts test
+
+  mobile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.26.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Mobile typecheck
+        run: pnpm --filter @workspace/aura-dex-mobile typecheck
+      - name: Mobile regression tests
+        run: pnpm --filter @workspace/aura-dex-mobile test

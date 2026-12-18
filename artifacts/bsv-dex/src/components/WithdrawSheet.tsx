@@ -1213,7 +1213,7 @@ export function WithdrawSheet({
             : withdrawChainMode;
         const challengeFields = {
           asset:     wAsset,
-          amount:    String(parsedAmt),
+          amount:    nonEvmSendAmount.trim(),
           network:   requestNetwork,
           recipient: nonEvmSendRecipient.trim(),
         };

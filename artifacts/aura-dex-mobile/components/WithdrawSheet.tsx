@@ -62,7 +62,7 @@ export function WithdrawSheet({ visible, onClose, initialAsset }: Props) {
         body: JSON.stringify({
           walletAddress: wallet.address,
           asset: asset.asset,
-          amount: amountNum.toString(),
+          amount: amount.trim(),
           network: wallet.network,
           recipient: recipient.trim(),
         }),
@@ -82,7 +82,7 @@ export function WithdrawSheet({ visible, onClose, initialAsset }: Props) {
       const withdrawBody: Record<string, string> = {
         walletAddress: wallet.address,
         asset: asset.asset,
-        amount: amountNum.toString(),
+        amount: amount.trim(),
         network: wallet.network,
         networkLabel: wallet.network === "evm" ? "Ethereum" : "Bitcoin SV",
         recipient: recipient.trim(),

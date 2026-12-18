@@ -20,10 +20,10 @@ import {
   createWalletClient,
   http,
   parseAbi,
-  parseUnits,
   type Address,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
+import { formatUnits, parseUnits, pow10 } from "./money.js";
 import { getOrCreateWallet, fetchWalletBalance, buildAndBroadcastBsvTx, isBsvAddress } from "./bsvWallet.js";
 import { getOrCreateEvmHotWallet } from "./exchangeHotWallet.js";
 import { isVaultConfigured, vaultWithdraw } from "./orahVault.js";
@@ -241,11 +241,72 @@ export function isSupportedWithdrawalAssetNetwork(asset: string, network: string
   return Boolean(chain && assetIsAvailableOnChain(symbol, chain));
 }
 
+export function getWithdrawalAssetDecimals(asset: string, network: string): number | null {
+  if (!isSupportedWithdrawalAssetNetwork(asset, network)) return null;
+
+  const symbol = String(asset ?? "").trim().toUpperCase();
+  const net = normalizeWithdrawalNetwork(network);
+  if (net === "bsv" || net === "bsv-test") return 8;
+  if (net === "sol") return 9;
+
+  try {
+    const registryKey = net === "evm" ? null : BRIDGE_CHAIN_TO_REGISTRY[net];
+    const baseChainId = net === "evm"
+      ? assetToChainId(symbol)
+      : EVM_REGISTRY[registryKey ?? ""]?.id;
+    if (!baseChainId) return null;
+
+    const chainId = EVM_USE_TESTNET && TESTNET_REMAP[baseChainId]
+      ? TESTNET_REMAP[baseChainId]
+      : baseChainId;
+    const chain = chainById(chainId);
+    if (!chain || !assetIsAvailableOnChain(symbol, chain)) return null;
+    if (chain.nativeToken === symbol) return 18;
+    return ERC20_TOKENS[symbol]?.[chainId]?.decimals ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function normalizeWithdrawalAmount(
+  asset: string,
+  network: string,
+  input: unknown,
+): {
+  amount: string;
+  assetRaw: bigint;
+  ledgerRaw: bigint;
+  ledgerAmount: string;
+  decimals: number;
+} | null {
+  const decimals = getWithdrawalAssetDecimals(asset, network);
+  if (decimals === null || decimals < 0 || decimals > 18) return null;
+
+  if (typeof input !== "string") return null;
+  const amountText = input.trim();
+  if (!amountText || amountText.length > 80) return null;
+
+  try {
+    const assetRaw = parseUnits(amountText, decimals);
+    if (assetRaw <= 0n) return null;
+    const ledgerRaw = assetRaw * pow10(18 - decimals);
+    return {
+      amount: formatUnits(assetRaw, decimals),
+      assetRaw,
+      ledgerRaw,
+      ledgerAmount: formatUnits(ledgerRaw, 18),
+      decimals,
+    };
+  } catch {
+    return null;
+  }
+}
+
 // ── EVM withdrawal ─────────────────────────────────────────────────────────────
 
 async function processEvmWithdrawal(params: {
   asset:      string;
-  amount:     number;
+  amount:     string;
   recipient:  string;
   chainIdOverride?: number;
 }): Promise<{ txid: string; explorer: string }> {
@@ -307,7 +368,7 @@ async function processEvmWithdrawal(params: {
     // ── Native token transfer (ETH, BNB, MATIC, AVAX, FTM) ──────────────────
     // Use parseUnits (string → BigInt) to avoid IEEE-754 precision loss on
     // large balances (> ~9007 ETH would overflow Number.MAX_SAFE_INTEGER).
-    const weiAmount = parseUnits(params.amount.toFixed(18), 18);
+    const weiAmount = parseUnits(params.amount, 18);
     txHash = await walletClient.sendTransaction({
       to:    params.recipient as Address,
       value: weiAmount,
@@ -318,7 +379,7 @@ async function processEvmWithdrawal(params: {
     if (!tokenInfo) throw new Error(`No ERC-20 contract known for ${assetUp} on chainId ${chainId}`);
 
     // Use parseUnits to avoid precision loss for tokens with up to 18 decimals.
-    const tokenAmount = parseUnits(params.amount.toFixed(tokenInfo.decimals), tokenInfo.decimals);
+    const tokenAmount = parseUnits(params.amount, tokenInfo.decimals);
 
     txHash = await walletClient.writeContract({
       address:      tokenInfo.address,
@@ -362,13 +423,17 @@ async function processEvmWithdrawal(params: {
 
 async function processBsvWithdrawal(params: {
   asset:     string;
-  amount:    number;
+  amount:    string;
   recipient: string;
 }): Promise<{ txid: string; explorer: string; arcTxid: string | null; arcStatus: string | null }> {
   const wallet = await getOrCreateWallet();
   const balance = await fetchWalletBalance(wallet.address);
 
-  const satoshis = Number(parseUnits(params.amount.toFixed(8), 8));
+  const satoshisRaw = parseUnits(params.amount, 8);
+  if (satoshisRaw > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new Error("BSV withdrawal exceeds the safely supported satoshi amount.");
+  }
+  const satoshis = Number(satoshisRaw);
   const FEE = 500;
 
   if (balance.totalSatoshis < satoshis + FEE) {
@@ -397,12 +462,12 @@ async function processBsvWithdrawal(params: {
 
 async function processSolWithdrawal(params: {
   asset:     string;
-  amount:    number;
+  amount:    string;
   recipient: string;
 }): Promise<{ txid: string; explorer: string }> {
   const wallet    = await getSolHotWallet();
   const hotAddr   = solKeypairAddress(wallet);
-  const lamports  = BigInt(Math.round(params.amount * 1e9));
+  const lamports  = parseUnits(params.amount, 9);
 
   // Check the hot wallet's on-chain balance before attempting the transfer
   const walletLamports = await getSolBalance(hotAddr);
@@ -455,7 +520,7 @@ const SOL_ADDRESS_RE  = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 export async function processWithdrawal(params: {
   asset:     string;
-  amount:    number;
+  amount:    string;
   network:   string;    // "evm" | "bsv" | "bch" | "btc" | ...
   recipient: string;
 }): Promise<ProcessResult> {
@@ -468,13 +533,22 @@ export async function processWithdrawal(params: {
     };
   }
 
+  const normalizedAmount = normalizeWithdrawalAmount(params.asset, net, params.amount);
+  if (!normalizedAmount) {
+    return {
+      status: "pending",
+      note: `Invalid amount for ${String(params.asset).toUpperCase()} precision; no broadcast attempted.`,
+    };
+  }
+  const exactParams = { ...params, amount: normalizedAmount.amount };
+
   try {
     // ── Legacy "evm" key — asset determines the chain ─────────────────────────
     if (net === "evm") {
       if (!EVM_ADDRESS_RE.test(params.recipient)) {
         throw new Error(`Invalid EVM recipient address: ${params.recipient}`);
       }
-      const { txid, explorer } = await processEvmWithdrawal(params);
+      const { txid, explorer } = await processEvmWithdrawal(exactParams);
       return { status: "completed", txid, explorer };
     }
 
@@ -486,7 +560,7 @@ export async function processWithdrawal(params: {
       }
       const chainCfg = EVM_REGISTRY[registryKey];
       if (!chainCfg) throw new Error(`No EVM registry config for key ${registryKey}`);
-      const { txid, explorer } = await processEvmWithdrawal({ ...params, chainIdOverride: chainCfg.id });
+      const { txid, explorer } = await processEvmWithdrawal({ ...exactParams, chainIdOverride: chainCfg.id });
       return { status: "completed", txid, explorer };
     }
 
@@ -497,7 +571,7 @@ export async function processWithdrawal(params: {
       if (!isBsvAddress(params.recipient, "test")) {
         throw new Error("Invalid BSV testnet recipient address.");
       }
-      const result = await processBsvWithdrawal(params);
+      const result = await processBsvWithdrawal(exactParams);
       return { status: "completed", txid: result.txid, explorer: result.explorer, arcTxid: result.arcTxid, arcStatus: result.arcStatus };
     }
 
@@ -508,7 +582,7 @@ export async function processWithdrawal(params: {
       if (!BSV_ADDRESS_RE.test(params.recipient)) {
         throw new Error(`Invalid BSV/BCH recipient address: ${params.recipient}`);
       }
-      const result = await processBsvWithdrawal(params);
+      const result = await processBsvWithdrawal(exactParams);
       return { status: "completed", txid: result.txid, explorer: result.explorer, arcTxid: result.arcTxid, arcStatus: result.arcStatus };
     }
 
@@ -516,7 +590,7 @@ export async function processWithdrawal(params: {
       if (!SOL_ADDRESS_RE.test(params.recipient)) {
         throw new Error(`Invalid SOL recipient address: ${params.recipient}`);
       }
-      const { txid, explorer } = await processSolWithdrawal(params);
+      const { txid, explorer } = await processSolWithdrawal(exactParams);
       return { status: "completed", txid, explorer };
     }
 

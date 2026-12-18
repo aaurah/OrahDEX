@@ -55,6 +55,7 @@ import { BoundedMap } from "./lib/boundedMap.js";
 import { startSettlementRecovery } from "./lib/evmSettlementRecovery.js";
 import { discoverConfirmedSettlements } from "./lib/evmSettlementDiscovery.js";
 import { invalidateMarketOrderCaches } from "./routes/markets.js";
+import { getAllowedOrigins } from "./lib/corsOrigins.js";
 
 // Run the chain_id column migration at startup (idempotent — IF NOT EXISTS).
 pool.query(`
@@ -344,31 +345,10 @@ app.use((req, res, next) => {
   });
   next();
 });
-// Build the allowed-origin list:
-//   1. ALLOWED_ORIGINS env var (comma-separated, takes full precedence when set)
-//   2. Hard-coded custom domains
-//   3. The specific Replit dev domain for this Repl (from REPLIT_DEV_DOMAIN env var)
-//      Avoids the previous wildcard *.replit.app / *.replit.dev that allowed any
-//      Replit user's app to make credentialed cross-origin requests to this API.
-//   4. localhost variants (dev convenience)
-//
-// For production Replit deployments (deployed .replit.app domains), set the
-// ALLOWED_ORIGINS env var explicitly via Replit Secrets.
-const _replitDevOrigins: string[] = [];
-const _replitDevDomain = process.env["REPLIT_DEV_DOMAIN"];
-if (_replitDevDomain) {
-  _replitDevOrigins.push(`https://${_replitDevDomain}`);
-}
-
-const _allowedOrigins: (string | RegExp)[] = process.env["ALLOWED_ORIGINS"]
-  ? process.env["ALLOWED_ORIGINS"].split(",").map(o => o.trim()).filter(Boolean)
-  : [
-      "https://orahdex.com",
-      "https://www.orahdex.com",
-      ..._replitDevOrigins,
-      /^https?:\/\/localhost(:\d+)?$/,
-      /^https?:\/\/127\.0\.0\.1(:\d+)?$/,
-    ];
+// Localhost and this Repl's dev domain are allowed only in explicit
+// development/test environments. Production must use the owned domains or an
+// explicit ALLOWED_ORIGINS allowlist.
+const _allowedOrigins = getAllowedOrigins(process.env);
 
 app.use(githubPreviewAccess);
 

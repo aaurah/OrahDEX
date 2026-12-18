@@ -1,0 +1,72 @@
+# 18 December 2026 audit follow-up
+
+## Scope
+
+This is a repository-only follow-up to the attached 18 December 2026 static
+audit. The audit inspected public `Main` at `bfc1002ecc71cf8b84c95d48850873e7a040e6e4`;
+this follow-up checked the current workspace, which may contain later changes.
+No production database, live secrets, published service, GitHub refs beyond the
+previously documented C-1 metadata check, or deployed contract was accessed.
+No history rewrite, rotation, notification, deployment, or fund movement was
+performed. “Fixed” below means the current source/tests address the repository
+finding; it does not certify production or on-chain state.
+
+## Findings and disposition
+
+| Finding | Current disposition |
+| --- | --- |
+| C-1 — Production database dump in public history | **Open; owner action required.** The public archive tag remains a known exposure. Rotation, history cleanup, cache/fork review, and required notices were not performed. Tracked by existing history/rotation/notification tasks. |
+| C-2 — Withdrawal asset/network mismatch | **Fixed in current code.** The route and processor enforce supported asset/network pairs. Withdrawal amounts now remain exact decimal strings through challenge, ledger debit, retries, and chain submission; unsupported precision is rejected before database access or broadcast. Regression coverage is in the API financial-mutation suite. Past withdrawals were not audited. |
+| C-3 — Unauthenticated options, prediction, and CopyVault debits | **Fixed in current code.** These mutation routes require one-use financial-action proof; tests assert rejection before database access. |
+| C-4 — Plaintext hot-wallet key and provider secrets | **Partially fixed; migration/rotation unverified.** Current BSV settlement and platform-secret paths encrypt new writes, but compatibility with legacy plaintext rows remains. Existing rows and live secret rotation were not inspected or migrated. |
+| C-5 — Legacy v1 passkey backups | **Partially mitigated.** Credential-ID-only backup retrieval returns 410 and legacy restore is refused. Existing local v1 wallets still need a safe, tested migration or sweep path. |
+| C-6 — BSV HTLC signature and refund safety | **Source partially corrected; live settlement unresolved.** The current script builder requires a recipient signature to claim and a sender signature after CLTV to refund. Existing outputs, historical recovery, funding behavior, and mainnet use were not independently verified. |
+| C-7 — Generic escrow relayer can choose any recipient | **Confirmed design risk; external contract decision.** The legacy generic escrow remains separate from the recipient-bound orderbook escrow. No deployed contracts or balances were checked. |
+| C-8 — Private key sent to backend by manual import | **Fixed in current UI.** Manual linking is watch-only, and a regression test rejects private-key submission paths. |
+| H-1 — Permissionless cross-chain hook | **Mitigated in source.** The current hook has no permissionless receive entry point and gates legacy refunds; offline contract tests cover both. Deployment state was not checked. |
+| H-2 — Session-key selector scope bypass | **Fixed in current source/tests.** Offline contract tests verify exact target, selector, canonical calldata, expiry, and value cap. |
+| H-3 — Synthetic native mobile wallet | **Mitigated by disabling native wallet creation.** A real BIP39/BIP32 signing wallet has not been restored or independently tested. |
+| H-4 — Six-digit PIN can be brute-forced offline | **Confirmed and unresolved.** The web wallet accepts a six-digit minimum. Raising the requirement without a migration can lock users out, so no policy change was made here. |
+| H-5 — Internal-wallet impersonation | **Mitigated while affected features are disabled; re-enable blocker remains.** P2P posting/fill mutations return 503 and the web controls are disabled; staking writes also return 503. Before re-enabling P2P, internal EVM and non-EVM wallet ownership must be bound to an authenticated session or signature. |
+| H-6 — Admin session weaknesses | **Partially mitigated.** TOTP checks and permission enforcement exist, and sessions now use an eight-hour TTL. The login response still exposes a token in JSON; production CSP and every login path were not tested end-to-end. |
+| H-7 — Fake staking/LP positions | **Mitigated by write gates.** Staking writes return 503 and regression tests verify disabled routes. LP/funding behavior remains disabled pending separate verification. |
+| H-8 — Mock data in production paths | **Partially fixed.** The P2P page no longer mixes fabricated offers or trader/volume statistics with live intents; posting and fill controls are disabled, matching the API's 503 gate. The mobile markets list displays only API-backed prices, but the native `/trade/[symbol]` screen still generates a mock price, order book, and trades. Disable or rebuild that screen before presenting it as live trading. |
+| H-9 — CI covers only API | **CI wiring expanded.** Pull requests to `Main` now run API checks, frontend typecheck/build, offline contract tests, and mobile typecheck/tests. Local checks passed in this workspace. There is still no frontend interaction suite or database-backed financial integration suite, and GitHub Actions has not run this workflow. |
+| H-10 — CSP/security headers absent or weak | **Repository configuration corrected; deployment unverified.** A canonical strict policy is present and static tests compare the deployment configs. Published response headers were not probed. |
+| H-11 — Signing confirmation does not decode payloads | **Open/partial.** Verified token amount display is covered by a focused existing task, but WalletConnect, LiFi, and internal signing flows are not all decoded and bound to the reviewed payload. |
+| H-12 — Custodial internal wallet keys share server-held secrets | **Partially mitigated.** Separate role-specific encryption keys and staged rotation code exist. Legacy ciphertext migration, user/address binding, and secret rotation remain unverified. |
+| M-1 — Unauthenticated account reads | **Open.** Order-read signatures remain opt-in through `REQUIRE_ORDER_READ_SIG`; other account-history reads were not made proof-required by this change. |
+| M-2 — Rate-limit and validation gaps | **Open/partial.** Route-specific protections exist, but route validation is inconsistent; no `safeParse` calls were found in API routes during this check. |
+| M-3 — API keys do not gate anything | **Disproven for the current `/v1` boundary.** `apiKeyAuth` and `requireApiKey` are mounted before the versioned router, and tests cover key scope/owner/rate limits. Per-action user control remains tracked separately. |
+| M-4 — Disabled routes retain dangerous handlers | **Mitigated, not removed.** The covered features fail closed at router boundaries, with regression tests. Underlying handlers remain and must not be re-enabled without review. |
+| M-5 — Floating-point financial arithmetic | **Partially fixed.** Withdrawal sends/debits/retries and admin balance adjustments now use exact decimal strings and integer units. The API tree still has 595 source lines containing `parseFloat`, so other markets remain open. |
+| M-6 — Funding/matcher/escrow atomicity | **Partially mitigated; broader work remains.** Settlement proof recovery and rollback tests exist, but database-backed financial integration coverage and several cross-transaction workflows remain unresolved. |
+| M-7 — Contract issues and missing tests | **Partially mitigated.** The offline contract suite now runs in CI and passed 29 tests locally. Legacy contract variants, every audit finding, deployed bytecode, and an independent third-party audit remain unverified. |
+| M-8 — Bearer tokens in browser storage | **Not fully resolved.** The current HandCash store is in-memory and its OAuth query parameter is removed after callback handling; other token lifecycles and support-chat flows still need a complete review. |
+| M-9 — Dependency hygiene | **Partially fixed; two scanner findings remain.** `vite` was raised to 8.1.7 and vulnerable `semver` versions are overridden to patched releases. The current production audit reports one moderate `glob@7.2.3` under Expo/React Native tooling and one low `elliptic@6.6.1` covered by the repository patch/test. CI action references remain tag-pinned. |
+| M-10 — README readiness claims | **Open.** This follow-up adds security caveats, but it does not reconcile every README, landing-page, and feature-count claim with current verified capabilities. |
+| M-11 — Broad code-quality debt | **Open; broad refactor deferred.** Strictness, duplicated surfaces, large route files, and empty catches were not comprehensively changed in this security task. |
+| L-1 — Error leakage and Swagger configuration | **Open/partial.** This follow-up did not audit every client error or change the Swagger delivery path. |
+| L-2 — Credentialed CORS and Reown project ID | **Partially fixed.** Localhost and Replit development origins are now enabled only in explicit development/test environments; production can use an explicit allowlist. Public hard-coded Reown identifiers remain in history-read paths. |
+| L-3 — Clipboard, auto-lock, and iframe behavior | **Partially mitigated.** The prior review records iframe isolation/removal fixes. Timed clipboard clearing and a complete auto-lock event audit remain open. |
+| L-4 — Contract low findings | **Open; deployment/ownership decisions required.** No contract deployment or admin-control change was made. |
+| L-5 — Repository clutter and hosting-target duplication | **Open; operational cleanup deferred.** No broad repository cleanup was performed. |
+| L-6 — Key-file ignores and disclosure policy | **Partially fixed.** `.gitignore` now excludes common private-key and service-account files. `SECURITY.md` documents private reporting guidance and known policy gaps, but maintainers still need to configure a security contact, supported-version policy, and response timeline. |
+
+## Verification performed
+
+- Frozen-lockfile installation, API typecheck, and all 403 API regression tests passed under Node 24.
+- API build passed.
+- Frontend typecheck and production build passed after the P2P listing/metrics cleanup and disabled-action updates.
+- Offline contract suite passed: 29 tests.
+- Mobile typecheck and all 12 tests passed after the exact-string withdrawal request change.
+- Workspace security dependency rules passed: 7 tests.
+- The latest `pnpm audit --prod` reports 0 critical/high, 1 moderate, and 1 low finding. The low `elliptic` alert is covered by the existing local patch and regression test; the moderate `glob@7.2.3` finding remains in Expo/React Native tooling.
+
+## Operating decision
+
+This static review is not production, deployment, wallet, or contract verification.
+Do not enable real-fund volume based on these checks. Complete the open
+credential/history, legacy wallet, HTLC recovery, contract, and integration-test
+items and verify them in the environment where funds are held before changing
+that posture.
