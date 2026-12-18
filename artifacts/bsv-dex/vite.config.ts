@@ -5,6 +5,7 @@ import path from "path";
 import fs from "fs";
 import { createRequire } from "module";
 import { nodePolyfills } from "vite-plugin-node-polyfills";
+import securityHeaders from "./security-headers.json";
 
 // Resolve the vite-plugin-node-polyfills package directory so we can return
 // absolute paths to shim files, bypassing Rolldown's broken conditions check
@@ -20,6 +21,10 @@ const rawPort = process.env.PORT;
 const port = rawPort ? Number(rawPort) : 3000;
 
 const basePath = process.env.BASE_PATH ?? "/";
+const productionHeaders = securityHeaders as Record<string, string>;
+const developmentHeaders = Object.fromEntries(
+  Object.entries(productionHeaders).filter(([name]) => name !== "Content-Security-Policy"),
+);
 
 // Accept VITE_REOWN_PROJECT_ID or the bare REOWN_PROJECT_ID so both naming
 // conventions work (Replit secrets often omit the VITE_ prefix).
@@ -872,8 +877,10 @@ export const base64ToUint8Array = (s) => Uint8Array.from(atob(s), c => c.charCod
   },
   server: {
     port,
+    strictPort: true,
     host: "0.0.0.0",
     allowedHosts: true,
+    headers: developmentHeaders,
     hmr: {
       overlay: false,
     },
@@ -896,8 +903,10 @@ export const base64ToUint8Array = (s) => Uint8Array.from(atob(s), c => c.charCod
   },
   preview: {
     port,
+    strictPort: true,
     host: "0.0.0.0",
     allowedHosts: true,
+    headers: productionHeaders,
   },
   clearScreen: false,
   logLevel: "info",

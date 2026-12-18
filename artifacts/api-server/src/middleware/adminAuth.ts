@@ -9,7 +9,7 @@ import {
   isAdminSessionClaims,
   isAdminSessionUnexpired,
   type AdminSessionClaims,
-} from "./adminPolicy.js";
+} from "./adminPolicy.mjs";
 
 const TOKEN_PREFIX = "admin_session_hash:";
 const LEGACY_TOKEN_PREFIX = "admin_session:";

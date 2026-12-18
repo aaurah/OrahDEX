@@ -332,6 +332,8 @@ function QuoteRow({
 
 function TxViewer({ tx, warning, bridgeName }: { tx: BuiltTx; warning?: string; bridgeName?: string }) {
   const [copied, setCopied] = useState(false);
+  const selector = tx.data.length >= 10 ? tx.data.slice(0, 10) : "None";
+  const dataPreview = tx.data.length > 1_000 ? `${tx.data.slice(0, 1_000)}…` : tx.data;
   const json = JSON.stringify(tx, null, 2);
 
   function copy() {
@@ -360,9 +362,17 @@ function TxViewer({ tx, warning, bridgeName }: { tx: BuiltTx; warning?: string; 
           <span className="text-[11px] text-yellow-300">{warning}</span>
         </div>
       )}
-      <pre className="text-[11px] text-primary font-mono px-4 py-3 overflow-x-auto leading-5">
-        {json}
-      </pre>
+      <dl className="grid grid-cols-[auto,1fr] gap-x-3 gap-y-2 p-4 text-xs">
+        <dt className="text-muted-foreground">Network</dt><dd>{tx.chainId}</dd>
+        <dt className="text-muted-foreground">Contract target</dt><dd className="break-all font-mono">{tx.to}</dd>
+        <dt className="text-muted-foreground">Native value</dt><dd className="break-all font-mono">{tx.value || "0"}</dd>
+        <dt className="text-muted-foreground">Method selector</dt><dd className="font-mono">{selector}</dd>
+        <dt className="text-muted-foreground">Calldata size</dt><dd>{Math.max(0, Math.floor((tx.data.length - 2) / 2))} bytes</dd>
+      </dl>
+      <details className="border-t border-border/50 px-4 py-3">
+        <summary className="cursor-pointer text-xs text-muted-foreground">Bounded transaction data</summary>
+        <pre className="mt-2 max-h-32 overflow-auto whitespace-pre-wrap break-all text-[10px] text-primary font-mono">{dataPreview}</pre>
+      </details>
     </div>
   );
 }
@@ -386,7 +396,9 @@ export function BridgeAggPanel({ walletAddress }: { walletAddress?: string }) {
   const [selectedQuote, setSelectedQuote] = useState<BridgeQuote | null>(null);
   const [loadingQuotes, setLoadingQuotes] = useState(false);
   const [quoteError, setQuoteError]       = useState<string | null>(null);
+  const [quotesWallet, setQuotesWallet] = useState<string | undefined>(undefined);
   const [builtTx, setBuiltTx]       = useState<{ tx: BuiltTx; warning?: string; bridgeName?: string } | null>(null);
+  const [reviewAccepted, setReviewAccepted] = useState(false);
   const [buildingTx, setBuildingTx] = useState(false);
   const [buildTxError, setBuildTxError] = useState<string | null>(null);
 
@@ -397,7 +409,7 @@ export function BridgeAggPanel({ walletAddress }: { walletAddress?: string }) {
   const [executeDone,    setExecuteDone]    = useState(false);
 
   async function handleExecute() {
-    if (!builtTx) return;
+    if (!builtTx || !reviewAccepted || quotesWallet !== effectiveWallet) return;
     if (!effectiveWallet) {
       setExecuteError("Connect your wallet before executing this bridge.");
       return;
@@ -533,12 +545,14 @@ export function BridgeAggPanel({ walletAddress }: { walletAddress?: string }) {
 
   // Fetch quotes
   const fetchQuotes = useCallback(async () => {
-    if (!fromChain || !toChain || !fromToken || !toToken || !amount || parseFloat(amount) <= 0) return;
+    if (!effectiveWallet || !fromChain || !toChain || !fromToken || !toToken || !amount || parseFloat(amount) <= 0) return;
     setLoadingQuotes(true);
     setQuoteError(null);
     setQuotes([]);
     setSelectedQuote(null);
+    setQuotesWallet(undefined);
     setBuiltTx(null);
+    setReviewAccepted(false);
     try {
       const res = await fetch(`${API_BASE}/bridge-agg/quote`, {
         method: "POST",
@@ -549,82 +563,65 @@ export function BridgeAggPanel({ walletAddress }: { walletAddress?: string }) {
           fromTokenAddress: fromToken.address,
           toTokenAddress: toToken.address,
           amountIn: amount,
-          userAddress: walletAddress,
+          userAddress: effectiveWallet,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "Failed to fetch quotes");
+      const currentWallet = walletAddress ?? useWalletStore.getState().address ?? undefined;
+      if (currentWallet?.toLowerCase() !== effectiveWallet.toLowerCase()) return;
       setQuotes(data.quotes ?? []);
       setSelectedQuote(data.bestQuote ?? data.quotes?.[0] ?? null);
+      setQuotesWallet(effectiveWallet);
     } catch (e: unknown) {
       setQuoteError(e instanceof Error ? e.message : "Failed to fetch quotes");
     } finally {
       setLoadingQuotes(false);
     }
-  }, [fromChain, toChain, fromToken, toToken, amount]);
+  }, [fromChain, toChain, fromToken, toToken, amount, effectiveWallet]);
 
-  // Client-side wei conversion (mirrors the server helper)
-  function clientToWei(val: string, decimals: number): string {
-    try {
-      const parts = val.split(".");
-      const whole = parts[0] || "0";
-      const frac  = (parts[1] ?? "").padEnd(decimals, "0").slice(0, decimals);
-      return (BigInt(whole) * 10n ** BigInt(decimals) + BigInt(frac || "0")).toString();
-    } catch { return "0"; }
-  }
-
-  // Build tx — calls LiFi directly from the browser so the user's IP is used,
-  // avoiding the server-side IP blocks that most bridge APIs enforce on shared hosting.
   async function buildTx() {
-    if (!selectedQuote || !fromChain || !toChain || !fromToken || !toToken) return;
+    if (!selectedQuote || !fromChain || !toChain || !fromToken || !toToken ||
+        !effectiveWallet || quotesWallet !== effectiveWallet) return;
     setBuildingTx(true);
     setBuiltTx(null);
+    setReviewAccepted(false);
     setBuildTxError(null);
     try {
-      const amountWei = clientToWei(amount, fromToken.decimals);
-      const url = new URL("https://li.quest/v1/quote");
-      url.searchParams.set("fromChain",  String(fromChain.id));
-      url.searchParams.set("toChain",    String(toChain.id));
-      url.searchParams.set("fromToken",  fromToken.address);
-      url.searchParams.set("toToken",    toToken.address);
-      url.searchParams.set("fromAmount", amountWei);
-      url.searchParams.set("order",      "RECOMMENDED");
-      if (walletAddress) {
-        url.searchParams.set("fromAddress", walletAddress);
-        url.searchParams.set("toAddress",   walletAddress);
-      }
-
-      const res = await fetch(url.toString());
+      const res = await fetch(`${API_BASE}/bridge-agg/build-tx`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          providerId: selectedQuote.providerId,
+          fromChainId: fromChain.id,
+          toChainId: toChain.id,
+          fromTokenAddress: fromToken.address,
+          toTokenAddress: toToken.address,
+          amountIn: amount,
+          userAddress: effectiveWallet,
+          quote: selectedQuote,
+        }),
+      });
       const data = await res.json();
 
       if (!res.ok) {
-        const msg: string = data.message ?? "No bridge route available";
-        const isSmall = /amount|small|minimum|low/i.test(msg);
-        throw new Error(isSmall
-          ? "Amount too small — try a higher amount (most bridges require ≥ $5 equivalent)."
-          : msg);
+        throw new Error(data.error ?? "Failed to build a transaction for this route");
       }
 
-      const txr = data.transactionRequest as {
-        to?: string; data?: string; value?: string; chainId?: number
-      } | undefined;
-      if (!txr?.to || !txr?.data) {
-        throw new Error("No transaction data in LiFi response — try a larger amount or different route.");
+      const txr = data.tx as BuiltTx | undefined;
+      if (!txr?.to || !txr?.data || txr.chainId !== fromChain.id) {
+        throw new Error("The bridge returned an invalid transaction. Refresh quotes and try again.");
       }
-
-      const bridgeName: string =
-        (data.toolDetails as { name?: string } | undefined)?.name
-        ?? (data.tool as string | undefined)
-        ?? "Bridge";
+      const currentWallet = walletAddress ?? useWalletStore.getState().address ?? undefined;
+      if (currentWallet?.toLowerCase() !== effectiveWallet.toLowerCase()) {
+        throw new Error("The connected wallet changed. Refresh quotes and rebuild the transaction.");
+      }
 
       setBuiltTx({
-        tx: {
-          to:      txr.to,
-          data:    txr.data,
-          value:   txr.value ? BigInt(txr.value).toString() : "0",
-          chainId: txr.chainId ?? fromChain.id,
-        },
-        bridgeName,
+        tx: txr,
+        bridgeName: typeof selectedQuote.routeMeta?.bridgeName === "string"
+          ? selectedQuote.routeMeta.bridgeName
+          : selectedQuote.providerId,
       });
     } catch (e: unknown) {
       setBuildTxError(e instanceof Error ? e.message : "Build transaction failed");
@@ -632,6 +629,15 @@ export function BridgeAggPanel({ walletAddress }: { walletAddress?: string }) {
       setBuildingTx(false);
     }
   }
+
+  useEffect(() => {
+    setQuotes([]);
+    setSelectedQuote(null);
+    setQuotesWallet(undefined);
+    setBuiltTx(null);
+    setReviewAccepted(false);
+    setBuildTxError(null);
+  }, [effectiveWallet]);
 
   // Swap chains — tokens are reset by the useEffect that fires on chain change
   function swapChains() {
@@ -642,7 +648,7 @@ export function BridgeAggPanel({ walletAddress }: { walletAddress?: string }) {
   }
 
   const bestQuote = quotes[0] ?? null;
-  const canFetch = !!(fromChain && toChain && fromToken && toToken && parseFloat(amount) > 0);
+  const canFetch = !!(effectiveWallet && fromChain && toChain && fromToken && toToken && parseFloat(amount) > 0);
 
   return (
     <div className="max-w-xl mx-auto space-y-4">
@@ -849,7 +855,7 @@ export function BridgeAggPanel({ walletAddress }: { walletAddress?: string }) {
       {selectedQuote && !builtTx && (
         <button
           onClick={buildTx}
-          disabled={buildingTx}
+          disabled={buildingTx || !effectiveWallet || quotesWallet !== effectiveWallet}
           className="w-full flex items-center justify-center gap-2.5 bg-card border border-primary/40 text-primary font-semibold rounded-xl py-3 text-sm hover:bg-primary/10 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
         >
           {buildingTx ? (
@@ -860,7 +866,7 @@ export function BridgeAggPanel({ walletAddress }: { walletAddress?: string }) {
           ) : (
             <>
               <ArrowRight size={14} />
-              Build Transaction via {providerMeta(selectedQuote.providerId).label}
+                Build Transaction via {providerMeta(selectedQuote.providerId).label}
             </>
           )}
         </button>
@@ -877,10 +883,30 @@ export function BridgeAggPanel({ walletAddress }: { walletAddress?: string }) {
       {/* ── Execute Bridge ────────────────────────────────────────── */}
       {builtTx && !executeDone && (
         <div className="space-y-2">
+          <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 p-3 text-xs">
+            <p className="font-semibold text-amber-300">Review this bridge before signing</p>
+            <p className="mt-1 text-muted-foreground">
+              {amount} {fromToken?.symbol} on {fromChain?.name} is routed to about{" "}
+              {selectedQuote?.amountOutHuman ?? selectedQuote?.amountOut} {toToken?.symbol} on{" "}
+              {toChain?.name}, for wallet <span className="font-mono break-all">{effectiveWallet}</span>.
+              Confirm the contract target and transaction value below.
+            </p>
+          </div>
+          <TxViewer tx={builtTx.tx} warning={builtTx.warning} bridgeName={builtTx.bridgeName} />
+          <label className="flex items-start gap-2 rounded-xl border border-border/60 p-3 text-xs text-muted-foreground">
+            <input
+              type="checkbox"
+              checked={reviewAccepted}
+              onChange={(event) => setReviewAccepted(event.target.checked)}
+              disabled={executing}
+              className="mt-0.5 accent-primary"
+            />
+            <span>I reviewed the route, recipient wallet, network, contract target, and transaction data.</span>
+          </label>
           {/* Execute button */}
           <button
             onClick={handleExecute}
-            disabled={executing}
+            disabled={executing || !reviewAccepted || quotesWallet !== effectiveWallet}
             className="w-full flex items-center justify-center gap-2.5 bg-primary text-primary-foreground font-bold rounded-xl py-3.5 text-sm hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
           >
             {executing ? (
@@ -891,7 +917,7 @@ export function BridgeAggPanel({ walletAddress }: { walletAddress?: string }) {
             ) : (
               <>
                 <ArrowRight size={15} />
-                Execute Bridge via {builtTx.bridgeName ?? "LiFi"}
+                Execute Bridge via {builtTx.bridgeName ?? "Socket"}
               </>
             )}
           </button>
@@ -903,16 +929,6 @@ export function BridgeAggPanel({ walletAddress }: { walletAddress?: string }) {
               <span className="text-sm text-red-300">{executeError}</span>
             </div>
           )}
-
-          {/* Collapsible tx details for power users */}
-          <details className="group">
-            <summary className="text-[11px] text-muted-foreground/60 cursor-pointer hover:text-muted-foreground select-none px-1">
-              Show raw transaction ▸
-            </summary>
-            <div className="mt-2">
-              <TxViewer tx={builtTx.tx} warning={builtTx.warning} bridgeName={builtTx.bridgeName} />
-            </div>
-          </details>
 
           <button
             onClick={() => { setBuiltTx(null); setExecuteError(null); }}

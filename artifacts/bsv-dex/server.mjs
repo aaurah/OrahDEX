@@ -9,6 +9,7 @@ import { resolveStaticPath } from "./static-path.mjs";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT ?? 20180;
 const dist = path.join(__dirname, "dist/public");
+const SECURITY_HEADERS = JSON.parse(fs.readFileSync(path.join(__dirname, "security-headers.json"), "utf8"));
 
 const MIME = {
   ".js":    "application/javascript; charset=utf-8",
@@ -47,25 +48,6 @@ const COMPRESSIBLE = new Set([
 const CACHE_ASSETS = "public, max-age=31536000, immutable";
 const CACHE_HTML   = "no-cache, no-store, must-revalidate";
 
-const CSP = [
-  "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https: blob: data:",
-  "style-src 'self' 'unsafe-inline' https:",
-  "img-src 'self' data: https: blob:",
-  "connect-src 'self' https: wss: ws:",
-  "font-src 'self' https: data:",
-  "frame-src 'self' https:",
-  "worker-src 'self' blob:",
-  "media-src 'self' https: blob:",
-].join("; ");
-
-const SECURITY_HEADERS = {
-  "X-Content-Type-Options": "nosniff",
-  "X-Frame-Options": "SAMEORIGIN",
-  "Content-Security-Policy": CSP,
-  "Referrer-Policy": "strict-origin-when-cross-origin",
-};
-
 function acceptsGzip(req) {
   return /\bgzip\b/.test(req.headers["accept-encoding"] ?? "");
 }
@@ -80,7 +62,7 @@ const server = http.createServer((req, res) => {
   const url = new URL(req.url, "http://localhost");
 
   if (url.pathname === "/health" || url.pathname === "/healthz") {
-    res.writeHead(200, { "Content-Type": "application/json" });
+    res.writeHead(200, { "Content-Type": "application/json", ...SECURITY_HEADERS });
     res.end(JSON.stringify({ status: "ok", uptime: Math.floor((Date.now() - START_TIME) / 1000) }));
     return;
   }
@@ -100,7 +82,7 @@ const server = http.createServer((req, res) => {
       stat = fs.statSync(fp);
       content = fs.readFileSync(fp);
     } catch {
-      res.writeHead(404, { "Content-Type": "text/plain" });
+      res.writeHead(404, { "Content-Type": "text/plain", ...SECURITY_HEADERS });
       res.end("Not found");
       return;
     }

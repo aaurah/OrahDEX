@@ -26,6 +26,10 @@ import {
   SUPPORTED_METHODS,
   SUPPORTED_EVENTS,
 } from "@/lib/wcWallet";
+import {
+  createWalletRequestReview,
+  walletRequestFingerprint,
+} from "@/lib/walletRequestReview.mjs";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -47,6 +51,7 @@ interface PendingRequest {
     request: { method: string; params: unknown[] };
     chainId: string;
   };
+  requestFingerprint: string;
 }
 
 // ── Inline camera QR scanner ──────────────────────────────────────────────────
@@ -240,13 +245,9 @@ function shortUri(uri: string) {
 
 function methodLabel(method: string): { label: string; risk: "low" | "medium" | "high" } {
   const map: Record<string, { label: string; risk: "low" | "medium" | "high" }> = {
-    personal_sign:        { label: "Sign message",           risk: "low" },
-    eth_sign:             { label: "Sign message (legacy)",  risk: "medium" },
-    eth_signTypedData:    { label: "Sign typed data",        risk: "medium" },
-    eth_signTypedData_v3: { label: "Sign typed data v3",     risk: "medium" },
-    eth_signTypedData_v4: { label: "Sign typed data v4",     risk: "medium" },
+    personal_sign:        { label: "Sign message",           risk: "medium" },
+    eth_signTypedData_v4: { label: "Sign typed data v4",     risk: "high" },
     eth_sendTransaction:  { label: "Send transaction",       risk: "high" },
-    eth_signTransaction:  { label: "Sign transaction",       risk: "high" },
   };
   return map[method] ?? { label: method, risk: "medium" };
 }
@@ -416,17 +417,21 @@ function ProposalModal({
 // ── Sign request modal ────────────────────────────────────────────────────────
 
 function SignRequestModal({
-  request, sessionMeta, onApprove, onReject, loading,
+  request, sessionMeta, review, onApprove, onReject, loading,
 }: {
   request: PendingRequest;
   sessionMeta: { name: string; url: string; icons: string[] } | null;
+  review: ReturnType<typeof createWalletRequestReview>;
   onApprove: () => void;
   onReject: () => void;
   loading: boolean;
 }) {
+  const [confirmed, setConfirmed] = useState(false);
+  useEffect(() => setConfirmed(false), [request.id, request.requestFingerprint]);
   const { method, params } = request.params.request;
-  const { label, risk }    = methodLabel(method);
-  const paramsStr          = JSON.stringify(params, null, 2);
+  const { risk }    = methodLabel(method);
+  let paramsStr = "[Request details unavailable]";
+  try { paramsStr = JSON.stringify(params, null, 2).slice(0, 1_500); } catch { /* malformed wallet request */ }
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm p-4">
@@ -451,11 +456,11 @@ function SignRequestModal({
           </div>
         </div>
 
-        <div className="px-5 py-4 space-y-3 max-h-72 overflow-y-auto">
+        <div className="px-5 py-4 space-y-3 max-h-[55vh] overflow-y-auto">
           {/* Method + risk */}
           <div className="flex items-center gap-2">
             <span className={cn("text-xs font-bold px-2 py-1 rounded-lg border", RISK_COLOR[risk])}>
-              {label}
+              {review.title}
             </span>
             <span className="text-[10px] text-[var(--color-text-secondary)] font-mono">{method}</span>
           </div>
@@ -466,22 +471,48 @@ function SignRequestModal({
             <p className="text-xs font-mono text-[var(--color-text)]">{request.params.chainId}</p>
           </div>
 
-          {/* Params preview */}
-          <div>
-            <p className="text-[10px] text-[var(--color-text-secondary)] uppercase font-semibold mb-1">Request data</p>
-            <pre className="text-[10px] font-mono text-[var(--color-text-secondary)] bg-[var(--color-surface)] border border-[var(--color-border)] rounded-lg p-2.5 overflow-x-auto whitespace-pre-wrap break-all max-h-32">
-              {paramsStr.length > 800 ? paramsStr.slice(0, 800) + "\n…" : paramsStr}
-            </pre>
-          </div>
+          {review.warning && (
+            <div className={cn(
+              "flex items-start gap-2 p-3 border rounded-xl",
+              review.valid ? "bg-amber-500/8 border-amber-500/25" : "bg-red-500/8 border-red-500/25",
+            )}>
+              <ShieldAlert size={13} className="shrink-0 mt-0.5 text-amber-400" />
+              <p className="text-[11px] text-[var(--color-text-secondary)]">{review.warning}</p>
+            </div>
+          )}
 
-          {risk === "high" && (
+          {review.items.map((item) => (
+            <div key={item.label} className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3">
+              <p className="text-[10px] text-[var(--color-text-secondary)] uppercase font-semibold mb-1">{item.label}</p>
+              <pre className="text-xs font-mono text-[var(--color-text)] whitespace-pre-wrap break-all">{item.value}</pre>
+            </div>
+          ))}
+
+          <details className="rounded-xl border border-[var(--color-border)] p-3">
+            <summary className="cursor-pointer text-[10px] text-[var(--color-text-secondary)] uppercase font-semibold">Bounded raw request</summary>
+            <pre className="mt-2 text-[10px] font-mono text-[var(--color-text-secondary)] bg-[var(--color-surface)] rounded-lg p-2.5 overflow-x-auto whitespace-pre-wrap break-all max-h-32">
+              {paramsStr}{paramsStr.length >= 1_500 ? "\n…" : ""}
+            </pre>
+          </details>
+
+          {risk === "high" && review.valid && (
             <div className="flex items-start gap-2 p-3 bg-red-500/8 border border-red-500/25 rounded-xl">
               <ShieldAlert size={13} className="text-red-400 shrink-0 mt-0.5" />
               <p className="text-[11px] text-[var(--color-text-secondary)]">
-                This will <strong className="text-red-400">broadcast a transaction</strong> to the blockchain. Double-check the site before approving.
+                This request can create a signature with financial or account access. Verify the recipient and action before approving.
               </p>
             </div>
           )}
+          <label className="flex items-start gap-2 text-xs text-[var(--color-text-secondary)]">
+            <input
+              type="checkbox"
+              checked={confirmed}
+              onChange={(event) => setConfirmed(event.target.checked)}
+              disabled={!review.valid || loading}
+              className="mt-0.5 accent-green-500"
+            />
+            <span>I reviewed the displayed wallet, network, and action details.</span>
+          </label>
         </div>
 
         <div className="px-5 pb-5 grid grid-cols-2 gap-3 border-t border-[var(--color-border)] pt-4">
@@ -494,7 +525,7 @@ function SignRequestModal({
           </button>
           <button
             onClick={onApprove}
-            disabled={loading}
+            disabled={loading || !review.valid || !confirmed}
             className={cn(
               "py-3 rounded-xl text-white text-sm font-semibold transition-all flex items-center justify-center gap-2",
               risk === "high"
@@ -559,7 +590,19 @@ export function WalletDApps({ evmAddress, initialUri = "" }: { evmAddress: strin
         });
 
         wallet.on("session_request", (event: any) => {
-          if (!cancelled) setPendingRequest(event);
+          if (cancelled) return;
+          const incoming = event as PendingRequest;
+          try {
+            const request = incoming.params.request;
+            const requestFingerprint = walletRequestFingerprint(
+              request.method,
+              request.params,
+              incoming.params.chainId,
+            );
+            setPendingRequest({ ...incoming, requestFingerprint });
+          } catch {
+            setPendingRequest({ ...incoming, requestFingerprint: "" });
+          }
         });
 
         wallet.on("session_delete", () => {
@@ -654,7 +697,16 @@ export function WalletDApps({ evmAddress, initialUri = "" }: { evmAddress: strin
     setApproving(true);
     const { method, params } = pendingRequest.params.request;
     try {
-      const result = await signWithInjected(method, params as unknown[]);
+      const currentFingerprint = walletRequestFingerprint(method, params, pendingRequest.params.chainId);
+      if (!pendingRequest.requestFingerprint || currentFingerprint !== pendingRequest.requestFingerprint) {
+        throw new Error("The request changed after review. Reject it and request a new signature.");
+      }
+      const result = await signWithInjected(
+        method,
+        params as unknown[],
+        evmAddress ?? "",
+        pendingRequest.params.chainId,
+      );
       await walletRef.current.respondSessionRequest({
         topic: pendingRequest.topic,
         response: { id: pendingRequest.id, jsonrpc: "2.0", result },
@@ -857,6 +909,12 @@ export function WalletDApps({ evmAddress, initialUri = "" }: { evmAddress: strin
         <SignRequestModal
           request={pendingRequest}
           sessionMeta={requestSessionMeta}
+          review={createWalletRequestReview(
+            pendingRequest.params.request.method,
+            pendingRequest.params.request.params,
+            evmAddress ?? "",
+            pendingRequest.params.chainId,
+          )}
           onApprove={handleApproveRequest}
           onReject={handleRejectRequest}
           loading={approving}

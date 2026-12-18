@@ -137,37 +137,7 @@
     }
     </script>
 
-<script>
-window.__orahdexErrors = [];
-function showOrahdexBootError() {
-  let d = document.getElementById("orahdex-boot-error");
-  if (!d) {
-    d = document.createElement("pre");
-    d.id = "orahdex-boot-error";
-    d.style = "position:fixed;left:8px;top:8px;right:8px;bottom:8px;z-index:99999;background:#300;color:#fff;padding:12px;overflow:auto;white-space:pre-wrap;font:12px monospace";
-    (document.documentElement || document.body).appendChild(d);
-  }
-  d.textContent = window.__orahdexErrors.join("\n\n");
-}
-function isAppMounted() {
-  return Boolean(document.getElementById("root")?.childElementCount);
-}
-window.addEventListener("error", (e) => {
-  const message = (e.message || "").trim();
-  // Safari masks many cross-origin errors as "Script error." with no source.
-  // Never replace a working app with the boot overlay for an opaque runtime error.
-  if (isAppMounted() || !message || message === "Script error.") return;
-  window.__orahdexErrors.push(message + " @ " + (e.filename || "") + ":" + (e.lineno || ""));
-  showOrahdexBootError();
-});
-window.addEventListener("unhandledrejection", (e) => {
-  if (isAppMounted()) return;
-  const r = e.reason;
-  if (r && r.name === "AbortError") return;
-  window.__orahdexErrors.push("Unhandled promise rejection: " + (r && (r.stack || r.message) || String(r)));
-  showOrahdexBootError();
-});
-</script>
+<script src="/boot-errors.js"></script>
 </head>
   <body>
     <div id="root"></div>

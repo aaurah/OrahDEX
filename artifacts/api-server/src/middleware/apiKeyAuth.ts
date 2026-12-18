@@ -4,6 +4,12 @@ import { apiKeyHash } from "../lib/apiKeyHash.js";
 import { platformSettingsTable } from "@workspace/db/schema";
 import { eq } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
+import { timingSafeEqual } from "node:crypto";
+import {
+  canStoredApiKeyAccess,
+  nextMinuteWindow,
+  readPresentedApiKey,
+} from "./apiKeyPolicy.mjs";
 import {
   authenticatePersonalApiKey,
   PersonalApiKeyRateLimitError,
@@ -25,6 +31,8 @@ export interface StoredApiKey {
   key?: string;
   calls24h?: number;
   lastUsedAt?: string | null;
+  rateWindowStart?: number;
+  rateWindowCount?: number;
 }
 
 export async function loadStoredApiKeys(): Promise<StoredApiKey[]> {
@@ -33,12 +41,32 @@ export async function loadStoredApiKeys(): Promise<StoredApiKey[]> {
     .from(platformSettingsTable)
     .where(eq(platformSettingsTable.key, API_KEYS_DB_KEY));
   if (!rows.length) return [];
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(rows[0].value) as StoredApiKey[];
-    return Array.isArray(parsed) ? parsed : [];
+    parsed = JSON.parse(rows[0].value);
   } catch {
-    return [];
+    throw new Error("Stored API key data is malformed.");
   }
+  if (!Array.isArray(parsed)) throw new Error("Stored API key data is not a list.");
+  for (const item of parsed) {
+    if (!item || typeof item !== "object") throw new Error("Stored API key entry is malformed.");
+    const key = item as Partial<StoredApiKey>;
+    if (typeof key.id !== "string" || !key.id ||
+        typeof key.name !== "string" ||
+        (key.type !== "public" && key.type !== "private") ||
+        !Number.isSafeInteger(key.rateLimit) || (key.rateLimit ?? 0) < 1 || (key.rateLimit ?? 0) > 10_000 ||
+        (key.status !== "active" && key.status !== "revoked") ||
+        typeof key.keyHash !== "string" || !/^[a-f0-9]{64}$/i.test(key.keyHash)) {
+      throw new Error("Stored API key entry failed validation.");
+    }
+    if (key.rateWindowStart !== undefined && (!Number.isSafeInteger(key.rateWindowStart) || key.rateWindowStart < 0)) {
+      throw new Error("Stored API key rate window is malformed.");
+    }
+    if (key.rateWindowCount !== undefined && (!Number.isSafeInteger(key.rateWindowCount) || key.rateWindowCount < 0)) {
+      throw new Error("Stored API key rate count is malformed.");
+    }
+  }
+  return parsed as StoredApiKey[];
 }
 
 export async function saveStoredApiKeys(keys: StoredApiKey[]): Promise<void> {
@@ -58,8 +86,9 @@ export async function withApiKeysLock<T>(fn: (keys: StoredApiKey[]) => Promise<{
   try {
     await client.query("SELECT pg_advisory_lock($1::bigint)", [ADVISORY_LOCK_KEY]);
     const keys = await loadStoredApiKeys();
+    const original = JSON.stringify(keys);
     const { keys: newKeys, result } = await fn(keys);
-    await saveStoredApiKeys(newKeys);
+    if (JSON.stringify(newKeys) !== original) await saveStoredApiKeys(newKeys);
     return result;
   } finally {
     try {
@@ -140,11 +169,12 @@ export function invalidateApiKeyCache(): void {
   cache = null;
 }
 
-async function findMatch(keys: StoredApiKey[], presented: string): Promise<StoredApiKey | null> {
-  const presentedHash = await apiKeyHash(presented);
+function findMatchByHash(keys: StoredApiKey[], presentedHash: string): StoredApiKey | null {
+  const incoming = Buffer.from(presentedHash, "hex");
   for (const k of keys) {
     if (k.status !== "active") continue;
-    if (k.keyHash && k.keyHash === presentedHash) return k;
+    const expected = Buffer.from(k.keyHash ?? "", "hex");
+    if (expected.length === incoming.length && timingSafeEqual(expected, incoming)) return k;
   }
   return null;
 }
@@ -280,11 +310,13 @@ export function requireApiKey(req: Request, res: Response, next: NextFunction): 
 }
 
 export async function apiKeyAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
-  const presented =
-    (req.header("x-api-key") ?? "").trim() ||
-    (req.header("authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
-
-  if (!presented || !presented.startsWith("orah_")) return next();
+  const credential = readPresentedApiKey(req.header("x-api-key"), req.header("authorization"));
+  if (credential.kind === "none") return next();
+  if (credential.kind === "invalid") {
+    res.status(401).json({ error: "Malformed or conflicting API key credentials." });
+    return;
+  }
+  const presented = credential.value;
 
   if (presented.startsWith("orah_user_")) {
     try {
@@ -323,13 +355,53 @@ export async function apiKeyAuth(req: Request, res: Response, next: NextFunction
 
   try {
     const keys = await getCachedKeys();
-    const match = await findMatch(keys, presented);
-    if (match) {
-      if (!trackCall(match.id)) {
+    const presentedHash = await apiKeyHash(presented);
+    const match = findMatchByHash(keys, presentedHash);
+    if (!match) {
+      res.status(401).json({ error: "Invalid or revoked API key." });
+      return;
+    }
+    {
+      type AuthDecision =
+        | { error: "revoked" | "scope" }
+        | { error: "rate"; retryAfter: number }
+        | { key: StoredApiKey };
+      const result = await withApiKeysLock<AuthDecision>(async (storedKeys) => {
+        const liveMatch = findMatchByHash(storedKeys, presentedHash);
+        if (!liveMatch) return { keys: storedKeys, result: { error: "revoked" as const } };
+        if (!canStoredApiKeyAccess(liveMatch.type, req.method)) {
+          return { keys: storedKeys, result: { error: "scope" as const } };
+        }
+        const window = nextMinuteWindow(
+          liveMatch.rateWindowStart,
+          liveMatch.rateWindowCount,
+          liveMatch.rateLimit,
+          Date.now(),
+        );
+        if (!window.allowed) return { keys: storedKeys, result: { error: "rate" as const, retryAfter: window.retryAfterSeconds } };
+        const updated = storedKeys.map((key) => key.id === liveMatch.id
+          ? { ...key, rateWindowStart: window.windowStart, rateWindowCount: window.count }
+          : key);
+        return { keys: updated, result: { key: liveMatch } };
+      });
+      if ("error" in result) {
+        if (result.error === "rate") {
+          res.setHeader("Retry-After", String(result.retryAfter));
+          res.status(429).json({ error: "API key request limit exceeded.", window: "1 minute" });
+          return;
+        }
+        if (result.error === "scope") {
+          res.status(403).json({ error: "This API key cannot make write requests." });
+          return;
+        }
+        res.status(401).json({ error: "Invalid or revoked API key." });
+        return;
+      }
+      if (!trackCall(result.key.id)) {
         res.status(503).json({ error: "API key usage tracking is at capacity. Retry shortly." });
         return;
       }
-      req.apiKey = { id: match.id, name: match.name, type: match.type, rateLimit: match.rateLimit };
+      req.apiKey = { id: result.key.id, name: result.key.name, type: result.key.type, rateLimit: result.key.rateLimit };
     }
   } catch (err) {
     logger.error({ err }, "apiKeyAuth: key lookup unavailable");

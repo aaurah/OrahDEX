@@ -11,7 +11,7 @@ const OPENAPI_SPEC = {
     description:
       "Multi-chain DEX — spot & futures markets, cross-chain swaps, BSV integration, passkey wallets, and more.\n\n" +
       "**Base paths**\n- `/api` — primary REST API\n- `/v1` — routing / quote engine\n- `/tv` — TradingView UDF compatibility\n\n" +
-      "Public market-data routes can be called without an API key. Personal API keys are optional credentials accepted in `X-API-Key` or `Authorization: Bearer <api-key>` headers; they apply per-key request limits and enforce their selected read/trading/full scope. Trading, withdrawal, and other signed wallet actions still require the existing wallet authorization. Admin routes still require admin authorization. Never send an API key in a URL or query parameter.",
+      "The `/v1` API requires a generic API key in `X-API-Key` or `Authorization: Bearer <api-key>`; public keys are read-only and private keys can write. Both are limited per minute. The `/api` routes may accept wallet-owned personal keys, but wallet proofs and admin authorization remain required for their protected actions. Never send an API key in a URL or query parameter.",
     contact: { name: "OrahDEX", url: "https://orahdex.io" },
     license: { name: "Proprietary" },
   },
@@ -168,6 +168,7 @@ const OPENAPI_SPEC = {
 
     "/v1/tokens": {
       get: {
+        security: [{ ApiKey: [] }],
         tags: ["Tokens"], summary: "List tradeable tokens", operationId: "listTokens",
         responses: { "200": { description: "Tokens with prices and Keeper fee metadata", content: { "application/json": { schema: { type: "array", items: { $ref: "#/components/schemas/Token" } } } } } },
       },
@@ -175,6 +176,7 @@ const OPENAPI_SPEC = {
 
     "/v1/quote": {
       get: {
+        security: [{ ApiKey: [] }],
         tags: ["Quote"], summary: "Get a swap quote", operationId: "getQuote",
         parameters: [
           { in: "query", name: "from",   required: true,  schema: { type: "string" }, example: "ETH" },
@@ -187,6 +189,7 @@ const OPENAPI_SPEC = {
     },
     "/v1/swap/build": {
       post: {
+        security: [{ ApiKey: [] }],
         tags: ["Quote"], summary: "Build EVM swap calldata", operationId: "buildSwap",
         requestBody: {
           required: true,
@@ -197,6 +200,7 @@ const OPENAPI_SPEC = {
     },
     "/v1/swap/simulate": {
       post: {
+        security: [{ ApiKey: [] }],
         tags: ["Quote"], summary: "Simulate a swap (revert check + MEV risk)", operationId: "simulateSwap",
         requestBody: { required: true, content: { "application/json": { schema: { type: "object" } } } },
         responses: { "200": { description: "Simulation result", content: { "application/json": { schema: { type: "object", properties: { success: { type: "boolean" }, gasUsed: { type: "string" } } } } } } },
@@ -205,6 +209,7 @@ const OPENAPI_SPEC = {
 
     "/v1/htlc/lock": {
       post: {
+        security: [{ ApiKey: [] }],
         tags: ["HTLC"], summary: "Initiate a cross-chain HTLC lock", operationId: "htlcLock",
         requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["asset","amount","recipient","hashlock","timelock"], properties: { asset: { type: "string" }, amount: { type: "string" }, recipient: { type: "string" }, hashlock: { type: "string" }, timelock: { type: "integer" } } } } } },
         responses: { "200": { description: "Lock transaction data", content: { "application/json": { schema: { type: "object" } } } } },
@@ -412,11 +417,11 @@ const OPENAPI_SPEC = {
       },
     },
     securitySchemes: {
-      PersonalApiKey: {
+      ApiKey: {
         type: "apiKey",
         in: "header",
         name: "X-API-Key",
-        description: "Optional personal key. Authorization: Bearer is also accepted; wallet and admin checks remain in force.",
+        description: "Required for /v1, except health probes. Generic public keys are read-only; private keys can write. Every key has a per-minute limit. Authorization: Bearer is also accepted.",
       },
     },
   },

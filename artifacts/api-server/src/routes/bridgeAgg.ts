@@ -10,6 +10,7 @@
 import { Router, type Request, type Response } from "express";
 import { getQuotesAcrossProviders, getProvider } from "../services/quoteAggregator.js";
 import type { BridgeQuoteParams, BuildTxParams } from "../bridges/IBridgeProvider.js";
+import { isAddress, isHex } from "viem";
 
 const router = Router();
 
@@ -28,6 +29,18 @@ export const BRIDGE_CHAINS = [
 // ── Supported tokens per chain ────────────────────────────────────────────────
 
 const NATIVE = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE";
+const MAX_UINT256 = (1n << 256n) - 1n;
+
+function isUnsignedEvmQuantity(value: unknown): value is string {
+  if (typeof value !== "string" ||
+      !/^(?:0x[0-9a-f]{1,64}|[0-9]{1,78})$/i.test(value)) return false;
+  try {
+    const parsed = BigInt(value);
+    return parsed >= 0n && parsed <= MAX_UINT256;
+  } catch {
+    return false;
+  }
+}
 
 export const BRIDGE_TOKENS: Record<number, { symbol: string; name: string; address: string; decimals: number; isNative?: boolean }[]> = {
   1: [
@@ -73,13 +86,17 @@ export const BRIDGE_TOKENS: Record<number, { symbol: string; name: string; addre
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-function toWei(amount: string, decimals: number): string {
+function toWei(amount: string, decimals: number): string | null {
   try {
+    if (!/^\d+(?:\.\d+)?$/.test(amount)) return null;
     const parts = amount.split(".");
-    const whole = parts[0] || "0";   // handles leading-dot amounts like ".5"
-    const frac  = (parts[1] ?? "").padEnd(decimals, "0").slice(0, decimals);
-    return (BigInt(whole) * 10n ** BigInt(decimals) + BigInt(frac || "0")).toString();
-  } catch { return "0"; }
+    const whole = parts[0];
+    const fraction = parts[1] ?? "";
+    if (fraction.length > decimals) return null;
+    const frac = fraction.padEnd(decimals, "0");
+    const converted = BigInt(whole) * 10n ** BigInt(decimals) + BigInt(frac || "0");
+    return converted > 0n ? converted.toString() : null;
+  } catch { return null; }
 }
 
 function fromWei(wei: string, decimals: number): string {
@@ -107,33 +124,45 @@ router.get("/tokens/:chainId", (req: Request, res: Response) => {
 
 router.post("/quote", async (req: Request, res: Response) => {
   try {
-    const { fromChainId, toChainId, fromTokenAddress, toTokenAddress, amountIn } = req.body as {
+    const { fromChainId, toChainId, fromTokenAddress, toTokenAddress, amountIn, userAddress } = req.body as {
       fromChainId?: number; toChainId?: number;
       fromTokenAddress?: string; toTokenAddress?: string;
-      amountIn?: string;
+      amountIn?: string; userAddress?: string;
     };
+    const sourceChainId = typeof fromChainId === "number" ? fromChainId : Number.NaN;
+    const destinationChainId = typeof toChainId === "number" ? toChainId : Number.NaN;
 
-    if (!fromChainId || !toChainId || !fromTokenAddress || !toTokenAddress || !amountIn) {
+    if (!Number.isSafeInteger(sourceChainId) || !Number.isSafeInteger(destinationChainId) ||
+        !fromTokenAddress || !toTokenAddress || typeof amountIn !== "string" ||
+        typeof userAddress !== "string" || !isAddress(userAddress)) {
       res.status(400).json({ error: "Missing required fields" });
       return;
     }
-    if (fromChainId === toChainId) {
+    if (!BRIDGE_CHAINS.some((chain) => chain.id === sourceChainId) ||
+        !BRIDGE_CHAINS.some((chain) => chain.id === destinationChainId)) {
+      res.status(400).json({ error: "Unsupported bridge chain" });
+      return;
+    }
+    if (sourceChainId === destinationChainId) {
       res.status(400).json({ error: "Source and destination chains must differ" });
       return;
     }
 
-    // Find token decimals for human→wei conversion
-    const fromToken = BRIDGE_TOKENS[fromChainId]?.find(t => t.address.toLowerCase() === fromTokenAddress.toLowerCase());
-    const toToken   = BRIDGE_TOKENS[toChainId]?.find(t => t.address.toLowerCase() === toTokenAddress.toLowerCase());
-    const decimals  = fromToken?.decimals ?? 18;
-    const toDecimals = toToken?.decimals ?? 18;
+    const fromToken = BRIDGE_TOKENS[sourceChainId]?.find(t => t.address.toLowerCase() === fromTokenAddress.toLowerCase());
+    const toToken   = BRIDGE_TOKENS[destinationChainId]?.find(t => t.address.toLowerCase() === toTokenAddress.toLowerCase());
+    if (!fromToken || !toToken) {
+      res.status(400).json({ error: "Unsupported bridge token" });
+      return;
+    }
+    const decimals = fromToken.decimals;
+    const toDecimals = toToken.decimals;
+    const amountInWei = toWei(amountIn, decimals);
+    if (!amountInWei) {
+      res.status(400).json({ error: "Enter a positive amount with supported token precision" });
+      return;
+    }
 
-    const amountInWei = amountIn.includes(".")
-      ? toWei(amountIn, decimals)
-      : amountIn;
-
-    const { userAddress: quoteUserAddress } = req.body as { userAddress?: string };
-    const params: BridgeQuoteParams = { fromChainId, toChainId, fromTokenAddress, toTokenAddress, amountIn: amountInWei, userAddress: quoteUserAddress };
+    const params: BridgeQuoteParams = { fromChainId: sourceChainId, toChainId: destinationChainId, fromTokenAddress: fromToken.address, toTokenAddress: toToken.address, amountIn: amountInWei, userAddress };
     const { quotes, bestQuote } = await getQuotesAcrossProviders(params);
 
     // Annotate with human-readable amounts
@@ -161,9 +190,27 @@ router.post("/build-tx", async (req: Request, res: Response) => {
       fromTokenAddress?: string; toTokenAddress?: string;
       amountIn?: string; userAddress?: string; quote?: unknown;
     };
+    const sourceChainId = typeof fromChainId === "number" ? fromChainId : Number.NaN;
+    const destinationChainId = typeof toChainId === "number" ? toChainId : Number.NaN;
 
-    if (!providerId || !fromChainId || !toChainId || !fromTokenAddress || !toTokenAddress || !amountIn || !userAddress || !quote) {
+    if (!providerId || !Number.isSafeInteger(sourceChainId) || !Number.isSafeInteger(destinationChainId) ||
+        !fromTokenAddress || !toTokenAddress || typeof amountIn !== "string" ||
+        typeof userAddress !== "string" || !isAddress(userAddress) || !quote ||
+        !BRIDGE_CHAINS.some((chain) => chain.id === sourceChainId) ||
+        !BRIDGE_CHAINS.some((chain) => chain.id === destinationChainId) || sourceChainId === destinationChainId) {
       res.status(400).json({ error: "Missing required fields" });
+      return;
+    }
+
+    const fromToken = BRIDGE_TOKENS[sourceChainId]?.find(t => t.address.toLowerCase() === fromTokenAddress.toLowerCase());
+    const toToken = BRIDGE_TOKENS[destinationChainId]?.find(t => t.address.toLowerCase() === toTokenAddress.toLowerCase());
+    if (!fromToken || !toToken) {
+      res.status(400).json({ error: "Unsupported bridge token" });
+      return;
+    }
+    const amountInWei = toWei(amountIn, fromToken.decimals);
+    if (!amountInWei) {
+      res.status(400).json({ error: "Enter a positive amount with supported token precision" });
       return;
     }
 
@@ -173,17 +220,44 @@ router.post("/build-tx", async (req: Request, res: Response) => {
       return;
     }
 
-    const fromToken = BRIDGE_TOKENS[fromChainId]?.find(t => t.address.toLowerCase() === fromTokenAddress.toLowerCase());
-    const decimals  = fromToken?.decimals ?? 18;
-    const amountInWei = amountIn.includes(".") ? toWei(amountIn, decimals) : amountIn;
+    const { quotes } = await getQuotesAcrossProviders({
+      fromChainId: sourceChainId,
+      toChainId: destinationChainId,
+      fromTokenAddress: fromToken.address,
+      toTokenAddress: toToken.address,
+      amountIn: amountInWei,
+      userAddress,
+    });
+    const requestedQuote = quote as Partial<import("../bridges/IBridgeProvider.js").BridgeQuote>;
+    const verifiedQuote = quotes.find((candidate) =>
+      candidate.providerId === providerId &&
+      requestedQuote.providerId === candidate.providerId &&
+      requestedQuote.fromChainId === sourceChainId &&
+      requestedQuote.toChainId === destinationChainId &&
+      typeof requestedQuote.amountOut === "string" &&
+      requestedQuote.amountOut === candidate.amountOut &&
+      candidate.fromTokenAddress.toLowerCase() === fromToken.address.toLowerCase() &&
+      candidate.toTokenAddress.toLowerCase() === toToken.address.toLowerCase() &&
+      candidate.amountIn === amountInWei
+    );
+    if (!verifiedQuote) {
+      res.status(409).json({ error: "That route changed or belongs to another wallet. Refresh quotes and try again." });
+      return;
+    }
 
     const params: BuildTxParams = {
-      fromChainId, toChainId, fromTokenAddress, toTokenAddress,
-      amountIn: amountInWei, userAddress,
-      quote: quote as import("../bridges/IBridgeProvider.js").BridgeQuote,
+      fromChainId: sourceChainId, toChainId: destinationChainId, fromTokenAddress: fromToken.address, toTokenAddress: toToken.address,
+      amountIn: amountInWei, userAddress, quote: verifiedQuote,
     };
 
     const tx = await provider.buildTx(params);
+    if (!isAddress(tx.to) || !isHex(tx.data) || tx.data.length > 200_000 ||
+        tx.chainId !== sourceChainId) {
+      throw new Error("Bridge provider returned an invalid transaction target, payload, or chain.");
+    }
+    if (!isUnsignedEvmQuantity(tx.value)) {
+      throw new Error("Bridge provider returned an invalid native-token amount.");
+    }
     res.json({ tx });
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : "Internal server error";

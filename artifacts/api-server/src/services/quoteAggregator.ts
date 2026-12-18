@@ -14,7 +14,7 @@ const CACHE     = new BoundedMap<string, CacheEntry>(500);
 const CACHE_TTL = 30_000;
 
 function cacheKey(p: BridgeQuoteParams): string {
-  return `${p.fromChainId}:${p.toChainId}:${p.fromTokenAddress}:${p.toTokenAddress}:${p.amountIn}`;
+  return `${p.fromChainId}:${p.toChainId}:${p.fromTokenAddress.toLowerCase()}:${p.toTokenAddress.toLowerCase()}:${p.amountIn}:${p.userAddress?.toLowerCase() ?? "no-wallet"}`;
 }
 
 export async function getQuotesAcrossProviders(

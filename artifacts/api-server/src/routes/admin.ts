@@ -20,7 +20,7 @@ import {
   requiredAdminPermission,
   type AdminRole,
   type AdminSessionClaims,
-} from "../middleware/adminPolicy.js";
+} from "../middleware/adminPolicy.mjs";
 import { invalidateHandCashCredentialCache } from "../lib/handcashCredentials.js";
 import { marketsTable, platformSettingsTable, adminEmailsTable, ordersTable, tradesTable, walletsTable, leSwapsTable, routingProfilesTable, keeperEarningsTable } from "@workspace/db/schema";
 import { invalidatePairConfigCache } from "../lib/hybridRouter.js";

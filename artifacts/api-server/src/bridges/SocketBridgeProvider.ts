@@ -10,6 +10,7 @@
 
 import type { IBridgeProvider, BridgeQuoteParams, BridgeQuote, BuildTxParams, BuiltTx } from "./IBridgeProvider.js";
 import { logger } from "../lib/logger.js";
+import { createHash } from "node:crypto";
 
 const SOCKET_API_BASE = "https://api.socket.tech/v2";
 const SOCKET_API_KEY  = process.env["SOCKET_API_KEY"] ?? "72a5b4b0-e727-48be-8aa1-5da9d62fe635";
@@ -65,10 +66,14 @@ function extractBridgeName(route: SocketRoute): string {
 function hexToDecStr(val: string | number | undefined): string {
   if (val === undefined || val === null) return "0";
   const s = String(val);
-  if (s.startsWith("0x") || s.startsWith("0X")) {
-    try { return BigInt(s).toString(); } catch { return "0"; }
+  if (!/^(?:0x[0-9a-f]{1,64}|[0-9]{1,78})$/i.test(s)) {
+    throw new Error("Socket bridge returned an invalid transaction value.");
   }
-  return s;
+  const amount = BigInt(s);
+  if (amount < 0n || amount > (1n << 256n) - 1n) {
+    throw new Error("Socket bridge transaction value exceeds uint256.");
+  }
+  return amount.toString();
 }
 
 export class SocketBridgeProvider implements IBridgeProvider {
@@ -113,7 +118,10 @@ export class SocketBridgeProvider implements IBridgeProvider {
 
   private mapRoute(route: SocketRoute, _index: number, params: BridgeQuoteParams): BridgeQuote {
     const bridgeName  = extractBridgeName(route);
-    const routeShort  = (route.routeId ?? `route-${_index}`).slice(0, 8);
+    const routeShort  = createHash("sha256")
+      .update(`${route.routeId ?? `route-${_index}`}:${JSON.stringify(route)}`)
+      .digest("hex")
+      .slice(0, 16);
     const bridgeSlug  = bridgeName.toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "");
     const providerId  = `socket:${bridgeSlug}:${routeShort}`;
 

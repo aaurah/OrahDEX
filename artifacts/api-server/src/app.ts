@@ -31,7 +31,7 @@ import { hydrateAdminTokens } from "./middleware/adminAuth.js";
 import { seedCoinGeckoIds } from "./services/cgIdSeeder.js";
 import { seedGithubTokens } from "./services/githubTokenSeeder.js";
 import { startCopyOrchestrator } from "./lib/copyOrchestrator.js";
-import { apiKeyAuth, rejectQueryParamApiKey, startApiKeyCounterFlusher } from "./middleware/apiKeyAuth.js";
+import { apiKeyAuth, rejectQueryParamApiKey, requireApiKey, startApiKeyCounterFlusher } from "./middleware/apiKeyAuth.js";
 import { WebhookHandlers } from "./webhookHandlers.js";
 import evmWebhookRouter from "./routes/evmWebhookRouter.js";
 import { getHealthReport, startOrderReconciler } from "./lib/selfHealing.js";
@@ -263,6 +263,13 @@ app.use(helmet({
   contentSecurityPolicy: false,
   crossOriginEmbedderPolicy: false,
 }));
+const sharedSecurityHeaders = JSON.parse(
+  fs.readFileSync(new URL("../../bsv-dex/security-headers.json", import.meta.url), "utf8"),
+) as Record<string, string>;
+app.use((_req, res, next) => {
+  for (const [name, value] of Object.entries(sharedSecurityHeaders)) res.setHeader(name, value);
+  next();
+});
 
 /* ── Cookie parser — required for HttpOnly admin session cookies ─────── */
 app.use(cookieParser());
@@ -644,6 +651,7 @@ app.use(rejectQueryParamApiKey);
 
 app.use("/api", apiKeyAuth);
 app.use("/v1", apiKeyAuth);
+app.use("/v1", requireApiKey);
 app.use("/api", router);
 app.use("/v1", v1Router);
 startApiKeyCounterFlusher();

@@ -6,6 +6,7 @@
 import { Core } from "@walletconnect/core";
 import { Web3Wallet, type IWeb3Wallet } from "@walletconnect/web3wallet";
 import { buildApprovedNamespaces, getSdkError } from "@walletconnect/utils";
+import { createWalletRequestReview } from "./walletRequestReview.mjs";
 
 export { buildApprovedNamespaces, getSdkError };
 
@@ -31,14 +32,8 @@ export const SUPPORTED_EIP155_CHAINS = [
 
 export const SUPPORTED_METHODS = [
   "eth_sendTransaction",
-  "eth_signTransaction",
-  "eth_sign",
   "personal_sign",
-  "eth_signTypedData",
-  "eth_signTypedData_v3",
   "eth_signTypedData_v4",
-  "wallet_switchEthereumChain",
-  "wallet_addEthereumChain",
 ];
 
 export const SUPPORTED_EVENTS = ["accountsChanged", "chainChanged"];
@@ -95,8 +90,28 @@ export function buildEip155Accounts(evmAddress: string): string[] {
 export async function signWithInjected(
   method: string,
   params: unknown[],
+  expectedAccount: string,
+  expectedChainId: string,
 ): Promise<unknown> {
   const eth = (window as any).ethereum;
   if (!eth) throw new Error("No injected provider — connect an EVM wallet first");
+  const review = createWalletRequestReview(method, params, expectedAccount, expectedChainId);
+  if (!review.valid) throw new Error(review.warning ?? "The wallet request could not be verified.");
+  const [accounts, chain] = await Promise.all([
+    eth.request({ method: "eth_accounts" }),
+    eth.request({ method: "eth_chainId" }),
+  ]);
+  const activeAccount = Array.isArray(accounts)
+    ? accounts.find((item) => typeof item === "string" && item.toLowerCase() === expectedAccount.toLowerCase())
+    : null;
+  if (typeof activeAccount !== "string") {
+    throw new Error("The injected wallet account changed. Reconnect and review the request again.");
+  }
+  const activeChain = typeof chain === "string" ? chain.toLowerCase() : "";
+  const expected = Number(expectedChainId.replace(/^eip155:/, ""));
+  const actual = Number(activeChain.startsWith("0x") ? BigInt(activeChain) : activeChain);
+  if (!Number.isSafeInteger(expected) || actual !== expected) {
+    throw new Error("The injected wallet network changed. Reconnect and review the request again.");
+  }
   return eth.request({ method, params });
 }

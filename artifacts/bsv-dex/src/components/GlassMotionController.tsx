@@ -16,6 +16,17 @@ const GLASS_SURFACE_SELECTOR = [
   ".glass-motion-surface",
   '[class*="bg-card"]',
   '[class*="bg-popover"]',
+  `:is(div, section, article, aside)[class*="rounded-"]:is(
+    [class*="bg-white/"],
+    [class*="bg-black/"],
+    [class*="bg-background/"]
+  ):not([role="button"]):not([class*="animate-pulse"]):not(:has(
+    .chart-container,
+    [data-chart],
+    .tradingview-widget-container,
+    .order-book,
+    [data-order-book]
+  ))`,
 ].join(",");
 
 const clamp = (value: number, min: number, max: number) =>

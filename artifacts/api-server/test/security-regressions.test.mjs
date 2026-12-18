@@ -608,7 +608,7 @@ test("legacy API keys are hashed off the event loop", async () => {
   ]);
   assert.doesNotMatch(authSrc, /scryptSync/);
   assert.match(authSrc, /await apiKeyHash\(presented\)/);
-  assert.match(authSrc, /const match = await findMatch/);
+  assert.match(authSrc, /findMatchByHash\(keys, presentedHash\)/);
   assert.doesNotMatch(hashSrc, /scryptSync/);
   assert.match(hashSrc, /await scryptAsync/);
   assert.match(adminSrc, /keyHash: await apiKeyHash\(key\)/);

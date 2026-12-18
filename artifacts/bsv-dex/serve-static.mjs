@@ -10,6 +10,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, "dist", "public");
 const PORT = Number(process.env.PORT ?? 3000);
 const API_PORT = Number(process.env.API_PORT ?? 8080);
+const SECURITY_HEADERS = JSON.parse(fs.readFileSync(path.join(__dirname, "security-headers.json"), "utf8"));
 let apiReady = typeof process.send !== "function";
 process.on("message", message => {
   if (message?.type === "api-readiness" && typeof message.ready === "boolean") apiReady = message.ready;
@@ -51,27 +52,9 @@ function etag(buf) {
   return `"${crypto.createHash("sha256").update(buf).digest("hex")}"`;
 }
 
-const CSP = [
-  "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https: blob: data:",
-  "style-src 'self' 'unsafe-inline' https:",
-  "img-src 'self' data: https: blob:",
-  "connect-src 'self' https: wss: ws:",
-  "font-src 'self' https: data:",
-  "frame-src 'self' https:",
-  "worker-src 'self' blob:",
-  "media-src 'self' https: blob:",
-].join("; ");
-
-const SECURITY_HEADERS = {
-  "X-Content-Type-Options": "nosniff",
-  "Content-Security-Policy": CSP,
-  "Referrer-Policy": "strict-origin-when-cross-origin",
-};
-
 function proxyToApi(req, res) {
   if (!apiReady) {
-    res.writeHead(503, { "Content-Type": "application/json", "Cache-Control": "no-store", "Retry-After": "5" });
+    res.writeHead(503, { "Content-Type": "application/json", "Cache-Control": "no-store", "Retry-After": "5", ...SECURITY_HEADERS });
     res.end(JSON.stringify({ error: "API is recovering. No new transaction should be started.", code: "API_NOT_READY" }));
     return;
   }
@@ -84,7 +67,7 @@ function proxyToApi(req, res) {
   };
 
   const proxyReq = http.request(options, (proxyRes) => {
-    res.writeHead(proxyRes.statusCode, proxyRes.headers);
+    res.writeHead(proxyRes.statusCode, { ...proxyRes.headers, ...SECURITY_HEADERS });
     proxyRes.pipe(res, { end: true });
   });
 
@@ -97,11 +80,11 @@ function proxyToApi(req, res) {
         url === "/api"  || url === "/api/"  ||
         url === "/v1"   || url === "/v1/";
       if (isHealthProbe) {
-        res.writeHead(503, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+        res.writeHead(503, { "Content-Type": "application/json", "Cache-Control": "no-store", ...SECURITY_HEADERS });
         res.end(JSON.stringify({ status: "starting", apiReady: false }));
       } else {
         console.error("API proxy error:", err.message);
-        res.writeHead(502, { "Content-Type": "application/json" });
+        res.writeHead(502, { "Content-Type": "application/json", ...SECURITY_HEADERS });
         res.end(JSON.stringify({ error: "API unavailable", detail: err.message }));
       }
     }
@@ -109,7 +92,7 @@ function proxyToApi(req, res) {
   proxyReq.setTimeout(35_000, () => {
     proxyReq.destroy();
     if (!res.headersSent) {
-      res.writeHead(503, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      res.writeHead(503, { "Content-Type": "application/json", "Cache-Control": "no-store", ...SECURITY_HEADERS });
       res.end(JSON.stringify({ error: "API response timed out. Keep any submitted transaction hash.", code: "API_TIMEOUT" }));
     } else res.destroy();
   });
@@ -126,12 +109,12 @@ const server = http.createServer((req, res) => {
   const isAndroidAssociation = urlPath === "/.well-known/assetlinks.json";
 
   if (urlPath === "/healthz" || urlPath === "/health") {
-    res.writeHead(200, { "Content-Type": "application/json" });
+    res.writeHead(200, { "Content-Type": "application/json", ...SECURITY_HEADERS });
     res.end(JSON.stringify({ status: apiReady ? "ok" : "degraded", apiReady, uptime: Math.floor((Date.now() - START_TIME) / 1000) }));
     return;
   }
   if (urlPath === "/ready") {
-    res.writeHead(apiReady ? 200 : 503, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.writeHead(apiReady ? 200 : 503, { "Content-Type": "application/json", "Cache-Control": "no-store", ...SECURITY_HEADERS });
     res.end(JSON.stringify({ ready: apiReady }));
     return;
   }
@@ -217,7 +200,7 @@ const server = http.createServer((req, res) => {
       res.end(content);
     }
   } catch {
-    res.writeHead(404, { "Content-Type": "text/plain" });
+    res.writeHead(404, { "Content-Type": "text/plain", ...SECURITY_HEADERS });
     res.end("Not found");
   }
 });

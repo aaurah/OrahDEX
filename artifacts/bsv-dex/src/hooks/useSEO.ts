@@ -37,17 +37,6 @@ function setLink(rel: string, href: string) {
   el.setAttribute("href", href);
 }
 
-function setJsonLd(id: string, data: object | object[]) {
-  let el = document.getElementById(id) as HTMLScriptElement | null;
-  if (!el) {
-    el = document.createElement("script");
-    el.setAttribute("type", "application/ld+json");
-    el.id = id;
-    document.head.appendChild(el);
-  }
-  el.textContent = JSON.stringify(data);
-}
-
 export function useSEO({
   title,
   description,
@@ -55,7 +44,6 @@ export function useSEO({
   image = DEFAULT_IMAGE,
   url,
   type = "website",
-  jsonLd,
 }: SEOOptions) {
   useEffect(() => {
     const fullTitle = `${title} | ${SITE_NAME}`;
@@ -90,12 +78,8 @@ export function useSEO({
     setMeta("twitter:image", image);
     setMeta("twitter:image:alt", title);
 
-    if (jsonLd) {
-      setJsonLd("page-jsonld", jsonLd);
-    }
-
     return () => {
       document.title = `${SITE_NAME} — Trade Means DEX`;
     };
-  }, [title, description, keywords, image, url, type, jsonLd]);
+  }, [title, description, keywords, image, url, type]);
 }

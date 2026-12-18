@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -98,6 +98,10 @@ test("standalone frontend serves public JSON and fails closed if that file is mi
       '\nserver.on("listening", () => process.send({ port: server.address().port }));\n');
     await writeFile(path.join(dir, "static-path.mjs"),
       await readFile(new URL("../../bsv-dex/static-path.mjs", import.meta.url), "utf8"));
+    await copyFile(
+      new URL("../../bsv-dex/security-headers.json", import.meta.url),
+      path.join(dir, "security-headers.json"),
+    );
     child = spawn(process.execPath, [path.join(dir, "serve-static.mjs")], {
       env: { ...process.env, PORT: "0" }, stdio: ["ignore", "ignore", "ignore", "ipc"],
     });
