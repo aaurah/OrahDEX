@@ -1,7 +1,6 @@
 import { pool } from "@workspace/db";
 import { processWithdrawal } from "../src/lib/withdrawalProcessor.js";
 import { parseUnits } from "../src/lib/money.js";
-import { randomUUID } from "node:crypto";
 
 const WALLET = "0x67C7f23eE49B6417661748F23F743C0B274039e2";
 const ASSET = "ETH";
@@ -9,12 +8,13 @@ const AMOUNT = "0.0093"; // leave ~0.00006 ETH buffer for gas
 const NETWORK = "base";
 const RECIPIENT = WALLET;
 const NOTE = "Manual restoration of un-credited Base ETH deposit";
+const RESTORATION_ID = "manual-base-eth-restoration-2026-12-18-v1";
 
 async function main() {
   if (!process.argv.includes("--confirm-manual-base-eth-restoration")) {
     throw new Error("Refusing to run without --confirm-manual-base-eth-restoration.");
   }
-  const id = randomUUID();
+  const id = RESTORATION_ID;
   const amountRaw = parseUnits(AMOUNT, 18);
   const client = await pool.connect();
   try {
@@ -31,10 +31,11 @@ async function main() {
 
     const { rows: existing } = await client.query<{ id: string; status: string; txid: string | null }>(
       `SELECT id, status, txid FROM withdrawal_requests
-       WHERE wallet_address = $1 AND asset = $2 AND amount = $3::numeric
-         AND network = $4 AND note = $5
+       WHERE id = $1
+          OR (wallet_address = $2 AND asset = $3 AND amount = $4::numeric
+              AND network = $5 AND recipient = $6)
        ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
-      [WALLET, ASSET, AMOUNT, NETWORK, NOTE],
+      [id, WALLET, ASSET, AMOUNT, NETWORK, RECIPIENT],
     );
     if (existing.length > 0) {
       throw new Error(
@@ -75,9 +76,9 @@ async function main() {
 
   if (result.status === "completed" && result.txid) {
     await pool.query(
-      `UPDATE withdrawal_requests SET status='completed', txid=$1, note=$2, processed_at=now()
-       WHERE id=$3 AND status='processing'`,
-      [result.txid, result.explorer ?? "Manual restoration completed", id],
+      `UPDATE withdrawal_requests SET status='completed', txid=$1, processed_at=now()
+       WHERE id=$2 AND status='processing'`,
+      [result.txid, id],
     );
     console.log(`✅ DONE — txid: ${result.txid}`);
   } else {

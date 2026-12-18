@@ -120,7 +120,7 @@ export async function applyDeltaCredit(params: {
       );
       return { status: "refused", deltaSat: 0 };
     }
-    const ownerWallet = boundWallet.evm_address;
+    const ownerWallet = boundWallet.evm_address.toLowerCase();
 
     // Insert a zero row first if absent so the subsequent SELECT FOR UPDATE
     // actually has something to lock. Without this, two concurrent ticks could

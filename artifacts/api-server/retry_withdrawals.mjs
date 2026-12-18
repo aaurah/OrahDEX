@@ -4,7 +4,7 @@ import pg from "pg";
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 
 const { rows } = await pool.query(`
-  SELECT id, asset, amount, network, recipient, note, txid
+  SELECT id, asset, amount::text AS amount, network, recipient, note, txid
   FROM withdrawal_requests 
   WHERE status = 'pending'
     AND wallet_address = '0x67C7f23eE49B6417661748F23F743C0B274039e2'
@@ -20,6 +20,10 @@ for (const row of rows) {
       console.log(`Skipping ${row.id}: prior outcome needs on-chain reconciliation before retrying.`);
       continue;
     }
+    if (typeof row.amount !== "string") {
+      console.log(`Skipping ${row.id}: stored amount is not an exact decimal string.`);
+      continue;
+    }
     const claim = await pool.query(
       `UPDATE withdrawal_requests SET status = 'processing'
        WHERE id = $1 AND status = 'pending'
@@ -29,9 +33,6 @@ for (const row of rows) {
     if (claim.rowCount !== 1) {
       console.log(`Skipping ${row.id}: another process claimed or changed this request.`);
       continue;
-    }
-    if (typeof row.amount !== "string") {
-      throw new Error("Stored amount is not an exact decimal string; refusing retry.");
     }
     const result = await processWithdrawal({
       asset:     row.asset,

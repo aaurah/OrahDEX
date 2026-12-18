@@ -189,7 +189,7 @@ export async function mempoolTick(): Promise<void> {
      FROM bsv_pending_deposits p
      JOIN internal_bsv_wallets w
        ON w.bsv_address = p.bsv_address
-      AND w.evm_address = p.user_wallet
+      AND lower(w.evm_address) = lower(p.user_wallet)
      WHERE p.status = 'mempool' AND p.proof_tries < $1
        AND w.encrypted_key <> 'phantom-native'
      ORDER BY p.detected_at ASC
@@ -205,14 +205,9 @@ export async function mempoolTick(): Promise<void> {
       bsv_address: row.bsv_address,
       encrypted_key: row.encrypted_key,
     })) {
-      await pool.query(
-        `UPDATE bsv_pending_deposits SET proof_tries = proof_tries + 1
-         WHERE txid = $1 AND bsv_address = $2 AND status = 'mempool'`,
-        [row.txid, row.bsv_address],
-      );
       logger.error(
         { txid: row.txid, user: row.user_wallet, bsvAddress: row.bsv_address },
-        "BSV SPV skipped proof lookup for an unverified wallet",
+        "BSV SPV skipped proof lookup for an unverified wallet; retry budget preserved",
       );
       continue;
     }
@@ -265,6 +260,11 @@ export async function mempoolTick(): Promise<void> {
           { txid: row.txid, user: row.user_wallet, bsvAddress: row.bsv_address },
           "BSV SPV: wallet verification refused credit; deposit remains pending for review",
         );
+        await pool.query(
+          `UPDATE bsv_pending_deposits SET proof_tries = GREATEST(0, proof_tries - 1)
+           WHERE txid = $1 AND bsv_address = $2 AND status = 'mempool'`,
+          [row.txid, row.bsv_address],
+        );
         continue;
       }
 
@@ -304,7 +304,9 @@ export async function mempoolTick(): Promise<void> {
   const { rowCount: staled } = await pool.query(
     `UPDATE bsv_pending_deposits SET status = 'stale'
      WHERE status = 'mempool'
+       AND proof_tries >= $1
        AND detected_at < NOW() - INTERVAL '${STALE_AFTER_HOURS} hours'`,
+    [MAX_PROOF_TRIES],
   );
   if ((staled ?? 0) > 0) {
     logger.warn({ staled }, "BSV SPV: stale deposits handed off to 60 s fallback poller");

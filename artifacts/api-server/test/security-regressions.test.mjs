@@ -611,15 +611,20 @@ test("withdrawal operator scripts preserve exact amounts and stop ambiguous retr
     read(manualWithdrawalScriptPath),
   ]);
   assert.doesNotMatch(retrySrc, /parseFloat/);
+  assert.match(retrySrc, /amount::text AS amount/);
   assert.match(retrySrc, /amount:\s+row\.amount/);
   assert.match(retrySrc, /row\.txid \|\| \/auto-processing failed\|uncertain\|reconcile\/i/);
   assert.match(retrySrc, /WHERE id = \$1 AND status = 'pending'/);
   assert.match(retrySrc, /outcome may be uncertain; reconcile before another broadcast/i);
+  assert.ok(retrySrc.indexOf("typeof row.amount") < retrySrc.indexOf("UPDATE withdrawal_requests SET status = 'processing'"));
   assert.doesNotMatch(manualSrc, /parseFloat/);
   assert.match(manualSrc, /amount:\s+AMOUNT/);
   assert.match(manualSrc, /parseUnits\(available, 18\)/);
   assert.match(manualSrc, /--confirm-manual-base-eth-restoration/);
+  assert.match(manualSrc, /const RESTORATION_ID =/);
   assert.match(manualSrc, /This manual restoration already exists/);
+  assert.match(manualSrc, /recipient = \$6/);
+  assert.doesNotMatch(manualSrc, /SET status='completed', txid=\$1, note=\$2/);
   assert.match(manualSrc, /Outcome uncertain; reconcile on-chain before retrying/);
 });
 

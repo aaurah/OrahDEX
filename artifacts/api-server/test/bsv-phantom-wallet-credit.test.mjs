@@ -136,21 +136,21 @@ function createDb(seed = {}) {
 
     if (/^SELECT p\.txid, p\.bsv_address, p\.user_wallet, p\.proof_tries, w\.encrypted_key FROM bsv_pending_deposits p/i.test(q)) {
       const usesWalletJoin = /JOIN internal_bsv_wallets w/i.test(q);
-      const requiresUserMatch = /w\.evm_address\s*=\s*p\.user_wallet/i.test(q);
+      const requiresUserMatch = /(?:lower\(w\.evm_address\)\s*=\s*lower\(p\.user_wallet\)|w\.evm_address\s*=\s*p\.user_wallet)/i.test(q);
       const excludesPhantom = /w\.encrypted_key\s*<>\s*'phantom-native'/i.test(q);
       let pending = state.bsv_pending_deposits.filter(p =>
         p.status === "mempool" && p.proof_tries < (params[0] ?? 8));
       if (usesWalletJoin) {
         pending = pending.filter(p => state.internal_bsv_wallets.some(w =>
           w.bsv_address === p.bsv_address
-          && (!requiresUserMatch || w.evm_address === p.user_wallet)
+          && (!requiresUserMatch || w.evm_address.toLowerCase() === p.user_wallet.toLowerCase())
           && (!excludesPhantom || (w.encrypted_key !== null && w.encrypted_key !== undefined && w.encrypted_key !== "phantom-native"))));
       }
       pending = [...pending].sort((a, b) => String(a.detected_at).localeCompare(String(b.detected_at))).slice(0, 20);
       return {
         rows: pending.map(p => {
           const wallet = state.internal_bsv_wallets.find(w =>
-            w.bsv_address === p.bsv_address && w.evm_address === p.user_wallet);
+            w.bsv_address === p.bsv_address && w.evm_address.toLowerCase() === p.user_wallet.toLowerCase());
           return {
             txid: p.txid, bsv_address: p.bsv_address, user_wallet: p.user_wallet,
             proof_tries: p.proof_tries, encrypted_key: wallet?.encrypted_key,
@@ -164,6 +164,17 @@ function createDb(seed = {}) {
       let changed = 0;
       for (const p of state.bsv_pending_deposits) {
         if (p.txid === params[0] && p.bsv_address === params[1]) { p.proof_tries += 1; changed++; }
+      }
+      return { rows: [], rowCount: changed };
+    }
+
+    if (/^UPDATE bsv_pending_deposits SET proof_tries = GREATEST\(0, proof_tries - 1\)/i.test(q)) {
+      let changed = 0;
+      for (const p of state.bsv_pending_deposits) {
+        if (p.txid === params[0] && p.bsv_address === params[1] && p.status === "mempool") {
+          p.proof_tries = Math.max(0, p.proof_tries - 1);
+          changed++;
+        }
       }
       return { rows: [], rowCount: changed };
     }
@@ -183,7 +194,19 @@ function createDb(seed = {}) {
     }
 
     if (/^UPDATE bsv_pending_deposits SET status = 'stale'/i.test(q)) {
-      return { rows: [], rowCount: 0 };
+      let changed = 0;
+      const now = Date.now();
+      for (const p of state.bsv_pending_deposits) {
+        if (
+          p.status === "mempool" &&
+          p.proof_tries >= params[0] &&
+          Date.parse(p.detected_at) < now - 24 * 60 * 60 * 1000
+        ) {
+          p.status = "stale";
+          changed++;
+        }
+      }
+      return { rows: [], rowCount: changed };
     }
 
     if (/^CREATE TABLE IF NOT EXISTS internal_bsv_wallets/i.test(q)) return { rows: [], rowCount: 0 };
@@ -197,16 +220,16 @@ function createDb(seed = {}) {
       return { rows, rowCount: rows.length };
     }
 
-    if (/^SELECT evm_address, bsv_address, encrypted_key FROM internal_bsv_wallets WHERE evm_address = \$1/i.test(q)) {
+    if (/^SELECT evm_address, bsv_address, encrypted_key FROM internal_bsv_wallets WHERE lower\(evm_address\) = \$1/i.test(q)) {
       const rows = state.internal_bsv_wallets
-        .filter(w => w.evm_address === params[0])
+        .filter(w => w.evm_address.toLowerCase() === params[0])
         .map(({ evm_address, bsv_address, encrypted_key }) => ({ evm_address, bsv_address, encrypted_key }));
       return { rows, rowCount: rows.length };
     }
 
-    if (/^SELECT evm_address, bsv_address, bch_address, encrypted_key FROM internal_bsv_wallets WHERE evm_address = \$1/i.test(q)) {
+    if (/^SELECT evm_address, bsv_address, bch_address, encrypted_key FROM internal_bsv_wallets WHERE lower\(evm_address\) = \$1/i.test(q)) {
       const rows = state.internal_bsv_wallets
-        .filter(w => w.evm_address === params[0])
+        .filter(w => w.evm_address.toLowerCase() === params[0])
         .map(({ evm_address, bsv_address, bch_address, encrypted_key }) => ({
           evm_address, bsv_address, bch_address: bch_address ?? null, encrypted_key,
         }));
@@ -421,6 +444,24 @@ test("applyDeltaCredit refuses a phantom address and credits nothing", async () 
   assert.equal(db.state.bsv_deposits_credited.size, 0);
 });
 
+test("marker variants and NULL keys are refused even when the SQL marker differs", async () => {
+  for (const encryptedKey of ["Phantom-Native", "phantom-native ", "", null]) {
+    const db = createDb({
+      wallets: [{ evm_address: USER, bsv_address: REAL_ADDRESS, encrypted_key: encryptedKey }],
+    });
+    const deposit = await loadDeposit(db);
+    const result = await deposit.applyDeltaCredit({
+      userWallet: USER,
+      bsvAddress: REAL_ADDRESS,
+      confirmedSat: 100_000,
+    });
+
+    assertCreditResult(result, "refused", 0);
+    assert.equal(db.state.user_balances.size, 0);
+    assert.equal(db.state.bsv_deposits_credited.size, 0);
+  }
+});
+
 test("applyDeltaCredit refuses a wallet row bound to a different user", async () => {
   const db = createDb({
     wallets: [walletRow()],
@@ -429,6 +470,23 @@ test("applyDeltaCredit refuses a wallet row bound to a different user", async ()
 
   const result = await deposit.applyDeltaCredit({
     userWallet: ATTACKER,
+    bsvAddress: REAL_ADDRESS,
+    confirmedSat: 100_000,
+  });
+
+  assertCreditResult(result, "refused", 0);
+  assert.equal(db.state.user_balances.size, 0);
+  assert.equal(db.state.bsv_deposits_credited.size, 0);
+});
+
+test("applyDeltaCredit directly refuses an overwritten legitimate wallet key", async () => {
+  const db = createDb({
+    wallets: [walletRow({ privateKey: OTHER_PRIVATE_KEY, bsvAddress: REAL_ADDRESS })],
+  });
+  const deposit = await loadDeposit(db);
+
+  const result = await deposit.applyDeltaCredit({
+    userWallet: USER,
     bsvAddress: REAL_ADDRESS,
     confirmedSat: 100_000,
   });
@@ -474,6 +532,58 @@ test("an overwritten legitimate wallet key is refused and its pending deposit st
   assert.equal(db.state.user_balances.size, 0);
   assert.equal(db.state.bsv_deposits_credited.size, 0);
   assert.equal(db.state.bsv_pending_deposits[0].status, "mempool");
+  assert.equal(db.state.bsv_pending_deposits[0].proof_tries, 0, "wallet refusals must not consume the SPV retry budget");
+});
+
+test("an unverified row remains retryable after the stored key is repaired", async () => {
+  const db = createDb({
+    wallets: [walletRow({ privateKey: OTHER_PRIVATE_KEY, bsvAddress: REAL_ADDRESS })],
+    pending: [{
+      txid: "tx-repaired", bsv_address: REAL_ADDRESS, user_wallet: USER,
+      amount_sat: 100_000, status: "mempool", proof_tries: 7,
+    }],
+  });
+  const deposit = await loadDeposit(db);
+  let proofLookups = 0;
+  const { mod } = await makeWatcherHarness(db, {
+    applyDeltaCredit: deposit.applyDeltaCredit,
+    spv: {
+      async fetchAddressHistory() { return []; },
+      async fetchMerkleProof() {
+        proofLookups++;
+        return { blockHash: "block-1", index: 0, nodes: [], merkleRoot: "root", txOrId: "tx-repaired" };
+      },
+    },
+  });
+
+  await mod.mempoolTick();
+  assert.equal(proofLookups, 0);
+  assert.equal(db.state.bsv_pending_deposits[0].proof_tries, 7);
+  assert.equal(db.state.bsv_pending_deposits[0].status, "mempool");
+
+  db.state.internal_bsv_wallets[0] = walletRow();
+  await mod.mempoolTick();
+
+  assert.equal(proofLookups, 1);
+  assert.equal(db.state.bsv_pending_deposits[0].status, "confirmed");
+  assert.equal(Number(db.state.user_balances.get(`${USER}|BSV`).available), 0.001);
+});
+
+test("an old unverified row is not marked stale before its retry budget is used", async () => {
+  const db = createDb({
+    wallets: [walletRow({ privateKey: OTHER_PRIVATE_KEY, bsvAddress: REAL_ADDRESS })],
+    pending: [{
+      txid: "tx-old-unverified", bsv_address: REAL_ADDRESS, user_wallet: USER,
+      amount_sat: 100_000, status: "mempool", proof_tries: 7,
+      detected_at: "2026-01-01T00:00:00Z",
+    }],
+  });
+  const { mod } = await makeWatcherHarness(db);
+
+  await mod.mempoolTick();
+
+  assert.equal(db.state.bsv_pending_deposits[0].status, "mempool");
+  assert.equal(db.state.bsv_pending_deposits[0].proof_tries, 7);
 });
 
 test("the mempool scanner skips provider lookups for an unverified stored key", async () => {
@@ -508,6 +618,27 @@ test("existing BSV wallet address reads reject a stored key that derives another
     internalWallet.getBsvWallet(USER),
     /failed address verification/,
   );
+});
+
+test("checksummed EVM owner rows remain discoverable and credit to the normalized owner", async () => {
+  const checksummedUser = `0x${USER.slice(2).toUpperCase()}`;
+  const db = createDb({
+    wallets: [walletRow({ evmAddress: checksummedUser })],
+    pending: [{
+      txid: "tx-case-owner", bsv_address: REAL_ADDRESS, user_wallet: USER,
+      amount_sat: 100_000, status: "mempool", proof_tries: 0,
+    }],
+  });
+  const deposit = await loadDeposit(db);
+  const { mod } = await makeWatcherHarness(db, { applyDeltaCredit: deposit.applyDeltaCredit });
+
+  await mod.mempoolTick();
+
+  assert.equal(db.state.bsv_pending_deposits[0].status, "confirmed");
+  assert.equal(Number(db.state.user_balances.get(`${USER}|BSV`).available), 0.001);
+  const internalWallet = await loadInternalWallet(db);
+  const addressRecord = await internalWallet.getBsvWallet(USER);
+  assert.equal(addressRecord.bsvAddress, REAL_ADDRESS);
 });
 
 test("duplicate wallet rows for one BSV address are refused before any credit", async () => {

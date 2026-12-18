@@ -63,9 +63,9 @@ OrahDEX liquidity deposits and withdrawals are currently disabled. No virtual or
 - Pair availability and current quotes depend on the selected provider and network
 
 ### Cross-Chain Bridge
-- Trustless atomic swaps via Hash Time-Locked Contracts (HTLC)
-- BTC / BSV / BCH / EVM / TRON chains
-- HTLC-based routes use on-chain locks; settlement still depends on the configured contracts and relayer, so check the route and order status before trading
+- Route-specific bridge and HTLC components exist for BTC / BSV / BCH / EVM / TRON
+- Do not assume every listed chain has a trustless or live settlement path
+- Verify the configured contract, funding, claim/refund, and recovery path for the exact route before use
 
 ### OrahDEX Onchain API
 ```
@@ -257,9 +257,9 @@ PORT=20180 pnpm --filter @workspace/bsv-dex run dev
 |---|---|
 | Spot Orderbook | ⚠️ Only verified, enabled settlement pairs can be traded |
 | Genesis VAMM | ⚠️ Not verified for live-fund trading |
-| Universal Swap Router (custodial + onchain) | ✅ Live |
-| Onchain Routing (69 chains, 34 bridges, 36 DEXes) | ✅ Live |
-| Custodial Venues (2M+ pairs, 3,396 coins) | ✅ Live — 6 venues |
+| Universal Swap Router (custodial + onchain) | ⚠️ Provider quotes and wallet-signable routes depend on the exact pair and network |
+| Onchain Routing | ⚠️ Provider catalog coverage does not mean every route is executable or verified |
+| Custodial Venues | ⚠️ Quotes and pair availability depend on each provider; no fill or settlement is implied |
 | Perpetual Futures | ⚠️ External references only; execution and background settlement are disabled |
 | Cross-Chain Bridge (HTLC) | ⚠️ Route-specific; verify the route before use |
 | Multichain Wallet | ⚠️ Route-specific support; native Android creation and import are disabled |

@@ -353,7 +353,7 @@ export async function getOrCreateBsvWallet(
 
   const { rows } = await pool.query<BsvWalletCipherRecord & { bch_address: string | null }>(
     `SELECT evm_address, bsv_address, bch_address, encrypted_key
-     FROM internal_bsv_wallets WHERE evm_address = $1`,
+     FROM internal_bsv_wallets WHERE lower(evm_address) = $1`,
     [evmLower],
   );
 
@@ -388,7 +388,7 @@ export async function getOrCreateBsvWallet(
   // never the freshly generated address whose key was discarded.
   const { rows: raced } = await pool.query<BsvWalletCipherRecord & { bch_address: string | null }>(
     `SELECT evm_address, bsv_address, bch_address, encrypted_key
-     FROM internal_bsv_wallets WHERE evm_address = $1`,
+     FROM internal_bsv_wallets WHERE lower(evm_address) = $1`,
     [evmLower],
   );
   if (raced.length === 1 && verifyInternalBsvWalletRecord(raced[0])) {
@@ -406,7 +406,7 @@ export async function getBsvWallet(evmAddress: string): Promise<BsvWalletResult 
   await ensureTable();
   const { rows } = await pool.query<BsvWalletCipherRecord>(
     `SELECT evm_address, bsv_address, encrypted_key
-     FROM internal_bsv_wallets WHERE evm_address = $1`,
+     FROM internal_bsv_wallets WHERE lower(evm_address) = $1`,
     [evmAddress.toLowerCase()],
   );
   if (!rows[0]) return null;

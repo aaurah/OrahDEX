@@ -5,12 +5,12 @@
     "allowImportingTsExtensions": true,
     "noImplicitReturns": false,
     "outDir": "dist",
-    "rootDir": "src",
+    "rootDir": ".",
     "types": ["node"],
     "esModuleInterop": true,
     "allowSyntheticDefaultImports": true
   },
-  "include": ["src", "src/types"],
+  "include": ["src", "src/types", "scripts/manual-withdrawal.ts"],
   "references": [
     {
       "path": "../../lib/db"

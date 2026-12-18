@@ -96,3 +96,29 @@ Verification for this follow-up: API typecheck/build passed; all 410 API tests
 passed under Node 24; the manual restoration script passed an isolated
 TypeScript check, and the withdrawal retry script passed `node --check`.
 No withdrawal/operator script or production repair was run.
+
+## Re-audit 6 follow-up
+
+The attached re-audit pinned public `Main` at `0ef826c0`. The changes below are
+repository-only repairs made after that snapshot. They do not inspect or repair
+production rows, alter secrets, enable the BSV watchers, or move funds.
+
+| Finding | Current disposition |
+| --- | --- |
+| BSV verification failures consume SPV retries | **Fixed in current source/tests.** Failed wallet verification no longer increments `proof_tries`; an unverified old mempool row is not marked stale before its retry budget is used. A repaired row can be selected and credited after a valid proof. |
+| Case-sensitive EVM owner matching | **Fixed in current source/tests.** Internal wallet lookup and the BSV mempool join compare EVM addresses case-insensitively; ledger ownership is normalized for the balance key. |
+| Manual restoration can run twice after its note changes | **Fixed in the operator script.** The restoration uses a stable operation ID, duplicate detection also matches the exact wallet/asset/amount/network/recipient tuple rather than the mutable note, and successful completion preserves the original note. The script was not executed. |
+| Retry script validates amount after claiming | **Fixed in the operator script.** The query selects `amount::text`, and the exact-string check happens before the row is claimed. The script was not executed. |
+| BSV marker variants and direct overwritten-key credits lacked coverage | **Covered in API tests.** Tests now include marker variants, `NULL`, direct overwritten-key refusal, retry recovery after key repair, and checksum-case owner rows. |
+| README implies every HTLC/provider route is live or trustless | **Corrected.** The README now describes route-specific support and distinguishes provider catalog/quote availability from verified execution. |
+| Duplicate BSV addresses and production inventory | **Verifier built; production review still required.** The opt-in read-only verifier reports key/marker status, duplicate BSV addresses and EVM owners, unverified credited baselines, and pending deposits without printing encrypted keys. It was tested against fixtures but not run on production. Duplicate rows have not been quarantined, and no unique index was added because unknown duplicates could make startup or migration fail. |
+| C-1 — Public backup in repository history | **Still open; owner action required.** No key rotation, history rewrite, cache/fork review, or user/provider notification was performed. |
+
+The BSV deposit watchers remain paused. No production secret was read and no
+production database query or mutation was run. Running the verifier requires
+explicit owner approval and the production database/current BSV secret context.
+
+Verification for this follow-up: API typecheck passed with the manual restoration
+script included; all 415 API tests passed under Node 24; API build passed;
+`retry_withdrawals.mjs` passed `node --check`; `git diff --check` passed; the API
+workflow restarted and served requests. No operator script was executed.
