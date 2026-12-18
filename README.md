@@ -262,7 +262,7 @@ PORT=20180 pnpm --filter @workspace/bsv-dex run dev
 | Custodial Venues (2M+ pairs, 3,396 coins) | ✅ Live — 6 venues |
 | Perpetual Futures | ⚠️ External references only; execution and background settlement are disabled |
 | Cross-Chain Bridge (HTLC) | ⚠️ Route-specific; verify the route before use |
-| Multichain Wallet (EVM + BSV + TRON) | ✅ Complete |
+| Multichain Wallet | ⚠️ Route-specific support; native Android creation and import are disabled |
 | CopyVault | ✅ Complete |
 | P2P Market | ⚠️ Posting and fills are disabled; saved records are read-only |
 | OrahNFT | 🚧 In Progress |
