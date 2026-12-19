@@ -24,6 +24,7 @@ async function loadTsModule(relativePath, dependencies) {
 }
 
 const money = await loadTsModule("../src/lib/money.ts", {});
+const canonicalCredit = await loadTsModule("../src/lib/canonicalCredit.ts", {});
 const reservedIdentity = await import("../src/lib/reservedLedgerIdentity.mjs");
 
 const CHECKSUM_ADDRESS = "0x52908400098527886E0F7030069857D2E4169EE7";
@@ -75,6 +76,15 @@ function createPool({ balances = [], positions = [], failPositionInsert = false,
       return { rows: [] };
     }
 
+    if (normalized.startsWith("SELECT wallet_address FROM user_balances")) {
+      const [walletAddress, asset] = params;
+      const rows = [...state.balances.values()]
+        .filter((row) => row.asset_symbol === asset
+          && row.wallet_address.toLowerCase() === walletAddress.toLowerCase())
+        .map((row) => ({ wallet_address: row.wallet_address }));
+      return { rows };
+    }
+
     if (normalized.startsWith("INSERT INTO user_balances")) {
       const [walletAddress, asset, amount] = params;
       const key = keyFor(walletAddress, asset);
@@ -117,6 +127,18 @@ function createPool({ balances = [], positions = [], failPositionInsert = false,
       };
     }
 
+    if (normalized.startsWith("SELECT available, wallet_address FROM user_balances")) {
+      const [walletAddress, asset] = params;
+      const row = [...state.balances.values()].find((balance) =>
+        balance.asset_symbol === asset
+        && balance.wallet_address.toLowerCase() === walletAddress.toLowerCase());
+      return {
+        rows: row
+          ? [{ available: row.available, wallet_address: row.wallet_address }]
+          : [],
+      };
+    }
+
     if (normalized.startsWith("SELECT available FROM user_balances")) {
       const [walletAddress, asset] = params;
       const row = state.balances.get(keyFor(walletAddress, asset));
@@ -124,6 +146,19 @@ function createPool({ balances = [], positions = [], failPositionInsert = false,
     }
 
     if (normalized.startsWith("UPDATE user_balances")) {
+      if (normalized.includes("SET available = available + $3")) {
+        const [walletAddress, asset, amount] = params;
+        if (asset === failBalanceCreditAsset) {
+          throw new Error(`Injected credit failure for ${asset}`);
+        }
+        const row = state.balances.get(keyFor(walletAddress, asset));
+        if (!row) throw new Error(`Missing test balance for ${asset}`);
+        row.available = money.formatUnits(
+          money.parseUnits(row.available, 18) + money.parseUnits(amount, 18),
+          18,
+        );
+        return { rows: [] };
+      }
       const [amount, walletAddress, asset] = params;
       const row = state.balances.get(keyFor(walletAddress, asset));
       if (!row) throw new Error(`Missing test balance for ${asset}`);
@@ -191,6 +226,7 @@ async function loadLedger(pool) {
     "@workspace/db": { pool },
     "./logger.js": { logger },
     "./money.js": money,
+    "./canonicalCredit.js": canonicalCredit,
     "./reservedLedgerIdentity.mjs": reservedIdentity,
   });
 }

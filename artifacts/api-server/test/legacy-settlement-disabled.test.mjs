@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
+import * as moneyPathState from "../src/lib/moneyPathState.mjs";
 
 const apiRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const readSource = (relativePath) => readFileSync(path.join(apiRoot, relativePath), "utf8");
@@ -80,6 +81,7 @@ function loadSettlementModules() {
     },
     "./dbErrors.js": { isDbConnError: () => false },
     "./money.js": loadTsModule("src/lib/money.ts", {}),
+    "./moneyPathState.mjs": moneyPathState,
     "./reservedLedgerIdentity.mjs": { assertLedgerIdentityAllowed() {} },
   };
   return {
