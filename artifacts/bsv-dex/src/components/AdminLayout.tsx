@@ -5,7 +5,7 @@ import {
   Key, Cpu, Palette, LogOut, Menu, X, ChevronRight, Activity,
   Wallet, Globe, Home, ToggleLeft, Shield, DollarSign,
   Megaphone, ChevronDown, Layers, Copy, Check, ExternalLink, Rocket, Mail,
-  HeartPulse, TrendingUp, Terminal, Headphones, Inbox, Search, ArrowDownToLine,
+  HeartPulse, ShieldAlert, TrendingUp, Terminal, Headphones, Inbox, Search, ArrowDownToLine,
   Landmark, Plug2, Printer, Database, Link2, Shuffle,
   PanelLeftClose, PanelLeftOpen, Bell, Zap, Settings,
   Stethoscope, Signal, BarChart3, BookOpen, Server, MessageCircle, Receipt,
@@ -101,6 +101,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { href: "/admin/status",      label: "Service Status", icon: Activity },
       { href: "/admin/health",      label: "System Health", icon: HeartPulse },
+      { href: "/admin/operator-gates", label: "Operator Gates", icon: ShieldAlert },
       { href: "/admin/api-monitor", label: "API Monitor", icon: Signal },
     ],
   },

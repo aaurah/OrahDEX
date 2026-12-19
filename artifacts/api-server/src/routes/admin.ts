@@ -2805,6 +2805,49 @@ router.get("/treasury", requireAdminToken, async (req, res) => {
   }
 });
 
+/* ─── OPERATOR GATES (re-audits 12/13) ──────────────────────────────────── */
+// Owner-only via adminPolicy default (unknown admin paths require
+// owner:manage). Safe aggregates only; never secrets or decrypted values.
+router.get("/operator-gates", requireAdminToken, async (req, res) => {
+  const count = async (query: string, params: unknown[] = []): Promise<number | null> => {
+    try {
+      const { rows } = await pool.query<{ c: string }>(query, params as never[]);
+      const value = Number(rows[0]?.c);
+      return Number.isFinite(value) ? value : null;
+    } catch {
+      return null;
+    }
+  };
+  try {
+    const { buildOperatorGates, RESERVED_IDENTITIES } = await import("../lib/operatorGates.mjs");
+    const reservedRows: Record<string, number | null> = {};
+    for (const identity of RESERVED_IDENTITIES) {
+      reservedRows[identity] = await count(
+        "SELECT COUNT(*)::text AS c FROM user_balances WHERE UPPER(wallet_address) = $1",
+        [identity],
+      );
+    }
+    res.json(buildOperatorGates({
+      reservedRows,
+      duplicateBsvAddressGroups: await count(
+        "SELECT COUNT(*)::text AS c FROM (SELECT bsv_address FROM internal_bsv_wallets WHERE bsv_address IS NOT NULL AND bsv_address <> '' GROUP BY bsv_address HAVING COUNT(*) > 1) d",
+      ),
+      duplicateEvmDepositAddressGroups: await count(
+        "SELECT COUNT(*)::text AS c FROM (SELECT LOWER(deposit_address) AS a FROM evm_deposit_addresses WHERE deposit_address IS NOT NULL AND deposit_address <> '' GROUP BY LOWER(deposit_address) HAVING COUNT(*) > 1) d",
+      ),
+      caseVariantBalanceGroups: await count(
+        "SELECT COUNT(*)::text AS c FROM (SELECT LOWER(wallet_address) AS a, asset_symbol FROM user_balances GROUP BY LOWER(wallet_address), asset_symbol HAVING COUNT(*) > 1) d",
+      ),
+      userBalanceRows: await count("SELECT COUNT(*)::text AS c FROM user_balances"),
+      internalBsvWalletRows: await count("SELECT COUNT(*)::text AS c FROM internal_bsv_wallets"),
+      evmDepositAddressRows: await count("SELECT COUNT(*)::text AS c FROM evm_deposit_addresses"),
+    }));
+  } catch (err) {
+    req.log.error({ err }, "admin: operator-gates failed");
+    res.status(500).json({ error: "Failed to load operator gates" });
+  }
+});
+
 /* ─── SYSTEM HEALTH ─────────────────────────────────────────────────────── */
 router.get("/health", async (_req, res) => {
   const reqStart = Date.now();
