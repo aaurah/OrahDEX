@@ -1,4 +1,4 @@
-# Security Notes
+# OrahDEX Security Policy
 
 ## Reporting a vulnerability
 
@@ -17,7 +17,7 @@ rotation, and required user notifications are independently confirmed, treat
 the affected records and credentials as exposed. No production credentials,
 history rewrite, or notification should be changed through this document.
 
-## Critical Open Items (from audit)
+## Critical open items from the audit
 
 - **Financial arithmetic**: Withdrawal debits, sends, retries, and admin balance adjustments now use exact decimal strings and `money.ts` (BigInt / `parseUnits` / `formatUnits`). Residual `Number`/`parseFloat`/`toFixed` uses remain elsewhere.
 - **Settlement atomicity**: HTLC lock + session + order visibility must be atomic or fail closed. BSV HTLC amounts must be bound to the full trade value.
@@ -32,8 +32,18 @@ See GitHub issues #12, #13, #14, #17, #18, #19, #20, #21, #22.
 
 Do not enable real-fund volume until the P0 items are closed with tests.
 
-## Applied in this change
+## Previously documented ledger improvements
 
 - `artifacts/api-server/src/lib/ledger.ts`:
   - `getBalances` filter now uses `parseUnits` instead of `parseFloat`.
   - `ensureSeedForAsset` amount comparisons and credit calculation now use `parseUnits` / `formatUnits`.
+
+## Release safety checklist
+
+- Keep previews isolated and read-only; never use production wallet keys, databases or mainnet settlement in staging.
+- Require passing relevant financial-safety, typecheck, dependency and capability checks, plus route-specific settlement and recovery verification before enabling writes.
+- Do not expose production secrets, seed phrases, authentication tokens, customer records or raw database dumps in Git history, build artifacts or CI logs.
+- Do not treat a successful build, external price feed, or health endpoint as proof of verified funds or secure settlement.
+- Document remediation and independent verification in the relevant issue or incident record; do not mark outstanding items complete without evidence.
+
+The [contribution guide](CONTRIBUTING.md) describes the review process. See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md) for software licensing information, which does not establish a security warranty.
