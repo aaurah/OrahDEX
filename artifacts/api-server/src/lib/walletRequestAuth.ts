@@ -19,6 +19,9 @@ const FINANCIAL_ACTIONS = new Set([
   "copy.deposit",
   "copy.withdraw",
   "lightning.withdraw",
+  "lightning.claim",
+  "orders.recover-evm",
+  "orders.activate-recovered-evm",
 ]);
 
 type WalletRequestMethod = "GET" | "POST" | "DELETE";
