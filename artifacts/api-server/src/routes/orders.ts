@@ -459,8 +459,12 @@ router.post("/orders", async (req, res) => {
       return;
     }
 
+    // Hyphen is a pair separator only when no slash is present, so
+    // BTC-USDT and BTC/USDT-PERP both normalise correctly.
     const symbol = typeof body.symbol === "string" && body.symbol.length > 0
-      ? body.symbol.replace(/-/g, "/").toUpperCase()
+      ? (body.symbol.includes("/")
+          ? body.symbol.toUpperCase()
+          : body.symbol.replace("-", "/").toUpperCase())
       : null;
     if (!symbol || !/^[A-Z0-9][A-Z0-9._-]{0,23}\/[A-Z0-9][A-Z0-9._-]{0,23}$/.test(symbol)) {
       res.status(400).json({ error: "Invalid symbol" });

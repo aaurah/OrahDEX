@@ -118,7 +118,8 @@ const NON_EVM_NETWORKS = [
 ] as const;
 
 function normalizeSymbol(raw: unknown): string | null {
-  const symbol = String(raw ?? "").trim().toUpperCase().replace(/-/g, "/");
+  const upper = String(raw ?? "").trim().toUpperCase();
+  const symbol = upper.includes("/") ? upper : upper.replace("-", "/");
   if (!/^[A-Z0-9][A-Z0-9._-]{0,23}\/[A-Z0-9][A-Z0-9._-]{0,23}$/.test(symbol)) return null;
   return symbol;
 }
