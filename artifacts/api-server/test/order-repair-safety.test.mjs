@@ -73,7 +73,7 @@ test("Ethereum cancellation verifies proof even for a previously cancelled datab
   const handler = source.slice(start, end);
   assert.ok(handler.includes("await verifyEvmOrderbookCancelTx("));
   assert.ok(!handler.slice(0, handler.indexOf("await verifyEvmOrderbookCancelTx(")).includes('existingOrder.status === "cancelled"'));
-  assert.match(handler, /status IN \('open', 'pending', 'processing', 'partial', 'cancelled', 'filled'\)/);
+  assert.match(handler, /status IN \('open', 'pending', 'processing', 'partial', 'cancelled', 'filled', 'recovery_quarantined'\)/);
 });
 
 for (const file of ["Spot.tsx", "mobile/MobileTrade.tsx", "mobile/MobilePortfolio.tsx"]) {

@@ -201,7 +201,7 @@ test("production CORS defaults do not allow localhost or Replit development orig
   })], ["http://localhost:8080"]);
 });
 
-test("unauthorized options, prediction, and CopyVault mutations stop before database access", async () => {
+test("spot-only options, prediction, and CopyVault mutations stop before database access regardless of wallet proof", async () => {
   const table = {};
   const failDb = new Proxy({}, {
     get() { return () => { throw new Error("database must not be touched before wallet proof"); }; },
@@ -241,8 +241,8 @@ test("unauthorized options, prediction, and CopyVault mutations stop before data
     },
     header() { return undefined; },
   }, optionsOrder);
-  assert.equal(optionsOrder.statusCode, 401);
-  assert.equal(optionsOrder.body.error, "Wallet signature proof is required.");
+  assert.equal(optionsOrder.statusCode, 503);
+  assert.equal(optionsOrder.body.code, "SPOT_ONLY_PRODUCT_DISABLED");
 
   const optionsExercise = response();
   await optionsHarness.routes.get("POST /options/exercise/:positionId")({
@@ -250,7 +250,7 @@ test("unauthorized options, prediction, and CopyVault mutations stop before data
     body: { walletAddress: "0x1111111111111111111111111111111111111111" },
     header() { return undefined; },
   }, optionsExercise);
-  assert.equal(optionsExercise.statusCode, 401);
+  assert.equal(optionsExercise.statusCode, 503);
 
   const predictionHarness = makeRouterHarness();
   await load("../src/routes/prediction.ts", {
@@ -271,7 +271,8 @@ test("unauthorized options, prediction, and CopyVault mutations stop before data
   ]) {
     const res = response();
     await predictionHarness.routes.get(path)({ body, header() { return undefined; } }, res);
-    assert.equal(res.statusCode, 401, path);
+    assert.equal(res.statusCode, 503, path);
+    assert.equal(res.body.code, "SPOT_ONLY_PRODUCT_DISABLED", path);
   }
 
   const copyHarness = makeRouterHarness();
@@ -303,7 +304,8 @@ test("unauthorized options, prediction, and CopyVault mutations stop before data
       body,
       header() { return undefined; },
     }, res);
-    assert.equal(res.statusCode, 401, path);
+    assert.equal(res.statusCode, 503, path);
+    assert.equal(res.body.code, "SPOT_ONLY_PRODUCT_DISABLED", path);
   }
 });
 

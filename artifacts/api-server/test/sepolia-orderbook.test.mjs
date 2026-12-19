@@ -130,6 +130,7 @@ function createScannerHarness({ failAtRequest, logChunks = new Map() } = {}) {
       if (moduleName === "viem/accounts") return { privateKeyToAccount: () => ({}) };
       if (moduleName === "./tokenRegistry.js") return { getTokenInfo: () => null, isNativeAsset: () => false };
       if (moduleName === "./boundedMap.js") return { BoundedMap: TestBoundedMap };
+      if (moduleName === "./spotTradingFlags.mjs") return { spotPilotDecision };
       if (moduleName === "./evmSettlementSubmission.js") {
         return { serializedSettlementSubmission: (submit) => submit() };
       }

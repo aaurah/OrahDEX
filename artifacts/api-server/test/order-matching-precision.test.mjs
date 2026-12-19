@@ -1,3 +1,4 @@
+import { evaluateOrderLimits } from "../src/lib/spotTradingFlags.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
@@ -250,8 +251,10 @@ test("actual route plans both directions before deriving settlement and accounti
     const counter = side === "buy" ? "374.08020941" : "374.08";
     const incoming = side === "buy" ? "374.08" : "374.08020941";
     const context = {
-      ...money, planEvmOrderbookFill, orderPriceAllowsFill, side,
-      match: { remainingQuantity: counter, price: "0.00000105", fundingRef: "funded" },
+      ...money, planEvmOrderbookFill, orderPriceAllowsFill, side, evaluateOrderLimits,
+      symbol: "A8/ETH", body: { walletAddress: "buyer" }, quantityText: incoming,
+      process: { env: { SPOT_MAX_ORDER_NOTIONAL: "50" } },
+      match: { remainingQuantity: counter, quantity: counter, walletAddress: "maker", price: "0.00000105", fundingRef: "funded" },
       parseEvmOrderbookFundingRef: () => ({ escrowAddress: "0xabc" }),
       incomingOrderbookFunding: { escrowAddress: "0xabc" },
       result: null,
