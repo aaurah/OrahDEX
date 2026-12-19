@@ -5,6 +5,8 @@
  * keep reporting "paused" after a re-enable that flips a constant here.
  * Flipping any of these requires the operator gates to close first.
  */
+import { unverifiedMoneyPathStatus } from "./unverifiedMoneyPaths.mjs";
+
 export const BSV_DEPOSIT_WATCHER_ACTIVE = false;
 export const BSV_MEMPOOL_WATCHER_ACTIVE = false;
 export const EVM_DEPOSIT_WATCHER_ACTIVE = false;
@@ -26,6 +28,11 @@ export function moneyPathStates() {
       id: "futures-staking-lp-p2p",
       label: "Futures / staking / LP / P2P gates",
       state: "hard-disabled",
+    },
+    {
+      id: "reaudit15-a1-unverified-paths",
+      label: "Creator/liquidity-add/options/prediction/CopyVault mutations",
+      state: unverifiedMoneyPathStatus().hardDisabled ? "hard-disabled" : "ACTIVE",
     },
     {
       id: "funding-profit-engines",

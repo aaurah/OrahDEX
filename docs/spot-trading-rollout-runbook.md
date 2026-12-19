@@ -40,6 +40,33 @@ exchange-deposit endpoints still return `410` even with
 `503`, and the deposit watchers stay paused. Re-enabling any of those
 needs its own reviewed change.
 
+## Re-audit 15 A1 hard-disabled surfaces
+
+Creator-coin trade (`POST /social/creators/:address/trade` + its challenge),
+liquidity add (`POST /liquidity` + add challenge), options order/exercise,
+prediction bet/claim, and CopyVault deposit/withdraw/trade/sync-price are
+**hard-disabled in code** (`artifacts/api-server/src/lib/unverifiedMoneyPaths.mjs`,
+gate mounted ahead of the spot-flag gate, handler-level guards, and
+service-layer guards in `ledger.addLiquidity`, the copy orchestrator, the
+options debit/credit helpers, and financial-action challenge issuance).
+Their funding is unproven — virtual bonding-curve reserves, seeded
+prediction pool float, unbacked/non-atomic options exercise, unproven
+CopyVault NAV — so no flag, kill-switch state, or cap re-enables them;
+blocked requests return `503` with a stable `*_DISABLED` code before any
+nonce consumption or ledger write. Trading readiness reports them under
+`unverifiedPaths`, and the operator-gates panel lists them hard-disabled.
+
+Two authenticated, reconciled exits stay reachable, including under the
+kill switch: liquidity removal (`DELETE /liquidity/:positionId`, returns
+exactly the amounts debited atomically at add time) and options-order
+cancel (`POST /options/cancel/:orderId`, refunds collateral that was
+debited and committed before the order row existed). Creator sells,
+options exercise, prediction claims, and CopyVault withdrawals credit
+from unproven value, so existing holdings/positions/stakes/shares need
+operator reconciliation before any payout path is restored. Re-enabling
+any A1 surface requires its own reviewed change proving funding/backing
+and atomicity — never an env flip.
+
 Provider-backed swaps (LetsExchange/ChangeNOW/etc. via `/buy/execute`,
 `/letsexchange/exchange`, the external leg of `/swap/execute`) are a
 separate non-custodial route where the user settles with the provider;

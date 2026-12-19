@@ -106,9 +106,16 @@ import tradingReadinessRouter from "./tradingReadiness.js";
 import universalLiquidityRouter from "./universalLiquidity.js";
 import pairRoutesRouter from "./pairRoutes.js";
 import { spotReadinessGate } from "../lib/spotTradingFlags.mjs";
+import { unverifiedMoneyPathGate } from "../lib/unverifiedMoneyPaths.mjs";
 
 const router: IRouter = Router()
 
+// Re-audit 15 A1: creator trade, liquidity add, options order/exercise,
+// prediction bet/claim and CopyVault deposit/withdraw/trade/sync-price are
+// HARD-DISABLED in code (funding unproven) ahead of every router, so no
+// flag/kill-switch state, signature nonce or ledger write is reachable.
+// Liquidity removal and options-order cancel stay open as reconciled exits.
+router.use(unverifiedMoneyPathGate());
 // Tranche 3B spot readiness flags (default OFF): gate spot order entry,
 // deposit crediting and withdrawals before any router/handler runs, so a
 // blocked request cannot consume a signature nonce or touch the ledger.
@@ -1129,6 +1136,12 @@ router.post("/wallet-request/challenge", walletRequestChallengeLimiter, async (r
     res.setHeader("Cache-Control", "no-store");
     res.json(challenge);
   } catch (err: any) {
+    // Re-audit 15 A1: hard-disabled financial actions do not mint nonces.
+    const disabled = /^([A-Z_]+_DISABLED): (.+)$/.exec(String(err?.message ?? ""));
+    if (disabled) {
+      res.status(503).json({ code: disabled[1], error: disabled[2] });
+      return;
+    }
     res.status(400).json({ error: err?.message ?? "Could not issue wallet authorization." });
   }
 });

@@ -17,6 +17,7 @@ import { db } from "@workspace/db";
 import { copyVaultsTable, copyVaultTradesTable } from "@workspace/db/schema";
 import { eq, and, sql } from "drizzle-orm";
 import { logger } from "./logger.js";
+import { unverifiedPathDecision } from "./unverifiedMoneyPaths.mjs";
 
 export interface LeaderTradeEvent {
   traderAddress: string;
@@ -31,6 +32,10 @@ export interface LeaderTradeEvent {
 
 /** Hook called from settleSpotFill after a successful ledger settle. */
 export async function onTradeSettled(event: LeaderTradeEvent): Promise<void> {
+  // Re-audit 15 A1 service layer: CopyVault execution is hard-disabled
+  // (unproven NAV), so settled spot fills must not mirror into vault
+  // trade rows or bump vault counters while the disable stands.
+  if (!unverifiedPathDecision("copy-trade").allowed) return;
   try {
     const trader = event.traderAddress.toLowerCase();
     const vaults = await db
@@ -141,5 +146,5 @@ export function startCopyOrchestrator(): void {
   // Hook is invoked synchronously from spotSettlement; no background worker
   // needed at startup. This entry exists so the boot sequence can log readiness
   // and so a future scheduler (price-sync cron) can plug in here.
-  logger.info("copyOrchestrator: ready (event-driven via settleSpotFill hook)");
+  logger.info("copyOrchestrator: hard-disabled (re-audit 15 A1, unproven vault NAV); settled fills are not mirrored");
 }

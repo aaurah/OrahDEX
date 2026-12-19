@@ -15,6 +15,7 @@ import { requireAdminToken, getAdminSessionFromToken } from "../middleware/admin
 import { canAdminSessionAccess, requiredAdminPermission } from "../middleware/adminPolicy.mjs";
 import { requireFinancialActionProof } from "../lib/financialActionAuth.js";
 import { timingSafeEqual } from "node:crypto";
+import { rejectUnverifiedMoneyPath } from "../lib/unverifiedMoneyPaths.mjs";
 
 // OrahDEX takes 10% of the vault manager's performance fee as platform revenue
 const PLATFORM_COPY_FEE_SHARE = 0.10;
@@ -142,6 +143,9 @@ router.post("/copy/vaults", requireAdminToken, async (req, res) => {
 
 /* ── Deposit into a vault ──────────────────────────────────────────── */
 router.post("/copy/vaults/:id/deposit", async (req, res) => {
+  // Re-audit 15 A1 hard disable (unproven NAV): refuse before proof
+  // verification consumes the single-use challenge or any ledger debit.
+  if (rejectUnverifiedMoneyPath(res, "copy-deposit")) return;
   const { followerWallet, amountUsdt } = req.body ?? {};
   if (!followerWallet || typeof followerWallet !== "string") {
     res.status(400).json({ error: "followerWallet required" });
@@ -295,6 +299,8 @@ router.post("/copy/vaults/:id/deposit", async (req, res) => {
 
 /* ── Withdraw from vault (redeem shares) ───────────────────────────── */
 router.post("/copy/vaults/:id/withdraw", async (req, res) => {
+  // Re-audit 15 A1 hard disable: redemption at an unproven share price.
+  if (rejectUnverifiedMoneyPath(res, "copy-withdraw")) return;
   try {
     const { followerWallet, positionId } = req.body ?? {};
     if (
@@ -458,6 +464,9 @@ router.get("/copy/my-positions", async (req, res) => {
 
 /* ── Execute a copy trade (called by orchestrator) ─────────────────── */
 router.post("/copy/vaults/:id/trade", async (req, res) => {
+  // Re-audit 15 A1 hard disable: execution feeds an unproven NAV. Refuse
+  // before the orchestrator-secret check so no credential probing helps.
+  if (rejectUnverifiedMoneyPath(res, "copy-trade")) return;
   try {
     const { symbol, side, price, quantity, leaderOrderId, secret } = req.body ?? {};
 
@@ -567,6 +576,9 @@ router.post("/copy/vaults/:id/trade", async (req, res) => {
 
 /* ── Update vault share price (admin or orchestrator only) ─────────── */
 router.post("/copy/vaults/:id/sync-price", async (req, res) => {
+  // Re-audit 15 A1 hard disable: no NAV marking without proven backing,
+  // for admin and orchestrator callers alike.
+  if (rejectUnverifiedMoneyPath(res, "copy-sync-price")) return;
   try {
     const { newTvl, secret, status } = req.body ?? {};
     const adminSession = await getAdminSessionFromToken((req.cookies as Record<string, string> | undefined)?.admin_session);

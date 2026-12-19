@@ -7,6 +7,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import * as reservedLedgerIdentity from "../src/lib/reservedLedgerIdentity.mjs";
 import * as spotTradingFlags from "../src/lib/spotTradingFlags.mjs";
+import * as unverifiedMoneyPaths from "../src/lib/unverifiedMoneyPaths.mjs";
 
 const nodeRequire = createRequire(import.meta.url);
 const compile = source => ts.transpileModule(source, {
@@ -33,6 +34,7 @@ async function load(relativePath, dependencies, globals = {}) {
     require(name) {
       if (name.endsWith("reservedLedgerIdentity.mjs")) return reservedLedgerIdentity;
       if (name.endsWith("spotTradingFlags.mjs")) return spotTradingFlags;
+      if (name.endsWith("unverifiedMoneyPaths.mjs")) return unverifiedMoneyPaths;
       if (name.endsWith("canonicalCredit.js")) return {
         creditBalanceCanonical: async () => { throw new Error("DB_REACHED"); },
         ensureBalanceCanonical: async () => { throw new Error("DB_REACHED"); },
@@ -107,16 +109,28 @@ test("financial-action challenges bind a canonical exact action and are single-u
   const walletAddress = "0x1111111111111111111111111111111111111111";
   const context = auth.financialActionRequestContext({
     wallet: walletAddress,
-    amount: "12.5",
-    action: "prediction.bet",
-    roundId: "round-1",
+    action: "options.cancel",
+    orderId: "order-1",
   });
   assert.equal(context, JSON.stringify({
-    action: "prediction.bet",
-    amount: "12.5",
-    roundId: "round-1",
+    action: "options.cancel",
+    orderId: "order-1",
     wallet: walletAddress,
   }));
+  // Re-audit 15 A1: hard-disabled actions must not mint a challenge.
+  for (const [action, code] of [
+    ["options.order", /OPTIONS_ORDER_DISABLED/],
+    ["options.exercise", /OPTIONS_EXERCISE_DISABLED/],
+    ["prediction.bet", /PREDICTION_BET_DISABLED/],
+    ["prediction.claim", /PREDICTION_CLAIM_DISABLED/],
+    ["copy.deposit", /COPY_VAULT_DEPOSIT_DISABLED/],
+    ["copy.withdraw", /COPY_VAULT_WITHDRAW_DISABLED/],
+  ]) {
+    assert.throws(() => auth.financialActionRequestContext({
+      action,
+      wallet: walletAddress,
+    }), code, action);
+  }
 
   const challenge = await auth.issueWalletRequestChallenge({
     walletAddress,
@@ -201,7 +215,7 @@ test("production CORS defaults do not allow localhost or Replit development orig
   })], ["http://localhost:8080"]);
 });
 
-test("unauthorized options, prediction, and CopyVault mutations stop before database access", async () => {
+test("options, prediction, and CopyVault mutations are hard-disabled before auth or database access (re-audit 15 A1)", async () => {
   const table = {};
   const failDb = new Proxy({}, {
     get() { return () => { throw new Error("database must not be touched before wallet proof"); }; },
@@ -241,8 +255,8 @@ test("unauthorized options, prediction, and CopyVault mutations stop before data
     },
     header() { return undefined; },
   }, optionsOrder);
-  assert.equal(optionsOrder.statusCode, 401);
-  assert.equal(optionsOrder.body.error, "Wallet signature proof is required.");
+  assert.equal(optionsOrder.statusCode, 503);
+  assert.equal(optionsOrder.body.code, "OPTIONS_ORDER_DISABLED");
 
   const optionsExercise = response();
   await optionsHarness.routes.get("POST /options/exercise/:positionId")({
@@ -250,7 +264,8 @@ test("unauthorized options, prediction, and CopyVault mutations stop before data
     body: { walletAddress: "0x1111111111111111111111111111111111111111" },
     header() { return undefined; },
   }, optionsExercise);
-  assert.equal(optionsExercise.statusCode, 401);
+  assert.equal(optionsExercise.statusCode, 503);
+  assert.equal(optionsExercise.body.code, "OPTIONS_EXERCISE_DISABLED");
 
   const predictionHarness = makeRouterHarness();
   await load("../src/routes/prediction.ts", {
@@ -260,18 +275,19 @@ test("unauthorized options, prediction, and CopyVault mutations stop before data
     "../lib/priceUpdater.js": { FALLBACK_PRICES: {} },
     "../lib/financialActionAuth.js": unauthorizedFinancialProof(),
   });
-  for (const [path, body] of [
+  for (const [path, body, code] of [
     ["POST /prediction/bet", {
       roundId: "round-1", symbol: "BSV-USDT", wallet: "0x1111111111111111111111111111111111111111",
       position: "bull", amount: 5, leverage: 2,
-    }],
+    }, "PREDICTION_BET_DISABLED"],
     ["POST /prediction/claim", {
       roundId: "round-1", symbol: "BSV-USDT", wallet: "0x1111111111111111111111111111111111111111",
-    }],
+    }, "PREDICTION_CLAIM_DISABLED"],
   ]) {
     const res = response();
     await predictionHarness.routes.get(path)({ body, header() { return undefined; } }, res);
-    assert.equal(res.statusCode, 401, path);
+    assert.equal(res.statusCode, 503, path);
+    assert.equal(res.body.code, code, path);
   }
 
   const copyHarness = makeRouterHarness();
@@ -289,13 +305,13 @@ test("unauthorized options, prediction, and CopyVault mutations stop before data
     "../middleware/adminPolicy.mjs": { canAdminSessionAccess: () => false, requiredAdminPermission: () => "owner:manage" },
     "../lib/financialActionAuth.js": unauthorizedFinancialProof(),
   });
-  for (const [path, body] of [
+  for (const [path, body, code] of [
     ["POST /copy/vaults/:id/deposit", {
       followerWallet: "0x1111111111111111111111111111111111111111", amountUsdt: 10,
-    }],
+    }, "COPY_VAULT_DEPOSIT_DISABLED"],
     ["POST /copy/vaults/:id/withdraw", {
       followerWallet: "0x1111111111111111111111111111111111111111", positionId: "position-1",
-    }],
+    }, "COPY_VAULT_WITHDRAW_DISABLED"],
   ]) {
     const res = response();
     await copyHarness.routes.get(path)({
@@ -303,7 +319,8 @@ test("unauthorized options, prediction, and CopyVault mutations stop before data
       body,
       header() { return undefined; },
     }, res);
-    assert.equal(res.statusCode, 401, path);
+    assert.equal(res.statusCode, 503, path);
+    assert.equal(res.body.code, code, path);
   }
 });
 

@@ -17,6 +17,7 @@ import {
   resolvePairNetworkIdentity,
 } from "../lib/tradingReadinessPolicy.js";
 import { spotReadinessStatus, spotGateDecision } from "../lib/spotTradingFlags.mjs";
+import { unverifiedMoneyPathStatus } from "../lib/unverifiedMoneyPaths.mjs";
 
 const router = Router();
 
@@ -272,6 +273,8 @@ router.get(["/trading/readiness", "/order-engine/status"], async (req, res) => {
       checkedAt: new Date().toISOString(),
       // Tranche 3B spot readiness flags (default OFF) + rollout limits.
       spotFlags: spotReadinessStatus(process.env),
+      // Re-audit 15 A1 hard-disabled surfaces (env cannot re-enable).
+      unverifiedPaths: unverifiedMoneyPathStatus(process.env),
       activation: {
         matcherEnabled,
         escrowEnabled,
