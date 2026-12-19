@@ -21,6 +21,7 @@ import { getBsvChainStatus } from "../lib/bsvChainMonitor.js";
 import { db } from "@workspace/db";
 import { platformSettingsTable } from "@workspace/db/schema";
 import { eq } from "drizzle-orm";
+import { spotGateDecision } from "../lib/spotTradingFlags.mjs";
 
 const router = Router();
 
@@ -43,6 +44,18 @@ router.use((req, res, next) => {
   if (req.method === "GET" && LEGACY_DEPOSIT_READ_PATHS.has(path)) {
     next();
     return;
+  }
+
+  // Tranche 3B: deposit-crediting flag (default OFF) is checked first so
+  // its state is observable. Turning it on does NOT resurrect these
+  // removed endpoints — the 410 below still applies until a separate
+  // reviewed change re-enables a verified crediting path.
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    const spotGate = spotGateDecision("depositCrediting", process.env);
+    if (!spotGate.allowed) {
+      res.status(503).json({ code: spotGate.code, error: spotGate.error });
+      return;
+    }
   }
 
   res.status(410).json({

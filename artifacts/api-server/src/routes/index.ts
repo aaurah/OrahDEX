@@ -105,9 +105,16 @@ import leEstimateShimRouter from "./leEstimateShim";
 import tradingReadinessRouter from "./tradingReadiness.js";
 import universalLiquidityRouter from "./universalLiquidity.js";
 import pairRoutesRouter from "./pairRoutes.js";
+import { spotReadinessGate } from "../lib/spotTradingFlags.mjs";
 
 const router: IRouter = Router()
 
+// Tranche 3B spot readiness flags (default OFF): gate spot order entry,
+// deposit crediting and withdrawals before any router/handler runs, so a
+// blocked request cannot consume a signature nonce or touch the ledger.
+// Exit paths (order cancel, withdrawal cancel/refund) and reads are not
+// gated. See docs/spot-trading-rollout-runbook.md.
+router.use(spotReadinessGate());
 router.use(externalDepthRouter);
 router.use(leEstimateShimRouter);;
 router.use(tradingReadinessRouter);

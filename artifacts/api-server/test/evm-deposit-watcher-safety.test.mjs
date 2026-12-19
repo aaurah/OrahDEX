@@ -6,6 +6,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import * as reservedLedgerIdentity from "../src/lib/reservedLedgerIdentity.mjs";
 import * as moneyPathState from "../src/lib/moneyPathState.mjs";
+import * as spotTradingFlags from "../src/lib/spotTradingFlags.mjs";
 
 const nodeRequire = createRequire(import.meta.url);
 const compile = (source) => ts.transpileModule(source, {
@@ -30,7 +31,8 @@ async function loadWatcher({ pool, guardedInterval = () => {}, logs = [] }, acti
     BigInt,
     Buffer,
     console,
-    process: { env: {} },
+    // Harness simulates an active watcher, so deposit crediting is enabled too.
+    process: { env: { DEPOSIT_CREDITING_ENABLED: "true" } },
     require(name) {
       if (name === "@workspace/db") return { pool };
       if (name === "viem") {
@@ -58,6 +60,7 @@ async function loadWatcher({ pool, guardedInterval = () => {}, logs = [] }, acti
       if (name === "./selfHealing.js") return { guardedInterval };
       if (name === "./reservedLedgerIdentity.mjs") return reservedLedgerIdentity;
       if (name === "./moneyPathState.mjs") return moneyPathState;
+      if (name.endsWith("spotTradingFlags.mjs")) return spotTradingFlags;
       if (name === "./depositAddresses.js") {
         return {
           // Fixture keys encode the address they control; a planted row

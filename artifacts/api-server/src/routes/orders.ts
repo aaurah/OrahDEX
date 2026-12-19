@@ -57,6 +57,11 @@ import { invalidateMarketOrderCaches } from "./markets.js";
 import orderRetryRouter from "./orderRetry.js";
 import { ownSettlementOrders, retainSettlementProof } from "../lib/evmSettlementRecovery.js";
 import { appendTradeExecutionEvent, orderStatusEvent } from "./tradeExecution.js";
+import {
+  spotGateDecision,
+  evaluatePricedPair,
+  evaluateOrderLimits,
+} from "../lib/spotTradingFlags.mjs";
 
 const router: IRouter = Router();
 router.use(orderRetryRouter);
@@ -446,6 +451,15 @@ router.post("/orders/sol-challenge", (req, res) => {
 router.post("/orders", async (req, res) => {
   const releaseSettlementOwners: Array<() => void> = [];
   try {
+    // Handler-level re-check of the Tranche 3B spot flag (the central
+    // gate in routes/index.ts is the first line; this keeps the handler
+    // fail-closed if it is ever mounted without that gate). Checked
+    // before any nonce consumption or funding lock.
+    const spotGate = spotGateDecision("trading", process.env);
+    if (!spotGate.allowed) {
+      res.status(503).json({ error: spotGate.error, code: spotGate.code });
+      return;
+    }
     const body = req.body;
     if (!body.walletAddress || !body.symbol || !body.side || !body.type || !body.quantity) {
       res.status(400).json({ error: "Missing required fields" });
@@ -813,15 +827,38 @@ router.post("/orders", async (req, res) => {
     const [baseAsset, quoteAsset = "USDT"] = symbol.split("/");
     const lockAsset = side === "buy" ? quoteAsset : baseAsset;
 
+    // Tranche 3B: the pair must be server-priced (active + enabled market
+    // row, matching base/quote, positive lastPrice) and the order must fit
+    // the staged-rollout allowlists / notional caps. Both fail closed
+    // before any funding lock. The effective price is the signed limit/stop
+    // price, or the server market price for market orders — never a
+    // client-supplied valuation.
+    const [marketRow] = await db.select().from(marketsTable).where(eq(marketsTable.symbol, symbol));
+    const pricedPair = evaluatePricedPair(marketRow, symbol);
+    if (!pricedPair.ok) {
+      res.status(400).json({ error: pricedPair.error, code: pricedPair.code });
+      return;
+    }
+    const limitDecision = evaluateOrderLimits(
+      {
+        symbol,
+        walletAddress: body.walletAddress,
+        quantity: quantityText,
+        price: priceText ?? pricedPair.lastPrice,
+      },
+      process.env,
+    );
+    if (!limitDecision.allowed) {
+      res.status(403).json({ error: limitDecision.error, code: limitDecision.code });
+      return;
+    }
+
     let lockPriceText = priceText;
     if (!lockPriceText && side === "buy") {
-      const [mktRow] = await db.select().from(marketsTable).where(eq(marketsTable.symbol, symbol));
-      if (mktRow?.lastPrice) {
-        try {
-          lockPriceText = orderDecimal(String(mktRow.lastPrice));
-        } catch {
-          lockPriceText = undefined;
-        }
+      try {
+        lockPriceText = orderDecimal(String(pricedPair.lastPrice));
+      } catch {
+        lockPriceText = undefined;
       }
     }
     const lockPriceRaw = lockPriceText ? parseUnits(lockPriceText, 18) : 0n;

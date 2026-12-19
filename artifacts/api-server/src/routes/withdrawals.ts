@@ -29,6 +29,7 @@ import {
 } from "../lib/walletAuth.js";
 import { verifyWalletRequestProof } from "../lib/walletRequestAuth.js";
 import { BoundedMap } from "../lib/boundedMap.js";
+import { spotGateDecision } from "../lib/spotTradingFlags.mjs";
 
 const router: IRouter = Router();
 
@@ -123,6 +124,13 @@ router.post("/withdraw/challenge", (req, res) => {
 // POST /withdraw/challenge to prove ownership of `walletAddress`.
 // ── Recipient address validation ──────────────────────────────────────────────
 router.post("/withdrawals", async (req, res) => {
+  // Handler-level re-check of the Tranche 3B withdrawals flag (also covers
+  // the POST /withdraw alias, which re-dispatches into this handler).
+  const spotGate = spotGateDecision("withdrawals", process.env);
+  if (!spotGate.allowed) {
+    res.status(503).json({ error: spotGate.error, code: spotGate.code });
+    return;
+  }
   const { walletAddress, asset, amount, network, networkLabel, recipient, signature, bsvSignerAddress } = req.body;
   if (walletAddress && !checkWithdrawRateLimit(req, res, String(walletAddress).toLowerCase())) return;
 
@@ -450,6 +458,13 @@ router.get("/admin/withdrawals", requireAdminToken, async (req, res) => {
 // already refunded) the user balance is re-deducted before re-attempting so the
 // books stay correct.
 router.post("/admin/withdrawals/:id/retry", requireAdminToken, async (req, res) => {
+  // Processing a payout is gated by the same withdrawals flag; cancelling
+  // (refund) via the status route deliberately stays reachable.
+  const spotGate = spotGateDecision("withdrawals", process.env);
+  if (!spotGate.allowed) {
+    res.status(503).json({ error: spotGate.error, code: spotGate.code });
+    return;
+  }
   const { id } = req.params;
   const client = await pool.connect();
   try {

@@ -1,0 +1,155 @@
+# Spot trading staged rollout runbook (Tranche 3B)
+
+Status at introduction: **trading stays OFF.** This document describes the
+flags and the only approved sequence for turning spot trading on. Nothing
+here authorises enabling anything by itself — each stage needs its own
+explicit operator decision, and the operator gates (production verifier
+counts, quarantine/baselines, reserved/bot inventory, C-1 rotation dates)
+must be evidenced first. OrahDEX is not safe for real user funds until
+those gates close, regardless of flag state.
+
+## Flags (all default OFF, fail-closed)
+
+Only the exact value `true` enables a capability. Unset, `false`, `1`,
+`TRUE`, `yes` — all mean off. Implementation:
+`artifacts/api-server/src/lib/spotTradingFlags.mjs`, mounted ahead of every
+router in `artifacts/api-server/src/routes/index.ts`, with handler-level
+re-checks in `orders.ts`, `withdrawals.ts`, `deposit.ts`, and the deposit
+watcher credit functions.
+
+| Env var | Default | Gates |
+|---|---|---|
+| `TRADING_ENABLED` | off | `POST /orders`, advanced-order entry, order retry, `POST /trade/exchange(/advanced)`, `POST /swap` (internal), `POST /universal-liquidity/execute` |
+| `DEPOSIT_CREDITING_ENABLED` | off | `POST /deposit/verify`, `/deposit/sweep-wallet`, `/deposit/bsv-verify`, `/deposit/solana-verify`, `POST /trade/wallet/settle`, Lightning invoice creation, watcher ledger credits |
+| `WITHDRAWALS_ENABLED` | off | `POST /withdrawals`, `POST /withdraw`, admin withdrawal retry, admin retry-pending, withdrawal status → `processing`/`completed`, Lightning withdraw |
+| `TRADING_KILL_SWITCH` | off | `true` blocks **all three** capabilities whatever their flags say |
+
+Blocked requests return `503` with a stable code
+(`SPOT_TRADING_DISABLED`, `DEPOSIT_CREDITING_DISABLED`,
+`WITHDRAWALS_DISABLED`, `SPOT_KILL_SWITCH_ACTIVE`) before any handler,
+nonce consumption, or ledger write.
+
+Deliberately **not** gated, so users can always unwind: order
+cancellation (`DELETE /orders/:id`), withdrawal cancellation/refund
+(status → `cancelled`), challenge issuance, and all reads.
+
+Flags are an additional gate only. They never resurrect hard-disabled
+paths: CR-1 futures/staking/LP/P2P stay handler-disabled, the removed
+exchange-deposit endpoints still return `410` even with
+`DEPOSIT_CREDITING_ENABLED=true`, internal reference-price swaps stay
+`503`, and the deposit watchers stay paused. Re-enabling any of those
+needs its own reviewed change.
+
+Provider-backed swaps (LetsExchange/ChangeNOW/etc. via `/buy/execute`,
+`/letsexchange/exchange`, the external leg of `/swap/execute`) are a
+separate non-custodial route where the user settles with the provider;
+they are not gated by these flags and are not orderbook depth.
+
+## Order-entry safety checks (when trading is on)
+
+Every `POST /orders` must pass, in order, before any funding lock:
+
+1. `TRADING_ENABLED=true` and kill switch off (central gate + handler).
+2. Signed intent: external EVM/BSV/Solana wallets must sign the canonical
+   order message (nonce single-use, expiry enforced); reserved ledger
+   identities and unsupported wallet formats are rejected.
+3. Server-priced pair: an active, enabled market row matching the symbol
+   base/quote with a positive server `lastPrice`
+   (`PAIR_NOT_PRICED` / `PAIR_NOT_ENABLED` otherwise).
+4. Rollout allowlists + notional caps (below), priced from the signed
+   limit/stop price or the server market price — never a client valuation.
+5. Funding lock (`verifyAndLockFunding` / verified Ethereum escrow lock)
+   before the order row exists; settlement is ledger/escrow backed.
+
+## Limits config
+
+Per-order notional caps in quote-asset units, exact-decimal arithmetic.
+Layers combine by **minimum** (overrides can only tighten):
+
+| Env var | Default | Meaning |
+|---|---|---|
+| `SPOT_MAX_ORDER_NOTIONAL` | `1000` | Global per-order cap; `0` = explicitly unlimited |
+| `SPOT_PER_PAIR_MAX_ORDER_NOTIONAL` | empty | `BTC/USDT=250,ETH/USDT=100` |
+| `SPOT_PER_USER_MAX_ORDER_NOTIONAL` | empty | `0xabc…=50` (case-insensitive) |
+| `SPOT_TRADING_PAIR_ALLOWLIST` | empty = all priced pairs | `BTC/USDT,ETH/USDT` |
+| `SPOT_TRADING_USER_ALLOWLIST` | empty = all users | comma-separated wallets |
+
+Malformed limit config fails closed (`SPOT_LIMIT_CONFIG_INVALID`): a typo
+must never silently drop a cap mid-rollout. Exceeding a cap returns `403`
+`SPOT_ORDER_LIMIT_EXCEEDED`; outside an allowlist returns `403`
+`PAIR_NOT_IN_ROLLOUT` / `USER_NOT_IN_ROLLOUT`.
+
+Current flag/limit state is visible (counts only, no wallet lists) at
+`GET /api/trading/readiness?symbol=BTC/USDT` under `spotFlags`.
+
+## Stage 0 — Preview simulated (current)
+
+- Preview deployment only (orahweb), empty preview database, no
+  production secrets.
+- All three flags off, kill switch off. Verify: order/deposit/withdrawal
+  mutations return the `503` codes above; readiness shows
+  `spotFlags.capabilities.*.allowed=false`; CR-1 routes still `503`.
+- Simulated/paper surfaces (Genesis virtual AMM) may run; they are not
+  real liquidity and must stay labelled simulated.
+- Exit criteria: full api-server suite green, typecheck clean, this
+  runbook reviewed. No real funds at any point in this stage.
+
+## Stage 1 — Production limited
+
+Preconditions: operator gates evidenced (verifier counts recorded,
+quarantine/baselines done, reserved/bot inventory recorded, C-1 rotation
+dates recorded); re-audit of the exact production build; explicit
+operator approval naming this stage.
+
+1. Set limits first, flags last:
+   `SPOT_TRADING_PAIR_ALLOWLIST` = 1–2 priced pairs,
+   `SPOT_TRADING_USER_ALLOWLIST` = operator/test wallets only,
+   `SPOT_MAX_ORDER_NOTIONAL` = small cap (e.g. `50`), per-pair/per-user
+   overrides as needed. `TRADING_KILL_SWITCH=false`.
+2. Enable in this order, verifying readiness after each restart:
+   `WITHDRAWALS_ENABLED=true` (exit path first, test a small withdrawal
+   end-to-end), then `DEPOSIT_CREDITING_ENABLED=true` **only if** a
+   verified crediting path has been separately re-enabled (the removed
+   endpoints stay `410` otherwise), then `TRADING_ENABLED=true`.
+3. Place small signed orders on allowlisted pairs; confirm funding lock,
+   fill settlement, ledger balances, and cancellation all reconcile.
+4. Watch error rates, settlement failures, and ledger-vs-chain balances
+   for an agreed soak period before widening anything.
+5. Widen gradually: add pairs/users, raise caps in steps. One change at
+   a time, each with a readiness check.
+
+## Stage 2 — Production full
+
+Preconditions: Stage 1 soak clean, reconciliation proven, explicit
+operator approval naming this stage.
+
+1. Clear `SPOT_TRADING_USER_ALLOWLIST` and `SPOT_TRADING_PAIR_ALLOWLIST`
+   (all users, all server-priced pairs).
+2. Raise `SPOT_MAX_ORDER_NOTIONAL` to the agreed production cap. Keep a
+   finite cap; `0` (unlimited) needs its own explicit decision.
+3. Keep per-pair overrides on thin/volatile pairs.
+4. CR-1 futures/staking/LP/P2P remain hard-disabled. Full spot rollout
+   does not enable them.
+
+## Emergency stop / rollback
+
+- Halt everything now: `TRADING_KILL_SWITCH=true` + restart. Trading,
+  deposit crediting and withdrawals all return
+  `503 SPOT_KILL_SWITCH_ACTIVE`; cancels/refunds/reads stay up.
+- Allow exits only: kill switch off, `TRADING_ENABLED=false`,
+  `DEPOSIT_CREDITING_ENABLED=false`, `WITHDRAWALS_ENABLED=true`.
+- Full rollback: all three flags `false` (the default), kill switch
+  `false`. No code change or redeploy of older builds is needed; env
+  state is the rollback.
+- After any halt: reconcile open orders/locks and pending withdrawals
+  before re-enabling; record what happened and the flag timeline.
+
+## Deferred / not in this tranche
+
+- Daily/aggregate (not just per-order) volume caps per user/pair.
+- Deposit/withdrawal amount caps per asset (flags + existing rate limits
+  apply today).
+- Lightning invoice-claim credit on the status read for invoices created
+  before the flag was turned off.
+- Any re-enable of CR-1, removed deposit endpoints, internal swaps, or
+  watchers — each needs its own tranche and re-audit.

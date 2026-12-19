@@ -32,6 +32,7 @@ import { verifyInternalBsvWalletRecord } from "./internalBsvWallet.js";
 
 // Keep direct in-process calls paused as well as interval registration.
 import { BSV_DEPOSIT_WATCHER_ACTIVE } from "./moneyPathState.mjs";
+import { spotGateDecision } from "./spotTradingFlags.mjs";
 const POLL_INTERVAL_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 8_000;
 /** Max addresses to scan per tick — protects WoC rate limits. */
@@ -90,6 +91,13 @@ export async function applyDeltaCredit(params: {
 }): Promise<DeltaCreditResult> {
   if (!BSV_DEPOSIT_WATCHER_ACTIVE) {
     throw new Error("BSV deposit watcher is paused; direct applyDeltaCredit calls are refused.");
+  }
+  // Tranche 3B: even if the watcher constant is ever flipped, ledger
+  // crediting additionally requires DEPOSIT_CREDITING_ENABLED=true and
+  // no active kill switch.
+  const spotGate = spotGateDecision("depositCrediting", process.env);
+  if (!spotGate.allowed) {
+    throw new Error(`BSV deposit credit refused: ${spotGate.code}.`);
   }
   if (!Number.isSafeInteger(params.confirmedSat) || params.confirmedSat < 0) {
     return { status: "refused", deltaSat: 0 };
