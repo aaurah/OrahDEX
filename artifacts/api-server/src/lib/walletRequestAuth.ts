@@ -1,6 +1,10 @@
 import crypto from "node:crypto";
 import { pool } from "@workspace/db";
 import { verifyWalletMessageSignature } from "./walletAuth.js";
+import {
+  DISABLED_FINANCIAL_ACTIONS,
+  unverifiedPathDecision,
+} from "./unverifiedMoneyPaths.mjs";
 
 export type WalletRequestResource =
   | "withdrawal-history"
@@ -101,6 +105,15 @@ export function financialActionRequestContext(input: unknown): string {
   }
   if (!FINANCIAL_ACTIONS.has(normalized.action ?? "")) {
     throw new Error("Unsupported financial action.");
+  }
+  // Re-audit 15 A1: hard-disabled surfaces must not mint (or consume) a
+  // single-use challenge. This runs before challenge issuance and before
+  // the DELETE that consumes a challenge in verify, so no nonce is burned.
+  // Preserved exits (options.cancel) are not in the disabled map.
+  const disabledSurface = DISABLED_FINANCIAL_ACTIONS[normalized.action ?? ""];
+  if (disabledSurface) {
+    const decision = unverifiedPathDecision(disabledSurface);
+    throw new Error(`${decision.code}: ${decision.error}`);
   }
 
   const context = JSON.stringify(normalized);

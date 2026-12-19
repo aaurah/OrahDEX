@@ -26,6 +26,7 @@ async function loadTsModule(relativePath, dependencies) {
 const money = await loadTsModule("../src/lib/money.ts", {});
 const canonicalCredit = await loadTsModule("../src/lib/canonicalCredit.ts", {});
 const reservedIdentity = await import("../src/lib/reservedLedgerIdentity.mjs");
+const unverifiedMoneyPaths = await import("../src/lib/unverifiedMoneyPaths.mjs");
 
 const CHECKSUM_ADDRESS = "0x52908400098527886E0F7030069857D2E4169EE7";
 const LOWERCASE_ADDRESS = CHECKSUM_ADDRESS.toLowerCase();
@@ -228,6 +229,7 @@ async function loadLedger(pool) {
     "./money.js": money,
     "./canonicalCredit.js": canonicalCredit,
     "./reservedLedgerIdentity.mjs": reservedIdentity,
+    "./unverifiedMoneyPaths.mjs": unverifiedMoneyPaths,
   });
 }
 
@@ -274,7 +276,7 @@ test("direct credits and debits from checksum and lowercase EVM addresses share 
     .every(({ params }) => params.includes(LOWERCASE_ADDRESS)));
 });
 
-test("liquidity deposits use exact units and find balances through canonical EVM identity", async () => {
+test("liquidity deposits are hard-disabled before any debit (re-audit 15 A1)", async () => {
   const fixture = createPool({
     balances: [
       { walletAddress: LOWERCASE_ADDRESS, asset: "BSV", available: "10" },
@@ -283,25 +285,23 @@ test("liquidity deposits use exact units and find balances through canonical EVM
   });
   const ledger = await loadLedger(fixture.pool);
 
-  const result = await ledger.addLiquidity({
+  await assert.rejects(ledger.addLiquidity({
     walletAddress: CHECKSUM_ADDRESS,
     poolId: "BSV-USDC",
     assetA: "BSV",
     assetB: "USDC",
     amountA: "1.234567890123456789",
     amountB: "4.938271560493827156",
-  });
+  }), /LIQUIDITY_ADD_DISABLED/);
 
-  assert.equal(result.lpTokens, "2.469135780246913578");
-  assert.equal(fixture.state.balances.get(keyFor(LOWERCASE_ADDRESS, "BSV")).available, "8.765432109876543211");
-  assert.equal(fixture.state.balances.get(keyFor(LOWERCASE_ADDRESS, "USDC")).available, "5.061728439506172844");
-  const position = fixture.state.positions.get(result.positionId);
-  assert.equal(position.wallet_address, LOWERCASE_ADDRESS);
-  assert.equal(position.amount_a, "1.234567890123456789");
-  assert.equal(position.amount_b, "4.938271560493827156");
+  assert.equal(fixture.connectCount, 0, "refusal must precede any transaction");
+  assert.equal(fixture.calls.length, 0);
+  assert.equal(fixture.state.balances.get(keyFor(LOWERCASE_ADDRESS, "BSV")).available, "10");
+  assert.equal(fixture.state.balances.get(keyFor(LOWERCASE_ADDRESS, "USDC")).available, "10");
+  assert.equal(fixture.state.positions.size, 0);
 });
 
-test("invalid liquidity amounts fail before opening a transaction", async () => {
+test("liquidity adds (valid or invalid amounts) fail before opening a transaction", async () => {
   const fixture = createPool();
   const ledger = await loadLedger(fixture.pool);
   const invalidAmounts = [
@@ -320,13 +320,13 @@ test("invalid liquidity amounts fail before opening a transaction", async () => 
       assetB: "USDC",
       amountA,
       amountB: "1",
-    }));
+    }), /LIQUIDITY_ADD_DISABLED/);
   }
   assert.equal(fixture.connectCount, 0);
   assert.equal(fixture.calls.length, 0);
 });
 
-test("failed liquidity position creation rolls back both debits", async () => {
+test("hard-disabled liquidity add never reaches position creation or debits", async () => {
   const fixture = createPool({
     balances: [
       { walletAddress: LOWERCASE_ADDRESS, asset: "BSV", available: "5" },
@@ -343,12 +343,12 @@ test("failed liquidity position creation rolls back both debits", async () => {
     assetB: "USDC",
     amountA: "1.25",
     amountB: "2.5",
-  }), /Injected position insert failure/);
+  }), /LIQUIDITY_ADD_DISABLED/);
 
   assert.equal(fixture.state.balances.get(keyFor(LOWERCASE_ADDRESS, "BSV")).available, "5");
   assert.equal(fixture.state.balances.get(keyFor(LOWERCASE_ADDRESS, "USDC")).available, "7");
   assert.equal(fixture.state.positions.size, 0);
-  assert.ok(fixture.calls.some(({ sql }) => sql === "ROLLBACK"));
+  assert.equal(fixture.calls.length, 0, "no transaction may open while hard-disabled");
 });
 
 test("failed second liquidity withdrawal credit restores the position and first balance", async () => {

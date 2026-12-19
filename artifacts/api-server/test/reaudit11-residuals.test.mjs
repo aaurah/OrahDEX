@@ -55,6 +55,7 @@ test("every ledger mutator rejects reserved/garbage before touching DB", async (
     "@workspace/db": { pool: dbStub },
     "./logger.js": { logger: { info() {}, warn() {}, error() {}, debug() {} } },
     "./reservedLedgerIdentity.mjs": await import("../src/lib/reservedLedgerIdentity.mjs"),
+    "./unverifiedMoneyPaths.mjs": await import("../src/lib/unverifiedMoneyPaths.mjs"),
     "./money.js": await loadTs("../src/lib/money.ts", {}),
     "./canonicalCredit.js": {
       creditBalanceCanonical: async () => { throw new Error("DB_REACHED"); },

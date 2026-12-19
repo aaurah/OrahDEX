@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
+import * as unverifiedMoneyPaths from "../src/lib/unverifiedMoneyPaths.mjs";
 
 const nodeRequire = createRequire(import.meta.url);
 async function load(relativePath, dependencies, globals = {}) {
@@ -350,6 +351,7 @@ test("MOCK: durable wallet challenges are single-use and bound to the execution 
       }
       return { rows: [] };
     } } },
+    "./unverifiedMoneyPaths.mjs": unverifiedMoneyPaths,
     "./walletAuth.js": { verifyWalletMessageSignature(wallet, message, signature) {
       assert.equal(signature, `${wallet}:${message}`);
     } },

@@ -15,6 +15,10 @@ import { blackScholes, getTimeToExpiry } from "../lib/optionsPricing.js";
 import { parseUnits, formatUnits, mulPriceQty } from "../lib/money.js";
 import { requireFinancialActionProof } from "../lib/financialActionAuth.js";
 import { requireAdminToken } from "../middleware/adminAuth.js";
+import {
+  assertUnverifiedMoneyPathDisabled,
+  rejectUnverifiedMoneyPath,
+} from "../lib/unverifiedMoneyPaths.mjs";
 
 const router: IRouter = Router();
 
@@ -62,6 +66,9 @@ async function getUserUsdtBalance(walletAddress: string): Promise<string> {
 }
 
 async function debitUserBalance(walletAddress: string, amount: string | number): Promise<void> {
+  // Re-audit 15 A1 service layer: options collateral debits are hard-disabled
+  // even for in-process callers that bypass the route gate/handler guard.
+  assertUnverifiedMoneyPathDisabled("options-order");
   assertLedgerIdentityAllowed(walletAddress);
   const client = await pool.connect();
   try {
@@ -93,6 +100,10 @@ async function debitUserBalance(walletAddress: string, amount: string | number):
 }
 
 async function creditUserBalance(walletAddress: string, amount: string | number): Promise<void> {
+  // Re-audit 15 A1 service layer: exercise credits are hard-disabled (the
+  // preserved cancel refund credits via creditBalanceCanonical in its own
+  // transaction and does not pass through here).
+  assertUnverifiedMoneyPathDisabled("options-exercise");
   assertLedgerIdentityAllowed(walletAddress);
   const amountRaw = parseUnits(String(amount), LEDGER_DECIMALS);
   await creditBalanceCanonical(pool as any, walletAddress, 'USDT', formatUnits(amountRaw, LEDGER_DECIMALS));
@@ -216,6 +227,9 @@ router.post("/options/contracts", requireAdminToken, async (req, res) => {
 
 // ── POST /options/order ───────────────────────────────────────────────────────
 router.post("/options/order", async (req, res) => {
+  // Re-audit 15 A1 hard disable: refuse before proof verification consumes
+  // the single-use challenge or any collateral debit.
+  if (rejectUnverifiedMoneyPath(res, "options-order")) return;
   try {
     const { walletAddress, contractId, side, quantity, limitPremium } = req.body;
 
@@ -511,6 +525,8 @@ router.get("/options/positions", async (req, res) => {
 
 // ── POST /options/exercise/:positionId ───────────────────────────────────────
 router.post("/options/exercise/:positionId", async (req, res) => {
+  // Re-audit 15 A1 hard disable: unbacked, non-atomic profit credit.
+  if (rejectUnverifiedMoneyPath(res, "options-exercise")) return;
   try {
     const positionId = String(req.params.positionId ?? "").trim();
     const walletAddress = typeof req.body?.walletAddress === "string" ? req.body.walletAddress.trim() : "";
@@ -641,6 +657,11 @@ router.post("/options/exercise/:positionId", async (req, res) => {
 });
 
 // ── POST /options/cancel/:orderId ─────────────────────────────────────────────
+// Preserved exit (re-audit 15 A1): collateral was debited and committed
+// before the order row was inserted, so an open order proves its collateral
+// was collected; this refunds the deterministically recomputed amount
+// atomically under a signed proof. Stays reachable while order/exercise
+// are hard-disabled and under the kill switch.
 // Cancel an open option order and return its reserved collateral to the owner.
 router.post("/options/cancel/:orderId", async (req, res) => {
   try {
