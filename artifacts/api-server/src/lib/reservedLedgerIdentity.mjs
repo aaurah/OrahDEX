@@ -54,8 +54,17 @@ export function isRecognisedWalletFormat(value) {
  * derive it from request input.
  */
 export function assertLedgerIdentityAllowed(value, opts = {}) {
-  if (opts.allowReservedSystemIdentity === true) return;
-  assertNotReservedLedgerIdentity(value);
+  if (opts.allowReservedSystemIdentity === true) {
+    // The flag waives the reserved-identity ban only for exact canonical
+    // reserved ids (re-audit 13 N7). It must not waive format checks for
+    // arbitrary strings, or owner mint/adjust creates garbage ledger rows.
+    if (typeof value === "string" && RESERVED.has(value)) return;
+    if (isReservedLedgerIdentity(value)) {
+      throw new Error("RESERVED_LEDGER_IDENTITY: system identity must use its exact canonical form");
+    }
+  } else {
+    assertNotReservedLedgerIdentity(value);
+  }
   if (!isRecognisedWalletFormat(value)) {
     throw new Error("UNSUPPORTED_WALLET_FORMAT: ledger identity is not a recognised wallet format");
   }

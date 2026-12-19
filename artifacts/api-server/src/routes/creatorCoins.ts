@@ -1,4 +1,5 @@
 import { Router, type IRouter } from "express";
+import { creditBalanceCanonical } from "../lib/canonicalCredit.js";
 import crypto from "node:crypto";
 import { pool } from "@workspace/db";
 import { logger } from "../lib/logger.js";
@@ -6,6 +7,7 @@ import {
   issueTradeChallenge, verifyTradeSignature,
   issueCreatorProfileChallenge, verifyCreatorProfileSignature,
 } from "../lib/walletAuth.js";
+import { handleSocialChallenge, requireSocialMutationAuth } from "../lib/socialMutationAuth.js";
 
 function isEvmAddress(s: unknown): s is string {
   return typeof s === "string" && /^0x[0-9a-fA-F]{40}$/.test(s);
@@ -507,13 +509,7 @@ router.post("/social/creators/:address/trade", async (req, res) => {
 
         // Credit proceeds in the same payment asset the user is trading with.
         const payOut = bsvExchanged / payAssetPerBsv;
-        await client.query(
-          `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, updated_at)
-           VALUES ($1, $3, $2, '0', NOW())
-           ON CONFLICT (wallet_address, asset_symbol)
-           DO UPDATE SET available = user_balances.available + $2, updated_at = NOW()`,
-          [trader, payOut.toFixed(18), payAsset],
-        );
+        await creditBalanceCanonical(client, trader, payAsset, payOut.toFixed(18));
       }
 
       const newPrice = newVBsv / newVTok;
@@ -598,6 +594,11 @@ router.get("/social/quote/:address", async (req, res) => {
   }
 });
 
+/* ── POST /social/challenge ───────────────────────────────────────────────── */
+// Signed single-use challenge for social mutations (follow/post/like/comment/
+// follow-official). Context binds target + payload essentials.
+router.post("/social/challenge", handleSocialChallenge);
+
 /* ── POST /social/follow ──────────────────────────────────────────────────── */
 router.post("/social/follow", async (req, res) => {
   try {
@@ -606,6 +607,7 @@ router.post("/social/follow", async (req, res) => {
     const following = (body.following ?? "").toLowerCase();
     if (!follower || !following) { res.status(400).json({ error: "follower and following required" }); return; }
     if (follower === following) { res.status(400).json({ error: "cannot follow yourself" }); return; }
+    if (!requireSocialMutationAuth(req, res, body.follower, "follow", { follower, following })) return;
 
     const { rows: existing } = await pool.query(
       "SELECT id FROM social_follows WHERE LOWER(follower) = $1 AND LOWER(following) = $2", [follower, following],

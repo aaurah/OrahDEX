@@ -1,4 +1,5 @@
 import { Router, type IRouter } from "express";
+import { creditBalanceCanonical } from "../lib/canonicalCredit.js";
 import { db, pool } from "@workspace/db";
 import { assertLedgerIdentityAllowed } from "../lib/reservedLedgerIdentity.mjs";
 import {
@@ -94,13 +95,7 @@ async function debitUserBalance(walletAddress: string, amount: string | number):
 async function creditUserBalance(walletAddress: string, amount: string | number): Promise<void> {
   assertLedgerIdentityAllowed(walletAddress);
   const amountRaw = parseUnits(String(amount), LEDGER_DECIMALS);
-  await pool.query(
-    `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, updated_at)
-     VALUES ($1, 'USDT', $2, 0, now())
-     ON CONFLICT (wallet_address, asset_symbol)
-     DO UPDATE SET available = user_balances.available + $2, updated_at = now()`,
-    [walletAddress.toLowerCase(), formatUnits(amountRaw, LEDGER_DECIMALS)],
-  );
+  await creditBalanceCanonical(pool as any, walletAddress, 'USDT', formatUnits(amountRaw, LEDGER_DECIMALS));
 }
 
 // ── GET /options/contracts ────────────────────────────────────────────────────
@@ -715,13 +710,7 @@ router.post("/options/cancel/:orderId", async (req, res) => {
       }
 
       if (collateralRaw > 0n) {
-        await client.query(
-          `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, updated_at)
-           VALUES ($1, 'USDT', $2, 0, now())
-           ON CONFLICT (wallet_address, asset_symbol)
-           DO UPDATE SET available = user_balances.available + $2, updated_at = now()`,
-          [walletAddress.toLowerCase(), collateralStr],
-        );
+        await creditBalanceCanonical(client, walletAddress, 'USDT', collateralStr);
       }
       await client.query("COMMIT");
       res.json({

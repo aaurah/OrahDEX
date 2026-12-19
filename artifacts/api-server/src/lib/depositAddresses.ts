@@ -12,6 +12,7 @@
  */
 
 import * as secp from "@noble/secp256k1";
+import { creditBalanceCanonical } from "./canonicalCredit.js";
 import { keccak_256 } from "@noble/hashes/sha3.js";
 import {
   randomBytes,
@@ -134,9 +135,15 @@ async function ensureTable(): Promise<void> {
       asset          TEXT NOT NULL,
       amount         NUMERIC(36,18) NOT NULL,
       verified_at    TIMESTAMPTZ DEFAULT NOW(),
+      deposit_address TEXT,
       PRIMARY KEY (tx_hash, chain_id)
     )
   `);
+  // Per-address attribution for the EVM watcher floor (re-audit 13 N4):
+  // legacy rows have NULL and are treated as unattributed/ambiguous there.
+  await pool.query(
+    `ALTER TABLE evm_deposits_verified ADD COLUMN IF NOT EXISTS deposit_address TEXT`,
+  );
 }
 
 /** Returns existing or freshly-generated deposit address for an EVM wallet. */
@@ -212,12 +219,14 @@ export async function recordVerifiedDeposit(params: {
   userWallet: string;
   asset:      string;
   amount:     string;
+  depositAddress?: string;
 }): Promise<void> {
   await pool.query(
-    `INSERT INTO evm_deposits_verified (tx_hash, chain_id, user_wallet, asset, amount)
-     VALUES ($1, $2, $3, $4, $5)
+    `INSERT INTO evm_deposits_verified (tx_hash, chain_id, user_wallet, asset, amount, deposit_address)
+     VALUES ($1, $2, $3, $4, $5, $6)
      ON CONFLICT DO NOTHING`,
-    [params.txHash, params.chainId, params.userWallet, params.asset, params.amount],
+    [params.txHash, params.chainId, params.userWallet, params.asset, params.amount,
+     params.depositAddress?.toLowerCase() ?? null],
   );
 }
 
@@ -237,6 +246,7 @@ export async function recordAndCreditDeposit(params: {
   userWallet: string;
   asset:      string;
   amount:     string;
+  depositAddress?: string;
 }): Promise<boolean> {
   assertLedgerIdentityAllowed(params.userWallet);
   await ensureTable();
@@ -246,10 +256,11 @@ export async function recordAndCreditDeposit(params: {
 
     // Insert the dedup row — ON CONFLICT DO NOTHING returns rowCount 0 if already present
     const { rowCount } = await client.query(
-      `INSERT INTO evm_deposits_verified (tx_hash, chain_id, user_wallet, asset, amount)
-       VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO evm_deposits_verified (tx_hash, chain_id, user_wallet, asset, amount, deposit_address)
+       VALUES ($1, $2, $3, $4, $5, $6)
        ON CONFLICT (tx_hash, chain_id) DO NOTHING`,
-      [params.txHash, params.chainId, params.userWallet, params.asset, params.amount],
+      [params.txHash, params.chainId, params.userWallet, params.asset, params.amount,
+       params.depositAddress?.toLowerCase() ?? null],
     );
 
     if (!rowCount) {
@@ -259,13 +270,7 @@ export async function recordAndCreditDeposit(params: {
     }
 
     // Credit the user's balance in the same transaction
-    await client.query(
-      `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, updated_at)
-       VALUES ($1, $2, $3, '0', now())
-       ON CONFLICT (wallet_address, asset_symbol)
-       DO UPDATE SET available = user_balances.available + $3, updated_at = now()`,
-      [params.userWallet, params.asset, params.amount],
-    );
+    await creditBalanceCanonical(client, params.userWallet, params.asset, params.amount);
 
     await client.query("COMMIT");
     return true;

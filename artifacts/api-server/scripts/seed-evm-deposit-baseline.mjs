@@ -92,11 +92,11 @@ export async function seedEvmDepositBaseline({
       return { dryRun: true, seeded: false, alreadySeeded: false, seededKey: seed.seededKey };
     }
     const inserted = await client.query(
-      `INSERT INTO evm_deposits_verified (tx_hash, chain_id, user_wallet, asset, amount)
-       VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO evm_deposits_verified (tx_hash, chain_id, user_wallet, asset, amount, deposit_address)
+       VALUES ($1, $2, $3, $4, $5, $6)
        ON CONFLICT (tx_hash, chain_id) DO NOTHING
        RETURNING tx_hash`,
-      [seed.seededKey, seed.chainId, owners[0].user_wallet, seed.asset, seed.baseline],
+      [seed.seededKey, seed.chainId, owners[0].user_wallet, seed.asset, seed.baseline, seed.address.toLowerCase()],
     );
     if (inserted.rows.length !== 1) {
       throw new Error("Refusing seed: seeded baseline appeared concurrently; re-run dry-run and reconcile.");

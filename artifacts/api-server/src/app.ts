@@ -187,7 +187,8 @@ async function ensureDepositAddressUniqueIndex(spec: {
   index: string;
   duplicateSql: string;
   createSql: string;
-  expectedDefinitionFragment: string;
+  expectedKeyExpression: string;
+  expectedPredicate: string;
 }): Promise<void> {
   try {
     const { rows: tableRows } = await pool.query(
@@ -198,16 +199,37 @@ async function ensureDepositAddressUniqueIndex(spec: {
         "deposit-address unique index skipped: table does not exist yet (created lazily); will retry next boot");
       return;
     }
+    // Exact verification (re-audit 13 N7): schema, table, uniqueness,
+    // validity/readiness, key expression and predicate — a fragment match
+    // accepted same-name indexes on other tables or with WHERE false.
     const { rows: indexRows } = await pool.query(
-      "SELECT indexdef FROM pg_indexes WHERE indexname = $1", [spec.index],
+      `SELECT n.nspname AS schema_name, t.relname AS table_name,
+              i.indisunique, i.indisvalid, i.indisready,
+              pg_get_indexdef(i.indexrelid) AS indexdef,
+              pg_get_expr(i.indpred, i.indrelid) AS predicate
+         FROM pg_index i
+         JOIN pg_class idx ON idx.oid = i.indexrelid
+         JOIN pg_class t ON t.oid = i.indrelid
+         JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE idx.relname = $1`,
+      [spec.index],
     );
     if (indexRows.length) {
-      const def = String(indexRows[0].indexdef ?? "");
-      if (/CREATE UNIQUE INDEX/i.test(def) && def.includes(spec.expectedDefinitionFragment)) {
-        logger.info({ table: spec.table, index: spec.index },
+      const row = indexRows[0];
+      const def = String(row.indexdef ?? "");
+      const normalize = (v: unknown) => String(v ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+      const ok = indexRows.length === 1
+        && row.table_name === spec.table
+        && row.indisunique === true
+        && row.indisvalid === true
+        && row.indisready === true
+        && normalize(def).includes(`(${spec.expectedKeyExpression.toLowerCase()})`)
+        && normalize(row.predicate) === normalize(spec.expectedPredicate);
+      if (ok) {
+        logger.info({ table: spec.table, index: spec.index, schema: row.schema_name },
           "deposit-address unique index present");
       } else {
-        logger.error({ table: spec.table, index: spec.index, indexdef: def },
+        logger.error({ table: spec.table, index: spec.index, indexdef: def, predicate: row.predicate },
           "deposit-address index exists with unexpected definition; uniqueness NOT enforced — operator must fix manually");
       }
       return;
@@ -235,7 +257,8 @@ void ensureDepositAddressUniqueIndex({
     "SELECT 1 FROM internal_bsv_wallets WHERE bsv_address <> '' GROUP BY bsv_address HAVING COUNT(*) > 1 LIMIT 1",
   createSql:
     "CREATE UNIQUE INDEX internal_bsv_wallets_bsv_address_uidx ON internal_bsv_wallets (bsv_address) WHERE bsv_address <> ''",
-  expectedDefinitionFragment: "(bsv_address)",
+  expectedKeyExpression: "bsv_address",
+  expectedPredicate: "(bsv_address <> ''::text)",
 });
 void ensureDepositAddressUniqueIndex({
   table: "evm_deposit_addresses",
@@ -244,7 +267,8 @@ void ensureDepositAddressUniqueIndex({
     "SELECT 1 FROM evm_deposit_addresses WHERE deposit_address <> '' GROUP BY lower(deposit_address) HAVING COUNT(*) > 1 LIMIT 1",
   createSql:
     "CREATE UNIQUE INDEX evm_deposit_addresses_address_uidx ON evm_deposit_addresses (lower(deposit_address)) WHERE deposit_address <> ''",
-  expectedDefinitionFragment: "lower(deposit_address)",
+  expectedKeyExpression: "lower(deposit_address)",
+  expectedPredicate: "(deposit_address <> ''::text)",
 });
 
 // SPV block header chain — stores PoW-validated BSV block headers.

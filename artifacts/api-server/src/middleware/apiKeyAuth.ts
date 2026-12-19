@@ -193,10 +193,41 @@ export async function withApiKeysLock<T>(fn: (keys: StoredApiKey[]) => Promise<{
   const client = await pool.connect();
   try {
     await client.query("SELECT pg_advisory_lock($1::bigint)", [ADVISORY_LOCK_KEY]);
-    const keys = await loadStoredApiKeys({ stripLegacyPlaintext: false });
+    // Parse raw inside the lock and merge the callback result back into the
+    // cleaned list (re-audit 13 N5): saving only the valid list permanently
+    // deleted invalid/unknown entries the strip path preserves, and an
+    // unchanged save left legacy plaintext unstripped.
+    const raw = await readStoredApiKeysRaw();
+    const parsed = raw === null ? { valid: [], cleaned: [], legacyPlaintextCount: 0 } : parseStoredApiKeys(raw);
+    const keys = parsed?.valid ?? [];
     const original = JSON.stringify(keys);
     const { keys: newKeys, result } = await fn(keys);
-    if (JSON.stringify(newKeys) !== original) await saveStoredApiKeys(newKeys);
+    const changed = JSON.stringify(newKeys) !== original;
+    if (changed || (parsed?.legacyPlaintextCount ?? 0) > 0) {
+      const byId = new Map(newKeys.map((k) => [k.id, k]));
+      const seen = new Set<string>();
+      const merged: unknown[] = [];
+      for (const entry of parsed?.cleaned ?? []) {
+        const id = entry && typeof entry === "object" ? (entry as { id?: unknown }).id : undefined;
+        if (typeof id === "string" && byId.has(id)) {
+          merged.push(byId.get(id));
+          seen.add(id);
+        } else if (typeof id === "string" && keys.some((k) => k.id === id)) {
+          // Valid entry the callback removed: drop it.
+          continue;
+        } else {
+          merged.push(entry);
+        }
+      }
+      for (const k of newKeys) if (!seen.has(k.id)) merged.push(k);
+      await db
+        .insert(platformSettingsTable)
+        .values({ key: API_KEYS_DB_KEY, value: JSON.stringify(merged) })
+        .onConflictDoUpdate({
+          target: platformSettingsTable.key,
+          set: { value: JSON.stringify(merged), updatedAt: new Date() },
+        });
+    }
     return result;
   } finally {
     try {

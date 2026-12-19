@@ -26,6 +26,7 @@
  */
 
 import { createPublicClient, http, type Address } from "viem";
+import { creditBalanceCanonical } from "./canonicalCredit.js";
 import { pool } from "@workspace/db";
 import { assertLedgerIdentityAllowed } from "./reservedLedgerIdentity.mjs";
 import { logger } from "./logger.js";
@@ -116,18 +117,25 @@ export async function applyEvmDeltaCredit(
 
     // Transaction-level verification already credits these rows directly.
     // Use their total as a floor so the balance watcher cannot credit those
-    // same historical transfers a second time.
-    const { rows: verifiedRows } = await client.query<{ amount: string }>(
-      `SELECT COALESCE(SUM(amount), 0)::text AS amount
+    // same historical transfers a second time. The floor is keyed by deposit
+    // address (re-audit 13 N4): a second address for the same owner must not
+    // inherit the first address's verified total and be silently baselined.
+    // Legacy rows without deposit_address attribution are ambiguous: they
+    // block crediting until the operator seeds/reconciles this address.
+    const { rows: verifiedRows } = await client.query<{ amount: string; legacy_amount: string }>(
+      `SELECT
+         COALESCE(SUM(amount) FILTER (WHERE lower(deposit_address) = lower($4)), 0)::text AS amount,
+         COALESCE(SUM(amount) FILTER (WHERE deposit_address IS NULL), 0)::text AS legacy_amount
        FROM evm_deposits_verified
        WHERE chain_id = $1
          AND lower(user_wallet) = lower($2)
          AND asset = $3
          AND tx_hash NOT LIKE 'sweep:%'
          AND tx_hash NOT LIKE 'sweep-seeded:%'`,
-      [params.chainId, ownerWallet, params.asset],
+      [params.chainId, ownerWallet, params.asset, params.address],
     );
     const verifiedTransactionsWei = decimalToWei(verifiedRows[0]?.amount ?? "0");
+    const legacyUnattributedWei = decimalToWei(verifiedRows[0]?.legacy_amount ?? "0");
     const seededKey = `sweep-seeded:${params.chainId}:${params.address.toLowerCase()}`;
     const { rows: existingRows } = await client.query<{
       tx_hash: string; user_wallet: string; asset: string; amount: string;
@@ -146,6 +154,11 @@ export async function applyEvmDeltaCredit(
       }
     }
     const seededBaselineWei = seededRow ? decimalToWei(seededRow.amount) : null;
+    if (legacyUnattributedWei > 0n && seededBaselineWei === null && !existingSweepRow) {
+      throw new Error(
+        "EVM deposit credit refused: unattributed legacy verified deposits for this owner; operator must seed/reconcile this address baseline before crediting.",
+      );
+    }
     if (!existingSweepRow && seededBaselineWei === null
         && params.balanceWei > verifiedTransactionsWei) {
       // Fail closed and explicit: retryable every tick until the operator
@@ -166,20 +179,20 @@ export async function applyEvmDeltaCredit(
     if (!existingSweepRow && seededBaselineWei === null
         && params.balanceWei === 0n && verifiedTransactionsWei === 0n) {
       await client.query(
-        `INSERT INTO evm_deposits_verified (tx_hash, chain_id, user_wallet, asset, amount)
-         VALUES ($1, $2, $3, $4, $5)
+        `INSERT INTO evm_deposits_verified (tx_hash, chain_id, user_wallet, asset, amount, deposit_address)
+         VALUES ($1, $2, $3, $4, $5, $6)
          ON CONFLICT (tx_hash, chain_id) DO NOTHING`,
-        [seededKey, params.chainId, ownerWallet, params.asset, weiToDecimalString(0n)],
+        [seededKey, params.chainId, ownerWallet, params.asset, weiToDecimalString(0n), params.address.toLowerCase()],
       );
     }
     // The first observation is a baseline, not a credit. The unique-key
     // insert serializes concurrent first scans for the same chain/address.
     const inserted = await client.query(
-      `INSERT INTO evm_deposits_verified (tx_hash, chain_id, user_wallet, asset, amount)
-       VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO evm_deposits_verified (tx_hash, chain_id, user_wallet, asset, amount, deposit_address)
+       VALUES ($1, $2, $3, $4, $5, $6)
        ON CONFLICT (tx_hash, chain_id) DO NOTHING
        RETURNING tx_hash`,
-      [sweepKey, params.chainId, ownerWallet, params.asset, weiToDecimalString(initialBaselineWei)],
+      [sweepKey, params.chainId, ownerWallet, params.asset, weiToDecimalString(initialBaselineWei), params.address.toLowerCase()],
     );
     if ((inserted.rows.length > 0 || inserted.rowCount === 1) && seededBaselineWei === null) {
       await client.query("COMMIT");
@@ -242,13 +255,7 @@ export async function applyEvmDeltaCredit(
        WHERE tx_hash = $1 AND chain_id = $2`,
       [sweepKey, params.chainId, weiToDecimalString(params.balanceWei)],
     );
-    await client.query(
-      `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, updated_at)
-       VALUES ($1, $2, $3, '0', now())
-       ON CONFLICT (wallet_address, asset_symbol)
-       DO UPDATE SET available = user_balances.available + $3, updated_at = now()`,
-      [ownerWallet, params.asset, weiToDecimalString(deltaWei)],
-    );
+    await creditBalanceCanonical(client, ownerWallet, params.asset, weiToDecimalString(deltaWei));
     await client.query("COMMIT");
     return deltaWei;
   } catch (err) {

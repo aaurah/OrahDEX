@@ -52,6 +52,8 @@ export const PLATFORM_SECRET_ALLOWLIST = [
   "notif_discord_webhook",
   "notif_pushover_token",
   "notif_pushover_user",
+  "notif_telegram_chat_id",
+  "notif_ntfy_server",
 ];
 
 const ENVELOPE_PREFIX = "ora2";
