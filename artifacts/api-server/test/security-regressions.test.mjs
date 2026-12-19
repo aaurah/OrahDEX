@@ -793,8 +793,9 @@ test("high-cardinality quote and withdrawal caches have fixed capacity", async (
     read(withdrawalsRoutesPath),
     read(lifiClientPath),
   ]);
-  assert.match(swapSrc, /_rateCache\s*=\s*new BoundedMap/);
-  assert.match(swapSrc, /_rateInFlight\s*=\s*new BoundedMap/);
+  // Shadowed reference-quote handler and its caches were deleted (N2);
+  // no unbounded quote cache may return with it.
+  assert.doesNotMatch(swapSrc, /_rateCache|_rateInFlight/);
   assert.match(withdrawalSrc, /_withdrawRateMap\s*=\s*new BoundedMap/);
   assert.match(lifiSrc, /tokensCache = new BoundedMap/);
 });

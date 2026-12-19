@@ -31,6 +31,14 @@ async function load(relativePath, dependencies, globals = {}) {
     process: { env: {} },
     require(name) {
       if (name.endsWith("reservedLedgerIdentity.mjs")) return reservedLedgerIdentity;
+      if (name.endsWith("canonicalCredit.js")) return {
+        creditBalanceCanonical: async () => { throw new Error("DB_REACHED"); },
+        ensureBalanceCanonical: async () => { throw new Error("DB_REACHED"); },
+      };
+      if (name.endsWith("socialMutationAuth.js")) return {
+        requireSocialMutationAuth: () => false,
+        handleSocialChallenge: () => {},
+      };
       return name in dependencies ? dependencies[name] : nodeRequire(name);
     },
     ...globals,

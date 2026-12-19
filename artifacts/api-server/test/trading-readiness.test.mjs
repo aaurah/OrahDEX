@@ -225,6 +225,11 @@ test("visible orderbook remains sourced only from verified open orders", () => {
   assert.match(tradeRoute, /router\.post\("\/trade\/exchange", internalLiquidityUnavailable\)/);
   assert.match(swapRoute, /router\.post\("\/swap\/quote", \(_req, res\) => \{\s*res\.status\(503\)/);
   assert.match(swapRoute, /router\.post\("\/swap", \(_req, res\) => \{\s*res\.status\(503\)/);
+  // Exactly one registration each: a shadowed second handler must not exist
+  // behind the 503 stub (re-audit 13 N2).
+  assert.equal((swapRoute.match(/router\.post\("\/swap\/quote"/g) ?? []).length, 1);
+  assert.equal((swapRoute.match(/router\.post\("\/swap",/g) ?? []).length, 1);
+  assert.doesNotMatch(swapRoute, /settleSwap/);
   assert.match(swapRoute, /isUnverifiedInternalSwapSource\(source\)/);
   assert.match(swapRoute, /chosenVenue === "simpleswap" \|\| chosenVenue === "swapzone"/);
   assert.match(swapRoute, /providerQuoteRequired: true/);

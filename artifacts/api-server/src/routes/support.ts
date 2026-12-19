@@ -18,6 +18,8 @@ const SUPPORT_SECRET_KEYS = new Set([
   "notif_discord_webhook",
   "notif_pushover_token",
   "notif_pushover_user",
+  "notif_telegram_chat_id",
+  "notif_ntfy_server",
 ]);
 
 function escapeHtml(s: string): string {
@@ -335,7 +337,7 @@ router.post("/admin/support/notifications/test", requireAdminToken, async (req, 
         : "userKey"] = decryptPlatformSecret(key, stored);
     }
     if (channel === "telegram" && !settings.chatId) {
-      settings.chatId = rows.find(row => row.key === "notif_telegram_chat_id")?.value ?? "";
+      settings.chatId = decryptPlatformSecret("notif_telegram_chat_id", rows.find(row => row.key === "notif_telegram_chat_id")?.value ?? "");
     }
     const result = await sendTestNotification(channel, settings);
     res.json(result);

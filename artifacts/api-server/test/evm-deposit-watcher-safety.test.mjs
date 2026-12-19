@@ -44,6 +44,16 @@ async function loadWatcher({ pool, guardedInterval = () => {}, logs = [] }, acti
           (...args) => logs.push({ level, args }),
         ])) };
       }
+      if (name === "./canonicalCredit.js") {
+        return {
+          creditBalanceCanonical: async (client, wallet, asset, amount) => {
+            await client.query(
+              "INSERT INTO user_balances (wallet_address, asset_symbol, available) VALUES ($1,$2,$3)",
+              [wallet, asset, amount],
+            );
+          },
+        };
+      }
       if (name === "./selfHealing.js") return { guardedInterval };
       if (name === "./reservedLedgerIdentity.mjs") return reservedLedgerIdentity;
       if (name === "./depositAddresses.js") {
@@ -74,6 +84,7 @@ async function loadDepositAddressHelpers() {
       if (name === "@noble/hashes/sha3.js") return { keccak_256() { throw new Error("unused in this test"); } };
       if (name === "@workspace/db") return { pool: {} };
       if (name === "./reservedLedgerIdentity.mjs") return reservedLedgerIdentity;
+      if (name === "./canonicalCredit.js") return { creditBalanceCanonical: async () => {} };
       return nodeRequire(name);
     },
   });
@@ -169,15 +180,22 @@ function createMemoryDb({ assignments = [], transactions = [], sweeps = [], bala
               rowCount: state.assignments.filter((row) => row.deposit_address.toLowerCase() === address).length,
             };
           }
-          if (q.startsWith("select coalesce(sum(amount), 0)::text as amount")) {
-            const [chainId, wallet, asset] = params;
-            const amountWei = state.transactions
+          if (q.includes("as legacy_amount")) {
+            const [chainId, wallet, asset, address] = params;
+            const relevant = state.transactions
               .filter((row) => row.chain_id === chainId
                 && row.user_wallet.toLowerCase() === wallet.toLowerCase()
                 && row.asset === asset
-                && !row.tx_hash.startsWith("sweep:") && !row.tx_hash.startsWith("sweep-seeded:"))
+                && !row.tx_hash.startsWith("sweep:") && !row.tx_hash.startsWith("sweep-seeded:"));
+            // Fixture rows default to attributed to the scanned address;
+            // explicit deposit_address: null models legacy unattributed rows.
+            const amountWei = relevant
+              .filter((row) => (row.deposit_address ?? address).toLowerCase() === String(address).toLowerCase())
               .reduce((sum, row) => sum + toWei(row.amount), 0n);
-            return { rows: [{ amount: fromWei(amountWei) }], rowCount: 1 };
+            const legacyWei = relevant
+              .filter((row) => row.deposit_address === null)
+              .reduce((sum, row) => sum + toWei(row.amount), 0n);
+            return { rows: [{ amount: fromWei(amountWei), legacy_amount: fromWei(legacyWei) }], rowCount: 1 };
           }
           if (q.startsWith("select tx_hash, user_wallet, asset, amount::text from evm_deposits_verified")) {
             const [chainId, sweepKey, seededKey] = params;
@@ -212,6 +230,9 @@ function createMemoryDb({ assignments = [], transactions = [], sweeps = [], bala
             pendingSweep = { ...row, amount };
             pendingSweeps.set(`${chainId}|${txHash}`, pendingSweep);
             return { rows: [], rowCount: 1 };
+          }
+          if (q.startsWith("select wallet_address from user_balances")) {
+            return { rows: [], rowCount: 0 };
           }
           if (q.startsWith("insert into user_balances")) {
             const [walletAddress, assetSymbol, amount] = params;

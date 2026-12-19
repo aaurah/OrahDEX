@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { creditBalanceCanonical } from "../lib/canonicalCredit.js";
 import { pool } from "@workspace/db";
 import { assertLedgerIdentityAllowed } from "../lib/reservedLedgerIdentity.mjs";
 import { logger } from "../lib/logger.js";
@@ -547,13 +548,7 @@ router.post("/prediction/claim", async (req, res) => {
       claimCount  = claims.length;
 
       if (totalPayout > 0) {
-        await client.query(
-          `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, updated_at)
-           VALUES ($1, 'USDT', $2, '0', now())
-           ON CONFLICT (wallet_address, asset_symbol)
-           DO UPDATE SET available = user_balances.available + $2, updated_at = now()`,
-          [wAddr, totalPayout.toString()],
-        );
+        await creditBalanceCanonical(client, wAddr, 'USDT', totalPayout.toString());
       }
 
       // Mark each bet claimed with its own individual payout

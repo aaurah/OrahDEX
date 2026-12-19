@@ -811,7 +811,7 @@ export function peekLiquidityChallengePoolId(walletAddress: string): string | nu
 // for one intent cannot be replayed against a different intent.
 //
 // `target` semantics:
-//   action="post"   → SHA-256 hex of `${tokenIn}|${tokenOut}|${amountIn}|${minAmountOut}`
+//   action="post"   → SHA-256 hex of JSON canonical post terms (hashP2PPostTarget)
 //   action="fill"   → intentId
 //   action="cancel" → intentId
 
@@ -843,19 +843,22 @@ export function hashP2PPostTarget(params: {
   // Bind every economically meaningful term (REAUDIT12), including the
   // private-counterparty gate in `terms`, so a captured signature cannot be
   // front-run with altered price/fiat/payment/terms/TTL.
-  const canon = [
+  // Unambiguous encoding (re-audit 13 N6): JSON array, not pipe-join, so
+  // paymentMethods/terms containing "|" cannot shift field boundaries.
+  const canon = JSON.stringify([
+    "p2p-post",
     params.tokenIn.toUpperCase(), params.tokenOut.toUpperCase(),
     params.amountIn, params.minAmountOut,
     params.price ?? "", (params.fiat ?? "").toUpperCase(),
     params.paymentMethods ?? "", params.terms ?? "",
     String(params.ttlMs ?? ""),
-  ].join("|");
+  ]);
   return crypto.createHash("sha256").update(canon, "utf8").digest("hex");
 }
 
 export function hashP2PFillTarget(params: { intentId: string; amountOut: string }): string {
   return crypto.createHash("sha256")
-    .update(`fill|${params.intentId}|${params.amountOut}`, "utf8").digest("hex");
+    .update(JSON.stringify(["p2p-fill", params.intentId, params.amountOut]), "utf8").digest("hex");
 }
 
 export function issueP2PChallenge(params: {
@@ -1055,6 +1058,87 @@ export function verifyCreatorProfileSignature(params: {
   }
   verifyEvmSignature(params.walletAddress, stored.message, params.signature);
   creatorProfileNonces.delete(addr);
+}
+
+
+// ── Social mutation nonce store ─────────────────────────────────────────────
+// Single-use challenges for social mutations (follow, post, like, comment,
+// follow-official). Previously these trusted a body-supplied actor address,
+// allowing creator impersonation and priced mint posts under a victim.
+// The challenge binds action + actor + a hash of the canonical context
+// (target and payload essentials) recomputed server-side at mutation time.
+export type SocialMutationAction = "follow" | "post" | "like" | "comment" | "follow-official";
+interface SocialMutationNonce {
+  nonce: string;
+  message: string;
+  action: SocialMutationAction;
+  contextHash: string;
+  expiresAt: number;
+}
+const socialMutationNonces = new BoundedMap<string, SocialMutationNonce>(10_000);
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of socialMutationNonces.entries()) {
+    if (v.expiresAt < now) socialMutationNonces.delete(k);
+  }
+}, CREATOR_PROFILE_NONCE_TTL_MS).unref();
+
+export function canonicalSocialContext(context: unknown): string {
+  if (context === null || typeof context !== "object") return JSON.stringify(context) ?? "null";
+  if (Array.isArray(context)) return `[${context.map(canonicalSocialContext).join(",")}]`;
+  const entries = Object.entries(context as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalSocialContext(v)}`).join(",")}}`;
+}
+
+function socialContextHash(context: unknown): string {
+  return crypto.createHash("sha256").update(canonicalSocialContext(context)).digest("hex");
+}
+
+export function issueSocialMutationChallenge(params: {
+  walletAddress: string;
+  action: SocialMutationAction;
+  context: unknown;
+}): { nonce: string; message: string } {
+  const nonce = crypto.randomBytes(16).toString("hex");
+  const ts = new Date().toISOString();
+  const contextHash = socialContextHash(params.context);
+  const message =
+    `Authorize OrahDEX social ${params.action}\n\n` +
+    `Wallet: ${params.walletAddress}\n` +
+    `Context: ${canonicalSocialContext(params.context)}\n` +
+    `Context-Hash: ${contextHash}\n` +
+    `Nonce: ${nonce}\n` +
+    `Timestamp: ${ts}\n\n` +
+    `This request will not trigger a blockchain transaction.`;
+  socialMutationNonces.set(`${params.walletAddress.toLowerCase()}:${params.action}`, {
+    nonce, message, action: params.action, contextHash,
+    expiresAt: Date.now() + CREATOR_PROFILE_NONCE_TTL_MS,
+  });
+  return { nonce, message };
+}
+
+export function verifySocialMutationSignature(params: {
+  walletAddress: string;
+  nonce: string;
+  signature: string;
+  action: SocialMutationAction;
+  context: unknown;
+}): void {
+  const key = `${params.walletAddress.toLowerCase()}:${params.action}`;
+  const stored = socialMutationNonces.get(key);
+  if (!stored || stored.expiresAt < Date.now()) {
+    throw new Error("Social challenge expired or not found. Request a fresh challenge.");
+  }
+  if (!timingSafeStringEqual(stored.nonce, params.nonce)) {
+    throw new Error("Social nonce mismatch.");
+  }
+  if (!timingSafeStringEqual(stored.contextHash, socialContextHash(params.context))) {
+    throw new Error("Social challenge context mismatch.");
+  }
+  verifyEvmSignature(params.walletAddress, stored.message, params.signature);
+  socialMutationNonces.delete(key);
 }
 
 // ── Consumed order nonce store ────────────────────────────────────────────────

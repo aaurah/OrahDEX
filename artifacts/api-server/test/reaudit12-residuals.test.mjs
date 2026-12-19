@@ -91,7 +91,7 @@ test("duplicate profit-engine funding cycle is hard-disabled, canonical claim is
   assert.doesNotMatch(profit, /guardedInterval\("futures-funding"/);
   const funding = await readFile(new URL("../src/lib/fundingRateEngine.ts", import.meta.url), "utf8");
   assert.match(funding, /ON CONFLICT \(id\) DO NOTHING/);
-  assert.match(funding, /fundingSettlementKey\(symbol, pos\.id, Date\.now\(\)\)/);
+  assert.match(funding, /fundingSettlementKey\(symbol, pos\.id, settlementNowMs\)/);
   assert.doesNotMatch(funding, /crypto\.randomUUID\(\),\s*\n\s*pos\.walletAddress/);
 });
 

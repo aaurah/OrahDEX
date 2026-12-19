@@ -7,6 +7,7 @@ import {
   issueLiquidityChallenge, verifyExchangeSignature, verifyEvmSignature,
   verifyLiquiditySignature, issueCreatorProfileChallenge,
   verifyCreatorProfileSignature, hashP2PPostTarget, hashP2PFillTarget,
+  issueSocialMutationChallenge, verifySocialMutationSignature,
 } from "./walletAuth.js";
 
 test("order signatures bind all execution terms", async () => {
@@ -145,4 +146,42 @@ test("P2P targets bind full post terms and fill amount", () => {
     hashP2PFillTarget({ intentId: "id-1", amountOut: "5" }),
     hashP2PFillTarget({ intentId: "id-1", amountOut: "6" }),
   );
+});
+
+test("social mutation challenges bind action, context, and are single-use", async () => {
+  const account = privateKeyToAccount(generatePrivateKey());
+  const context = { follower: account.address.toLowerCase(), following: "0x0000000000000000000000000000000000000001" };
+  const challenge = issueSocialMutationChallenge({
+    walletAddress: account.address, action: "follow", context,
+  });
+  const signature = await account.signMessage({ message: challenge.message });
+  // Context shift: signature for one target cannot follow another.
+  assert.throws(() => verifySocialMutationSignature({
+    walletAddress: account.address, nonce: challenge.nonce, signature,
+    action: "follow", context: { ...context, following: "0x0000000000000000000000000000000000000002" },
+  }), /context mismatch/);
+  // Action shift: follow signature cannot like.
+  assert.throws(() => verifySocialMutationSignature({
+    walletAddress: account.address, nonce: challenge.nonce, signature,
+    action: "like", context: { postId: "p1" },
+  }), /expired or not found/);
+  assert.doesNotThrow(() => verifySocialMutationSignature({
+    walletAddress: account.address, nonce: challenge.nonce, signature,
+    action: "follow", context,
+  }));
+  assert.throws(() => verifySocialMutationSignature({
+    walletAddress: account.address, nonce: challenge.nonce, signature,
+    action: "follow", context,
+  }), /expired or not found/);
+});
+
+test("P2P post target encoding is not pipe-ambiguous", () => {
+  const base = {
+    tokenIn: "USDT", tokenOut: "BSV", amountIn: "100", minAmountOut: "5",
+    price: "20", fiat: "USD", ttlMs: 3600000,
+  };
+  // These two field splits collide under pipe-join; they must differ now.
+  const a = hashP2PPostTarget({ ...base, paymentMethods: "bank|private", terms: "x" });
+  const b = hashP2PPostTarget({ ...base, paymentMethods: "bank", terms: "private|x" });
+  assert.notEqual(a, b);
 });

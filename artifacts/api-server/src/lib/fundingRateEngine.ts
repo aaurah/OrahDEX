@@ -110,7 +110,19 @@ export async function settleFundingPayments(symbol: string): Promise<void> {
   try {
     await client.query("BEGIN");
 
+    // One settlement window for the whole run (re-audit 13 N6): computing
+    // Date.now() per position let a run straddling the 8h boundary claim
+    // two windows, so the next run charged the same period again.
+    const settlementNowMs = Date.now();
+
     for (const pos of positions) {
+      // Re-check under lock: a position closed since selection must not
+      // receive a phantom funding claim.
+      const { rows: lockedRows } = await client.query(
+        `SELECT status FROM futures_positions WHERE id = $1 FOR UPDATE`,
+        [pos.id],
+      );
+      if (lockedRows[0]?.status !== "open") continue;
       const quantity      = parseFloat(pos.quantity);
       const posValue      = quantity * markPrice;
       const absPayment    = posValue * Math.abs(rate);
@@ -130,7 +142,7 @@ export async function settleFundingPayments(symbol: string): Promise<void> {
          ON CONFLICT (id) DO NOTHING
          RETURNING id`,
         [
-          fundingSettlementKey(symbol, pos.id, Date.now()),
+          fundingSettlementKey(symbol, pos.id, settlementNowMs),
           pos.walletAddress,
           pos.id,
           symbol,
@@ -142,14 +154,20 @@ export async function settleFundingPayments(symbol: string): Promise<void> {
       );
       if (claim.rows.length === 0) continue; // already settled this window
 
-      // Deduct from margin (or add for receiving side)
-      await client.query(
+      // Deduct from margin (or add for receiving side). If the position
+      // closed under us, remove the claim instead of recording a phantom.
+      const marginUpdate = await client.query(
         `UPDATE futures_positions
          SET margin       = margin - $1,
              funding_fee  = funding_fee + $2
          WHERE id = $3 AND status = 'open'`,
         [payment.toFixed(8), absPayment.toFixed(8), pos.id],
       );
+      if (!marginUpdate.rowCount) {
+        await client.query(`DELETE FROM funding_payments WHERE id = $1`,
+          [fundingSettlementKey(symbol, pos.id, settlementNowMs)]);
+        continue;
+      }
     }
 
     await client.query("COMMIT");

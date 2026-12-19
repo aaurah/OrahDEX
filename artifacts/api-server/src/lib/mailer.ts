@@ -196,7 +196,7 @@ export async function autoSetupTestEmail(): Promise<{ user: string; pass: string
   const settings = [
     { key: "smtp_host", value: "smtp.ethereal.email" },
     { key: "smtp_port", value: "587" },
-    { key: "smtp_user", value: testAccount.user },
+    { key: "smtp_user", value: encryptPlatformSecret("smtp_user", testAccount.user) },
     { key: "smtp_pass", value: encryptPlatformSecret("smtp_pass", testAccount.pass) },
     { key: "smtp_from", value: testAccount.user },
   ];

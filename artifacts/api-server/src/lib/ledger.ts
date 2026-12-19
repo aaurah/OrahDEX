@@ -15,6 +15,7 @@ import { pool } from "@workspace/db";
 import { logger } from "./logger.js";
 import { parseUnits, formatUnits, mulDiv, pow10 } from "./money.js";
 import { assertLedgerIdentityAllowed } from "./reservedLedgerIdentity.mjs";
+import { creditBalanceCanonical, ensureBalanceCanonical } from "./canonicalCredit.js";
 
 export interface LedgerSystemOpts { allowReservedSystemIdentity?: boolean }
 
@@ -156,12 +157,7 @@ async function ensureBalance(
   walletAddress: string,
   asset: string,
 ): Promise<void> {
-  await client.query(
-    `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, updated_at)
-     VALUES ($1, $2, '0', '0', now())
-     ON CONFLICT (wallet_address, asset_symbol) DO NOTHING`,
-    [normalizeLedgerAddress(walletAddress), asset],
-  );
+  await ensureBalanceCanonical(client as any, walletAddress, asset);
 }
 
 // ── Get all balances for a wallet ────────────────────────────────────────────
@@ -328,7 +324,7 @@ export async function seedInitialBalances(walletAddress: string): Promise<void> 
         `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, seeded, updated_at)
          VALUES ($1, $2, $3, '0', $3, now())
          ON CONFLICT (wallet_address, asset_symbol) DO NOTHING`,
-        [walletAddress, a.asset, amount],
+        [normalizeLedgerAddress(walletAddress), a.asset, amount],
       );
     }
     await client.query("COMMIT");
@@ -412,18 +408,13 @@ export async function ensureSeedForAsset(
     await client.query("BEGIN");
 
     // Upsert so the row always exists before we lock it
-    await client.query(
-      `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, updated_at)
-       VALUES ($1, $2, '0', '0', now())
-       ON CONFLICT (wallet_address, asset_symbol) DO NOTHING`,
-      [walletAddress, asset],
-    );
+    const balanceRowAddress = await ensureBalanceCanonical(client, walletAddress, asset);
 
     const { rows } = await client.query<{ available: string }>(
       `SELECT available FROM user_balances
        WHERE wallet_address = $1 AND asset_symbol = $2
        FOR UPDATE`,
-      [walletAddress, asset],
+      [balanceRowAddress, asset],
     );
     const currentStr = rows[0]?.available ?? "0";
     let currentRaw: bigint;
@@ -449,7 +440,7 @@ export async function ensureSeedForAsset(
       `UPDATE user_balances
        SET available = available + $1, updated_at = now()
        WHERE wallet_address = $2 AND asset_symbol = $3`,
-      [credit, walletAddress, asset],
+      [credit, balanceRowAddress, asset],
     );
 
     await client.query("COMMIT");
@@ -473,13 +464,7 @@ export async function creditAvailable(
   assertLedgerIdentityAllowed(walletAddress, opts);
   const canonicalAddress = normalizeLedgerAddress(walletAddress);
   const exactAmount = normalizeLedgerAmount(amount);
-  await pool.query(
-    `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, updated_at)
-     VALUES ($1, $2, $3, '0', now())
-     ON CONFLICT (wallet_address, asset_symbol)
-     DO UPDATE SET available = user_balances.available + $3, updated_at = now()`,
-    [canonicalAddress, asset, exactAmount],
-  );
+  await creditBalanceCanonical(pool as any, canonicalAddress, asset, exactAmount);
 }
 
 // ── Debit available balance (burn / admin deduction) ──────────────────────────
@@ -755,17 +740,11 @@ export async function settleTrade(params: {
            ON CONFLICT (wallet_address, asset_symbol)
            DO UPDATE SET seeded     = COALESCE(user_balances.seeded, 0) + $3,
                          updated_at = now()`,
-          [ownerAddress, asset, amount],
+          [normalizeLedgerAddress(ownerAddress), asset, amount],
         );
         return;
       }
-      await client.query(
-        `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, updated_at)
-         VALUES ($1, $2, $3, '0', now())
-         ON CONFLICT (wallet_address, asset_symbol)
-         DO UPDATE SET available = user_balances.available + $3, updated_at = now()`,
-        [ownerAddress, asset, amount],
-      );
+      await creditBalanceCanonical(client, ownerAddress, asset, amount);
     };
 
     // Buyer: deduct only the fill cost from locked (not the entire locked balance).
@@ -897,13 +876,7 @@ export async function settleSwap(params: {
       [amountIn, walletAddress, assetIn],
     );
 
-    await client.query(
-      `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, updated_at)
-       VALUES ($1, $2, $3, '0', now())
-       ON CONFLICT (wallet_address, asset_symbol)
-       DO UPDATE SET available = user_balances.available + $3, updated_at = now()`,
-      [walletAddress, assetOut, amountOut],
-    );
+    await creditBalanceCanonical(client, walletAddress, assetOut, amountOut);
 
     await client.query("COMMIT");
   } catch (err) {
@@ -1042,20 +1015,8 @@ export async function removeLiquidity(params: {
     );
 
     // Return both assets to available
-    await client.query(
-      `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, updated_at)
-       VALUES ($1, $2, $3, '0', now())
-       ON CONFLICT (wallet_address, asset_symbol)
-       DO UPDATE SET available = user_balances.available + $3, updated_at = now()`,
-      [walletAddress, pos.asset_a, amountA],
-    );
-    await client.query(
-      `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, updated_at)
-       VALUES ($1, $2, $3, '0', now())
-       ON CONFLICT (wallet_address, asset_symbol)
-       DO UPDATE SET available = user_balances.available + $3, updated_at = now()`,
-      [walletAddress, pos.asset_b, amountB],
-    );
+    await creditBalanceCanonical(client, walletAddress, pos.asset_a, amountA);
+    await creditBalanceCanonical(client, walletAddress, pos.asset_b, amountB);
 
     await client.query("COMMIT");
     return { assetA: pos.asset_a, assetB: pos.asset_b, amountA, amountB };

@@ -1,4 +1,5 @@
 import { pool } from "@workspace/db";
+import { logger } from "./logger.js";
 import {
   decryptServerSecret,
   encryptServerSecret,
@@ -24,10 +25,26 @@ export function decryptPlatformSecret(settingKey: string, value: string): string
   if (!isServerSecretEnvelope(value)) {
     try {
       const encrypted = encryptPlatformSecret(settingKey, value);
+      // Migration write failure must not be silent (re-audit 13 N5): log
+      // loudly (key name only, never the value) so the operator runs the
+      // re-encryption sweep. The awaited decryptPlatformSecretMigrating
+      // path remains the fail-visible variant for async callers.
       void pool.query(
         "UPDATE platform_settings SET value = $1, updated_at = NOW() WHERE key = $2 AND value = $3",
         [encrypted, settingKey, value],
-      ).catch(() => undefined);
+      ).then(({ rowCount }) => {
+        if (rowCount !== 1) {
+          logger.error(
+            { settingKey },
+            "Legacy plaintext platform secret migration CAS missed; run the re-encryption sweep",
+          );
+        }
+      }).catch((err) => {
+        logger.error(
+          { settingKey, err: err instanceof Error ? err.message : String(err) },
+          "Legacy plaintext platform secret migration write failed; run the re-encryption sweep",
+        );
+      });
     } catch {
       // Fail closed (C-4): a legacy plaintext secret must not keep being used
       // when it cannot be envelope-encrypted. Operator sets

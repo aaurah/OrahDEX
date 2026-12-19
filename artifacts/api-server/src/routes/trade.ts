@@ -12,6 +12,7 @@
  */
 
 import { Router, type IRouter } from "express";
+import { creditBalanceCanonical } from "../lib/canonicalCredit.js";
 import { createPublicClient, http } from "viem";
 import { db } from "@workspace/db";
 import { assertLedgerIdentityAllowed } from "../lib/reservedLedgerIdentity.mjs";
@@ -377,13 +378,7 @@ router.post("/trade/wallet/settle", async (req, res) => {
         ],
       );
 
-      await dbClient.query(
-        `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, updated_at)
-         VALUES ($1, $2, $3, '0', now())
-         ON CONFLICT (wallet_address, asset_symbol)
-         DO UPDATE SET available = user_balances.available + $3, updated_at = now()`,
-        [ledgerWalletAddress, assetOutUpper, amtOut.toFixed(8)],
-      );
+      await creditBalanceCanonical(dbClient, ledgerWalletAddress, assetOutUpper, amtOut.toFixed(8));
 
       await dbClient.query("COMMIT");
     } catch (err) {

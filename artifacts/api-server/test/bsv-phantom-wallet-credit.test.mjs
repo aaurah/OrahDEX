@@ -372,6 +372,14 @@ async function loadDeposit(db, overrides = {}, { active = true } = {}) {
     "./money.js": await load("../src/lib/money.ts", {}),
     "./internalBsvWallet.js": internalWallet,
     "./reservedLedgerIdentity.mjs": reservedLedgerIdentity,
+    "./canonicalCredit.js": {
+      creditBalanceCanonical: async (client, wallet, asset, amount) => {
+        await client.query(
+          `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, updated_at) VALUES ($1, '${asset}', $2, '0', now()) ON CONFLICT (wallet_address, asset_symbol) DO UPDATE SET available = user_balances.available + $2, updated_at = now()`,
+          [wallet, amount],
+        );
+      },
+    },
     ...overrides,
   }, {}, active
     ? source => {

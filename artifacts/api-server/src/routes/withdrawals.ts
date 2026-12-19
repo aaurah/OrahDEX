@@ -1,4 +1,5 @@
 import { Router, type IRouter } from "express";
+import { creditBalanceCanonical } from "../lib/canonicalCredit.js";
 import { db, pool } from "@workspace/db";
 import { assertLedgerIdentityAllowed } from "../lib/reservedLedgerIdentity.mjs";
 import { withdrawalRequestsTable, platformSettingsTable } from "@workspace/db/schema";
@@ -732,14 +733,7 @@ router.patch(["/withdrawals/:id", "/admin/withdrawals/:id/status"], requireAdmin
 
     // If cancelling — refund the deducted balance back to the user
     if (status === "cancelled") {
-      await client.query(
-        `INSERT INTO user_balances (wallet_address, asset_symbol, available, updated_at)
-         VALUES ($1::varchar, $2::varchar, $3::numeric, now())
-         ON CONFLICT (wallet_address, asset_symbol)
-         DO UPDATE SET available = user_balances.available + EXCLUDED.available,
-                       updated_at = now()`,
-        [wr.wallet_address, wr.asset, wr.amount],
-      );
+      await creditBalanceCanonical(client, wr.wallet_address, wr.asset, String(wr.amount));
     }
 
     await client.query(
@@ -839,13 +833,7 @@ router.post("/admin/balance-adjust", requireAdminToken, async (req, res) => {
         [amountExact, walletAddress, asset],
       );
     } else {
-      await client.query(
-        `INSERT INTO user_balances (wallet_address, asset_symbol, available, updated_at)
-         VALUES ($1::varchar, $2::varchar, $3::numeric, now())
-         ON CONFLICT (wallet_address, asset_symbol)
-         DO UPDATE SET available = user_balances.available + EXCLUDED.available, updated_at = now()`,
-        [walletAddress, asset, amountExact],
-      );
+      await creditBalanceCanonical(client, walletAddress, asset, amountExact);
     }
 
     await client.query("COMMIT");

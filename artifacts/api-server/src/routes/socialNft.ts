@@ -4,6 +4,7 @@ import { logger } from "../lib/logger.js";
 import { pushNotification, getNotifications, clearNotifications } from "../lib/notifQueue.js";
 import { getCachedLEPrices, fetchLECoinPriceUSD } from "../lib/lePriceCache.js";
 import { verifyWalletRequestProof } from "../lib/walletRequestAuth.js";
+import { requireSocialMutationAuth } from "../lib/socialMutationAuth.js";
 
 const router: IRouter = Router();
 const ADDRESS_LIKE_RE = /^0x[0-9a-f]+$/i;
@@ -138,6 +139,15 @@ router.post("/social/posts", async (req, res) => {
     const chain = (typeof reqChain === "string" && SUPPORTED_CHAINS.has(reqChain.toUpperCase()))
       ? reqChain.toUpperCase()
       : "BSV";
+    const mintPriceNum = parseFloat(mint_price ?? "0");
+    if (!Number.isFinite(mintPriceNum) || mintPriceNum < 0) {
+      res.status(400).json({ error: "mint_price must be a finite non-negative number" }); return;
+    }
+    if (!requireSocialMutationAuth(req, res, creator, "post", {
+      creator: String(creator).toLowerCase(), title,
+      mint_price: String(mint_price ?? "0"), mint_currency, chain,
+      max_supply: max_supply ?? null,
+    })) return;
 
     const currencyUsdPrice = await getCurrencyUsdPrice(mint_currency || chain);
     const priceUsd = (parseFloat(mint_price ?? "0") * currencyUsdPrice).toFixed(2);
@@ -309,18 +319,19 @@ router.post("/social/posts/:id/like", async (req, res) => {
     if (!isValidAddress(wallet_address)) {
       res.status(400).json({ error: "wallet_address must be a valid EVM (0x…) or BSV address" }); return;
     }
+    if (!requireSocialMutationAuth(req, res, wallet_address, "like", { postId: req.params.id })) return;
 
     const { rows: existing } = await pool.query(
-      "SELECT id FROM post_likes WHERE post_id = $1 AND wallet_address = $2",
+      "SELECT id FROM post_likes WHERE post_id = $1 AND LOWER(wallet_address) = LOWER($2)",
       [req.params.id, wallet_address],
     );
 
     if (existing.length > 0) {
-      await pool.query("DELETE FROM post_likes WHERE post_id = $1 AND wallet_address = $2", [req.params.id, wallet_address]);
+      await pool.query("DELETE FROM post_likes WHERE post_id = $1 AND LOWER(wallet_address) = LOWER($2)", [req.params.id, wallet_address]);
       await pool.query("UPDATE social_posts SET like_count = GREATEST(0, like_count - 1) WHERE id = $1", [req.params.id]);
       res.json({ liked: false });
     } else {
-      await pool.query("INSERT INTO post_likes (id, post_id, wallet_address) VALUES ($1,$2,$3)", [uid(), req.params.id, wallet_address]);
+      await pool.query("INSERT INTO post_likes (id, post_id, wallet_address) VALUES ($1,$2,$3)", [uid(), req.params.id, wallet_address.toLowerCase()]);
       await pool.query("UPDATE social_posts SET like_count = like_count + 1 WHERE id = $1", [req.params.id]);
       const { rows: likedPost } = await pool.query("SELECT creator, title FROM social_posts WHERE id = $1", [req.params.id]);
       if (likedPost[0]?.creator && likedPost[0].creator.toLowerCase() !== wallet_address.toLowerCase()) {
@@ -346,6 +357,7 @@ router.post("/social/posts/:id/comment", async (req, res) => {
       res.status(400).json({ error: "wallet_address must be a valid EVM (0x…) or BSV address" }); return;
     }
     if (content.length > 2000) { res.status(400).json({ error: "comment must be ≤ 2000 characters" }); return; }
+    if (!requireSocialMutationAuth(req, res, wallet_address, "comment", { postId: req.params.id, content })) return;
 
     const { rows: creatorRows } = await pool.query(
       "SELECT username FROM creator_profiles WHERE LOWER(address) = LOWER($1) LIMIT 1",
@@ -579,6 +591,7 @@ socialPool.query(`CREATE TABLE IF NOT EXISTS follows (
 router.post("/social/follow-official", async (req, res) => {
   const address = String(req.body?.address ?? "").trim().toLowerCase();
   if (!address || address === OFFICIAL_PROFILE) return res.json({ ok: true, skipped: true });
+  if (!requireSocialMutationAuth(req, res, req.body?.address, "follow-official", { address })) return;
   try {
     await socialPool.query(
       `INSERT INTO follows (follower_address, followee_address) VALUES ($1, $2) ON CONFLICT DO NOTHING`,

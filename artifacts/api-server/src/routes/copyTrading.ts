@@ -1,4 +1,5 @@
 import { Router, type IRouter } from "express";
+import { creditBalanceCanonical } from "../lib/canonicalCredit.js";
 import { db, pool } from "@workspace/db";
 import { assertLedgerIdentityAllowed } from "../lib/reservedLedgerIdentity.mjs";
 import {
@@ -389,13 +390,7 @@ router.post("/copy/vaults/:id/withdraw", async (req, res) => {
       );
 
       if (netPayout > 0) {
-        await dbClient.query(
-          `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, updated_at)
-           VALUES ($1, 'USDT', $2, '0', now())
-           ON CONFLICT (wallet_address, asset_symbol)
-           DO UPDATE SET available = user_balances.available + $2, updated_at = now()`,
-          [walletKey, netPayout.toFixed(8)],
-        );
+        await creditBalanceCanonical(dbClient, walletKey, 'USDT', netPayout.toFixed(8));
       }
 
       await dbClient.query("COMMIT");

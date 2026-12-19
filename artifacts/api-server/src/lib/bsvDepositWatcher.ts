@@ -22,6 +22,7 @@
  */
 
 import { pool } from "@workspace/db";
+import { creditBalanceCanonical } from "./canonicalCredit.js";
 import { assertLedgerIdentityAllowed } from "./reservedLedgerIdentity.mjs";
 import { logger } from "./logger.js";
 import { BSV_NET } from "./bsvNetworkConfig.js";
@@ -190,13 +191,7 @@ export async function applyDeltaCredit(params: {
       [boundWallet.bsv_address, ownerWallet, params.confirmedSat],
     );
 
-    await client.query(
-      `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, updated_at)
-       VALUES ($1, 'BSV', $2, '0', now())
-       ON CONFLICT (wallet_address, asset_symbol)
-       DO UPDATE SET available = user_balances.available + $2, updated_at = now()`,
-      [ownerWallet, deltaBsv],
-    );
+    await creditBalanceCanonical(client, ownerWallet, 'BSV', deltaBsv);
 
     await client.query("COMMIT");
     return { status: "credited", deltaSat: Number(deltaSat) };

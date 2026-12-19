@@ -56,6 +56,10 @@ test("every ledger mutator rejects reserved/garbage before touching DB", async (
     "./logger.js": { logger: { info() {}, warn() {}, error() {}, debug() {} } },
     "./reservedLedgerIdentity.mjs": await import("../src/lib/reservedLedgerIdentity.mjs"),
     "./money.js": await loadTs("../src/lib/money.ts", {}),
+    "./canonicalCredit.js": {
+      creditBalanceCanonical: async () => { throw new Error("DB_REACHED"); },
+      ensureBalanceCanonical: async () => { throw new Error("DB_REACHED"); },
+    },
   });
   const calls = [
     () => ledger.creditAvailable("BOT_LIQUIDITY_ENGINE", "USDT", "1"),
@@ -119,6 +123,7 @@ test("real-key EVM deposit verification derives address from decrypted key", asy
   const mod = await loadTs("../src/lib/depositAddresses.ts", {
     "@workspace/db": { pool: { query: async () => { throw new Error("no DB in this test"); } } },
     "./reservedLedgerIdentity.mjs": await import("../src/lib/reservedLedgerIdentity.mjs"),
+    "./canonicalCredit.js": { creditBalanceCanonical: async () => { throw new Error("no DB in this test"); } },
   }, { process: { env: { EVM_WALLET_SECRET: secret } } });
 
   assert.equal(mod.verifyDepositKeyMatchesAddress(stored, address), true);
