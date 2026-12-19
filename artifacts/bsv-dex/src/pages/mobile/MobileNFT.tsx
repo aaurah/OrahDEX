@@ -22,7 +22,7 @@ import { signCreatorTradeChallenge } from "@/lib/tradeSig";
 import { signWalletMessage } from "@/lib/tradeAuth";
 import {
   buildFollowContext, buildPostContext, buildLikeContext, buildCommentContext,
-  buildSocialMintContext, paidNftSupport, decimalToWeiExact, isEvmAddress,
+  buildSocialMintContext, paidNftSupport, decimalToWeiExact, requiredConfirmations, isEvmAddress,
   signSocialMutation, signCreatorProfileAction,
 } from "@/lib/signedChallenge";
 import { runPaidNftFlow, PaidFlowError } from "@/lib/nftPaidFlow";
@@ -91,7 +91,7 @@ interface Post {
   chain: string; mint_price: string; mint_currency: string; mint_price_usd: string;
   mint_count: number; max_supply: number | null; like_count: number;
   comment_count: number; is_verified: boolean; tags: string;
-  inscription_id: string; created_at: string;
+  inscription_id: string | null; created_at: string;
 }
 interface Comment {
   id: string; wallet_address: string; display_name: string;
@@ -1778,10 +1778,10 @@ function PostDetailSheet({ post, onClose, onMint, onSell, onLike, liked, onCreat
           <div className="mt-3 rounded-xl p-3 flex items-center gap-2" style={{ background: "var(--color-surface)" }}>
             <Layers size={14} style={{ color: "var(--color-accent)" }} />
             <div className="flex-1 min-w-0">
-              <div className="text-[10px]" style={{ color: "var(--color-text-secondary)" }}>BSV Inscription ID</div>
-              <div className="text-xs font-mono truncate" style={{ color: "var(--color-text)" }}>{post.inscription_id}</div>
+              <div className="text-[10px]" style={{ color: "var(--color-text-secondary)" }}>Post reference (off-chain, not an on-chain inscription)</div>
+              <div className="text-xs font-mono truncate" style={{ color: "var(--color-text)" }}>{post.inscription_id ?? "none"}</div>
             </div>
-            <button onClick={() => navigator.clipboard.writeText(post.inscription_id).catch(() => {})}><Copy size={14} style={{ color: "var(--color-text-secondary)" }} /></button>
+            <button onClick={() => post.inscription_id && navigator.clipboard.writeText(post.inscription_id).catch(() => {})}><Copy size={14} style={{ color: "var(--color-text-secondary)" }} /></button>
           </div>
           {post.tags && (() => { try { const t: string[] = JSON.parse(post.tags); return <div className="flex flex-wrap gap-1.5 mt-3">{t.map(g => <span key={g} className="text-xs px-2 py-0.5 rounded-full" style={{ background: "rgba(0,255,136,0.1)", color: "var(--color-accent)" }}>#{g}</span>)}</div>; } catch { return null; } })()}
         </div>
@@ -1932,7 +1932,12 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
       // post-payment failures retry submission only, never re-pay.
       const support = paidNftSupport(post.chain, post.mint_currency);
       await runPaidNftFlow({
-        preflight: () => {
+        preflight: async () => {
+          const statusRes = await fetch(`${API}/social/mint-status`).catch(() => null);
+          const statusData = statusRes?.ok ? await statusRes.json().catch(() => null) : null;
+          if (!statusData?.mintEnabled) {
+            throw new Error("NFT minting is currently disabled. No payment was taken.");
+          }
           if (!support.ok) throw new Error(support.reason);
           if (!isEvmAddress(actorAddress) || !isEvmAddress(address) ||
               actorAddress.toLowerCase() !== address.toLowerCase()) {
@@ -1957,7 +1962,7 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
           });
         },
         wait: async (txHash) => {
-          const status = await waitForEvmTransaction(txHash, support.chainId!);
+          const status = await waitForEvmTransaction(txHash, support.chainId!, requiredConfirmations(post.chain));
           if (status === "reverted") {
             throw new Error("Payment transaction reverted — no mint payment was taken (gas only).");
           }
@@ -1991,8 +1996,8 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
           <div className="text-center py-8">
             <div className="text-5xl mb-3">{mode === "buy" ? "🎉" : "🏷️"}</div>
             <h3 className="text-xl font-bold mb-1" style={{ color: "var(--color-text)" }}>{mode === "buy" ? "Collected!" : "Listed!"}</h3>
-            <p className="text-sm mb-3" style={{ color: "var(--color-text-secondary)" }}>{mode === "buy" ? `${qty > 1 ? `${qty}× ` : ""}${post.title} permanently on ${post.chain ?? "BSV"}.` : `${post.title} is now listed for sale.`}</p>
-            {mode === "buy" && <div className="text-xs font-mono px-3 py-1.5 rounded-xl inline-block mb-4" style={{ background: "var(--color-surface)", color: "var(--color-accent)" }}>{post.inscription_id.slice(0, 24)}…</div>}
+            <p className="text-sm mb-3" style={{ color: "var(--color-text-secondary)" }}>{mode === "buy" ? `${post.title} recorded as your social mint (off-chain record).` : `${post.title} is now listed for sale.`}</p>
+            {mode === "buy" && post.inscription_id && <div className="text-xs font-mono px-3 py-1.5 rounded-xl inline-block mb-4" style={{ background: "var(--color-surface)", color: "var(--color-accent)" }}>{post.inscription_id.slice(0, 24)}…</div>}
             <button onClick={onClose} className="w-full py-3 rounded-xl font-bold text-sm" style={{ background: "var(--color-surface)", color: "var(--color-text)" }}>Done</button>
           </div>
         ) : (
@@ -2099,7 +2104,7 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
                 </div>
 
                 {/* Remaining details */}
-                {[["Chain", `${post.chain ?? "BSV"} (on-chain inscription)`], ["Minted", `${fmtNum(post.mint_count)}${post.max_supply ? ` / ${fmtNum(post.max_supply)}` : " (open edition)"}`], ["Inscription", `${post.inscription_id.slice(0, 20)}…`]].map(([l, v]) => (
+                {[["Chain", `${post.chain ?? "BSV"} (off-chain post record)`], ["Minted", `${fmtNum(post.mint_count)}${post.max_supply ? ` / ${fmtNum(post.max_supply)}` : " (open edition)"}`], ["Post reference", post.inscription_id ? `${post.inscription_id.slice(0, 20)}… (legacy, not on-chain)` : "none — not an on-chain inscription"]].map(([l, v]) => (
                   <div key={l} className="flex justify-between py-2.5 border-b" style={{ borderColor: "var(--color-border)" }}>
                     <span className="text-sm" style={{ color: "var(--color-text-secondary)" }}>{l}</span>
                     <span className="text-sm font-medium" style={{ color: "var(--color-text)" }}>{v}</span>
@@ -2485,7 +2490,7 @@ function CreateTab({ onSuccess }: { onSuccess: () => void }) {
       <div className="text-6xl mb-4">✨</div>
       <h3 className="text-xl font-bold mb-2" style={{ color: "var(--color-text)" }}>Posted on {CHAIN_LABEL[form.chain] ?? form.chain}!</h3>
       <p className="text-sm text-center px-6" style={{ color: "var(--color-text-secondary)" }}>
-        Your post is permanently inscribed on {form.chain}. Your creator coin was auto-created.
+        Your post was recorded off-chain. Your creator coin was auto-created.
       </p>
     </div>
   );
@@ -2494,7 +2499,7 @@ function CreateTab({ onSuccess }: { onSuccess: () => void }) {
     <div className="p-4 pb-32 overflow-y-auto h-full">
       <h2 className="text-lg font-bold mb-1" style={{ color: "var(--color-text)" }}>Create Post</h2>
       <p className="text-xs mb-4" style={{ color: "var(--color-text-secondary)" }}>
-        Every post = NFT inscription + tradeable creator coin. Choose your chain below.
+        Every post is an off-chain social record with a creator coin. Choose your chain below.
       </p>
 
       {/* Media preview */}

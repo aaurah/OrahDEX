@@ -338,6 +338,15 @@ export const NFT_NATIVE_CURRENCY: Record<string, string> = {
   BNB: "BNB", MATIC: "MATIC", POL: "MATIC", AVAX: "AVAX",
 };
 
+/** Confirmations the backend requires before claiming a payment. */
+export const NFT_REQUIRED_CONFIRMATIONS: Record<string, number> = {
+  ETH: 6, BASE: 12, ARB: 12, OP: 12, BNB: 15, MATIC: 30, POL: 30, AVAX: 6,
+};
+
+export function requiredConfirmations(chain: string | null | undefined): number {
+  return NFT_REQUIRED_CONFIRMATIONS[String(chain ?? "").toUpperCase()] ?? 6;
+}
+
 export interface PaidNftSupport {
   ok: boolean;
   chainId?: number;

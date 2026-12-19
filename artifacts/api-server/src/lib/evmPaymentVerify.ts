@@ -10,6 +10,7 @@ import {
   decimalToWei,
   nativeCurrencyForChain,
   PAYMENT_TX_MAX_AGE_SECONDS,
+  requiredConfirmationsForChain,
   verifyEvmPaymentBinding,
 } from "./evmPaymentBinding.mjs";
 
@@ -113,7 +114,7 @@ export async function verifyNativeEvmPayment(params: {
     expectedFrom: params.expectedFrom,
     expectedTo: params.expectedTo,
     minValueWei,
-    minConfirmations: 1,
+    minConfirmations: requiredConfirmationsForChain(chain) ?? 6,
     expectedChainId: chainIdForChain(chain),
     rpcChainId,
     txBlockTimestamp,

@@ -191,3 +191,41 @@ test("B4: challenge endpoint requires fields; update recomputes from body", asyn
   assert.match(src, /creatorProfileUpdateContext\(body\)/);
   assert.match(src, /creatorProfileDeleteContext\(confirm\)/);
 });
+
+/* ── ChatGPT audit extras F04/F05/F11/F12 + disable flag + confirmations ── */
+test("extras: payment requires >1 confirmation per chain, fail-closed", async () => {
+  const { requiredConfirmationsForChain } = await import("../src/lib/evmPaymentBinding.mjs");
+  assert.equal(requiredConfirmationsForChain("ETH"), 6);
+  assert.equal(requiredConfirmationsForChain("BASE"), 12);
+  assert.equal(requiredConfirmationsForChain("BSV"), null);
+  const now = 1_800_000_000;
+  const base = {
+    tx: { from: BUYER, to: SELLER, value: "0x" + decimalToWei("0.05").toString(16), chainId: "0x1" },
+    receipt: { status: "0x1", blockNumber: "0x64" },
+    expectedFrom: BUYER, expectedTo: SELLER, minValueWei: decimalToWei("0.05"),
+    expectedChainId: 1, rpcChainId: 1,
+    txBlockTimestamp: now - 300, headBlockTimestamp: now, maxAgeSeconds: 3600,
+    minConfirmations: requiredConfirmationsForChain("ETH"),
+  };
+  // 1 confirmation (head = tx block + 1) must refuse now.
+  assert.equal(verifyEvmPaymentBinding({ ...base, headBlock: 101 }).ok, false);
+  assert.equal(verifyEvmPaymentBinding({ ...base, headBlock: 105 }).ok, false);
+  assert.equal(verifyEvmPaymentBinding({ ...base, headBlock: 106 }).ok, true);
+  const verify = await readSrc("../src/lib/evmPaymentVerify.ts");
+  assert.match(verify, /requiredConfirmationsForChain\(chain\)/);
+  assert.doesNotMatch(verify, /minConfirmations: 1/);
+});
+
+test("extras: NFT disable flag covers social mint; no fake inscription; no mock seeding", async () => {
+  const social = await readSrc("../src/routes/socialNft.ts");
+  assert.match(social, /\/social\/mint-status/);
+  const mint = social.slice(social.indexOf('"/social/posts/:id/mint"'));
+  assert.match(mint, /NFT_ENABLED === "false"/);
+  assert.match(mint, /503/);
+  // Fake inscription id generation is gone; stored as null.
+  assert.doesNotMatch(social, /replace\(\/-\/g, ""\)\}i0/);
+  assert.match(social, /const inscriptionId = null;/);
+  const nft = await readSrc("../src/routes/nft.ts");
+  assert.doesNotMatch(nft, /MOCK_COLLECTIONS|mockNftsForCollection|mockActivity/);
+  assert.doesNotMatch(nft, /insert\(nftCollectionsTable\)|insert\(nftsTable\)/);
+});

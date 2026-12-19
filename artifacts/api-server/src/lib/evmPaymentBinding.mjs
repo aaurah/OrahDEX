@@ -43,6 +43,21 @@ export function chainIdForChain(chain) {
  */
 export const PAYMENT_TX_MAX_AGE_SECONDS = 3600;
 
+/**
+ * Required confirmations before a payment can be claimed. One
+ * confirmation is reorg-unsafe: a payment could be claimed, ownership
+ * moved, then the payment block reorged away. Counts are roughly
+ * 1-2 minutes of chain time per network.
+ */
+export const PAYMENT_CONFIRMATIONS_BY_CHAIN = {
+  ETH: 6, BASE: 12, ARB: 12, OP: 12, BNB: 15, MATIC: 30, POL: 30, AVAX: 6,
+};
+
+export function requiredConfirmationsForChain(chain) {
+  if (typeof chain !== "string") return null;
+  return PAYMENT_CONFIRMATIONS_BY_CHAIN[chain.toUpperCase()] ?? null;
+}
+
 export function nativeCurrencyForChain(chain) {
   if (typeof chain !== "string") return null;
   return EVM_CHAIN_NATIVE_CURRENCY[chain.toUpperCase()] ?? null;

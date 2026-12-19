@@ -408,3 +408,17 @@ test("B1/B2: pages wire signing and never pay-then-unsigned-mint", async () => {
   // Mobile paid quantity is clamped to one mint per payment tx.
   assert.match(mobile, /effectiveQty = mintPrice > 0 \? 1 : qty/);
 });
+
+test("extras: confirmations mirror + mint-status preflight + honest inscription copy", async () => {
+  const { requiredConfirmations } = await import("../src/lib/signedChallenge.ts");
+  assert.equal(requiredConfirmations("ETH"), 6);
+  assert.equal(requiredConfirmations("BASE"), 12);
+  assert.equal(requiredConfirmations("BSV"), 6);
+  const desktop = await readFile(new URL("../src/pages/NFT.tsx", import.meta.url), "utf8");
+  const mobile = await readFile(new URL("../src/pages/mobile/MobileNFT.tsx", import.meta.url), "utf8");
+  for (const src of [desktop, mobile]) {
+    assert.match(src, /\/social\/mint-status/);
+    assert.match(src, /requiredConfirmations\(post\.chain\)/);
+    assert.doesNotMatch(src, /BSV Inscription|\(on-chain inscription\)|permanently inscribed/);
+  }
+});

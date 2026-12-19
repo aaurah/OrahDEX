@@ -255,12 +255,14 @@ export function sendErc20Transfer({
 export async function waitForEvmTransaction(
   hash: string,
   targetChainId: number,
+  confirmations = 1,
 ): Promise<"success" | "reverted"> {
   const config = getAppKitWagmiConfig();
   const receipt = await wagmiWaitForTransactionReceipt(config, {
     hash: hash as `0x${string}`,
     chainId: targetChainId,
-    timeout: 45_000,
+    confirmations,
+    timeout: Math.max(45_000, confirmations * 20_000),
   });
   return receipt.status;
 }

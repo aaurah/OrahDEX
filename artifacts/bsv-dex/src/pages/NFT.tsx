@@ -22,7 +22,7 @@ import { signWalletMessage } from "@/lib/tradeAuth";
 import {
   buildPostContext, buildLikeContext, buildCommentContext,
   buildSocialMintContext, buildNftBuyContext, buildNftBidContext,
-  paidNftSupport, decimalToWeiExact, undeliverableListingReason, isEvmAddress,
+  paidNftSupport, decimalToWeiExact, requiredConfirmations, undeliverableListingReason, isEvmAddress,
   signSocialMutation, signCreatorProfileAction,
 } from "@/lib/signedChallenge";
 import { sendEvmTransfer, switchEvmNetwork, waitForEvmTransaction } from "@/lib/reown";
@@ -70,7 +70,7 @@ interface Post {
   chain: string; mint_price: string; mint_currency: string; mint_price_usd: string;
   mint_count: number; max_supply: number | null; like_count: number;
   comment_count: number; is_verified: boolean; tags: string;
-  inscription_id: string; created_at: string;
+  inscription_id: string | null; created_at: string;
 }
 interface Comment {
   id: string; wallet_address: string; display_name: string;
@@ -1515,7 +1515,7 @@ function PostDetailSheet({ post, onClose, onMint, onSell, onLike, liked, onCreat
             </div>
             {post.inscription_id && (
               <div className="flex items-center gap-1 text-[10px] text-muted-foreground font-mono p-2 rounded-lg bg-muted/20">
-                <Layers size={12} />BSV Inscription: {post.inscription_id}
+                <Layers size={12} />Legacy post reference (off-chain, not an on-chain inscription): {post.inscription_id}
               </div>
             )}
             <div className="border-t border-border pt-3 space-y-2">
@@ -1637,7 +1637,12 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
       // be recorded. After payment, failures retry submission only.
       const support = paidNftSupport(post.chain, post.mint_currency);
       const { result } = await runPaidNftFlow({
-        preflight: () => {
+        preflight: async () => {
+          const statusRes = await fetch(`${API}/social/mint-status`).catch(() => null);
+          const statusData = statusRes?.ok ? await statusRes.json().catch(() => null) : null;
+          if (!statusData?.mintEnabled) {
+            throw new Error("NFT minting is currently disabled. No payment was taken.");
+          }
           if (!support.ok) throw new Error(support.reason);
           if (!isEvmAddress(actorAddress) || !isEvmAddress(address) ||
               actorAddress.toLowerCase() !== address!.toLowerCase()) {
@@ -1662,7 +1667,7 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
           });
         },
         wait: async (txHash) => {
-          const status = await waitForEvmTransaction(txHash, support.chainId!);
+          const status = await waitForEvmTransaction(txHash, support.chainId!, requiredConfirmations(post.chain));
           if (status === "reverted") {
             throw new Error("Payment transaction reverted — no mint payment was taken (gas only).");
           }
@@ -1698,7 +1703,7 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
             <h3 className="text-xl font-bold text-foreground mb-1">{mode === "buy" ? "Collected!" : "Listed!"}</h3>
             <p className="text-sm text-muted-foreground mb-2">{post.title}</p>
             {mode === "buy" && success.inscriptionId && (
-              <p className="text-[10px] text-muted-foreground font-mono">Inscription: {String(success.inscriptionId).slice(0, 20)}…</p>
+              <p className="text-[10px] text-muted-foreground font-mono">Post reference: {String(success.inscriptionId).slice(0, 20)}…</p>
             )}
             <button onClick={onClose} className="mt-4 px-6 py-2 rounded-xl text-sm font-bold" style={{ background: "#00ff88", color: "#000" }}>Done</button>
           </div>
@@ -2036,7 +2041,7 @@ function BuyBidModal({ listing, nft, mode, walletAddress, onClose, onDone }: {
             });
           },
           wait: async (txHash) => {
-            const status = await waitForEvmTransaction(txHash, buySupport.chainId!);
+            const status = await waitForEvmTransaction(txHash, buySupport.chainId!, requiredConfirmations(listing.chain));
             if (status === "reverted") {
               throw new Error("Payment transaction reverted — no purchase payment was taken (gas only).");
             }

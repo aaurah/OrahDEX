@@ -129,7 +129,12 @@ router.get("/social/posts/:id", async (req, res) => {
 
 const SUPPORTED_CHAINS = new Set(["BSV","ETH","BASE","BNB","MATIC","ARB","OP","SOL","BTC","BCH"]);
 
-/* ── POST /social/posts — create post + mint as multichain inscription ──────── */
+/* ── GET /social/mint-status — lets the UI refuse before taking payment ──── */
+router.get("/social/mint-status", (_req, res) => {
+  res.json({ mintEnabled: process.env.NFT_ENABLED !== "false" });
+});
+
+/* ── POST /social/posts — create a social post (off-chain record) ────────── */
 router.post("/social/posts", async (req, res) => {
   try {
     const { creator, creator_name, title, description, image_url, mint_price, mint_currency = "BSV", category = "art", max_supply, tags, chain: reqChain } = req.body as Record<string, any>;
@@ -175,7 +180,11 @@ router.post("/social/posts", async (req, res) => {
 
     const currencyUsdPrice = await getCurrencyUsdPrice(mint_currency || chain);
     const priceUsd = (parseFloat(mint_price ?? "0") * currencyUsdPrice).toFixed(2);
-    const inscriptionId = `${uid().replace(/-/g, "")}i0`;
+    // No on-chain inscription is created for a social post. The old code
+    // fabricated an inscription-style id (random uid + "i0") and the UI
+    // presented it as a BSV inscription — a fake claim. Store null until
+    // a real inscription flow exists.
+    const inscriptionId = null;
 
     const id = `post-${uid().slice(0, 8)}`;
     await pool.query(
@@ -202,6 +211,10 @@ router.post("/social/posts", async (req, res) => {
 // Free posts (mint_price 0) need only the signed minter.
 router.post("/social/posts/:id/mint", async (req, res) => {
   try {
+    // The NFT disable flag must cover social mint too, not only /nft/*.
+    if (process.env.NFT_ENABLED === "false") {
+      res.status(503).json({ error: "NFT minting is currently disabled." }); return;
+    }
     const { minter, tx_hash } = req.body as Record<string, string>;
     if (!minter) { res.status(400).json({ error: "minter is required" }); return; }
 
@@ -274,7 +287,7 @@ router.post("/social/posts/:id/mint", async (req, res) => {
       });
     }
 
-    res.json({ success: true, mintCount: newMintCount, inscriptionId: post.inscription_id });
+    res.json({ success: true, mintCount: newMintCount, inscriptionId: null });
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });
   }
