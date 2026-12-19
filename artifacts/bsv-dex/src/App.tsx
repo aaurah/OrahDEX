@@ -121,6 +121,7 @@ const AdminFeeConfig      = lazy(() => import("@/pages/admin/FeeConfig").then(m 
 const AdminAnnouncements  = lazy(() => import("@/pages/admin/Announcements").then(m => ({ default: m.AdminAnnouncements })));
 const AdminEmailInbox     = lazy(() => import("@/pages/admin/EmailInbox").then(m => ({ default: m.AdminEmailInbox })));
 const AdminSystemHealth   = lazy(() => import("@/pages/admin/SystemHealth").then(m => ({ default: m.AdminSystemHealth })));
+const AdminOperatorGates  = lazy(() => import("@/pages/admin/OperatorGates").then(m => ({ default: m.AdminOperatorGates })));
 const AdminLiquidityBot   = lazy(() => import("@/pages/admin/LiquidityBot").then(m => ({ default: m.AdminLiquidityBot })));
 const AdminCopyVault      = lazy(() => import("@/pages/admin/CopyVaultAdmin").then(m => ({ default: m.AdminCopyVault })));
 const AdminPrediction     = lazy(() => import("@/pages/admin/PredictionAdmin"));
@@ -567,6 +568,7 @@ function Router() {
       <Route path="/admin/mail">          <AdminRoute><AdminEmailInbox /></AdminRoute></Route>
       <Route path="/admin/integrations"> <AdminRoute><AdminIntegrations /></AdminRoute></Route>
       <Route path="/admin/health">    <AdminRoute><AdminSystemHealth /></AdminRoute></Route>
+      <Route path="/admin/operator-gates"><AdminRoute><AdminOperatorGates /></AdminRoute></Route>
       <Route path="/admin/liquidity"> <AdminRoute><AdminLiquidityBot /></AdminRoute></Route>
       <Route path="/admin/copy-vaults"><AdminRoute><AdminCopyVault /></AdminRoute></Route>
       <Route path="/admin/prediction"><AdminRoute><AdminPrediction /></AdminRoute></Route>
