@@ -322,6 +322,8 @@ async function tickRounds(symbol: string) {
 }
 
 router.get("/prediction/rounds/:symbol", async (req, res) => {
+  // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
   try {
     const symbol = req.params.symbol.toUpperCase();
     await tickRounds(symbol);
@@ -346,6 +348,8 @@ router.get("/prediction/rounds/:symbol", async (req, res) => {
 });
 
 router.post("/prediction/bet", async (req, res) => {
+  // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
   try {
     const { roundId, symbol, wallet, position, amount, leverage = 1 } = req.body ?? {};
     if (
@@ -442,6 +446,8 @@ router.post("/prediction/bet", async (req, res) => {
 });
 
 router.post("/prediction/claim", async (req, res) => {
+  // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
   try {
     const { roundId, symbol, wallet } = req.body ?? {};
     if (

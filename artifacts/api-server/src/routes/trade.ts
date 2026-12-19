@@ -727,6 +727,8 @@ router.post("/trade/exchange/advanced", async (req, res) => {
 
 // ── POST /trade/exchange/mint ───────────────────────────────────────────────────
 router.post("/trade/exchange/mint", requireAdminToken, async (req, res) => {
+  // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
   const rawWalletAddress = req.body?.walletAddress;
   const asset = normalizeAssetSymbol(req.body?.asset) ?? "USDC";
   let walletAddress: string;
@@ -762,6 +764,8 @@ router.post("/trade/exchange/mint", requireAdminToken, async (req, res) => {
 
 // ── POST /trade/exchange/burn ───────────────────────────────────────────────────
 router.post("/trade/exchange/burn", requireAdminToken, async (req, res) => {
+  // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
   const rawWalletAddress = req.body?.walletAddress;
   const asset = normalizeAssetSymbol(req.body?.asset) ?? "USDC";
   let walletAddress: string;

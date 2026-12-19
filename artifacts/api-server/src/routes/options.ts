@@ -152,6 +152,8 @@ router.get("/options/contracts", async (req, res) => {
 
 // ── POST /options/contracts (admin only) ──────────────────────────────────────
 router.post("/options/contracts", requireAdminToken, async (req, res) => {
+  // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
   try {
     const { underlyingSymbol, optionType, strike, expiry, impliedVolatility } = req.body;
     if (!underlyingSymbol || !optionType || !strike || !expiry || !impliedVolatility) {
@@ -216,6 +218,8 @@ router.post("/options/contracts", requireAdminToken, async (req, res) => {
 
 // ── POST /options/order ───────────────────────────────────────────────────────
 router.post("/options/order", async (req, res) => {
+  // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
   try {
     const { walletAddress, contractId, side, quantity, limitPremium } = req.body;
 
@@ -511,6 +515,8 @@ router.get("/options/positions", async (req, res) => {
 
 // ── POST /options/exercise/:positionId ───────────────────────────────────────
 router.post("/options/exercise/:positionId", async (req, res) => {
+  // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
   try {
     const positionId = String(req.params.positionId ?? "").trim();
     const walletAddress = typeof req.body?.walletAddress === "string" ? req.body.walletAddress.trim() : "";
@@ -643,6 +649,8 @@ router.post("/options/exercise/:positionId", async (req, res) => {
 // ── POST /options/cancel/:orderId ─────────────────────────────────────────────
 // Cancel an open option order and return its reserved collateral to the owner.
 router.post("/options/cancel/:orderId", async (req, res) => {
+  // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
   try {
     const orderId = String(req.params.orderId ?? "").trim();
     const walletAddress = typeof req.body?.walletAddress === "string" ? req.body.walletAddress.trim() : "";

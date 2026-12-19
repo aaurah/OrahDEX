@@ -118,6 +118,8 @@ router.get("/liquidity", async (req, res) => {
 // Body: { walletAddress, assetA, assetB, amountA, amountB, nonce?, signature? }
 // EVM wallets MUST include nonce + signature (from /liquidity/challenge).
 router.post("/liquidity", async (req, res) => {
+  // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
   const body = (req.body ?? {}) as Record<string, unknown>;
   const walletAddress = body.walletAddress;
 
@@ -203,6 +205,8 @@ router.post("/liquidity", async (req, res) => {
 // ── DELETE /liquidity/:positionId ──────────────────────────────────────────────
 // Body: { walletAddress, nonce?, signature? } — same auth rules as POST.
 router.delete("/liquidity/:positionId", async (req, res) => {
+  // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
   const body = (req.body ?? {}) as Record<string, unknown>;
   const walletAddress = body.walletAddress;
   const positionId    = parseInt(req.params.positionId, 10);

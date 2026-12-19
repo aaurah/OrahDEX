@@ -679,6 +679,10 @@ router.patch(["/withdrawals/:id", "/admin/withdrawals/:id/status"], requireAdmin
     confirmNoBroadcast?: boolean;
   };
 
+  if (status === "processing" || status === "completed") {
+    const gate = spotGateDecision("withdrawals", process.env);
+    if (!gate.allowed) { res.status(503).json(gate); return; }
+  }
   const VALID = ["cancelled", "processing", "completed"];
   if (!VALID.includes(status)) {
     res.status(400).json({ error: `status must be one of: ${VALID.join(", ")}` });
@@ -803,6 +807,8 @@ router.patch(["/withdrawals/:id", "/admin/withdrawals/:id/status"], requireAdmin
 // ── POST /admin/balance-adjust ────────────────────────────────────────────────
 // Admin: manually credit or deduct a user's internal balance for a given asset.
 router.post("/admin/balance-adjust", requireAdminToken, async (req, res) => {
+  // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
   const { walletAddress, asset, amount, type, reason } = req.body as {
     walletAddress: string; asset: string; amount: string; type: "credit" | "deduct"; reason?: string;
   };

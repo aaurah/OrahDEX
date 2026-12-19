@@ -84,6 +84,8 @@ router.get("/copy/vaults/:id", async (req, res) => {
 
 /* ── Create a vault (admin only) ───────────────────────────────────── */
 router.post("/copy/vaults", requireAdminToken, async (req, res) => {
+  // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
   try {
     const {
       leaderWallet, leaderName, name, description,
@@ -142,6 +144,8 @@ router.post("/copy/vaults", requireAdminToken, async (req, res) => {
 
 /* ── Deposit into a vault ──────────────────────────────────────────── */
 router.post("/copy/vaults/:id/deposit", async (req, res) => {
+  // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
   const { followerWallet, amountUsdt } = req.body ?? {};
   if (!followerWallet || typeof followerWallet !== "string") {
     res.status(400).json({ error: "followerWallet required" });
@@ -295,6 +299,8 @@ router.post("/copy/vaults/:id/deposit", async (req, res) => {
 
 /* ── Withdraw from vault (redeem shares) ───────────────────────────── */
 router.post("/copy/vaults/:id/withdraw", async (req, res) => {
+  // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
   try {
     const { followerWallet, positionId } = req.body ?? {};
     if (
@@ -458,6 +464,8 @@ router.get("/copy/my-positions", async (req, res) => {
 
 /* ── Execute a copy trade (called by orchestrator) ─────────────────── */
 router.post("/copy/vaults/:id/trade", async (req, res) => {
+  // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
   try {
     const { symbol, side, price, quantity, leaderOrderId, secret } = req.body ?? {};
 
@@ -567,6 +575,8 @@ router.post("/copy/vaults/:id/trade", async (req, res) => {
 
 /* ── Update vault share price (admin or orchestrator only) ─────────── */
 router.post("/copy/vaults/:id/sync-price", async (req, res) => {
+  // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
   try {
     const { newTvl, secret, status } = req.body ?? {};
     const adminSession = await getAdminSessionFromToken((req.cookies as Record<string, string> | undefined)?.admin_session);

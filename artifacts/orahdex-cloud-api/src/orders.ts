@@ -201,6 +201,10 @@ export async function getOrderbookConfig(env: OrderbookEnv): Promise<OrderbookCo
     blockers,
   });
   const blockers: OrderbookConfig["blockers"] = [];
+  // Separate D1 matcher has not implemented the API pilot caps or allowlists.
+  if (env.EVM_ORDERBOOK_ESCROW_ENABLED === "true" && env.EVM_ORDERBOOK_MATCHING_ENABLED === "true" && env.EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED === "true") {
+    return unavailable([{ code: "matching_disabled", message: "Cloudflare matching is disabled for the API-only spot pilot." }]);
+  }
   if (env.EVM_ORDERBOOK_ESCROW_ENABLED !== "true") {
     blockers.push({ code: "escrow_disabled", message: "Wallet escrow is not enabled on this backend." });
   }

@@ -324,6 +324,8 @@ router.post("/social/trade/challenge", challengeLimiter, (req, res) => {
 
 /* ── POST /social/creators/:address/trade ─────────────────────────────────── */
 router.post("/social/creators/:address/trade", async (req, res) => {
+  // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
   // Serialise per coin so concurrent trades cannot price off the same
   // reserve snapshot (F-3); DB FOR UPDATE + CAS below guard cross-instance.
   return coinTradeMutex.run((req.params.address ?? "").toLowerCase(), async () => {
@@ -772,6 +774,8 @@ router.get("/social/trending-coins", async (req, res) => {
 
 /* ── DELETE /social/creators/:address ────────────────────────────────────── */
 router.delete("/social/creators/:address", async (req, res) => {
+  // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
   let client: SqlClient | null = null;
   try {
     client = await pool.connect() as SqlClient;

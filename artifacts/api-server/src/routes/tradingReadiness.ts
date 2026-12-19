@@ -16,7 +16,7 @@ import {
   evaluateEthereumOrderbookReadiness,
   resolvePairNetworkIdentity,
 } from "../lib/tradingReadinessPolicy.js";
-import { spotReadinessStatus, spotGateDecision } from "../lib/spotTradingFlags.mjs";
+import { spotReadinessStatus, spotGateDecision, spotPilotDecision } from "../lib/spotTradingFlags.mjs";
 
 const router = Router();
 
@@ -272,6 +272,7 @@ router.get(["/trading/readiness", "/order-engine/status"], async (req, res) => {
       checkedAt: new Date().toISOString(),
       // Tranche 3B spot readiness flags (default OFF) + rollout limits.
       spotFlags: spotReadinessStatus(process.env),
+      spotPilot: spotPilotDecision(process.env),
       activation: {
         matcherEnabled,
         escrowEnabled,

@@ -44,3 +44,5 @@ export function evaluateOrderLimits(
   order: { symbol?: unknown; walletAddress?: unknown; quantity?: unknown; price?: unknown },
   env?: Record<string, string | undefined>,
 ): { allowed: boolean; code: string | null; error: string | null; notional?: string; limit?: string };
+
+export function spotPilotDecision(env?: Record<string, string | undefined>): { allowed: boolean; code: string | null; error: string | null };
