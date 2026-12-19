@@ -11,7 +11,6 @@ import {
   stringToHex,
   toBytes,
   type Address,
-  type AbiEvent,
   type Hex,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
@@ -84,9 +83,6 @@ const SCALE = 10n ** 18n;
 const CONFIRMATIONS = 3n;
 const MIN_ORDER_EXPIRY_SECONDS = 60 * 60;
 const MAX_ORDER_EXPIRY_SECONDS = 7 * 24 * 60 * 60 + 60;
-const RECOVERY_SCAN_BLOCKS = 65_000n;
-const RECOVERY_SCAN_CHUNK = 9_000n;
-const MAX_RECOVERY_LOGS = 35;
 
 export const ORDERBOOK_ESCROW_ABI = parseAbi([
   "function feeBps() view returns (uint16)",
@@ -97,9 +93,6 @@ export const ORDERBOOK_ESCROW_ABI = parseAbi([
   "event OrderSettled(bytes32 indexed settlementId,bytes32 indexed buyOrderId,bytes32 indexed sellOrderId,address buyer,address seller,uint256 baseAmount,uint256 grossQuoteAmount,uint256 feeAmount)",
   "event OrderCancelled(bytes32 indexed orderId,address indexed maker,uint256 refundAmount)",
 ]);
-const ORDER_OPENED_EVENT = ORDERBOOK_ESCROW_ABI.find(
-  (entry) => entry.type === "event" && entry.name === "OrderOpened",
-) as AbiEvent;
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -878,153 +871,10 @@ async function getOrders(env: OrderbookEnv, walletAddress: string, ctx?: Executi
   return json(result.results.map(serializeOrder));
 }
 
-async function recoverEvmOrders(request: Request, env: OrderbookEnv): Promise<Response> {
-  let body: Record<string, unknown>;
-  try {
-    body = await readJsonBody(request);
-  } catch {
-    return json({ error: "Invalid or oversized JSON body" }, 400);
-  }
-  const walletAddress = String(body.walletAddress ?? "");
-  if (!/^0x[0-9a-fA-F]{40}$/.test(walletAddress)) {
-    return json({ error: "A valid Ethereum wallet address is required" }, 400);
-  }
-
-  const escrow = env.EVM_ORDERBOOK_ESCROW_ETH?.trim() ?? "";
-  const deploymentBlockRaw = env.EVM_ORDERBOOK_ESCROW_ETH_DEPLOY_BLOCK?.trim() ?? "";
-  if (!isAddress(escrow) || !/^\d{1,12}$/.test(deploymentBlockRaw)) {
-    return json({ error: "Ethereum order recovery is not configured" }, 503);
-  }
-
-  const now = Date.now();
-  try {
-    const rateLimit = await env.DB.prepare(`
-      INSERT INTO evm_recovery_rate_limits (wallet_address, last_run)
-      VALUES (LOWER(?), ?)
-      ON CONFLICT(wallet_address) DO UPDATE SET last_run = excluded.last_run
-      WHERE evm_recovery_rate_limits.last_run < ?
-    `).bind(walletAddress, now, now - 60_000).run();
-    if (rateLimit.meta.changes !== 1) {
-      return json({ error: "Please wait before scanning this wallet again" }, 429);
-    }
-  } catch {
-    return json({ error: "Order recovery storage is unavailable" }, 503);
-  }
-
-  const client = publicClient(env);
-  let latestBlock: bigint;
-  let logs: Awaited<ReturnType<typeof client.getLogs>> = [];
-  try {
-    latestBlock = await client.getBlockNumber();
-    const deploymentBlock = BigInt(deploymentBlockRaw);
-    const scanFrom = deploymentBlock > latestBlock - RECOVERY_SCAN_BLOCKS
-      ? deploymentBlock
-      : (latestBlock > RECOVERY_SCAN_BLOCKS ? latestBlock - RECOVERY_SCAN_BLOCKS : 0n);
-    for (let fromBlock = scanFrom; fromBlock <= latestBlock;) {
-      const toBlock = fromBlock + RECOVERY_SCAN_CHUNK - 1n < latestBlock
-        ? fromBlock + RECOVERY_SCAN_CHUNK - 1n
-        : latestBlock;
-      const chunk = await client.getLogs({
-        address: escrow as Address,
-        event: ORDER_OPENED_EVENT,
-        args: { maker: walletAddress as Address },
-        fromBlock,
-        toBlock,
-      });
-      logs = logs.concat(chunk);
-      if (logs.length > MAX_RECOVERY_LOGS) {
-        return json({ error: "Too many recent escrow orders to recover in one scan" }, 413);
-      }
-      fromBlock = toBlock + 1n;
-    }
-  } catch {
-    return json({ error: "Could not scan Ethereum escrow events; retry shortly" }, 503);
-  }
-
-  const existingResult = await env.DB.prepare(
-    "SELECT order_key FROM evm_orders WHERE LOWER(wallet_address) = LOWER(?)",
-  ).bind(walletAddress).all<{ order_key: string }>();
-  const existingKeys = new Set(existingResult.results.map((row) => row.order_key.toLowerCase()));
-  const nowSeconds = Math.floor(now / 1000);
-  let recoveredCount = 0;
-
-  for (const log of logs) {
-    if (!log.blockNumber || !log.transactionHash) continue;
-    if (latestBlock - log.blockNumber + 1n < CONFIRMATIONS) continue;
-
-    let args;
-    try {
-      const decoded = decodeEventLog({
-        abi: ORDERBOOK_ESCROW_ABI,
-        eventName: "OrderOpened",
-        data: log.data,
-        topics: log.topics,
-      });
-      args = decoded.args;
-    } catch {
-      continue;
-    }
-    if (existingKeys.has(args.orderId.toLowerCase())) continue;
-    if (
-      args.maker.toLowerCase() !== walletAddress.toLowerCase() ||
-      args.baseToken.toLowerCase() !== A8_ADDRESS.toLowerCase() ||
-      args.quoteToken.toLowerCase() !== ZERO_ADDRESS.toLowerCase() ||
-      Number(args.side) > 1 ||
-      Number(args.expiresAt) <= nowSeconds ||
-      args.baseAmount <= 0n ||
-      args.limitPriceX18 <= 0n
-    ) continue;
-
-    let onchainOrder;
-    try {
-      onchainOrder = await client.readContract({
-        address: escrow as Address,
-        abi: ORDERBOOK_ESCROW_ABI,
-        functionName: "orders",
-        args: [args.orderId],
-      });
-    } catch {
-      return json({ error: "Could not verify recovered escrow state; retry shortly" }, 503);
-    }
-    if (
-      !onchainOrder[9] ||
-      onchainOrder[0].toLowerCase() !== walletAddress.toLowerCase() ||
-      onchainOrder[1].toLowerCase() !== A8_ADDRESS.toLowerCase() ||
-      onchainOrder[2].toLowerCase() !== ZERO_ADDRESS.toLowerCase() ||
-      onchainOrder[3] !== args.baseAmount ||
-      onchainOrder[6] !== args.limitPriceX18 ||
-      onchainOrder[7] !== args.expiresAt ||
-      Number(onchainOrder[8]) !== Number(args.side) ||
-      onchainOrder[4] <= 0n
-    ) continue;
-
-    const remaining = onchainOrder[4];
-    const filled = args.baseAmount - remaining;
-    if (filled < 0n) continue;
-    const side = Number(args.side) === 0 ? "buy" : "sell";
-    const quantity = formatUnits(args.baseAmount, 18);
-    const remainingQuantity = formatUnits(remaining, 18);
-    const price = formatUnits(args.limitPriceX18, 18);
-    const orderKey = args.orderId.toLowerCase();
-    const insert = await env.DB.prepare(`
-      INSERT OR IGNORE INTO evm_orders (
-        id, wallet_address, symbol, base_asset, quote_asset, side, order_type,
-        price, quantity, filled_quantity, remaining_quantity, status, nonce,
-        auth_expiry, order_expiry, signature, order_key, escrow_address,
-        lock_tx_hash, created_at, updated_at
-      ) VALUES (?, ?, ?, 'A8', 'ETH', ?, 'limit', ?, ?, ?, ?, 'open', ?, 0, ?, '', ?, ?, ?, ?, ?)
-    `).bind(
-      crypto.randomUUID(), walletAddress.toLowerCase(), SYMBOL, side, price, quantity,
-      formatUnits(filled, 18), remainingQuantity, orderKey, Number(args.expiresAt),
-      orderKey, escrow, log.transactionHash, now, now,
-    ).run();
-    if (insert.meta.changes === 1) {
-      existingKeys.add(orderKey);
-      recoveredCount += 1;
-    }
-  }
-
-  return json({ count: recoveredCount });
+// Recovery is intentionally unavailable on the Worker until it supports
+// the same signed quarantine and gated activation contract as the API.
+async function recoverEvmOrders(_request: Request, _env: OrderbookEnv): Promise<Response> {
+  return json({ error: "Ethereum order recovery is not configured", code: "RECOVERY_SIGNED_API_REQUIRED" }, 503);
 }
 
 async function orderBook(env: OrderbookEnv): Promise<Response> {
