@@ -4,7 +4,7 @@ import { adminFetch } from "@/lib/adminFetch";
 import {
   Link2, RefreshCw, ChevronDown, ChevronRight, Search, X,
   AlertTriangle, CheckCircle, Clock, Copy, Check, ExternalLink,
-  ShieldCheck, Zap, ArrowRight,
+  ShieldCheck, ArrowRight,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -24,8 +24,6 @@ interface Intent {
   destinationAddress: string;
   deadlineTs: number;
   deadlineBlocks: number;
-  secretHash: string;
-  redeemScript: string;
   htlcAddress: string;
   fundingTxid: string | null;
   fundingVout: number | null;
@@ -166,7 +164,6 @@ function ExpandedRow({ intent, onForceExpire, expiring }: { intent: Intent; onFo
           <DetailRow label="Intent ID"    value={intent.id} />
           <DetailRow label="Intent Hash"  value={intent.intentHash} />
           <DetailRow label="Nonce"        value={intent.nonce} />
-          <DetailRow label="Secret Hash"  value={intent.secretHash} />
         </div>
 
         {/* Trade terms */}
@@ -184,7 +181,6 @@ function ExpandedRow({ intent, onForceExpire, expiring }: { intent: Intent; onFo
         <div className="bg-zinc-900 rounded-lg p-3 border border-zinc-800 space-y-0.5">
           <p className="text-[10px] uppercase tracking-widest text-zinc-500 mb-2 font-bold">Settlement Contract</p>
           <DetailRow label="HTLC Address"   value={intent.htlcAddress} />
-          <DetailRow label="Redeem Script"  value={intent.redeemScript} />
           <DetailRow label="Deadline TS"    value={fmtTs(intent.deadlineTs)} mono={false} />
           <DetailRow label="Deadline Block" value={intent.deadlineBlocks} mono={false} />
           <DetailRow label="Expires At"     value={fmtTs(intent.expiresAt)} mono={false} />
@@ -530,25 +526,8 @@ export function AdminBsvIntents() {
         </p>
       )}
 
-      {/* Contract spec */}
-      <div className="bg-zinc-900/60 border border-zinc-800 rounded-xl p-4">
-        <p className="text-[10px] uppercase tracking-widest text-zinc-500 mb-3 font-bold flex items-center gap-2">
-          <Zap className="w-3 h-3" /> BSV Locking Script (P2SH)
-        </p>
-        <pre className="text-[10px] font-mono text-emerald-300/80 leading-relaxed overflow-x-auto">
-{`OP_IF
-  OP_SHA256 <secretHash>  OP_EQUALVERIFY   ← HTLC preimage
-  OP_SHA256 <intentHash>  OP_EQUALVERIFY   ← full trade terms commitment
-  OP_1
-OP_ELSE
-  <deadlineBlocks>  OP_CHECKLOCKTIMEVERIFY ← CLTV refund path
-  OP_2DROP  OP_1
-OP_ENDIF`}
-        </pre>
-        <p className="text-[10px] text-zinc-600 mt-2">
-          The intentHash commits to all trade terms: nonce, minAmountOut, deadline, addresses, tokenIn/Out, amountInSat.
-          A solver who underpays cannot produce a valid claim — the script enforces the full trade intent on-chain.
-        </p>
+      <div className="bg-amber-500/5 border border-amber-500/20 rounded-xl p-4 text-[11px] text-amber-300/80">
+        Spend scripts and secret hashes are hidden. Database status does not prove on-chain funding or authorize recovery.
       </div>
     </div>
   );

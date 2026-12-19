@@ -16,9 +16,8 @@
  *
  * ── Security ───────────────────────────────────────────────────────────────
  *
- *   • Secrets are NEVER returned to the caller. Only intentHash, htlcAddress,
- *     redeemScript (for the user to verify the script before funding), and
- *     the public intent payload are exposed.
+ *   • Public status responses never return the server secret, secret hash, or
+ *     redeem script. Recovery requires a separately verified wallet-bound path.
  *   • A source-level feature gate blocks creation, cancellation, and spend-state changes.
  *   • Nonces are server-generated to guarantee freshness.
  */
@@ -64,8 +63,6 @@ function safeIntent(row: typeof bsvIntentSessionsTable.$inferSelect) {
     destinationAddress: row.destinationAddress,
     deadlineTs:         row.deadlineTs,
     deadlineBlocks:     row.deadlineBlocks,
-    secretHash:         row.secretHash,
-    redeemScript:       row.redeemScript,
     htlcAddress:        row.htlcAddress,
     fundingTxid:        row.fundingTxid,
     fundingVout:        row.fundingVout,
@@ -382,7 +379,6 @@ router.post("/bsv-intent/:id/refund", async (req, res) => {
       status:        "EXPIRED",
       message:       "Intent marked expired. No refund is broadcast; verify the output and prepare recovery separately.",
       deadlineBlocks: intent.deadlineBlocks,
-      redeemScript:   intent.redeemScript,
       htlcAddress:    intent.htlcAddress,
     });
   } catch (err) {

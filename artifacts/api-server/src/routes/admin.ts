@@ -4746,8 +4746,6 @@ router.get("/bsv-intents", requireAdminToken, async (req, res) => {
       destinationAddress: r.destinationAddress,
       deadlineTs:         r.deadlineTs,
       deadlineBlocks:     r.deadlineBlocks,
-      secretHash:         r.secretHash,
-      redeemScript:       r.redeemScript,
       htlcAddress:        r.htlcAddress,
       fundingTxid:        r.fundingTxid,
       fundingVout:        r.fundingVout,

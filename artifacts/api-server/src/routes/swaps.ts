@@ -217,9 +217,6 @@ router.get("/swaps/:swapId", async (req, res) => {
         amountInSat:        bsvRow.amountInSat,
         minAmountOut:       bsvRow.minAmountOut,
         htlcAddress:        bsvRow.htlcAddress,
-        // HTLC cryptographic material
-        secretHash:         bsvRow.secretHash,
-        redeemScript:       bsvRow.redeemScript,
         destinationChain:   bsvRow.destinationChain,
         destinationAddress: bsvRow.destinationAddress,
         deadlineTs:         bsvRow.deadlineTs,

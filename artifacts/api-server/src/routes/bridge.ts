@@ -49,16 +49,23 @@ router.get("/htlc/:id", async (req, res) => {
     }
     // This route is intentionally a database-only read. Legacy funding
     // observations are not sufficient evidence for a credit or a spend, so
-    // status, balances, and transaction state must never change here.
-    const { secret: _secret, redeemScript: _rs, ...safeFields } = lock;
+    // status, balances, and transaction state must never change here. Return
+    // an allowlist so spend material and future sensitive columns stay private.
 
     res.json({
-      ...safeFields,
+      id: lock.id,
+      htlcAddress: lock.htlcAddress,
+      amountBsv: lock.amountBsv,
+      locktimeBlocks: lock.locktimeBlocks,
+      status: lock.status,
+      fundingTxid: lock.fundingTxid,
+      mintTxHash: lock.mintTxHash,
+      createdAtBlock: lock.createdAtBlock,
+      createdAt: lock.createdAt,
+      updatedAt: lock.updatedAt,
       explorerBase: BSV_NET.explorer,
       settlementPaused: true,
       recoveryNotice: "This legacy lock status is historical only. No automatic funding credit, claim, or refund is active. Preserve the lock ID and transaction details for recovery review.",
-      // Include redeem script (not the secret — that stays server-side)
-      redeemScript: lock.redeemScript,
     });
   } catch (err: any) {
     logger.error({ err: err?.message }, "Failed to get HTLC lock");

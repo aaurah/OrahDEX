@@ -24,8 +24,6 @@ type HtlcStatus = "pending" | "funded" | "minting" | "complete" | "refunded" | "
 interface HtlcLock {
   lockId: string;
   htlcAddress: string;
-  redeemScript: string;
-  secretHash: string;
   amountBsv: number;
   locktimeBlocks: number;
   currentBlock: number;
@@ -1006,7 +1004,7 @@ function HtlcDepositPanel({
           {lock.status === "pending" && (
             <div className="space-y-2">
               <div className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">
-                Send {lock.amountBsv} BSV to this HTLC Address
+                Legacy HTLC address
               </div>
               <div className="flex items-center gap-2 bg-secondary border border-border rounded-xl px-3 py-2.5">
                 <span className="flex-1 font-mono text-xs text-foreground break-all select-all">
@@ -1016,30 +1014,9 @@ function HtlcDepositPanel({
               </div>
               <div className="flex items-start gap-2 text-[10px] text-amber-400/80 bg-amber-500/5 border border-amber-500/20 rounded-xl p-2.5">
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                Send exactly {lock.amountBsv} BSV. This address is valid for {lock.expiresIn} (until block {lock.locktimeBlocks}). After expiry, the refund path opens.
+                Do not send funds to this legacy address. Database status alone cannot prove funding, expiry, or recovery eligibility.
               </div>
 
-              {/* Secret hash — shows the script is real */}
-              <details className="text-[10px] text-muted-foreground">
-                <summary className="cursor-pointer hover:text-foreground transition-colors">
-                  View HTLC details (advanced)
-                </summary>
-                <div className="mt-2 space-y-1.5">
-                  <div className="font-semibold text-foreground">Secret Hash (SHA-256):</div>
-                  <div className="flex items-center gap-2 bg-secondary/60 rounded-lg px-2 py-1.5">
-                    <span className="font-mono break-all flex-1">{lock.secretHash}</span>
-                    <CopyButton text={lock.secretHash} />
-                  </div>
-                  <div className="font-semibold text-foreground mt-1">Redeem Script:</div>
-                  <div className="flex items-center gap-2 bg-secondary/60 rounded-lg px-2 py-1.5">
-                    <span className="font-mono break-all flex-1 text-[9px]">{lock.redeemScript}</span>
-                    <CopyButton text={lock.redeemScript} />
-                  </div>
-                  <div className="text-muted-foreground/70 mt-1">
-                    Script type: P2SH HTLC · Path A: reveal SHA-256 preimage · Path B: CLTV refund after block {lock.locktimeBlocks}
-                  </div>
-                </div>
-              </details>
             </div>
           )}
 
@@ -1732,8 +1709,6 @@ export function BridgePage() {
       const lock: HtlcLock = {
         lockId:         data.id ?? lockId,
         htlcAddress:    data.htlcAddress,
-        redeemScript:   data.redeemScript,
-        secretHash:     data.secretHash,
         amountBsv:      parseFloat(data.amountBsv as any),
         locktimeBlocks: data.locktimeBlocks,
         currentBlock:   data.currentBlock ?? 0,
@@ -1797,8 +1772,6 @@ export function BridgePage() {
       setHtlcLock({
         lockId:         data.lockId,
         htlcAddress:    data.htlcAddress,
-        redeemScript:   data.redeemScript,
-        secretHash:     data.secretHash,
         amountBsv:      data.amountBsv,
         locktimeBlocks: data.locktimeBlocks,
         currentBlock:   data.currentBlock ?? 0,

@@ -106,7 +106,6 @@ interface BsvIntentData {
   destinationAddress: string;
   deadlineTs:         number;
   deadlineBlocks:     number;
-  redeemScript:       string;
   confirmations:      number | null;
   fundingTxid:        string | null;
   claimTxid:          string | null;

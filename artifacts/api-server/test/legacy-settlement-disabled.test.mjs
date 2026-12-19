@@ -18,7 +18,10 @@ test("legacy bridge status reads cannot change lock records or credit balances",
   assert.doesNotMatch(statusRoute, /db\.update|pool\.connect|creditConfirmed|checkHtlcFunding/);
   assert.match(statusRoute, /settlementPaused:\s*true/);
   assert.match(statusRoute, /recoveryNotice:/);
-  assert.match(statusRoute, /secret:\s*_secret/);
+  assert.match(statusRoute, /id:\s*lock\.id/);
+  assert.match(statusRoute, /htlcAddress:\s*lock\.htlcAddress/);
+  assert.match(statusRoute, /fundingTxid:\s*lock\.fundingTxid/);
+  assert.doesNotMatch(statusRoute, /secret\s*:\s*|secretHash\s*:|redeemScript\s*:/);
 });
 
 test("legacy BSV HTLC watchers and generic escrow release stay disabled", () => {
@@ -47,6 +50,29 @@ test("legacy BSV cancellation fails before any database read or status change", 
   assert.ok(routeStart >= 0 && guardAt >= 0 && queryAt > guardAt);
   assert.match(route.slice(guardAt, queryAt), /status\(503\)/);
   assert.match(route.slice(guardAt, queryAt), /no intent status changed/i);
+});
+
+test("legacy v1 BSV claim, refund, relay, and status paths stay paused before database access", () => {
+  const source = readSource("src/routes/v1.ts");
+  assert.match(source, /function legacyBridgeUnavailable\(\): boolean\s*\{\s*return true;\s*\}/);
+
+  for (const marker of [
+    'router.post("/bridge/reveal"',
+    'router.post("/bridge/redeem"',
+    'router.post("/bridge/refund"',
+    'router.post("/bridge/relay"',
+    'router.get("/bridge/:lockId"',
+  ]) {
+    const start = source.indexOf(marker);
+    const end = source.indexOf("\nrouter.", start + marker.length);
+    assert.ok(start >= 0, `missing legacy route ${marker}`);
+    const route = source.slice(start, end >= 0 ? end : source.indexOf("export default router", start));
+    const guardAt = route.indexOf("if (legacyBridgeUnavailable())");
+    const queryAt = route.indexOf("db.select()");
+    assert.ok(guardAt >= 0, `${marker} must retain its disabled gate`);
+    assert.match(route.slice(guardAt, guardAt + 350), /status\(503\)/);
+    assert.ok(queryAt < 0 || queryAt > guardAt, `${marker} must stop before reading legacy lock data`);
+  }
 });
 
 test("paused cross-chain UI cannot send or present legacy statuses as completed", () => {
