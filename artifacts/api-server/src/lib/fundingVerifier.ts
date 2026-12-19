@@ -25,10 +25,10 @@
  *
  * ── Wallet source semantics ───────────────────────────────────────────────────
  *
- *   "external"  Real EVM or BSV wallet — funds are on-chain.
- *               For EVM: uses evmSignature/reportedBalance as proof.
- *               For BSV: uses utxoRef as proof.
- *               The API ledger is NOT debited for external wallets.
+ *   "external"  Wallet-owned funds. A signature or balance/UTXO reference
+ *               does not commit those funds. External orders must be backed
+ *               by a verified escrow lock in the order route; this verifier
+ *               refuses external sources before touching any ledger bucket.
  *
  *   "orah"      API-managed wallet with real deposited funds.
  *               Locks from the API ledger.
@@ -406,6 +406,18 @@ async function verifyFuturesFunding(
 export async function verifyAndLockFunding(
   params: VerifyFundingParams,
 ): Promise<FundingVerificationResult> {
+  // A wallet signature proves authorization, not collateral. The only
+  // supported external order path verifies a confirmed Ethereum escrow lock
+  // in routes/orders.ts before reaching this ledger/margin verifier.
+  if (params.walletSource === "external") {
+    return {
+      valid: false,
+      fundingRef: "",
+      error: "External wallet orders require a verified escrow lock; signatures, balances, and unlocked UTXOs are not funding.",
+      code: "WALLET_SETTLEMENT_UNAVAILABLE",
+    };
+  }
+
   // ── Balance-bucket isolation boundary ─────────────────────────────────────
   // This is the only place that decides which table is touched.
   // NEVER inline this routing in route handlers.

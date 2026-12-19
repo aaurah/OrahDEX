@@ -932,7 +932,11 @@ router.post("/orders", async (req, res) => {
           walletAddress:   body.walletAddress,
           kind:            "SPOT",   // orders.ts always handles SPOT (MARKET + LIMIT)
           side,
-          walletSource,
+          // The route has already verified the wallet's complete signed
+          // order intent. An explicit Orah-ledger order may lock only funds
+          // already held under that same address; external sources are
+          // rejected by fundingVerifier unless they passed escrow verification.
+          walletSource:    isExplicitOrahLedgerOrder ? "orah" : walletSource,
           asset:           lockAsset!,
           amount:          lockAmount,
           signature:       body.evmSignature ?? body.signedTx,
@@ -992,6 +996,33 @@ router.post("/orders", async (req, res) => {
     } catch (insertErr: unknown) {
       // Catch unique constraint violations on (wallet_address, nonce) — orders_wallet_nonce_uidx
       if (isNonceUniqueViolation(insertErr)) {
+        // The funding lock happens before the order insert. If another server
+        // accepted this nonce concurrently, release only this request's
+        // duplicate ledger reservation; escrow-backed orders have no ledger
+        // reservation and are left untouched.
+        let fundingReleaseFailed = false;
+        if (fundingRef.startsWith("ledger:") && lockAsset) {
+          try {
+            await unlockFunds({
+              walletAddress: body.walletAddress,
+              asset: lockAsset,
+              amount: lockAmount,
+            });
+          } catch (unlockErr: any) {
+            req.log.error(
+              { err: unlockErr?.message, orderId: id, walletAddress: body.walletAddress, asset: lockAsset },
+              "orders: duplicate nonce funding reservation could not be released",
+            );
+            fundingReleaseFailed = true;
+          }
+        }
+        if (fundingReleaseFailed) {
+          res.status(500).json({
+            error: "The duplicate order was rejected, but its ledger reservation could not be released. Do not retry this order; contact support.",
+            code: "FUNDING_RELEASE_FAILED",
+          });
+          return;
+        }
         res.status(409).json({ error: "Order nonce has already been used. Sign a fresh order with a new nonce.", code: "NONCE_REPLAYED" });
         return;
       }
