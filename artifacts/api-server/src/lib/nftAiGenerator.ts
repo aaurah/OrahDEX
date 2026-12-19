@@ -21,7 +21,7 @@
  */
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
-import { accessSync, constants as fsConstants, readFileSync, unlinkSync } from "node:fs";
+import { accessSync, constants as fsConstants, readFileSync, statSync, unlinkSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -107,6 +107,8 @@ export interface NftAiJobView {
   quality: NftImageQuality;
   size: NftImageSize;
   estimatedCostUsd: number;
+  /** Returned once at submit; required to poll (F-5). */
+  pollToken?: string;
   metadataSource?: "ollama" | "fallback";
   result?: {
     imageDataUri: string;
@@ -137,6 +139,7 @@ export interface NftAiGeneratorConfig {
   cloudTimeoutMs?: number;
   cloudRateLimitPerAddress?: number;
   cloudDailyCapPerAddress?: number;
+  cloudDailyCapPerIp?: number;
 }
 
 export interface NftAiGeneratorDeps {
@@ -229,6 +232,11 @@ export function parseNftAiMetadata(raw: unknown): NftAiMetadata | null {
   const description = cleanString(obj.description, 500);
   const enhancedPrompt = cleanString(obj.enhancedPrompt, 1000);
   if (!title || !description || !enhancedPrompt) return null;
+  // Model output becomes argv[0] of the image engine: it must pass the
+  // same denylist as user prompts and must not look like a CLI option.
+  const lowerEnhanced = enhancedPrompt.toLowerCase();
+  if (BLOCKED_PROMPT_TERMS.some((term) => lowerEnhanced.includes(term))) return null;
+  if (enhancedPrompt.startsWith("-")) return null;
   if (!Array.isArray(obj.traits) || obj.traits.length > 8) return null;
   const traits: NftAiTrait[] = [];
   for (const entry of obj.traits) {
@@ -274,15 +282,24 @@ interface InternalJob {
   quality: NftImageQuality;
   size: NftImageSize;
   estimatedCostUsd: number;
+  /** Returned once at submit; required to poll (F-5). */
+  pollToken?: string;
   metadataSource?: "ollama" | "fallback";
   result?: { imageDataUri: string; metadata: NftAiMetadata };
   error?: string;
+  pollTokenHash: string;
 }
 
 function expandHome(p: string): string {
   if (p === "~") return os.homedir();
   if (p.startsWith("~/")) return path.join(os.homedir(), p.slice(2));
   return p;
+}
+
+function safeModelSlug(raw: string | undefined, fallback: string): string {
+  return raw && /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(raw) && !raw.includes("..") && !raw.includes("//")
+    ? raw
+    : fallback;
 }
 
 export function nftAiConfigFromEnv(env: NodeJS.ProcessEnv = process.env): NftAiGeneratorConfig {
@@ -307,17 +324,22 @@ export function nftAiConfigFromEnv(env: NodeJS.ProcessEnv = process.env): NftAiG
     defaultProvider: (NFT_IMAGE_PROVIDERS as readonly string[]).includes(env.NFT_IMAGE_PROVIDER ?? "")
       ? (env.NFT_IMAGE_PROVIDER as NftImageProvider)
       : "termux",
-    // Server-env only. Provider-specific name wins; NFT_CLOUD_API_KEY is a
-    // single-key fallback for whichever cloud provider is selected.
-    falApiKey: env.NFT_FAL_API_KEY || env.FAL_KEY || env.NFT_CLOUD_API_KEY || undefined,
-    openaiApiKey: env.NFT_OPENAI_API_KEY || env.OPENAI_API_KEY || env.NFT_CLOUD_API_KEY || undefined,
-    ideogramApiKey: env.NFT_IDEOGRAM_API_KEY || env.IDEOGRAM_API_KEY || env.NFT_CLOUD_API_KEY || undefined,
-    fluxModel: env.NFT_FLUX_MODEL || "fal-ai/flux/dev",
-    openaiImageModel: env.NFT_OPENAI_IMAGE_MODEL || "gpt-image-2.6-sunburst",
-    ideogramModel: env.NFT_IDEOGRAM_MODEL || "ideogram-4-5",
+    // Server-env only, provider-specific names only. A shared fallback key
+    // would be sent to whichever vendor the user selects (cross-provider
+    // key leakage), so NFT_CLOUD_API_KEY is deliberately not honoured.
+    falApiKey: env.NFT_FAL_API_KEY || env.FAL_KEY || undefined,
+    openaiApiKey: env.NFT_OPENAI_API_KEY || env.OPENAI_API_KEY || undefined,
+    ideogramApiKey: env.NFT_IDEOGRAM_API_KEY || env.IDEOGRAM_API_KEY || undefined,
+    // Model slugs are interpolated into provider URL paths; restrict them
+    // to slug characters so env values cannot traverse to other endpoints
+    // with the API key attached.
+    fluxModel: safeModelSlug(env.NFT_FLUX_MODEL, "fal-ai/flux/dev"),
+    openaiImageModel: safeModelSlug(env.NFT_OPENAI_IMAGE_MODEL, "gpt-image-2.6-sunburst"),
+    ideogramModel: safeModelSlug(env.NFT_IDEOGRAM_MODEL, "ideogram-4-5"),
     cloudTimeoutMs: int(env.NFT_CLOUD_TIMEOUT_MS, 120_000),
     cloudRateLimitPerAddress: int(env.NFT_CLOUD_RATE_PER_ADDRESS, 2),
     cloudDailyCapPerAddress: int(env.NFT_CLOUD_DAILY_CAP_PER_ADDRESS, 5),
+    cloudDailyCapPerIp: int(env.NFT_CLOUD_DAILY_CAP_PER_IP, 10),
   };
 }
 
@@ -408,6 +430,9 @@ export function createNftAiGenerator(
     return { ...base, available: false, reason: "Local image engine is unavailable on this server." };
   }
 
+  const MAX_RETAINED_RESULT_BYTES = 64 * 1024 * 1024;
+  const MAX_RETAINED_JOBS = 200;
+
   function pruneExpired(): void {
     const t = now();
     for (const [id, job] of jobs) {
@@ -417,21 +442,45 @@ export function createNftAiGenerator(
         if (idx >= 0) queue.splice(idx, 1);
       }
     }
+    // rateHits was never pruned: many addresses/IPs grew it without bound.
+    for (const [key, hits] of rateHits) {
+      const alive = hits.filter((ts) => t - ts < Math.max(config.rateLimitWindowMs, 24 * 60 * 60_000));
+      if (alive.length === 0) rateHits.delete(key);
+      else if (alive.length !== hits.length) rateHits.set(key, alive);
+    }
+    // Aggregate cap on retained results (each up to ~11 MB base64): evict
+    // oldest finished jobs first.
+    let retainedBytes = 0;
+    for (const job of jobs.values()) retainedBytes += job.result?.imageDataUri.length ?? 0;
+    if (retainedBytes > MAX_RETAINED_RESULT_BYTES || jobs.size > MAX_RETAINED_JOBS) {
+      for (const [id, job] of jobs) {
+        if (retainedBytes <= MAX_RETAINED_RESULT_BYTES && jobs.size <= MAX_RETAINED_JOBS) break;
+        if (job.status === "done" || job.status === "error") {
+          retainedBytes -= job.result?.imageDataUri.length ?? 0;
+          jobs.delete(id);
+        }
+      }
+    }
   }
 
-  function checkRateLimit(key: string, max: number): void {
+  function rateLimitExceeded(key: string, max: number): boolean {
     const t = now();
     const hits = (rateHits.get(key) ?? []).filter((ts) => t - ts < config.rateLimitWindowMs);
-    if (hits.length >= max) {
-      rateHits.set(key, hits);
+    rateHits.set(key, hits);
+    return hits.length >= max;
+  }
+  function recordRateHit(key: string): void {
+    rateHits.set(key, [...(rateHits.get(key) ?? []), now()]);
+  }
+  function checkRateLimit(key: string, max: number): void {
+    if (rateLimitExceeded(key, max)) {
       throw new NftAiError(
         429,
         "RATE_LIMITED",
         "Too many AI generation requests — please wait a few minutes and try again.",
       );
     }
-    hits.push(t);
-    rateHits.set(key, hits);
+    recordRateHit(key);
   }
 
   async function enhanceWithOllama(prompt: string, style: NftAiStyle): Promise<NftAiMetadata | null> {
@@ -478,33 +527,42 @@ export function createNftAiGenerator(
   }
 
   async function cloudFetch(provider: string, url: string, init: RequestInit): Promise<any> {
-    let lastErr: Error | null = null;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const res = await fetchFn(url, { ...init, signal: AbortSignal.timeout(config.cloudTimeoutMs ?? 120_000) });
-        if (res.ok) return await res.json();
-        let detail = "";
-        try {
-          const body: any = await res.json();
-          detail = String(body?.error?.message ?? body?.error ?? body?.detail ?? "").slice(0, 200);
-        } catch { /* non-JSON error body */ }
-        const policy = /policy|safety|moderation|content/i.test(detail);
-        const err = new NftAiError(
-          policy ? 422 : res.status === 429 ? 429 : 502,
-          policy ? "CONTENT_POLICY" : "CLOUD_PROVIDER_ERROR",
-          policy
-            ? `${provider} rejected this prompt under its content policy. Please reword and try again.`
-            : `${provider} image generation failed (HTTP ${res.status}). Please try again.`,
-        );
-        if ((res.status === 429 || res.status >= 500) && attempt === 0) { lastErr = err; continue; }
-        throw err;
-      } catch (err: any) {
-        if (err instanceof NftAiError) throw err;
-        lastErr = err;
-        if (attempt === 0) continue;
-      }
+    // Single attempt only: retrying a paid generation POST after a 5xx /
+    // network error can double-charge when the provider actually ran it,
+    // bypassing the daily cost cap.
+    let res: Response;
+    try {
+      res = await fetchFn(url, {
+        ...init,
+        redirect: "error",
+        signal: AbortSignal.timeout(config.cloudTimeoutMs ?? 120_000),
+      });
+    } catch (err: any) {
+      throw new Error(`${provider} request failed: ${err?.message ?? "network error"}`);
     }
-    throw lastErr ?? new Error(`${provider} request failed`);
+    const declared = Number(res.headers?.get?.("content-length") ?? "0");
+    if (declared > 24 * 1024 * 1024) throw new Error(`${provider} response too large`);
+    if (res.ok) return await res.json();
+    let detail = "";
+    try {
+      const body: any = await res.json();
+      detail = String(body?.error?.message ?? body?.error ?? body?.detail ?? "").slice(0, 200);
+    } catch { /* non-JSON error body */ }
+    const policy = /policy|safety|moderation|content/i.test(detail);
+    throw new NftAiError(
+      policy ? 422 : res.status === 429 ? 429 : 502,
+      policy ? "CONTENT_POLICY" : "CLOUD_PROVIDER_ERROR",
+      policy
+        ? `${provider} rejected this prompt under its content policy. Please reword and try again.`
+        : `${provider} image generation failed (HTTP ${res.status}). Please try again.`,
+    );
+  }
+
+  const MAX_B64_CHARS = Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 4;
+  function bufferFromBase64(b64: string): Buffer {
+    // Cap before decoding: an unbounded provider string is a memory DoS.
+    if (b64.length > MAX_B64_CHARS) throw new Error("Cloud provider returned an oversized image");
+    return Buffer.from(b64, "base64");
   }
 
   async function generateCloudImage(job: InternalJob, prompt: string): Promise<string> {
@@ -524,7 +582,7 @@ export function createNftAiGenerator(
         throw new NftAiError(422, "CONTENT_POLICY", "FLUX safety checker flagged this prompt. Please reword and try again.");
       const url = body?.images?.[0]?.url;
       if (typeof url !== "string" || !url.startsWith("data:image/")) throw new Error("FLUX returned no image");
-      return imageDataUriFromBuffer(Buffer.from(url.split(",")[1] ?? "", "base64"));
+      return imageDataUriFromBuffer(bufferFromBase64(url.split(",")[1] ?? ""));
     }
     if (job.provider === "openai") {
       const body = await cloudFetch("OpenAI", "https://api.openai.com/v1/images/generations", {
@@ -537,7 +595,7 @@ export function createNftAiGenerator(
       });
       const b64 = body?.data?.[0]?.b64_json;
       if (typeof b64 !== "string" || !b64) throw new Error("OpenAI returned no image");
-      return imageDataUriFromBuffer(Buffer.from(b64, "base64"));
+      return imageDataUriFromBuffer(bufferFromBase64(b64));
     }
     // Ideogram returns a short-lived image URL; fetch it server-side with
     // SSRF guards (https only, no private/loopback literal hosts).
@@ -553,11 +611,38 @@ export function createNftAiGenerator(
     if (typeof url !== "string") throw new Error("Ideogram returned no image");
     const parsed = new URL(url);
     const host = parsed.hostname.toLowerCase();
-    if (parsed.protocol !== "https:" || host === "localhost" || /^\d+\.\d+\.\d+\.\d+$/.test(host) || host.endsWith(".local"))
+    if (
+      parsed.protocol !== "https:" || parsed.username || parsed.password ||
+      host === "localhost" || host.endsWith(".local") || host.endsWith(".internal") ||
+      /^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(":") || !host.includes(".")
+    )
       throw new Error("Ideogram returned an unsafe image URL");
-    const imgRes = await fetchFn(url, { signal: AbortSignal.timeout(config.cloudTimeoutMs ?? 120_000) });
+    const imgRes = await fetchFn(url, {
+      redirect: "error",
+      signal: AbortSignal.timeout(config.cloudTimeoutMs ?? 120_000),
+    });
     if (!imgRes.ok) throw new Error("Could not download Ideogram image");
-    const buf = Buffer.from(await imgRes.arrayBuffer());
+    const declaredImg = Number(imgRes.headers?.get?.("content-length") ?? "0");
+    if (declaredImg > MAX_IMAGE_BYTES) throw new Error("Ideogram image too large");
+    let buf: Buffer;
+    const reader = (imgRes as any).body?.getReader?.();
+    if (reader) {
+      const chunks: Buffer[] = [];
+      let total = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.length;
+        if (total > MAX_IMAGE_BYTES) {
+          await reader.cancel().catch(() => undefined);
+          throw new Error("Ideogram image too large");
+        }
+        chunks.push(Buffer.from(value));
+      }
+      buf = Buffer.concat(chunks);
+    } else {
+      buf = Buffer.from(await imgRes.arrayBuffer());
+    }
     return imageDataUriFromBuffer(buf);
   }
 
@@ -610,6 +695,14 @@ export function createNftAiGenerator(
         timeout: config.imageTimeoutMs,
         shell: false,
       });
+      try {
+        if (statSync(outPath).size > MAX_IMAGE_BYTES) {
+          throw new Error("Image engine output too large");
+        }
+      } catch (err: any) {
+        if (err?.message === "Image engine output too large") throw err;
+        /* stat unavailable (e.g. injected reader) — read path still caps */
+      }
       const png = readFileFn(outPath);
       if (png.length === 0 || png.length > MAX_IMAGE_BYTES || !png.subarray(0, 8).equals(PNG_MAGIC)) {
         throw new Error("Image engine did not produce a valid PNG");
@@ -645,6 +738,9 @@ export function createNftAiGenerator(
         log("nft-ai: unexpected job failure", { jobId: job.id, err: err?.message });
       })
       .finally(() => {
+        // TTL runs from completion, not creation: a queued+slow job must
+        // not expire before its result can be polled.
+        job.expiresAtMs = now() + config.jobTtlMs;
         running = false;
         pruneExpired();
         pump();
@@ -698,23 +794,42 @@ export function createNftAiGenerator(
           "AI generation queue is full — please try again in a few minutes.",
         );
       }
+      // Check every limit before recording any hit, so a refused submit
+      // does not burn the daily cloud cap (and vice versa).
+      const day = new Date(now()).toISOString().slice(0, 10);
+      const capKey = `cloud-day:${day}:${params.address.toLowerCase()}`;
+      const ipCapKey = `cloud-day-ip:${day}:${params.ip}`;
       if (provider !== "termux") {
-        // Cloud jobs cost real money: stricter window limit + daily cap.
-        const day = new Date(now()).toISOString().slice(0, 10);
-        const capKey = `cloud-day:${day}:${params.address.toLowerCase()}`;
+        // Cloud jobs cost real money: stricter window limit + daily caps
+        // per address AND per IP (addresses are free to mint — Sybil).
         const cap = config.cloudDailyCapPerAddress ?? 5;
-        const used = (rateHits.get(capKey) ?? []).length;
-        if (used >= cap) {
+        if ((rateHits.get(capKey) ?? []).length >= cap) {
           throw new NftAiError(429, "CLOUD_DAILY_CAP", `Daily cloud generation limit reached (${cap}/day). Use the free local engine or try tomorrow.`);
         }
-        checkRateLimit(`cloud-addr:${params.address.toLowerCase()}`, config.cloudRateLimitPerAddress ?? 2);
-        rateHits.set(capKey, [...(rateHits.get(capKey) ?? []), now()]);
+        const ipCap = config.cloudDailyCapPerIp ?? 10;
+        if ((rateHits.get(ipCapKey) ?? []).length >= ipCap) {
+          throw new NftAiError(429, "CLOUD_DAILY_CAP", "Daily cloud generation limit reached for this network. Use the free local engine or try tomorrow.");
+        }
+        if (rateLimitExceeded(`cloud-addr:${params.address.toLowerCase()}`, config.cloudRateLimitPerAddress ?? 2)) {
+          throw new NftAiError(429, "RATE_LIMITED", "Too many AI generation requests — please wait a few minutes and try again.");
+        }
       }
-      checkRateLimit(`addr:${params.address.toLowerCase()}`, config.rateLimitPerAddress);
-      checkRateLimit(`ip:${params.ip}`, config.rateLimitPerIp);
+      if (rateLimitExceeded(`addr:${params.address.toLowerCase()}`, config.rateLimitPerAddress) ||
+          rateLimitExceeded(`ip:${params.ip}`, config.rateLimitPerIp)) {
+        throw new NftAiError(429, "RATE_LIMITED", "Too many AI generation requests — please wait a few minutes and try again.");
+      }
+      if (provider !== "termux") {
+        recordRateHit(`cloud-addr:${params.address.toLowerCase()}`);
+        rateHits.set(capKey, [...(rateHits.get(capKey) ?? []), now()]);
+        rateHits.set(ipCapKey, [...(rateHits.get(ipCapKey) ?? []), now()]);
+      }
+      recordRateHit(`addr:${params.address.toLowerCase()}`);
+      recordRateHit(`ip:${params.ip}`);
 
       const t = now();
+      const pollToken = crypto.randomBytes(24).toString("hex");
       const job: InternalJob = {
+        pollTokenHash: crypto.createHash("sha256").update(pollToken).digest("hex"),
         id: randomUUID(),
         owner: params.address.toLowerCase(),
         prompt: params.prompt,
@@ -730,7 +845,7 @@ export function createNftAiGenerator(
       };
       jobs.set(job.id, job);
       queue.push(job.id);
-      const result = view(job);
+      const result = { ...view(job), pollToken };
       pump();
       return result;
     },
@@ -742,6 +857,15 @@ export function createNftAiGenerator(
       const job = jobs.get(jobId);
       if (!job || job.owner !== address.toLowerCase()) return null;
       return view(job);
+    },
+
+    /** Poll authorisation: job UUID + owner address + submit-time token. */
+    verifyPollToken(jobId: string, address: string, token: string): boolean {
+      const job = jobs.get(jobId);
+      if (!job || job.owner !== address.toLowerCase() || !token) return false;
+      const presented = crypto.createHash("sha256").update(token).digest();
+      const stored = Buffer.from(job.pollTokenHash, "hex");
+      return presented.length === stored.length && crypto.timingSafeEqual(presented, stored);
     },
 
     /** Test/ops introspection. */

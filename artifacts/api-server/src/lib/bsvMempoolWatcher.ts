@@ -65,7 +65,7 @@ let addressCursor = 0;
 
 // Paused until the production phantom-row audit is complete and the BSV
 // deposit credit path is independently verified. Direct calls refused too.
-const BSV_MEMPOOL_WATCHER_ACTIVE = false;
+import { BSV_MEMPOOL_WATCHER_ACTIVE } from "./moneyPathState.mjs";
 
 export async function ensurePendingDepositsTable_inner(): Promise<void> {
   await pool.query(`

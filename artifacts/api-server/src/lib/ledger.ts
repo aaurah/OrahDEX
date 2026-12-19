@@ -15,7 +15,7 @@ import { pool } from "@workspace/db";
 import { logger } from "./logger.js";
 import { parseUnits, formatUnits, mulDiv, pow10 } from "./money.js";
 import { assertLedgerIdentityAllowed } from "./reservedLedgerIdentity.mjs";
-import { creditBalanceCanonical, ensureBalanceCanonical } from "./canonicalCredit.js";
+import { creditBalanceCanonical, creditSeededCanonical, ensureBalanceCanonical } from "./canonicalCredit.js";
 
 export interface LedgerSystemOpts { allowReservedSystemIdentity?: boolean }
 
@@ -152,12 +152,14 @@ export function lt(a: string, b: string): boolean {
 
 // ── Ensure balance row exists (upsert with 0) ─────────────────────────────
 
+/** Returns the stored row address (may be legacy checksummed casing) —
+ *  callers must debit/credit that exact row, not the canonical form. */
 async function ensureBalance(
   client: { query: Function },
   walletAddress: string,
   asset: string,
-): Promise<void> {
-  await ensureBalanceCanonical(client as any, walletAddress, asset);
+): Promise<string> {
+  return ensureBalanceCanonical(client as any, walletAddress, asset);
 }
 
 // ── Get all balances for a wallet ────────────────────────────────────────────
@@ -168,7 +170,7 @@ export async function getBalances(walletAddress: string): Promise<Balance[]> {
             available,
             locked
      FROM user_balances
-     WHERE wallet_address = $1
+     WHERE LOWER(wallet_address) = LOWER($1)
      ORDER BY asset_symbol`,
     [normalizeLedgerAddress(walletAddress)],
   );
@@ -320,12 +322,7 @@ export async function seedInitialBalances(walletAddress: string): Promise<void> 
       const amount = between(walletAddress, i * 3, a.min, a.max).toFixed(a.dec);
       // Record `seeded` amount so the withdrawal layer can block platform funds.
       // Users may trade with seeded balance but may NOT withdraw it — only admin can.
-      await client.query(
-        `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, seeded, updated_at)
-         VALUES ($1, $2, $3, '0', $3, now())
-         ON CONFLICT (wallet_address, asset_symbol) DO NOTHING`,
-        [normalizeLedgerAddress(walletAddress), a.asset, amount],
-      );
+      await creditSeededCanonical(client as any, walletAddress, a.asset, amount, true);
     }
     await client.query("COMMIT");
   } catch (err) {
@@ -464,7 +461,19 @@ export async function creditAvailable(
   assertLedgerIdentityAllowed(walletAddress, opts);
   const canonicalAddress = normalizeLedgerAddress(walletAddress);
   const exactAmount = normalizeLedgerAmount(amount);
-  await creditBalanceCanonical(pool as any, canonicalAddress, asset, exactAmount);
+  // Explicit transaction: passing the pool made the SELECT ... FOR UPDATE
+  // autocommit, locking nothing across the write (F-7).
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await creditBalanceCanonical(client as any, canonicalAddress, asset, exactAmount);
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 // ── Debit available balance (burn / admin deduction) ──────────────────────────
@@ -481,12 +490,13 @@ export async function debitAvailable(
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const { rows } = await client.query<{ available: string }>(
-      `SELECT available FROM user_balances
-       WHERE wallet_address = $1 AND asset_symbol = $2
+    const { rows } = await client.query<{ available: string; wallet_address: string }>(
+      `SELECT available, wallet_address FROM user_balances
+       WHERE LOWER(wallet_address) = LOWER($1) AND asset_symbol = $2
        FOR UPDATE`,
       [walletAddress, asset],
     );
+    if (rows.length > 1) throw new Error(`DUPLICATE_BALANCE_ROWS:${walletAddress}:${asset}`);
     const row = rows[0];
     if (!row || lt(row.available, amount)) {
       throw new Error(`INSUFFICIENT_FUNDS:${asset}:have ${row?.available ?? "0"}:need ${amount}`);
@@ -496,7 +506,7 @@ export async function debitAvailable(
        SET available  = available - $1,
            updated_at = now()
        WHERE wallet_address = $2 AND asset_symbol = $3`,
-      [amount, walletAddress, asset],
+      [amount, row.wallet_address, asset],
     );
     await client.query("COMMIT");
   } catch (err) {
@@ -522,13 +532,13 @@ export async function lockForOrder(params: {
   try {
     await client.query("BEGIN");
 
-    await ensureBalance(client, params.walletAddress, params.asset);
+    const rowAddress = await ensureBalance(client, params.walletAddress, params.asset);
 
     const { rows } = await client.query<{ available: string }>(
       `SELECT available FROM user_balances
        WHERE wallet_address = $1 AND asset_symbol = $2
        FOR UPDATE`,
-      [params.walletAddress, params.asset],
+      [rowAddress, params.asset],
     );
 
     const row = rows[0];
@@ -542,7 +552,7 @@ export async function lockForOrder(params: {
            locked     = locked + $1,
            updated_at = now()
        WHERE wallet_address = $2 AND asset_symbol = $3`,
-      [params.amount, params.walletAddress, params.asset],
+      [params.amount, rowAddress, params.asset],
     );
 
     await client.query("COMMIT");
@@ -579,11 +589,12 @@ async function _unlockFundsImpl(params: {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const { rows } = await client.query<{ locked: string }>(
-      `SELECT locked FROM user_balances
-       WHERE wallet_address = $1 AND asset_symbol = $2 FOR UPDATE`,
+    const { rows } = await client.query<{ locked: string; wallet_address: string }>(
+      `SELECT locked, wallet_address FROM user_balances
+       WHERE LOWER(wallet_address) = LOWER($1) AND asset_symbol = $2 FOR UPDATE`,
       [params.walletAddress, params.asset],
     );
+    if (rows.length > 1) throw new Error(`DUPLICATE_BALANCE_ROWS:${params.walletAddress}:${params.asset}`);
     if (rows.length === 0) {
       await client.query("COMMIT");
       return;
@@ -598,7 +609,7 @@ async function _unlockFundsImpl(params: {
              available  = available + $1,
              updated_at = now()
          WHERE wallet_address = $2 AND asset_symbol = $3`,
-        [formatUnits(moveAmountRaw, 18), params.walletAddress, params.asset],
+        [formatUnits(moveAmountRaw, 18), rows[0]!.wallet_address, params.asset],
       );
     }
     await client.query("COMMIT");
@@ -734,14 +745,7 @@ export async function settleTrade(params: {
       seeded:       boolean,
     ): Promise<void> => {
       if (seeded) {
-        await client.query(
-          `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, seeded, updated_at)
-           VALUES ($1, $2, '0', '0', $3, now())
-           ON CONFLICT (wallet_address, asset_symbol)
-           DO UPDATE SET seeded     = COALESCE(user_balances.seeded, 0) + $3,
-                         updated_at = now()`,
-          [normalizeLedgerAddress(ownerAddress), asset, amount],
-        );
+        await creditSeededCanonical(client as any, ownerAddress, asset, amount, false);
         return;
       }
       await creditBalanceCanonical(client, ownerAddress, asset, amount);
@@ -854,13 +858,13 @@ export async function settleSwap(params: {
   try {
     await client.query("BEGIN");
 
-    await ensureBalance(client, walletAddress, assetIn);
+    const rowAddress = await ensureBalance(client, walletAddress, assetIn);
 
     const { rows } = await client.query<{ available: string }>(
       `SELECT available FROM user_balances
        WHERE wallet_address = $1 AND asset_symbol = $2
        FOR UPDATE`,
-      [walletAddress, assetIn],
+      [rowAddress, assetIn],
     );
 
     const row = rows[0];
@@ -873,7 +877,7 @@ export async function settleSwap(params: {
        SET available  = available - $1,
            updated_at = now()
        WHERE wallet_address = $2 AND asset_symbol = $3`,
-      [amountIn, walletAddress, assetIn],
+      [amountIn, rowAddress, assetIn],
     );
 
     await creditBalanceCanonical(client, walletAddress, assetOut, amountOut);
@@ -916,27 +920,20 @@ export async function addLiquidity(params: {
   try {
     await client.query("BEGIN");
 
-    await ensureBalance(client, walletAddress, assetA);
-    await ensureBalance(client, walletAddress, assetB);
-
-    // Lock both rows in a single query ordered by asset_symbol to prevent deadlocks.
-    await client.query(
-      `SELECT asset_symbol FROM user_balances
-       WHERE wallet_address = $1 AND asset_symbol = ANY(ARRAY[$2, $3]::text[])
-       ORDER BY asset_symbol
-       FOR UPDATE`,
-      [walletAddress, assetA, assetB],
-    );
+    const rowAddressA = await ensureBalance(client, walletAddress, assetA);
+    const rowAddressB = await ensureBalance(client, walletAddress, assetB);
 
     const { rows: rowsA } = await client.query<{ available: string }>(
       `SELECT available FROM user_balances
-       WHERE wallet_address = $1 AND asset_symbol = $2`,
-      [walletAddress, assetA],
+       WHERE wallet_address = $1 AND asset_symbol = $2
+       FOR UPDATE`,
+      [rowAddressA, assetA],
     );
     const { rows: rowsB } = await client.query<{ available: string }>(
       `SELECT available FROM user_balances
-       WHERE wallet_address = $1 AND asset_symbol = $2`,
-      [walletAddress, assetB],
+       WHERE wallet_address = $1 AND asset_symbol = $2
+       FOR UPDATE`,
+      [rowAddressB, assetB],
     );
 
     if (!rowsA[0] || lt(rowsA[0].available, amountA)) throw new Error(`INSUFFICIENT_FUNDS:${assetA}`);
@@ -946,13 +943,13 @@ export async function addLiquidity(params: {
       `UPDATE user_balances
        SET available = available - $1, updated_at = now()
        WHERE wallet_address = $2 AND asset_symbol = $3`,
-      [amountA, walletAddress, assetA],
+      [amountA, rowAddressA, assetA],
     );
     await client.query(
       `UPDATE user_balances
        SET available = available - $1, updated_at = now()
        WHERE wallet_address = $2 AND asset_symbol = $3`,
-      [amountB, walletAddress, assetB],
+      [amountB, rowAddressB, assetB],
     );
 
     // LP tokens use the geometric mean in exact 18-decimal integer units.

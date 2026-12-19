@@ -81,3 +81,50 @@ export async function ensureBalanceCanonical(
   );
   return canonical;
 }
+
+/**
+ * Credit a seeded (platform-owned, non-withdrawable) amount without
+ * manufacturing a case-variant twin (re-audit 14 F-7). Mirrors
+ * creditBalanceCanonical but books into `seeded` as well as `available`
+ * when `alsoAvailable` — bot settlement credits available separately, so
+ * its seeded booking passes alsoAvailable=false to preserve prior totals.
+ */
+export async function creditSeededCanonical(
+  client: QueryClient,
+  walletAddress: string,
+  asset: string,
+  amount: string,
+  alsoAvailable: boolean,
+): Promise<boolean> {
+  const canonical = canonicalWalletAddress(walletAddress);
+  const { rows } = await client.query(
+    `SELECT wallet_address FROM user_balances
+      WHERE LOWER(wallet_address) = LOWER($1) AND asset_symbol = $2
+      FOR UPDATE`,
+    [canonical, asset],
+  );
+  if (rows.length > 1) {
+    throw new Error(
+      `DUPLICATE_BALANCE_ROWS:${canonical}:${asset}: case-variant duplicate rows require operator quarantine before crediting`,
+    );
+  }
+  if (rows.length === 1) {
+    // Demo seeding must not top up an existing (possibly real) row.
+    if (alsoAvailable) return false;
+    await client.query(
+      `UPDATE user_balances
+          SET seeded = COALESCE(seeded, 0) + $3, updated_at = now()
+        WHERE wallet_address = $1 AND asset_symbol = $2`,
+      [rows[0].wallet_address, asset, amount],
+    );
+    return true;
+  }
+  await client.query(
+    `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, seeded, updated_at)
+     VALUES ($1, $2, $4, '0', $3, now())
+     ON CONFLICT (wallet_address, asset_symbol)
+     DO UPDATE SET seeded = COALESCE(user_balances.seeded, 0) + $3, updated_at = now()`,
+    [canonical, asset, amount, alsoAvailable ? amount : "0"],
+  );
+  return true;
+}

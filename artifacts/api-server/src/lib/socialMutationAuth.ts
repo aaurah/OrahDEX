@@ -21,7 +21,36 @@ import {
 
 export type { SocialMutationAction };
 
-const ACTIONS = new Set<string>(["follow", "post", "like", "comment", "follow-official", "nft-ai-generate"]);
+const ACTIONS = new Set<string>([
+  "follow", "post", "like", "comment", "follow-official", "nft-ai-generate",
+  "social-mint", "nft-list", "nft-cancel-listing", "nft-bid", "nft-buy", "nft-accept-bid",
+]);
+
+// Challenge issuance is unauthenticated by design (the signature is the
+// auth), so throttle it per IP+address: flooding issuance was a griefing
+// vector against a victim's pending challenges (re-audit 14 F-6). Stores
+// are nonce-keyed with a per-actor cap; this limiter bounds how fast any
+// one source can churn them.
+const ISSUE_WINDOW_MS = 60_000;
+const ISSUE_MAX_PER_WINDOW = 20;
+const issueHits = new Map<string, number[]>();
+
+function issueRateLimited(key: string, max = ISSUE_MAX_PER_WINDOW): boolean {
+  const now = Date.now();
+  if (issueHits.size > 10_000) {
+    for (const [k, hits] of issueHits) {
+      if (hits.every((t) => now - t >= ISSUE_WINDOW_MS)) issueHits.delete(k);
+    }
+  }
+  const hits = (issueHits.get(key) ?? []).filter((t) => now - t < ISSUE_WINDOW_MS);
+  if (hits.length >= max) {
+    issueHits.set(key, hits);
+    return true;
+  }
+  hits.push(now);
+  issueHits.set(key, hits);
+  return false;
+}
 const EVM_RE = /^0x[0-9a-fA-F]{40}$/;
 
 export function isSocialMutationAction(v: unknown): v is SocialMutationAction {
@@ -38,11 +67,20 @@ export function handleSocialChallenge(req: any, res: any): void {
     return;
   }
   if (!isSocialMutationAction(action)) {
-    res.status(400).json({ error: "action must be follow, post, like, comment, follow-official, or nft-ai-generate" });
+    res.status(400).json({ error: "unsupported challenge action" });
     return;
   }
   if (context === null || typeof context !== "object" || Array.isArray(context)) {
     res.status(400).json({ error: "context object required" });
+    return;
+  }
+  if (JSON.stringify(context).length > 4096) {
+    res.status(400).json({ error: "context too large" });
+    return;
+  }
+  const ip = typeof req.ip === "string" ? req.ip : "unknown";
+  if (issueRateLimited(`${ip}:${address.toLowerCase()}`) || issueRateLimited(`ip:${ip}`, ISSUE_MAX_PER_WINDOW * 5)) {
+    res.status(429).json({ error: "Too many challenge requests — please wait a minute." });
     return;
   }
   res.json(issueSocialMutationChallenge({ walletAddress: address, action, context }));

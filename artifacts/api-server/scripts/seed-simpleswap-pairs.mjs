@@ -41,13 +41,18 @@ export function selectSimpleSwapPairs(payload) {
       const n = Number(v);
       return Number.isFinite(n) && n >= 0 ? String(n) : "0";
     };
+    // Price-change fields are signed; clamping negatives to 0 lied.
+    const signed = (v) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? String(n) : "0";
+    };
     rows.push({
       symbol,
       baseAsset,
       quoteAsset,
       lastPrice: num(m.lastPrice),
-      priceChange24h: num(m.priceChange24h),
-      priceChangePercent24h: num(m.priceChangePercent24h),
+      priceChange24h: signed(m.priceChange24h),
+      priceChangePercent24h: signed(m.priceChangePercent24h),
       volume24h: num(m.volume24h),
       high24h: num(m.high24h),
       low24h: num(m.low24h),
@@ -56,12 +61,22 @@ export function selectSimpleSwapPairs(payload) {
   return rows;
 }
 
-export async function seedSimpleSwapPairs({ pool, rows, confirmed = false }) {
+export async function seedSimpleSwapPairs({ pool, rows, confirmed = false, expectedDatabaseName = null }) {
   if (!Array.isArray(rows)) throw new Error("rows must be an array.");
   if (!confirmed) return { candidates: rows.length, inserted: 0, dryRun: true };
   if (!pool?.connect) throw new Error("A PostgreSQL pool is required.");
   const client = await pool.connect();
   try {
+    // One transaction: a failed chunk must not leave a half-seeded catalog.
+    await client.query("BEGIN");
+    if (expectedDatabaseName) {
+      const { rows: idRows } = await client.query("SELECT current_database() AS db");
+      if (idRows[0]?.db !== expectedDatabaseName) {
+        throw new Error(
+          `Database identity mismatch: connected to "${idRows[0]?.db}", expected "${expectedDatabaseName}". Refusing to seed.`,
+        );
+      }
+    }
     let inserted = 0;
     const CHUNK = 500;
     for (let i = 0; i < rows.length; i += CHUNK) {
@@ -85,7 +100,11 @@ export async function seedSimpleSwapPairs({ pool, rows, confirmed = false }) {
       );
       inserted += result.rowCount ?? 0;
     }
+    await client.query("COMMIT");
     return { candidates: rows.length, inserted, dryRun: false };
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
   } finally {
     client.release();
   }
@@ -95,8 +114,13 @@ async function main(argv) {
   const confirmed = argv.includes(CONFIRMATION_FLAG);
   const urlArg = argv.find((a) => a.startsWith("--catalog-url="));
   const catalogUrl = urlArg ? urlArg.slice("--catalog-url=".length) : DEFAULT_CATALOG_URL;
-  if (!catalogUrl.startsWith("https://")) {
-    throw new Error("--catalog-url must be an https URL.");
+  // Allowlist catalog hosts: an arbitrary https URL is operator SSRF /
+  // price-poisoning surface (seeded last_price rows are inserted verbatim).
+  const ALLOWED_CATALOG_HOSTS = new Set(["orahdex.com", "www.orahdex.com", "orahweb.com", "www.orahweb.com"]);
+  let parsedCatalog;
+  try { parsedCatalog = new URL(catalogUrl); } catch { throw new Error("--catalog-url must be a valid https URL."); }
+  if (parsedCatalog.protocol !== "https:" || !ALLOWED_CATALOG_HOSTS.has(parsedCatalog.hostname)) {
+    throw new Error(`--catalog-url host must be one of: ${[...ALLOWED_CATALOG_HOSTS].join(", ")}`);
   }
   const res = await fetch(catalogUrl, { signal: AbortSignal.timeout(60_000) });
   if (!res.ok) throw new Error(`Catalog fetch failed: HTTP ${res.status}`);
@@ -109,10 +133,15 @@ async function main(argv) {
   if (!process.env.DATABASE_URL) {
     throw new Error("DATABASE_URL must be set in the environment to write.");
   }
+  const dbArg = argv.find((a) => a.startsWith("--expected-database-name="));
+  const expectedDatabaseName = dbArg ? dbArg.slice("--expected-database-name=".length) : "";
+  if (!expectedDatabaseName) {
+    throw new Error("--expected-database-name=<db> is required to write (DB identity check).");
+  }
   const { default: pg } = await import("pg");
   const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
   try {
-    const out = await seedSimpleSwapPairs({ pool, rows, confirmed });
+    const out = await seedSimpleSwapPairs({ pool, rows, confirmed, expectedDatabaseName });
     console.log(JSON.stringify({ ...out, catalogUrl }));
   } finally {
     await pool.end();

@@ -4,6 +4,7 @@ import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
 import * as reservedLedgerIdentity from "../src/lib/reservedLedgerIdentity.mjs";
+import * as moneyPathState from "../src/lib/moneyPathState.mjs";
 
 const compile = (source) => ts.transpileModule(source, {
   compilerOptions: {
@@ -25,6 +26,7 @@ async function loadLib(relPath, stubs) {
     setInterval,
     clearInterval,
     require(name) {
+      if (name === "./moneyPathState.mjs") return moneyPathState;
       if (name in stubs) return stubs[name];
       throw new Error(`unexpected require ${name}`);
     },
@@ -53,6 +55,7 @@ test("futures settlement mutators refuse direct calls while paused", async () =>
       mulPriceQty: () => 0n, pow10: () => 1n,
     },
     "./reservedLedgerIdentity.mjs": reservedLedgerIdentity,
+    "./moneyPathState.mjs": moneyPathState,
   });
   for (const fn of [
     "lockFuturesMargin", "releaseFuturesMargin", "depositToFuturesMargin",

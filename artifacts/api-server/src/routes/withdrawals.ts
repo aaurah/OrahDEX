@@ -256,12 +256,17 @@ router.post("/withdrawals", async (req, res) => {
     await client.query("BEGIN");
 
     // Check current available balance (lock the row for the transaction)
-    const { rows: balRows } = await client.query<{ available: string; seeded: string }>(
-      `SELECT available, seeded FROM user_balances
-       WHERE wallet_address = $1 AND asset_symbol = $2
+    const { rows: balRows } = await client.query<{ available: string; seeded: string; wallet_address: string }>(
+      `SELECT available, seeded, wallet_address FROM user_balances
+       WHERE LOWER(wallet_address) = LOWER($1) AND asset_symbol = $2
        FOR UPDATE`,
       [walletAddress, asset],
     );
+    if (balRows.length > 1) {
+      await client.query("ROLLBACK");
+      res.status(409).json({ error: "Duplicate balance rows for this wallet; contact support.", code: "DUPLICATE_BALANCE_ROWS" });
+      return;
+    }
 
     const availableRaw = parseUnits(balRows[0]?.available ?? "0", 18);
     // `seeded` is platform-owned liquidity — users may trade with it but cannot withdraw it.
@@ -285,7 +290,7 @@ router.post("/withdrawals", async (req, res) => {
       `UPDATE user_balances
        SET available = available - $1, updated_at = now()
        WHERE wallet_address = $2 AND asset_symbol = $3`,
-      [normalizedAmount.ledgerAmount, walletAddress, asset],
+      [normalizedAmount.ledgerAmount, balRows[0]!.wallet_address, asset],
     );
 
     // Record the withdrawal request (using same client so it's in the same transaction)

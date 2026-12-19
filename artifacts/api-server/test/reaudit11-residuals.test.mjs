@@ -145,7 +145,9 @@ test("symbol regex accepts catalogue tickers, rejects injection shapes", async (
 
 test("paused funding settlement refuses direct calls", async () => {
   const source = await readFile(new URL("../src/lib/fundingRateEngine.ts", import.meta.url), "utf8");
-  assert.match(source, /const FUTURES_SETTLEMENT_ACTIVE = false;/);
+  assert.match(source, /import \{ FUTURES_SETTLEMENT_ACTIVE \} from ".\/moneyPathState\.mjs";/);
+  const state = await readFile(new URL("../src/lib/moneyPathState.mjs", import.meta.url), "utf8");
+  assert.match(state, /export const FUTURES_SETTLEMENT_ACTIVE = false;/);
   const settle = source.slice(source.indexOf("export async function settleFundingPayments"));
   assert.match(settle.slice(0, 400), /if \(!FUTURES_SETTLEMENT_ACTIVE\)/);
 });

@@ -1,11 +1,24 @@
 import { Router, type IRouter } from "express";
-import { db } from "@workspace/db";
+import { db, pool } from "@workspace/db";
 import {
   nftCollectionsTable, nftsTable, nftListingsTable, nftBidsTable, nftActivityTable,
 } from "@workspace/db/schema";
 import { eq, and, desc, asc } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
 import { FALLBACK_PRICES } from "../lib/priceUpdater.js";
+import { requireSocialMutationAuth } from "../lib/socialMutationAuth.js";
+import { verifyNativeEvmPayment } from "../lib/evmPaymentVerify.js";
+import { claimPaymentTx, ensurePaymentTxClaimTable } from "../lib/paymentTxClaim.js";
+
+// Re-audit 14 F-1: marketplace mutations were unauthenticated — seller/
+// buyer/bidder came from the body and buy rewrote ownership with no
+// payment. Every mutation now requires a signed single-use context-bound
+// EVM challenge (actor = signer, non-EVM fails closed), listing creation
+// requires owning the asset, and buy/accept additionally require a
+// verified native-currency payment tx (sender=buyer/bidder,
+// recipient=seller, value>=price) claimed single-use in the same
+// transaction that moves ownership. No verified payment, no transfer.
+const VALID_TX_HASH = /^0x[0-9a-fA-F]{64}$/;
 
 const router: IRouter = Router();
 const USD_PEGGED_CURRENCIES = new Set(["USD", "USDT", "USDC", "USDB", "USDBC", "USDC.E", "USDBE", "BUSD", "TUSD", "USDD"]);
@@ -357,50 +370,60 @@ router.get("/nft/listings", async (req, res) => {
   }
 });
 
-/* POST /nft/listings — create listing */
+/* POST /nft/listings — create listing (signed seller, must own asset) */
 router.post("/nft/listings", async (req, res) => {
   try {
     const {
-      nftId,
-      post_id,
-      collectionId,
-      seller,
-      chain,
-      price,
-      price_bsv,
-      currency,
-      mint_currency,
+      nftId, post_id, collectionId, seller, chain, price, price_bsv, currency, mint_currency,
     } = req.body as Record<string, string>;
     const normalizedNftId = nftId ?? post_id;
     const normalizedCollectionId = collectionId ?? (post_id ? "social-posts" : undefined);
     const normalizedPrice = price ?? price_bsv;
     const normalizedCurrency = (currency ?? mint_currency ?? "BSV").toUpperCase();
+    const normalizedChain = (chain ?? "BSV").toUpperCase();
     if (!normalizedNftId || !seller || !normalizedPrice) {
       res.status(400).json({ error: "seller plus (nftId or post_id) and (price or price_bsv) are required" }); return;
     }
-    if (!isValidAddress(seller)) {
-      res.status(400).json({ error: "seller must be a valid EVM (0x…) or BSV address" }); return;
-    }
     const parsedPrice = parseFloat(normalizedPrice);
-    if (isNaN(parsedPrice) || parsedPrice <= 0) {
+    if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) {
       res.status(400).json({ error: "price must be a positive number" }); return;
     }
+    if (!requireSocialMutationAuth(req, res, seller, "nft-list", {
+      seller: seller.toLowerCase(), nftId: normalizedNftId,
+      collectionId: normalizedCollectionId ?? "uncategorized",
+      chain: normalizedChain, price: String(normalizedPrice), currency: normalizedCurrency,
+    })) return;
 
-    // Stablecoins are treated as $1 when no live quote is cached.
+    // Seller must own the asset being listed (NFT row or social post).
+    const [nft] = await db.select().from(nftsTable).where(eq(nftsTable.id, normalizedNftId));
+    if (nft) {
+      if ((nft.owner ?? "").toLowerCase() !== seller.toLowerCase()) {
+        res.status(403).json({ error: "Only the NFT owner can list it" }); return;
+      }
+    } else {
+      const { rows: posts } = await pool.query(
+        "SELECT creator FROM social_posts WHERE id = $1", [normalizedNftId],
+      ).catch(() => ({ rows: [] as any[] }));
+      if (!posts.length) { res.status(404).json({ error: "NFT not found" }); return; }
+      if (String(posts[0].creator ?? "").toLowerCase() !== seller.toLowerCase()) {
+        res.status(403).json({ error: "Only the post creator can list it" }); return;
+      }
+    }
+
     const quoteUsd = FALLBACK_PRICES[normalizedCurrency]
       ?? (USD_PEGGED_CURRENCIES.has(normalizedCurrency) ? 1 : null);
     if (!quoteUsd) {
       res.status(400).json({ error: `Unsupported listing currency: ${normalizedCurrency}` }); return;
     }
-    const priceUsd = String((parseFloat(normalizedPrice) * quoteUsd).toFixed(2));
+    const priceUsd = String((parsedPrice * quoteUsd).toFixed(2));
 
     const [listing] = await db.insert(nftListingsTable).values({
       id: uid(),
       nftId: normalizedNftId,
       collectionId: normalizedCollectionId ?? "uncategorized",
-      seller,
-      chain: chain ?? "BSV",
-      price: normalizedPrice,
+      seller: seller.toLowerCase(),
+      chain: normalizedChain,
+      price: String(normalizedPrice),
       currency: normalizedCurrency,
       priceUsd,
       status: "active",
@@ -411,11 +434,11 @@ router.post("/nft/listings", async (req, res) => {
       nftId: normalizedNftId,
       collectionId: normalizedCollectionId ?? "uncategorized",
       type: "listing",
-      fromAddress: seller,
-      price: normalizedPrice,
+      fromAddress: seller.toLowerCase(),
+      price: String(normalizedPrice),
       currency: normalizedCurrency,
       priceUsd,
-      chain: chain ?? "BSV",
+      chain: normalizedChain,
     });
 
     res.json({ success: true, listing });
@@ -424,56 +447,62 @@ router.post("/nft/listings", async (req, res) => {
   }
 });
 
-/* DELETE /nft/listings/:id — cancel listing (seller only) */
+/* DELETE /nft/listings/:id — cancel listing (signed seller only) */
 router.delete("/nft/listings/:id", async (req, res) => {
   try {
     const { seller } = req.body as Record<string, string>;
-    if (!seller || !isValidAddress(seller)) {
-      res.status(400).json({ error: "seller address required" }); return;
-    }
+    if (!seller) { res.status(400).json({ error: "seller address required" }); return; }
+    if (!requireSocialMutationAuth(req, res, seller, "nft-cancel-listing", {
+      seller: seller.toLowerCase(), listingId: req.params.id,
+    })) return;
     const [listing] = await db.select().from(nftListingsTable).where(eq(nftListingsTable.id, req.params.id));
     if (!listing) { res.status(404).json({ error: "Listing not found" }); return; }
     if (listing.seller.toLowerCase() !== seller.toLowerCase()) {
       res.status(403).json({ error: "Only the seller can cancel this listing" }); return;
     }
-    await db.update(nftListingsTable)
+    const cancelled = await db.update(nftListingsTable)
       .set({ status: "cancelled" })
-      .where(and(eq(nftListingsTable.id, req.params.id), eq(nftListingsTable.status, "active")));
+      .where(and(eq(nftListingsTable.id, req.params.id), eq(nftListingsTable.status, "active")))
+      .returning({ id: nftListingsTable.id });
+    if (!cancelled.length) { res.status(409).json({ error: "Listing is no longer active" }); return; }
     res.json({ success: true });
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });
   }
 });
 
-/* POST /nft/bids — place bid */
+/* POST /nft/bids — place bid (signed bidder; bid is an intent, accept
+   requires the bidder's verified payment tx — see accept handler) */
 router.post("/nft/bids", async (req, res) => {
   try {
     const { nftId, collectionId, bidder, chain, price, currency } = req.body as Record<string, string>;
     if (!nftId || !bidder || !price) {
       res.status(400).json({ error: "nftId, bidder, price are required" }); return;
     }
-    if (!isValidAddress(bidder)) {
-      res.status(400).json({ error: "bidder must be a valid EVM (0x…) or BSV address" }); return;
-    }
     const parsedBidPrice = parseFloat(price);
-    if (isNaN(parsedBidPrice) || parsedBidPrice <= 0) {
+    if (!Number.isFinite(parsedBidPrice) || parsedBidPrice <= 0) {
       res.status(400).json({ error: "price must be a positive number" }); return;
     }
-
     const normalizedCurrency = (currency ?? "ETH").toUpperCase();
+    const normalizedChain = (chain ?? "ETH").toUpperCase();
+    if (!requireSocialMutationAuth(req, res, bidder, "nft-bid", {
+      bidder: bidder.toLowerCase(), nftId, collectionId: collectionId ?? null,
+      chain: normalizedChain, price: String(price), currency: normalizedCurrency,
+    })) return;
+
     const quoteUsd = FALLBACK_PRICES[normalizedCurrency]
       ?? (USD_PEGGED_CURRENCIES.has(normalizedCurrency) ? 1 : null)
       ?? 1;
     const priceUsd = String((parsedBidPrice * quoteUsd).toFixed(2));
 
     const [bid] = await db.insert(nftBidsTable).values({
-      id: uid(), nftId, collectionId, bidder, chain: chain ?? "ETH",
-      price, currency: normalizedCurrency, priceUsd, status: "active",
+      id: uid(), nftId, collectionId, bidder: bidder.toLowerCase(), chain: normalizedChain,
+      price: String(price), currency: normalizedCurrency, priceUsd, status: "active",
     }).returning();
 
     await db.insert(nftActivityTable).values({
-      id: uid(), nftId, collectionId, type: "bid", fromAddress: bidder,
-      price, currency: normalizedCurrency, priceUsd, chain: chain ?? "ETH",
+      id: uid(), nftId, collectionId, type: "bid", fromAddress: bidder.toLowerCase(),
+      price: String(price), currency: normalizedCurrency, priceUsd, chain: normalizedChain,
     });
 
     res.json({ success: true, bid });
@@ -506,80 +535,162 @@ router.get("/nft/portfolio/:address", async (req, res) => {
   }
 });
 
-/* POST /nft/listings/:id/buy — buy now (marks listing sold, transfers ownership) */
+/* POST /nft/listings/:id/buy — signed buyer + verified payment tx;
+   ownership moves only inside the claim transaction */
 router.post("/nft/listings/:id/buy", async (req, res) => {
   try {
-    const { buyer } = req.body as Record<string, string>;
-    if (!buyer || !isValidAddress(buyer)) {
-      res.status(400).json({ error: "buyer address required" }); return;
+    const { buyer, tx_hash } = req.body as Record<string, string>;
+    if (!buyer) { res.status(400).json({ error: "buyer address required" }); return; }
+    if (!tx_hash || !VALID_TX_HASH.test(tx_hash)) {
+      res.status(400).json({ error: "tx_hash (payment transaction hash) is required" }); return;
     }
-
     const [listing] = await db.select().from(nftListingsTable)
       .where(and(eq(nftListingsTable.id, req.params.id), eq(nftListingsTable.status, "active")));
     if (!listing) { res.status(404).json({ error: "Listing not found or already sold" }); return; }
     if (listing.seller.toLowerCase() === buyer.toLowerCase()) {
       res.status(400).json({ error: "Cannot buy your own listing" }); return;
     }
+    if (!requireSocialMutationAuth(req, res, buyer, "nft-buy", {
+      buyer: buyer.toLowerCase(), listingId: listing.id, nftId: listing.nftId,
+      seller: listing.seller.toLowerCase(), price: String(listing.price),
+      currency: listing.currency, chain: listing.chain, tx_hash: tx_hash.toLowerCase(),
+    })) return;
 
-    await db.update(nftListingsTable)
-      .set({ status: "sold" })
-      .where(and(eq(nftListingsTable.id, req.params.id), eq(nftListingsTable.status, "active")));
-
-    await db.update(nftsTable)
-      .set({ owner: buyer.toLowerCase() })
-      .where(eq(nftsTable.id, listing.nftId));
-
-    await db.insert(nftActivityTable).values({
-      id: uid(), nftId: listing.nftId, collectionId: listing.collectionId,
-      type: "sale", fromAddress: listing.seller, toAddress: buyer,
-      price: listing.price, currency: listing.currency, priceUsd: listing.priceUsd ?? "0",
-      chain: listing.chain,
+    const payment = await verifyNativeEvmPayment({
+      chain: listing.chain, currency: listing.currency, txHash: tx_hash,
+      expectedFrom: buyer, expectedTo: listing.seller, minAmount: String(listing.price),
     });
+    if (!payment.ok) { res.status(402).json({ error: payment.reason }); return; }
 
-    // Cancel outstanding bids on this NFT now that it's sold
-    await db.update(nftBidsTable)
-      .set({ status: "cancelled" })
-      .where(and(eq(nftBidsTable.nftId, listing.nftId), eq(nftBidsTable.status, "active")));
-
-    res.json({ success: true, listing, buyer, price: listing.price, currency: listing.currency });
+    await ensurePaymentTxClaimTable(pool as any);
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      if (!(await claimPaymentTx(client as any, tx_hash, "nft-buy"))) {
+        await client.query("ROLLBACK");
+        res.status(409).json({ error: "This payment transaction has already been used" }); return;
+      }
+      const sold = await client.query(
+        "UPDATE nft_listings SET status = 'sold' WHERE id = $1 AND status = 'active' RETURNING id",
+        [listing.id],
+      );
+      if (!sold.rows.length) {
+        await client.query("ROLLBACK");
+        res.status(409).json({ error: "Listing is no longer active" }); return;
+      }
+      // Transfer only if the seller still owns the NFT row; a social-post
+      // listing has no nfts row and records the sale without rewriting one.
+      const { rows: nftRows } = await client.query(
+        "SELECT owner FROM nfts WHERE id = $1 FOR UPDATE", [listing.nftId],
+      );
+      if (nftRows.length) {
+        if (String(nftRows[0].owner ?? "").toLowerCase() !== listing.seller.toLowerCase()) {
+          await client.query("ROLLBACK");
+          res.status(409).json({ error: "Seller no longer owns this NFT" }); return;
+        }
+        await client.query("UPDATE nfts SET owner = $1 WHERE id = $2",
+          [buyer.toLowerCase(), listing.nftId]);
+      }
+      await client.query(
+        `INSERT INTO nft_activity (id, nft_id, collection_id, type, from_address, to_address, price, currency, price_usd, tx_hash, chain)
+         VALUES ($1,$2,$3,'sale',$4,$5,$6,$7,$8,$9,$10)`,
+        [uid(), listing.nftId, listing.collectionId, listing.seller, buyer.toLowerCase(),
+         listing.price, listing.currency, listing.priceUsd ?? "0", tx_hash.toLowerCase(), listing.chain],
+      );
+      await client.query(
+        "UPDATE nft_bids SET status = 'cancelled' WHERE nft_id = $1 AND status = 'active'",
+        [listing.nftId],
+      );
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+    res.json({ success: true, listing, buyer: buyer.toLowerCase(), price: listing.price, currency: listing.currency, tx_hash: tx_hash.toLowerCase() });
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });
   }
 });
 
-/* POST /nft/bids/:id/accept — NFT owner accepts the highest bid */
+/* POST /nft/bids/:id/accept — signed owner accepts; requires the
+   bidder's verified payment tx to the seller before ownership moves */
 router.post("/nft/bids/:id/accept", async (req, res) => {
   try {
-    const { seller } = req.body as Record<string, string>;
-    if (!seller || !isValidAddress(seller)) {
-      res.status(400).json({ error: "seller address required" }); return;
+    const { seller, tx_hash } = req.body as Record<string, string>;
+    if (!seller) { res.status(400).json({ error: "seller address required" }); return; }
+    if (!tx_hash || !VALID_TX_HASH.test(tx_hash)) {
+      res.status(400).json({ error: "tx_hash (bidder payment transaction hash) is required" }); return;
     }
-
     const [bid] = await db.select().from(nftBidsTable)
       .where(and(eq(nftBidsTable.id, req.params.id), eq(nftBidsTable.status, "active")));
     if (!bid) { res.status(404).json({ error: "Bid not found or no longer active" }); return; }
-
     const [nft] = await db.select().from(nftsTable).where(eq(nftsTable.id, bid.nftId));
     if (!nft) { res.status(404).json({ error: "NFT not found" }); return; }
     if ((nft.owner ?? "").toLowerCase() !== seller.toLowerCase()) {
       res.status(403).json({ error: "Only the NFT owner can accept bids" }); return;
     }
+    if (!requireSocialMutationAuth(req, res, seller, "nft-accept-bid", {
+      seller: seller.toLowerCase(), bidId: bid.id, nftId: bid.nftId,
+      bidder: bid.bidder.toLowerCase(), price: String(bid.price),
+      currency: bid.currency, chain: bid.chain, tx_hash: tx_hash.toLowerCase(),
+    })) return;
 
-    await db.update(nftBidsTable).set({ status: "accepted" }).where(eq(nftBidsTable.id, bid.id));
-    await db.update(nftBidsTable).set({ status: "cancelled" })
-      .where(and(eq(nftBidsTable.nftId, bid.nftId), eq(nftBidsTable.status, "active")));
-    await db.update(nftsTable).set({ owner: bid.bidder.toLowerCase() }).where(eq(nftsTable.id, bid.nftId));
-    await db.update(nftListingsTable).set({ status: "sold" })
-      .where(and(eq(nftListingsTable.nftId, bid.nftId), eq(nftListingsTable.status, "active")));
-
-    await db.insert(nftActivityTable).values({
-      id: uid(), nftId: bid.nftId, collectionId: bid.collectionId ?? "uncategorized",
-      type: "sale", fromAddress: seller, toAddress: bid.bidder,
-      price: bid.price, currency: bid.currency, priceUsd: bid.priceUsd ?? "0",
-      chain: bid.chain,
+    const payment = await verifyNativeEvmPayment({
+      chain: bid.chain, currency: bid.currency, txHash: tx_hash,
+      expectedFrom: bid.bidder, expectedTo: seller, minAmount: String(bid.price),
     });
+    if (!payment.ok) { res.status(402).json({ error: payment.reason }); return; }
 
-    res.json({ success: true, bid, seller, buyer: bid.bidder, price: bid.price, currency: bid.currency });
+    await ensurePaymentTxClaimTable(pool as any);
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      if (!(await claimPaymentTx(client as any, tx_hash, "nft-accept-bid"))) {
+        await client.query("ROLLBACK");
+        res.status(409).json({ error: "This payment transaction has already been used" }); return;
+      }
+      const { rows: nftRows } = await client.query(
+        "SELECT owner FROM nfts WHERE id = $1 FOR UPDATE", [bid.nftId],
+      );
+      if (!nftRows.length || String(nftRows[0].owner ?? "").toLowerCase() !== seller.toLowerCase()) {
+        await client.query("ROLLBACK");
+        res.status(409).json({ error: "Seller no longer owns this NFT" }); return;
+      }
+      const accepted = await client.query(
+        "UPDATE nft_bids SET status = 'accepted' WHERE id = $1 AND status = 'active' RETURNING id",
+        [bid.id],
+      );
+      if (!accepted.rows.length) {
+        await client.query("ROLLBACK");
+        res.status(409).json({ error: "Bid is no longer active" }); return;
+      }
+      await client.query(
+        "UPDATE nft_bids SET status = 'cancelled' WHERE nft_id = $1 AND status = 'active'",
+        [bid.nftId],
+      );
+      await client.query("UPDATE nfts SET owner = $1 WHERE id = $2",
+        [bid.bidder.toLowerCase(), bid.nftId]);
+      await client.query(
+        "UPDATE nft_listings SET status = 'sold' WHERE nft_id = $1 AND status = 'active'",
+        [bid.nftId],
+      );
+      await client.query(
+        `INSERT INTO nft_activity (id, nft_id, collection_id, type, from_address, to_address, price, currency, price_usd, tx_hash, chain)
+         VALUES ($1,$2,$3,'sale',$4,$5,$6,$7,$8,$9,$10)`,
+        [uid(), bid.nftId, bid.collectionId ?? "uncategorized", seller.toLowerCase(),
+         bid.bidder.toLowerCase(), bid.price, bid.currency, bid.priceUsd ?? "0",
+         tx_hash.toLowerCase(), bid.chain],
+      );
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+    res.json({ success: true, bid, seller: seller.toLowerCase(), buyer: bid.bidder, price: bid.price, currency: bid.currency, tx_hash: tx_hash.toLowerCase() });
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });
   }

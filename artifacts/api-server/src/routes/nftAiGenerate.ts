@@ -73,16 +73,12 @@ function sendError(res: any, err: unknown): void {
   res.status(500).json({ error: "Internal server error" });
 }
 
-/* GET /nft/ai/status — availability probe (no auth, no side effects) */
+/* GET /nft/ai/status — availability probe (no auth, no side effects).
+   Minimal disclosure (F-5): only whether generation is available, not
+   which providers/engines are configured. */
 router.get("/nft/ai/status", (_req, res) => {
   const avail = getGenerator().availability();
-  // Booleans only — never key material or model credentials.
-  res.json({
-    available: avail.available,
-    providers: avail.providers,
-    defaultProvider: avail.defaultProvider,
-    ...(avail.reason ? { reason: avail.reason } : {}),
-  });
+  res.json({ available: avail.available });
 });
 
 /* POST /nft/ai/generate — create job */
@@ -132,6 +128,16 @@ router.get("/nft/ai/generate/:jobId", pollLimiter, (req, res) => {
     const address = typeof req.query.address === "string" ? req.query.address : "";
     if (!address) {
       res.status(400).json({ error: "address query parameter required" });
+      return;
+    }
+    // Poll requires the submit-time poll token (header), not just the
+    // public owner address + job UUID (F-5).
+    const pollToken = req.header("x-nft-ai-poll-token") ?? "";
+    if (!getGenerator().verifyPollToken(String(req.params.jobId), address, pollToken)) {
+      res.status(404).json({
+        error: "Job not found or expired. Please generate again.",
+        code: "JOB_NOT_FOUND",
+      });
       return;
     }
     const job = getGenerator().getJob(String(req.params.jobId), address);

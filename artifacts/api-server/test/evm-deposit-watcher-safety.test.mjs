@@ -5,6 +5,7 @@ import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
 import * as reservedLedgerIdentity from "../src/lib/reservedLedgerIdentity.mjs";
+import * as moneyPathState from "../src/lib/moneyPathState.mjs";
 
 const nodeRequire = createRequire(import.meta.url);
 const compile = (source) => ts.transpileModule(source, {
@@ -19,7 +20,7 @@ async function loadWatcher({ pool, guardedInterval = () => {}, logs = [] }, acti
   let source = await readFile(new URL("../src/lib/evmDepositWatcher.ts", import.meta.url), "utf8");
   if (active) {
     source = source.replace(
-      "const EVM_DEPOSIT_WATCHER_ACTIVE = false;",
+      'import { EVM_DEPOSIT_WATCHER_ACTIVE } from "./moneyPathState.mjs";',
       "const EVM_DEPOSIT_WATCHER_ACTIVE = true;",
     );
   }
@@ -56,6 +57,7 @@ async function loadWatcher({ pool, guardedInterval = () => {}, logs = [] }, acti
       }
       if (name === "./selfHealing.js") return { guardedInterval };
       if (name === "./reservedLedgerIdentity.mjs") return reservedLedgerIdentity;
+      if (name === "./moneyPathState.mjs") return moneyPathState;
       if (name === "./depositAddresses.js") {
         return {
           // Fixture keys encode the address they control; a planted row

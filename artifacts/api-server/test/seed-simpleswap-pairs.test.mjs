@@ -41,8 +41,9 @@ test("dry-run writes nothing; confirmed inserts on-conflict-nothing chunks", asy
   };
   const out = await seedSimpleSwapPairs({ pool, rows, confirmed: true });
   assert.equal(out.inserted, 2);
-  assert.equal(queries.length, 1);
-  assert.match(queries[0].sql, /ON CONFLICT \(symbol\) DO NOTHING/);
-  assert.ok(queries[0].params.includes("A8/ETH"));
-  assert.ok(queries[0].params.includes("simpleswap"));
+  // Single transaction around the chunked inserts (F-10).
+  assert.deepEqual(queries.map((q) => q.sql.split(" ")[0]), ["BEGIN", "INSERT", "COMMIT"]);
+  assert.match(queries[1].sql, /ON CONFLICT \(symbol\) DO NOTHING/);
+  assert.ok(queries[1].params.includes("A8/ETH"));
+  assert.ok(queries[1].params.includes("simpleswap"));
 });

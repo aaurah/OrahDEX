@@ -203,7 +203,7 @@ async function ensureDepositAddressUniqueIndex(spec: {
     // validity/readiness, key expression and predicate — a fragment match
     // accepted same-name indexes on other tables or with WHERE false.
     const { rows: indexRows } = await pool.query(
-      `SELECT n.nspname AS schema_name, t.relname AS table_name,
+      `SELECT n.nspname AS schema_name, current_schema() AS expected_schema, t.relname AS table_name,
               i.indisunique, i.indisvalid, i.indisready,
               pg_get_indexdef(i.indexrelid) AS indexdef,
               pg_get_expr(i.indpred, i.indrelid) AS predicate
@@ -218,7 +218,10 @@ async function ensureDepositAddressUniqueIndex(spec: {
       const row = indexRows[0];
       const def = String(row.indexdef ?? "");
       const normalize = (v: unknown) => String(v ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+      // F-9: schema must match too — a same-named index on a same-named
+      // table in another schema does not enforce this table.
       const ok = indexRows.length === 1
+        && row.schema_name === row.expected_schema
         && row.table_name === spec.table
         && row.indisunique === true
         && row.indisvalid === true
@@ -508,7 +511,6 @@ middlewareRegistrationOrder.push("stripe-webhook");
 // Image-bearing endpoints (camera/AI base64 data-URLs ≈ 3-6 MB) get a higher
 // body-size cap; everything else stays at the safer 1 MB to limit DoS surface.
 const LARGE_BODY_PATHS = new Set([
-  "/api/social/ai/image",
   "/api/social/posts",
 ]);
 const LARGE_BODY_RE = /^\/api\/social\/creators\/[^/]+\/update$/;
@@ -692,9 +694,7 @@ app.use("/api", (req: Request, res: Response, next: NextFunction) => {
 
 /* ── Request timeout — prevents hung external calls blocking a slot ────────── */
 app.use((_req: Request, res: Response, next: NextFunction) => {
-  // AI image generation (gpt-image-1) can take 90–120 s — give it extra headroom.
-  const isAiImage = _req.path === "/social/ai/image" && _req.method === "POST";
-  const ms = isAiImage ? 120_000 : (_req.method === "GET" ? 30_000 : 60_000);
+  const ms = _req.method === "GET" ? 30_000 : 60_000;
   const timer = setTimeout(() => {
     if (!res.headersSent) {
       res.status(503).json({ error: "Request timeout" });

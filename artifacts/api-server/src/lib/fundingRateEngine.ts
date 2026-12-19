@@ -8,7 +8,7 @@ import { liquidateFuturesPosition } from "./futuresSettlement.js";
 import { isDbConnError } from "./dbErrors.js";
 
 // Keep funding settlement off until independently verified; direct calls refused too.
-const FUTURES_SETTLEMENT_ACTIVE = false;
+import { FUTURES_SETTLEMENT_ACTIVE } from "./moneyPathState.mjs";
 const INTEREST_RATE_PER_8H = 0.0001 / 8;       // 0.01% / 8 intervals = 0.00125% per interval
 const MAX_FUNDING_RATE     = 0.0075;             // 0.75%
 const MIN_FUNDING_RATE     = -0.0075;            // -0.75%
