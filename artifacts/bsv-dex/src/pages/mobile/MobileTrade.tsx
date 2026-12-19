@@ -40,6 +40,8 @@ import { WalletOrdersSummary } from "@/components/WalletOrdersSummary";
 import { isActiveOrder } from "@/lib/walletOrderPages";
 import { getViemAccountForAddress } from "@/lib/walletSigner";
 import { buildOrderIntentMessage, buildOrderActionMessage, signWalletMessage } from "@/lib/tradeAuth";
+import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
+import { API_BASE } from "@/lib/api";
 import { CoinInfoSheet } from "@/components/mobile/CoinInfoSheet";
 import { CHAIN_TOKEN_ADDRESSES, TOKEN_DECIMALS } from "@/lib/onChainLiquidity";
 import { withWalletRequestTimeout } from "@/lib/walletRequestTimeout.mjs";
@@ -794,9 +796,11 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     if (!address || recoveringEvmOrders) return;
     setRecoveringEvmOrders(true);
     try {
-      const response = await fetch(`${BASE}/api/orders/recover-evm`, {
+      const proof = await walletRequestAuthHeaders({ address, network: "evm", provider: provider ?? undefined,
+        resource: "financial-action", method: "POST", context: { action: "orders.recover-evm", lockTxHash: "" } });
+      const response = await fetch(`${API_BASE}/orders/recover-evm`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...proof },
         body: JSON.stringify({ walletAddress: address }),
       });
       const result = await response.json();
@@ -807,9 +811,9 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       ]);
       const count = Number(result?.count ?? 0);
       toast({
-        title: count > 0 ? "Active order restored" : "No missing active orders",
+        title: count > 0 ? "Escrow orders quarantined" : "No new escrow orders",
         description: count > 0
-          ? `${count} confirmed on-chain order${count === 1 ? " is" : "s are"} now listed in My Orders. Cancel there to request a wallet refund.`
+          ? `${count} confirmed on-chain order${count === 1 ? " is" : "s are"} recorded for review. They cannot match before signed activation. Verified cancellation remains available.`
           : "No confirmed active Ethereum orders were missing from My Orders.",
       });
     } catch (error: any) {
@@ -2707,7 +2711,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                 <div className="rounded-xl border border-border bg-card/60 p-3">
                   <div className="text-xs font-semibold">Missing an Ethereum order?</div>
                   <p className="mt-1 text-[10px] text-muted-foreground">
-                    Scan confirmed escrow orders that are missing from My Orders. This only syncs the order list; it does not send a wallet transaction.
+                    Discover missing escrow orders using a signed authorization. Recovered orders are quarantined, not activated; no wallet transaction is sent.
                   </p>
                   <button
                     type="button"

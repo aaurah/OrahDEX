@@ -355,7 +355,7 @@ test("B2: seeded/post listings are undeliverable in the UI mirror", () => {
   );
 });
 
-test("B4: profile context binds fields; challenge request carries them", async () => {
+test("B4/NFT09: profile context binds fields; challenge carries hash+length context", async () => {
   const ctx = buildCreatorProfileContext({ username: "alice", bio: "" });
   assert.equal(ctx.bio, null);
   assert.equal(ctx.website, "absent");
@@ -370,7 +370,7 @@ test("B4: profile context binds fields; challenge request carries them", async (
   await signCreatorProfileAction(a.deps, {
     address: ADDR, action: "update", actionLabel: "Updating your creator profile", fields,
   });
-  assert.deepEqual(a.calls[0].body, { action: "update", fields });
+  assert.deepEqual(a.calls[0].body, { action: "update", context: buildCreatorProfileContext(fields) });
 
   const b = fakeDeps();
   await signCreatorProfileAction(b.deps, {
@@ -421,4 +421,60 @@ test("extras: confirmations mirror + mint-status preflight + honest inscription 
     assert.match(src, /requiredConfirmations\(post\.chain\)/);
     assert.doesNotMatch(src, /BSV Inscription|\(on-chain inscription\)|permanently inscribed/);
   }
+});
+
+/* ── PR #92 review NFT01/NFT02/NFT03/NFT08/NFT09 ─────────────────────── */
+test("NFT01/NFT09: paid disabled; profile challenge sends hash+length only", async () => {
+  const { PAID_NFT_DISABLED, PAID_NFT_DISABLED_REASON, buildCreatorProfileContext } =
+    await import("../src/lib/signedChallenge.ts");
+  assert.equal(PAID_NFT_DISABLED, true);
+  assert.match(PAID_NFT_DISABLED_REASON, /atomic.*verified on-chain/);
+  const avatar = "data:image/png;base64," + "A".repeat(5000);
+  const c = fakeDeps();
+  await signCreatorProfileAction(c.deps, {
+    address: ADDR, action: "update", actionLabel: "Updating your creator profile",
+    fields: { avatar_url: avatar, bio: "hi" },
+  });
+  const body = c.calls[0].body;
+  assert.equal(body.fields, undefined);
+  assert.deepEqual(body.context, buildCreatorProfileContext({ avatar_url: avatar, bio: "hi" }));
+  assert.equal(JSON.stringify(body).includes(avatar), false);
+  assert.match(body.context.avatar_url.sha256, /^[0-9a-f]{64}$/);
+  assert.equal(body.context.avatar_url.length, avatar.length);
+});
+
+test("NFT02: pending payment recovery is durable and actor/target scoped", async () => {
+  const { loadPendingTx, savePendingTx, pendingRecoveryKey } =
+    await import("../src/lib/nftPendingRecovery.ts");
+  const map = new Map();
+  const store = {
+    getItem: (k) => map.get(k) ?? null,
+    setItem: (k, v) => map.set(k, v),
+    removeItem: (k) => map.delete(k),
+  };
+  const tx = "0x" + "ab".repeat(32);
+  savePendingTx("social-mint", "post-1", ADDR, tx, store);
+  assert.equal(loadPendingTx("social-mint", "post-1", ADDR.toLowerCase(), store), tx);
+  assert.equal(loadPendingTx("social-mint", "post-2", ADDR, store), null);
+  assert.equal(loadPendingTx("nft-buy", "post-1", ADDR, store), null);
+  assert.match(pendingRecoveryKey("social-mint", "post-1", ADDR), /orahdex:nft-pending:/);
+  savePendingTx("social-mint", "post-1", ADDR, "not-a-tx", store);
+  assert.equal(loadPendingTx("social-mint", "post-1", ADDR, store), null);
+  savePendingTx("social-mint", "post-1", ADDR, tx, store);
+  savePendingTx("social-mint", "post-1", ADDR, null, store);
+  assert.equal(loadPendingTx("social-mint", "post-1", ADDR, store), null);
+});
+
+test("NFT01/NFT03/NFT08: pages disable paid, recovery ignores balance, no inscription claims", async () => {
+  const desktop = await readFile(new URL("../src/pages/NFT.tsx", import.meta.url), "utf8");
+  const mobile = await readFile(new URL("../src/pages/mobile/MobileNFT.tsx", import.meta.url), "utf8");
+  for (const src of [desktop, mobile]) {
+    assert.match(src, /PAID_NFT_DISABLED/);
+    assert.match(src, /loadPendingTx\("social-mint", post\.id, actorAddress\)/);
+    assert.match(src, /insufficientFunds && !pendingTx/);
+    assert.match(src, /paidMintEnabled === false/);
+    assert.doesNotMatch(src, /inscription_id|inscriptionId|inscribe on/i);
+  }
+  assert.match(desktop, /loadPendingTx\("nft-buy", listing\.id, walletAddress\)/);
+  assert.match(desktop, /Marketplace trading disabled/);
 });

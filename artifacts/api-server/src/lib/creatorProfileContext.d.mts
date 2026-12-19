@@ -4,3 +4,4 @@ export function creatorProfileUpdateContext(
   fields: Record<string, string | null | undefined> | null | undefined,
 ): Record<string, unknown>;
 export function creatorProfileDeleteContext(confirm: unknown): { confirm: string | null };
+export function creatorProfileContextError(context: unknown): string | null;

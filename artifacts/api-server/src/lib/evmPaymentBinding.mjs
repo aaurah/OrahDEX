@@ -76,6 +76,12 @@ export function decimalToWei(value) {
   return BigInt(m[1]) * 10n ** 18n + BigInt(frac || "0");
 }
 
+/** Standard confirmation count: tx block itself counts as 1. */
+export function confirmationCount(headBlock, txBlock) {
+  if (!Number.isFinite(headBlock) || !Number.isFinite(txBlock)) return null;
+  return headBlock - txBlock + 1;
+}
+
 function hexToBigInt(v) {
   if (typeof v !== "string" || !/^0x[0-9a-fA-F]+$/.test(v)) return null;
   try {
@@ -134,7 +140,10 @@ export function verifyEvmPaymentBinding({
   if (typeof headBlock !== "number" || !Number.isFinite(headBlock)) {
     return fail("Could not verify payment confirmations.");
   }
-  if (BigInt(headBlock) - txBlock < BigInt(minConfirmations)) {
+  // NFT06: confirmations = head - txBlock + 1 (the tx block itself is
+  // confirmation 1), matching viem/wagmi waitForTransactionReceipt on the
+  // frontend. The old head-txBlock count demanded one extra block.
+  if (BigInt(headBlock) - txBlock + 1n < BigInt(minConfirmations)) {
     return fail(`Payment transaction has fewer than ${minConfirmations} confirmation(s) — please wait.`);
   }
   // B3: the RPC we queried must actually be the chain being paid on, and

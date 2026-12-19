@@ -54,6 +54,7 @@ import {
   issueSolOrderChallenge, verifySolOrderSignature,
 } from "../lib/walletAuth.js";
 import { invalidateMarketOrderCaches } from "./markets.js";
+import { requireFinancialActionProof } from "../lib/financialActionAuth.js";
 import orderRetryRouter from "./orderRetry.js";
 import { ownSettlementOrders, retainSettlementProof } from "../lib/evmSettlementRecovery.js";
 import { appendTradeExecutionEvent, orderStatusEvent } from "./tradeExecution.js";
@@ -357,7 +358,7 @@ router.get("/orders", async (req, res) => {
     const rawSym = req.query.symbol as string | undefined;
     const symbol = rawSym ? rawSym.replace(/-/g, "/") : undefined;
     const rawStatus = req.query.status as string | undefined;
-    const VALID_STATUSES = new Set(["open", "filled", "cancelled", "partial", "expired", "pending", "processing"]);
+    const VALID_STATUSES = new Set(["open", "filled", "cancelled", "partial", "expired", "pending", "processing", "recovery_quarantined"]);
     if (rawStatus && !VALID_STATUSES.has(rawStatus)) {
       res.status(400).json({ error: `Invalid status '${rawStatus}'. Allowed values: ${[...VALID_STATUSES].join(", ")}` });
       return;
@@ -2513,7 +2514,7 @@ router.post("/orders/:orderId/reconcile-evm-cancellation", async (req, res) => {
         WHERE id = $1
           AND LOWER(wallet_address) = LOWER($2)
           AND funding_ref = $4
-          AND status IN ('open', 'pending', 'processing', 'partial', 'cancelled', 'filled')
+          AND status IN ('open', 'pending', 'processing', 'partial', 'cancelled', 'filled', 'recovery_quarantined')
         RETURNING *`,
       [req.params.orderId, walletAddress, cancellation.txHash, order.fundingRef],
     );
@@ -2618,7 +2619,7 @@ router.delete("/orders/:orderId", async (req, res) => {
           WHERE id = $1
             AND LOWER(wallet_address) = LOWER($2)
             AND funding_ref = $4
-            AND status IN ('open', 'pending', 'processing', 'partial', 'cancelled', 'filled')
+            AND status IN ('open', 'pending', 'processing', 'partial', 'cancelled', 'filled', 'recovery_quarantined')
           RETURNING *`,
         [req.params.orderId, body.walletAddress, cancelTxHash, existingOrder.fundingRef],
       );
@@ -2867,7 +2868,16 @@ router.delete("/orders/:orderId", async (req, res) => {
 // Accepts optional `altAddress` for cross-network Orah wallet users.
 router.post("/orders/recover-evm", async (req, res) => {
   const walletAddress = String(req.body?.walletAddress ?? "").trim();
-  const lockTxHash = String(req.body?.lockTxHash ?? "").trim();
+  const lockTxHash = String(req.body?.lockTxHash ?? "").trim().toLowerCase();
+  const activating = req.body?.activateOrderKey !== undefined;
+  const activateOrderKey = String(req.body?.activateOrderKey ?? "").trim().toLowerCase();
+  if (activating) {
+    const gate = spotGateDecision("trading", process.env);
+    if (!gate.allowed) { res.status(503).json({ error: gate.error, code: gate.code }); return; }
+    if (!/^0x[0-9a-f]{64}$/.test(activateOrderKey) || !lockTxHash) {
+      res.status(400).json({ error: "Activation requires an exact order key and lock transaction hash." }); return;
+    }
+  }
   if (!/^0x[0-9a-fA-F]{40}$/.test(walletAddress)) {
     res.status(400).json({ error: "A valid Ethereum wallet address is required." });
     return;
@@ -2878,16 +2888,20 @@ router.post("/orders/recover-evm", async (req, res) => {
   }
 
   const walletKey = walletAddress.toLowerCase();
+  if (!await requireFinancialActionProof(req, res, walletKey, activating
+    ? { action: "orders.activate-recovered-evm", lockTxHash, orderKey: activateOrderKey }
+    : { action: "orders.recover-evm", lockTxHash })) return;
+  // Activate only previously quarantined orders, never on the discovery request.
   const lastAttempt = evmRecoveryLastAttempt.get(walletKey);
-  if (lastAttempt && Date.now() - lastAttempt < EVM_RECOVERY_COOLDOWN_MS) {
+  if (!activating && lastAttempt && Date.now() - lastAttempt < EVM_RECOVERY_COOLDOWN_MS) {
     res.status(429).json({ error: "Please wait a few seconds before rescanning this wallet." });
     return;
   }
-  evmRecoveryLastAttempt.set(walletKey, Date.now());
+  if (!activating) evmRecoveryLastAttempt.set(walletKey, Date.now());
 
   try {
     const recoveryCursorKey = `evm_orderbook_recovery_cursor:${walletKey}`;
-    const cursorResult = await pool.query(
+    const cursorResult = activating ? { rows: [] } : await pool.query(
       "UPDATE platform_settings SET updated_at = now() WHERE key = $1 RETURNING value",
       [recoveryCursorKey],
     );
@@ -2905,7 +2919,7 @@ router.post("/orders/recover-evm", async (req, res) => {
       .where(and(
         sql`lower(${ordersTable.walletAddress}) = ${walletKey}`,
         eq(ordersTable.networkType, "evm"),
-        eq(ordersTable.status, "open"),
+        sql`${ordersTable.status} IN ('open', 'recovery_quarantined')`,
         sql`${ordersTable.id} LIKE 'evm-recovered:%'`,
       ));
     const knownOrderKeys = recoveredRows
@@ -2932,7 +2946,7 @@ router.post("/orders/recover-evm", async (req, res) => {
         .filter(hash => /^0x[0-9a-fA-F]{64}$/.test(hash)),
     ])];
     try {
-      await pool.query(
+      if (!activating) await pool.query(
         `DELETE FROM platform_settings
          WHERE key ~ '^evm_orderbook_recovery_cursor:0x[0-9a-f]{40}$'
            AND updated_at < $1
@@ -2944,23 +2958,26 @@ router.post("/orders/recover-evm", async (req, res) => {
     }
     const recoveryScan = await findActiveEvmOrderbookOrders(
       walletAddress,
-      knownLockTxHashes,
+      activating ? [lockTxHash] : knownLockTxHashes,
       scanStartBlock,
-      knownOrderKeys,
+      activating ? [activateOrderKey] : knownOrderKeys,
     );
     const chainOrders = recoveryScan.orders;
     let restoredCount = 0;
 
-    for (const orderKey of recoveryScan.orphanedOrderKeys) {
+    for (const orderKey of activating ? [] : recoveryScan.orphanedOrderKeys) {
+      for (const status of ["open", "recovery_quarantined"]) {
       await db.update(ordersTable)
         .set({ status: "cancelled", updatedAt: new Date() })
         .where(and(
           eq(ordersTable.id, `evm-recovered:${orderKey.toLowerCase()}`),
-          eq(ordersTable.status, "open"),
+          eq(ordersTable.status, status),
         ));
+      }
     }
 
     for (const chainOrder of chainOrders) {
+      if (activating && (chainOrder.orderKey.toLowerCase() !== activateOrderKey || chainOrder.lockTxHash.toLowerCase() !== lockTxHash)) continue;
       if (chainOrder.expiresAt <= Math.floor(Date.now() / 1000)) continue;
 
       const baseSymbol = ethereumSymbolForAddress(chainOrder.baseToken);
@@ -2992,11 +3009,11 @@ router.post("/orders/recover-evm", async (req, res) => {
 
       const recoveredFields = {
         symbol,
-        walletAddress,
+        walletAddress: walletKey,
         networkType: "evm",
         side: chainOrder.side,
         type: "limit",
-        status: "open",
+        status: "recovery_quarantined",
         price,
         quantity,
         filledQuantity,
@@ -3021,6 +3038,7 @@ router.post("/orders/recover-evm", async (req, res) => {
         .select({
           id: ordersTable.id,
           status: ordersTable.status,
+          nonce: ordersTable.nonce,
           txid: ordersTable.txid,
           signedTx: ordersTable.signedTx,
           matchedOrderId: ordersTable.matchedOrderId,
@@ -3048,6 +3066,46 @@ router.post("/orders/recover-evm", async (req, res) => {
           continue;
         }
 
+        if (activating) {
+          if (existingStatus !== "recovery_quarantined") continue;
+          if (!supportsEthereumOrderbookPair(baseSymbol, quoteSymbol) ||
+              !await isActiveEthereumOrderbookPair(symbol)) {
+            res.status(403).json({ error: "Ethereum escrow pair is not enabled.", code: "ORDERBOOK_PAIR_NOT_ENABLED" }); return;
+          }
+          const [market] = await db.select().from(marketsTable).where(eq(marketsTable.symbol, symbol));
+          const priced = evaluatePricedPair(market, symbol);
+          if (!priced.ok) { res.status(400).json({ error: priced.error, code: priced.code }); return; }
+          // Use the verified original quantity (conservative) and on-chain limit price.
+          const limits = evaluateOrderLimits({ symbol, walletAddress: walletKey, quantity, price }, process.env);
+          if (!limits.allowed) { res.status(403).json({ error: limits.error, code: limits.code }); return; }
+          const gate = spotGateDecision("trading", process.env);
+          if (!gate.allowed) { res.status(503).json({ error: gate.error, code: gate.code }); return; }
+          if (chainOrder.expiresAt <= Math.floor(Date.now() / 1000)) {
+            res.status(409).json({ error: "Recovered order expired before activation." }); return;
+          }
+          // Only the previously quarantined row can be promoted. Match/cancel races
+          // cannot overwrite a changed status, funding reference or execution proof.
+          const [activated] = await db.update(ordersTable)
+            .set({ ...recoveredFields, status: "open", nonce: `evm-recovered-activated:${activateOrderKey}` })
+            .where(and(
+              eq(ordersTable.id, existing.id),
+              eq(ordersTable.status, "recovery_quarantined"),
+              eq(ordersTable.fundingRef, fundingRef),
+              sql`lower(${ordersTable.walletAddress}) = ${walletKey}`,
+              sql`${ordersTable.txid} IS NOT DISTINCT FROM ${existing.txid}`,
+              sql`${ordersTable.signedTx} IS NOT DISTINCT FROM ${existing.signedTx}`,
+              sql`${ordersTable.matchedOrderId} IS NOT DISTINCT FROM ${existing.matchedOrderId}`,
+            )).returning({ id: ordersTable.id });
+          if (!activated) { res.status(409).json({ error: "Recovered order changed during activation." }); return; }
+          invalidateMarketOrderCaches(symbol);
+          res.json({ count: 1, activated: true, status: "open", orderId: activated.id }); return;
+        }
+        // Discovery never rewrites an already active/native order. A cancelled
+        // row with no execution proof can only be recovered into quarantine.
+        const legacyRecoveredOpen = existingStatus === "open" && existing.id.startsWith("evm-recovered:") &&
+          existing.nonce !== `evm-recovered-activated:${chainOrder.orderKey.toLowerCase()}`;
+        if (existingStatus !== "cancelled" && existingStatus !== "recovery_quarantined" && !legacyRecoveredOpen) continue;
+
         // Compare the observed row at write time: a matcher may have claimed it
         // while the recovery scan was reading blockchain state.
         const [restored] = await db.update(ordersTable)
@@ -3055,6 +3113,7 @@ router.post("/orders/recover-evm", async (req, res) => {
           .where(and(
             eq(ordersTable.id, existing.id),
             eq(ordersTable.status, existing.status),
+            sql`${ordersTable.nonce} IS NOT DISTINCT FROM ${existing.nonce}`,
             sql`${ordersTable.txid} IS NOT DISTINCT FROM ${existing.txid}`,
             sql`${ordersTable.signedTx} IS NOT DISTINCT FROM ${existing.signedTx}`,
             sql`${ordersTable.matchedOrderId} IS NOT DISTINCT FROM ${existing.matchedOrderId}`,
@@ -3064,12 +3123,17 @@ router.post("/orders/recover-evm", async (req, res) => {
         continue;
       }
 
+      if (activating) continue;
       const [inserted] = await db.insert(ordersTable).values({
         id: `evm-recovered:${chainOrder.orderKey.toLowerCase()}`,
         ...recoveredFields,
         createdAt: recoveredAt,
       }).onConflictDoNothing().returning({ id: ordersTable.id });
       if (inserted) restoredCount += 1;
+    }
+
+    if (activating) {
+      res.status(409).json({ error: "No matching, currently funded quarantined order was found." }); return;
     }
 
     // Persist only after every discovered order has been reconciled with the
@@ -3091,7 +3155,7 @@ router.post("/orders/recover-evm", async (req, res) => {
       { walletAddress: walletKey, chainOrders: chainOrders.length, restoredCount },
       "evm-order-recovery: synchronized active Ethereum escrow orders",
     );
-    res.json({ count: restoredCount });
+    res.json({ count: restoredCount, status: "recovery_quarantined", activated: false });
   } catch (err) {
     req.log.error({ err, walletAddress: walletKey }, "evm-order-recovery: scan failed");
     res.status(502).json({

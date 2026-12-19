@@ -4,6 +4,7 @@ import test from "node:test";
 import { toFunctionSelector } from "viem";
 import vm from "node:vm";
 import ts from "typescript";
+import { spotGateDecision, evaluatePricedPair, evaluateOrderLimits } from "../src/lib/spotTradingFlags.mjs";
 
 const source = await readFile(new URL("../src/routes/orders.ts", import.meta.url), "utf8");
 const routeStart = source.indexOf('router.post("/orders/recover-evm"');
@@ -165,24 +166,28 @@ function createDatabase(shared) {
       const query = {
         from: () => query,
         where: (conditions) => {
+          conditions = Array.isArray(conditions) ? conditions : [conditions];
           const fundingCondition = conditions.flat().find((condition) => condition?.column === "fundingRef");
           query.recoveryRows = conditions.flat().some((condition) =>
             condition?.sql?.includes("evm-recovered:%"),
           );
           query.fundingRef = fundingCondition?.value;
+          query.market = conditions.flat().some(condition => condition?.column === "symbol");
           return query;
         },
         orderBy: () => query,
         limit: async () => {
           if (query.recoveryRows) {
             return [...shared.orders.values()]
-              .filter((order) => order.status === "open" && order.id.startsWith("evm-recovered:"))
+              .filter((order) => ["open", "recovery_quarantined"].includes(order.status) && order.id.startsWith("evm-recovered:"))
               .map(({ id }) => ({ id }));
           }
+          if (query.market) return shared.market === null ? [] : [shared.market ?? { symbol: "ETH/USDT", baseAsset: "ETH", quoteAsset: "USDT", status: "active", enabled: true, type: "spot", lastPrice: "2" }];
           const row = [...shared.orders.values()].find((order) => order.fundingRef === query.fundingRef);
           return row ? [{
             id: row.id,
             status: row.status,
+            nonce: row.nonce ?? null,
             txid: row.txid ?? null,
             signedTx: row.signedTx ?? null,
             matchedOrderId: row.matchedOrderId ?? null,
@@ -205,6 +210,7 @@ function createDatabase(shared) {
             shared.beforeRecoveryUpdate?.(row);
             const matches = conditions.every(entry => {
               if (entry?.column) return row[entry.column] === entry.value;
+              if (entry?.sql?.includes("lower(")) return String(row[entry.values[0]]).toLowerCase() === entry.values[1];
               if (entry?.sql?.includes("IS NOT DISTINCT FROM")) {
                 const [column, observed] = entry.values;
                 return (row[column] ?? null) === (observed ?? null);
@@ -296,6 +302,18 @@ function createRouteProcess(shared) {
     EVM_RECOVERY_COOLDOWN_MS: 15_000,
     EVM_ORDERBOOK_RECOVERY_CURSOR_RETENTION_MS: 90 * 24 * 60 * 60 * 1000,
     ordersTable,
+    marketsTable: { symbol: "symbol" },
+    process: { env: shared.env ?? {} },
+    spotGateDecision, evaluatePricedPair, evaluateOrderLimits,
+    supportsEthereumOrderbookPair: () => shared.pairEnabled !== false,
+    isActiveEthereumOrderbookPair: async () => shared.pairEnabled !== false,
+    invalidateMarketOrderCaches() {},
+    requireFinancialActionProof: async (_req, res, _wallet, context) => {
+      shared.authContexts ??= [];
+      shared.authContexts.push(context);
+      if (shared.rejectProof) { res.status(401).json({ error: "Wallet proof required" }); return false; }
+      return true;
+    },
     and: (...conditions) => conditions,
     desc: (column) => ({ sortColumn: column }),
     eq: (column, value) => ({ column, value }),
@@ -323,7 +341,7 @@ function createRouteProcess(shared) {
   return recoveryHandler;
 }
 
-async function postRecovery(handler) {
+async function postRecovery(handler, body = {}) {
   const response = {
     statusCode: 200,
     status(code) {
@@ -336,7 +354,7 @@ async function postRecovery(handler) {
     },
   };
   await handler({
-    body: { walletAddress },
+    body: { walletAddress, ...body },
     log: { info() {}, warn() {}, error() {} },
   }, response);
   return response;
@@ -480,7 +498,7 @@ test("Ethereum recovery preserves a concurrent claim or execution proof added af
     const row = {
       id: "concurrently-claimed-order",
       fundingRef: `evm-order:1:${escrowAddress}:${orderKey}:${lockTxHash}`,
-      walletAddress, status: "open", txid: null, signedTx: null, matchedOrderId: null,
+      walletAddress, status: "recovery_quarantined", txid: null, signedTx: null, matchedOrderId: null,
       quantity: "1", filledQuantity: "0.25", remainingQuantity: "0.75",
     };
     const shared = {
@@ -546,7 +564,7 @@ test("EVM recovery reconciles a removed event and recovers replacement-chain ord
   assert.equal(response.statusCode, 200);
   assert.deepEqual(shared.scans, ["47"], "recovery must revisit the 64-block overlap");
   assert.equal(shared.orders.get(`evm-recovered:${orderKey}`).status, "cancelled");
-  assert.equal(shared.orders.get(`evm-recovered:${replacementOrder.orderKey}`).status, "open");
+  assert.equal(shared.orders.get(`evm-recovered:${replacementOrder.orderKey}`).status, "recovery_quarantined");
   assert.equal(shared.orders.size, 2, "the replacement-chain order is recorded once");
   assert.equal(shared.settings.get(cursorKey), "120");
 
@@ -584,4 +602,55 @@ test("EVM recovery deletes dormant cursors but preserves active and recently use
     shared.settingUpdatedAt.get(cursorKey) >= now,
     "the active cursor is marked as recently used before cleanup",
   );
+});
+
+test("recovery refuses missing ownership proof before scan or writes", async () => {
+  const shared = { settings: new Map(), orders: new Map(), scans: [], rejectProof: true };
+  const response = await postRecovery(createRouteProcess(shared));
+  assert.equal(response.statusCode, 401);
+  assert.equal(shared.scans.length, 0);
+  assert.equal(shared.orders.size, 0);
+});
+
+test("discovery quarantines even under kill switch; activation is independently gated", async () => {
+  const shared = { settings: new Map(), orders: new Map(), scans: [], env: { TRADING_KILL_SWITCH: "true", TRADING_ENABLED: "true" } };
+  const discovery = await postRecovery(createRouteProcess(shared));
+  assert.equal(discovery.statusCode, 200);
+  const row = shared.orders.get(`evm-recovered:${orderKey}`);
+  assert.equal(row.status, "recovery_quarantined");
+  const blocked = await postRecovery(createRouteProcess(shared), { activateOrderKey: orderKey, lockTxHash });
+  assert.equal(blocked.statusCode, 503);
+  assert.equal(row.status, "recovery_quarantined");
+  assert.equal(shared.authContexts.length, 1, "blocked activation consumes no proof");
+});
+
+test("activation requires existing quarantine, exact lock, proof, active priced pair and cap", async () => {
+  const request = { activateOrderKey: orderKey, lockTxHash };
+  for (const change of [
+    { env: {} },
+    { env: { TRADING_ENABLED: "true", SPOT_MAX_ORDER_NOTIONAL: "1" } },
+    { env: { TRADING_ENABLED: "true", SPOT_TRADING_USER_ALLOWLIST: "other" } },
+    { env: { TRADING_ENABLED: "true" }, market: null },
+    { env: { TRADING_ENABLED: "true" }, pairEnabled: false },
+    { env: { TRADING_ENABLED: "true" }, rejectProof: true },
+  ]) {
+    const shared = { settings: new Map(), orders: new Map(), scans: [] };
+    await postRecovery(createRouteProcess(shared));
+    Object.assign(shared, change);
+    const denied = await postRecovery(createRouteProcess(shared), request);
+    assert.ok(denied.statusCode >= 400);
+    assert.equal(shared.orders.get(`evm-recovered:${orderKey}`).status, "recovery_quarantined");
+  }
+  const shared = { settings: new Map(), orders: new Map(), scans: [], env: { TRADING_ENABLED: "true" } };
+  assert.equal((await postRecovery(createRouteProcess(shared), request)).statusCode, 409);
+  assert.equal(shared.orders.size, 0);
+  await postRecovery(createRouteProcess(shared));
+  assert.equal((await postRecovery(createRouteProcess(shared), { ...request, lockTxHash: laterChunkTxHash })).statusCode, 409);
+  const activated = await postRecovery(createRouteProcess(shared), request);
+  assert.equal(activated.statusCode, 200);
+  assert.equal(activated.body.activated, true);
+  assert.equal(shared.orders.get(`evm-recovered:${orderKey}`).status, "open");
+  assert.equal(shared.authContexts.at(-1).action, "orders.activate-recovered-evm");
+  assert.equal(shared.authContexts.at(-1).orderKey, orderKey);
+  assert.equal(shared.authContexts.at(-1).lockTxHash, lockTxHash);
 });

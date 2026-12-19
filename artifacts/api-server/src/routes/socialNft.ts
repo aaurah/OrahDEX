@@ -6,8 +6,7 @@ import { getCachedLEPrices, fetchLECoinPriceUSD } from "../lib/lePriceCache.js";
 import { verifyWalletRequestProof } from "../lib/walletRequestAuth.js";
 import { requireSocialMutationAuth } from "../lib/socialMutationAuth.js";
 import { validateImageUrl, socialPostContext, socialCommentContext } from "../lib/socialPostValidation.mjs";
-import { verifyNativeEvmPayment } from "../lib/evmPaymentVerify.js";
-import { claimPaymentTx, ensurePaymentTxClaimTable } from "../lib/paymentTxClaim.js";
+import { paidNftBlockReason } from "../lib/nftListingGuard.mjs";
 
 const router: IRouter = Router();
 const ADDRESS_LIKE_RE = /^0x[0-9a-f]+$/i;
@@ -19,6 +18,14 @@ function isValidAddress(addr: string): boolean {
 }
 
 function uid(): string { return crypto.randomUUID(); }
+
+// NFT08: legacy inscription_id values were fabricated; never surface
+// them in API metadata again.
+function stripPost<T extends Record<string, any>>(row: T): T {
+  if (row && typeof row === "object") delete row.inscription_id;
+  return row;
+}
+const stripPosts = (rows: any[]) => rows.map(r => stripPost({ ...r }));
 
 /* ── Currency → USD price helpers ─────────────────────────────────────────── */
 const CURRENCY_NET: Record<string, string | null> = {
@@ -85,7 +92,7 @@ router.get("/social/feed", async (req, res) => {
       params,
     );
 
-    res.json({ posts: result.rows, total: result.rows.length });
+    res.json({ posts: stripPosts(result.rows), total: result.rows.length });
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });
   }
@@ -121,7 +128,8 @@ router.get("/social/posts/:id", async (req, res) => {
       "SELECT * FROM post_mints WHERE post_id = $1 ORDER BY created_at DESC LIMIT 20", [req.params.id],
     );
 
-    res.json({ post: posts[0], comments, mints });
+    if (posts[0].status === "deleted") { res.status(404).json({ error: "Post not found" }); return; }
+    res.json({ post: stripPost({ ...posts[0] }), comments, mints });
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });
   }
@@ -131,7 +139,14 @@ const SUPPORTED_CHAINS = new Set(["BSV","ETH","BASE","BNB","MATIC","ARB","OP","S
 
 /* ── GET /social/mint-status — lets the UI refuse before taking payment ──── */
 router.get("/social/mint-status", (_req, res) => {
-  res.json({ mintEnabled: process.env.NFT_ENABLED !== "false" });
+  // NFT01: free mint may run; paid mint/marketplace are hard-disabled
+  // (no env re-enable) until atomic settlement + verified registry.
+  res.json({
+    mintEnabled: process.env.NFT_ENABLED !== "false",
+    paidMintEnabled: false,
+    marketplaceEnabled: false,
+    paidDisabledReason: paidNftBlockReason("mint"),
+  });
 });
 
 /* ── POST /social/posts — create a social post (off-chain record) ────────── */
@@ -169,6 +184,9 @@ router.post("/social/posts", async (req, res) => {
     if (!Number.isFinite(mintPriceNum) || mintPriceNum < 0) {
       res.status(400).json({ error: "mint_price must be a finite non-negative number" }); return;
     }
+    if (mintPriceNum > 0) {
+      res.status(503).json({ error: paidNftBlockReason("mint"), code: "PAID_NFT_DISABLED" }); return;
+    }
     // F-4: signature binds every stored field (image/description by hash),
     // so a captured challenge cannot be replayed with swapped content.
     if (!requireSocialMutationAuth(req, res, creator, "post", socialPostContext({
@@ -194,7 +212,7 @@ router.post("/social/posts", async (req, res) => {
     );
 
     const { rows } = await pool.query("SELECT * FROM social_posts WHERE id = $1", [id]);
-    res.json({ success: true, post: rows[0], inscriptionId });
+    res.json({ success: true, post: stripPost({ ...rows[0] }) });
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });
   }
@@ -233,24 +251,35 @@ router.post("/social/posts/:id/mint", async (req, res) => {
       mint_price: mintPrice, mint_currency: post.mint_currency, chain: post.chain,
     })) return;
 
+    if (post.status === "deleted") {
+      res.status(404).json({ error: "Post not found" }); return;
+    }
     if (isPaid) {
-      const payment = await verifyNativeEvmPayment({
-        chain: String(post.chain ?? ""), currency: String(post.mint_currency ?? ""),
-        txHash: tx_hash, expectedFrom: minter, expectedTo: String(post.creator ?? ""),
-        minAmount: mintPrice,
-      });
-      if (!payment.ok) { res.status(402).json({ error: payment.reason }); return; }
-      await ensurePaymentTxClaimTable(pool as any);
+      // NFT02 recovery: an already-recorded paid mint returns its
+      // original result idempotently (signed retry, no new payment).
+      const { rows: existing } = await pool.query(
+        `SELECT id, post_id, minter, price, currency, tx_hash, created_at
+           FROM post_mints
+          WHERE post_id = $1 AND LOWER(minter) = $2 AND LOWER(tx_hash) = $3
+          ORDER BY created_at ASC LIMIT 1`,
+        [req.params.id, minter.toLowerCase(), tx_hash.toLowerCase()],
+      ).catch(() => ({ rows: [] as any[] }));
+      if (existing.length) {
+        res.json({
+          success: true, idempotent: true,
+          mintCount: post.mint_count, mint: existing[0],
+        }); return;
+      }
+      // NFT01/NFT04: new paid mints are hard-disabled — a social post
+      // is an off-chain record with no verified on-chain registry asset
+      // and settlement is not atomic. Refuse before any payment.
+      res.status(503).json({ error: paidNftBlockReason("mint"), code: "PAID_NFT_DISABLED" }); return;
     }
 
     const client = await pool.connect();
     let newMintCount: number;
     try {
       await client.query("BEGIN");
-      if (isPaid && !(await claimPaymentTx(client as any, tx_hash, "social-mint"))) {
-        await client.query("ROLLBACK");
-        res.status(409).json({ error: "This transaction has already been used to mint" }); return;
-      }
       const updateResult = await client.query(
         `UPDATE social_posts
             SET mint_count = mint_count + 1, updated_at = NOW()
@@ -287,7 +316,7 @@ router.post("/social/posts/:id/mint", async (req, res) => {
       });
     }
 
-    res.json({ success: true, mintCount: newMintCount, inscriptionId: null });
+    res.json({ success: true, mintCount: newMintCount });
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });
   }
@@ -407,7 +436,7 @@ router.get("/social/trending", async (req, res) => {
     const { rows: newest } = await pool.query(
       "SELECT * FROM social_posts WHERE status = 'active' ORDER BY created_at DESC LIMIT 6",
     );
-    res.json({ topPosts, hotMints, newest });
+res.json({ topPosts: stripPosts(topPosts), hotMints: stripPosts(hotMints), newest: stripPosts(newest) });
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });
   }
@@ -419,7 +448,7 @@ router.get("/social/profile/:address", async (req, res) => {
   try {
     const address = (req.params.address ?? "").toLowerCase();
     const { rows: posts } = await pool.query(
-      "SELECT * FROM social_posts WHERE LOWER(creator) = $1 ORDER BY created_at DESC", [address],
+      "SELECT * FROM social_posts WHERE LOWER(creator) = $1 AND COALESCE(status,'active') <> 'deleted' ORDER BY created_at DESC", [address],
     );
     const { rows: mints } = await pool.query(
       `SELECT pm.*, sp.title, sp.image_url, sp.creator_name, sp.mint_currency
@@ -428,7 +457,7 @@ router.get("/social/profile/:address", async (req, res) => {
     );
     const totalLikes = posts.reduce((s: number, p: any) => s + (p.like_count ?? 0), 0);
     const totalMints = posts.reduce((s: number, p: any) => s + (p.mint_count ?? 0), 0);
-    res.json({ posts, mints, stats: { totalLikes, totalMints, postCount: posts.length, collectCount: mints.length } });
+    res.json({ posts: stripPosts(posts), mints, stats: { totalLikes, totalMints, postCount: posts.length, collectCount: mints.length } });
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });
   }

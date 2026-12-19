@@ -54,7 +54,8 @@ test("F-1/F-2: payment binding accepts only sender/recipient/value-bound tx", ()
   assert.equal(verifyEvmPaymentBinding({ ...base, tx: { ...tx, to: null } }).ok, false);
   assert.equal(verifyEvmPaymentBinding({ ...base, tx: { ...tx, value: "0x0" } }).ok, false);
   assert.equal(verifyEvmPaymentBinding({ ...base, receipt: { status: "0x0", blockNumber: "0x64" } }).ok, false);
-  assert.equal(verifyEvmPaymentBinding({ ...base, headBlock: 100 }).ok, false); // 0 confirmations
+  assert.equal(verifyEvmPaymentBinding({ ...base, headBlock: 99 }).ok, false); // tx not yet in head
+  assert.equal(verifyEvmPaymentBinding({ ...base, headBlock: 100 }).ok, true); // NFT06: tx block = 1 confirmation
   assert.equal(verifyEvmPaymentBinding({ ...base, tx: null }).ok, false);
   assert.equal(verifyEvmPaymentBinding({ ...base, expectedTo: "1BsvAddress" }).ok, false);
   assert.equal(decimalToWei("1.5"), 1500000000000000000n);
@@ -64,24 +65,24 @@ test("F-1/F-2: payment binding accepts only sender/recipient/value-bound tx", ()
   assert.equal(nativeCurrencyForChain("BSV"), null);
 });
 
-test("F-1: marketplace handlers require signed actor + verified payment", async () => {
+test("F-1/NFT01: marketplace paid settlement hard-disabled, signed recovery only", async () => {
   const src = await readSrc("../src/routes/nft.ts");
-  for (const action of ["nft-list", "nft-cancel-listing", "nft-bid", "nft-buy", "nft-accept-bid"]) {
+  for (const action of ["nft-cancel-listing", "nft-buy", "nft-accept-bid"]) {
     assert.match(src, new RegExp(`"${action}"`), action);
   }
-  assert.match(src, /verifyNativeEvmPayment/);
-  assert.match(src, /claimPaymentTx\(client as any, tx_hash, "nft-buy"\)/);
-  assert.match(src, /claimPaymentTx\(client as any, tx_hash, "nft-accept-bid"\)/);
-  assert.match(src, /Only the NFT owner can list it/);
-  // No body-trusted ownership rewrite remains outside the claim tx.
+  // No payment verification/claim or ownership rewrite remains reachable.
+  assert.doesNotMatch(src, /verifyNativeEvmPayment|claimPaymentTx/);
+  assert.doesNotMatch(src, /UPDATE nfts SET owner/);
+  assert.match(src, /PAID_NFT_DISABLED/);
   assert.doesNotMatch(src, /db\.update\(nftsTable\)\s*\.set\(\{ owner:/);
 });
 
-test("F-2: social mint is signed, payment-bound, claim-atomic; receipt-only verifier gone", async () => {
+test("F-2/NFT01: social mint signed; paid mint hard-disabled with idempotent recovery", async () => {
   const src = await readSrc("../src/routes/socialNft.ts");
   assert.match(src, /"social-mint"/);
-  assert.match(src, /verifyNativeEvmPayment/);
-  assert.match(src, /claimPaymentTx\(client as any, tx_hash, "social-mint"\)/);
+  assert.doesNotMatch(src, /verifyNativeEvmPayment|claimPaymentTx/);
+  assert.match(src, /PAID_NFT_DISABLED/);
+  assert.match(src, /idempotent: true/);
   assert.doesNotMatch(src, /async function verifyEvmTx/);
   assert.doesNotMatch(src, /chain not auto-verifiable — recording/);
 });

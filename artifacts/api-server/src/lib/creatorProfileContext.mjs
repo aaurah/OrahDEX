@@ -67,3 +67,43 @@ export function creatorProfileUpdateContext(fields) {
 export function creatorProfileDeleteContext(confirm) {
   return { confirm: typeof confirm === "string" ? confirm : null };
 }
+
+const MAX_PROFILE_FIELD_CHARS = 12 * 1024 * 1024;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
+/**
+ * NFT09: validate a client-supplied profile-update context. The challenge
+ * endpoint must receive only hash+length bindings — never the raw field
+ * values (avatar/cover data-URLs are multi-MB and must not be uploaded
+ * just to obtain a challenge). Shape must be exactly what
+ * creatorProfileUpdateContext() produces: every known field present as
+ * "absent", null (clear), or { sha256, length }; no unknown keys.
+ * Returns an error string, or null when valid.
+ */
+export function creatorProfileContextError(context) {
+  if (context === null || typeof context !== "object" || Array.isArray(context)) {
+    return "context object required (hash+length bindings, not raw fields)";
+  }
+  for (const key of Object.keys(context)) {
+    if (!CREATOR_PROFILE_FIELDS.includes(key)) return `unknown context field: ${key}`;
+  }
+  for (const key of CREATOR_PROFILE_FIELDS) {
+    if (!(key in context)) return `context.${key} is required`;
+    const v = context[key];
+    if (v === "absent" || v === null) continue;
+    if (v === null || typeof v !== "object" || Array.isArray(v)) {
+      return `context.${key} must be "absent", null, or { sha256, length }`;
+    }
+    const keys = Object.keys(v).sort();
+    if (keys.length !== 2 || keys[0] !== "length" || keys[1] !== "sha256") {
+      return `context.${key} must contain exactly sha256 and length`;
+    }
+    if (typeof v.sha256 !== "string" || !SHA256_HEX_RE.test(v.sha256)) {
+      return `context.${key}.sha256 must be 64 lowercase hex chars`;
+    }
+    if (!Number.isInteger(v.length) || v.length < 1 || v.length > MAX_PROFILE_FIELD_CHARS) {
+      return `context.${key}.length must be an integer in 1..${MAX_PROFILE_FIELD_CHARS}`;
+    }
+  }
+  return null;
+}

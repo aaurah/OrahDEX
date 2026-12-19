@@ -23,11 +23,18 @@ import { signWalletMessage } from "@/lib/tradeAuth";
 import {
   buildFollowContext, buildPostContext, buildLikeContext, buildCommentContext,
   buildSocialMintContext, paidNftSupport, decimalToWeiExact, requiredConfirmations, isEvmAddress,
+  PAID_NFT_DISABLED, PAID_NFT_DISABLED_REASON,
   signSocialMutation, signCreatorProfileAction,
 } from "@/lib/signedChallenge";
 import { runPaidNftFlow, PaidFlowError } from "@/lib/nftPaidFlow";
+import { loadPendingTx, savePendingTx } from "@/lib/nftPendingRecovery";
 import { useToast } from "@/hooks/use-toast";
 import { MediaCapture } from "@/components/MediaCapture";
+import {
+  NftPaidActionsUnavailableNotice,
+  NFT_PAID_ACTIONS_AVAILABLE,
+  NFT_PAID_ACTIONS_UNAVAILABLE_MESSAGE,
+} from "@/components/NftPaidActionsUnavailableNotice";
 
 const API = (import.meta.env.BASE_URL?.replace(/\/$/, "") ?? "") + "/api";
 
@@ -91,7 +98,7 @@ interface Post {
   chain: string; mint_price: string; mint_currency: string; mint_price_usd: string;
   mint_count: number; max_supply: number | null; like_count: number;
   comment_count: number; is_verified: boolean; tags: string;
-  inscription_id: string | null; created_at: string;
+  created_at: string;
 }
 interface Comment {
   id: string; wallet_address: string; display_name: string;
@@ -247,7 +254,7 @@ function SupplyBar({ minted, max }: { minted: number; max: number | null }) {
   return (
     <div className="mt-2">
       <div className="flex justify-between text-[10px] mb-0.5" style={{ color: "var(--color-text-secondary)" }}>
-        <span>{fmtNum(minted)} minted</span>
+        <span>{fmtNum(minted)} collection records</span>
         <span>{max - minted > 0 ? `${max - minted} left` : "SOLD OUT"}</span>
       </div>
       <div className="h-1 rounded-full overflow-hidden" style={{ background: "rgba(255,255,255,0.08)" }}>
@@ -1644,7 +1651,7 @@ function PostCard({ post, likedIds, onLike, onMint, onOpen, onCreator }: {
           : <div className="w-full h-full flex items-center justify-center text-5xl">🖼️</div>
         }
         <div className="absolute top-2 left-2 text-[10px] font-bold px-2 py-0.5 rounded-full" style={{ background: "rgba(0,0,0,0.65)", color: "#fff", backdropFilter: "blur(4px)" }}>
-          #{post.inscription_id?.slice(0, 8)}…
+          Off-chain post
         </div>
         <div className="absolute top-2 right-2 text-[10px] font-bold px-2 py-0.5 rounded-full" style={{ background: "rgba(0,0,0,0.65)", color: "var(--color-accent)", backdropFilter: "blur(4px)" }}>
           {CAT_ICONS[post.category]} {post.category}
@@ -1668,10 +1675,13 @@ function PostCard({ post, likedIds, onLike, onMint, onOpen, onCreator }: {
           <Share2 size={15} />
         </button>
         <div className="flex-1" />
-        <button onClick={() => !soldOut && onMint(post)} className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-bold text-xs active:scale-95 transition-all"
-          style={{ background: soldOut ? "rgba(255,255,255,0.08)" : "linear-gradient(135deg,var(--color-accent),#00aaff)", color: soldOut ? "var(--color-text-secondary)" : "#000", opacity: soldOut ? 0.5 : 1 }}>
+        <button onClick={() => !soldOut && onMint(post)} disabled={soldOut}
+          aria-label="Collect"
+          data-testid={`button-mobile-nft-collect-${post.id}`}
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-bold text-xs transition-all disabled:opacity-50"
+          style={{ background: "rgba(255,255,255,0.08)", color: "var(--color-text-secondary)" }}>
           <Zap size={12} />
-          {soldOut ? "Sold Out" : `Collect · ${safePrice(post.mint_price)} ${post.mint_currency}`}
+          Collect unavailable
         </button>
       </div>
 
@@ -1767,7 +1777,7 @@ function PostDetailSheet({ post, onClose, onMint, onSell, onLike, liked, onCreat
           <h2 className="text-lg font-bold" style={{ color: "var(--color-text)" }}>{post.title}</h2>
           <p className="text-sm mt-1" style={{ color: "var(--color-text-secondary)" }}>{post.description}</p>
           <div className="grid grid-cols-3 gap-2 mt-4">
-            {[{ label: "Minted", value: fmtNum(post.mint_count) }, { label: "Likes", value: fmtNum(post.like_count + (liked ? 1 : 0)) }, { label: "Supply", value: post.max_supply ? fmtNum(post.max_supply) : "∞" }].map(({ label, value }) => (
+            {[{ label: "Collection records", value: fmtNum(post.mint_count) }, { label: "Likes", value: fmtNum(post.like_count + (liked ? 1 : 0)) }, { label: "Supply", value: post.max_supply ? fmtNum(post.max_supply) : "∞" }].map(({ label, value }) => (
               <div key={label} className="rounded-xl p-2.5 text-center" style={{ background: "var(--color-surface)" }}>
                 <div className="text-base font-bold" style={{ color: "var(--color-text)" }}>{value}</div>
                 <div className="text-[10px]" style={{ color: "var(--color-text-secondary)" }}>{label}</div>
@@ -1778,10 +1788,9 @@ function PostDetailSheet({ post, onClose, onMint, onSell, onLike, liked, onCreat
           <div className="mt-3 rounded-xl p-3 flex items-center gap-2" style={{ background: "var(--color-surface)" }}>
             <Layers size={14} style={{ color: "var(--color-accent)" }} />
             <div className="flex-1 min-w-0">
-              <div className="text-[10px]" style={{ color: "var(--color-text-secondary)" }}>Post reference (off-chain, not an on-chain inscription)</div>
-              <div className="text-xs font-mono truncate" style={{ color: "var(--color-text)" }}>{post.inscription_id ?? "none"}</div>
+              <div className="text-[10px]" style={{ color: "var(--color-text-secondary)" }}>Record type</div>
+              <div className="text-xs" style={{ color: "var(--color-text)" }}>Off-chain social post record</div>
             </div>
-            <button onClick={() => post.inscription_id && navigator.clipboard.writeText(post.inscription_id).catch(() => {})}><Copy size={14} style={{ color: "var(--color-text-secondary)" }} /></button>
           </div>
           {post.tags && (() => { try { const t: string[] = JSON.parse(post.tags); return <div className="flex flex-wrap gap-1.5 mt-3">{t.map(g => <span key={g} className="text-xs px-2 py-0.5 rounded-full" style={{ background: "rgba(0,255,136,0.1)", color: "var(--color-accent)" }}>#{g}</span>)}</div>; } catch { return null; } })()}
         </div>
@@ -1804,16 +1813,21 @@ function PostDetailSheet({ post, onClose, onMint, onSell, onLike, liked, onCreat
       </div>
       <div className="border-t px-3 pt-3 shrink-0"
         style={{ borderColor: "var(--color-border)", background: "var(--color-bg)", paddingBottom: "calc(12px + env(safe-area-inset-bottom, 0px))" }}>
+        <div className="mb-3">
+          <NftPaidActionsUnavailableNotice surface="mobile-post-detail-actions" />
+        </div>
         <div className="flex gap-2 mb-3">
           <button onClick={() => !soldOut && onMint(post)} disabled={soldOut}
-            className="flex-1 py-3.5 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 active:opacity-80 transition-all"
-            style={{ background: soldOut ? "rgba(255,255,255,0.08)" : "linear-gradient(135deg,var(--color-accent),#00aaff)", color: soldOut ? "var(--color-text-secondary)" : "#000", opacity: soldOut ? 0.4 : 1 }}>
-            <Zap size={16} />{soldOut ? "Sold Out" : "Buy"}
+            data-testid="button-mobile-nft-buy-detail"
+            className="flex-1 py-3.5 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 transition-all disabled:opacity-50"
+            style={{ background: "rgba(255,255,255,0.08)", color: "var(--color-text-secondary)" }}>
+            <Zap size={16} />Collect
           </button>
-          <button onClick={() => onSell?.(post)}
-            className="flex-1 py-3.5 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 active:opacity-80 transition-all"
-            style={{ background: "#ff4444", color: "#fff" }}>
-            Sell
+          <button onClick={() => onSell?.(post)} disabled={!NFT_PAID_ACTIONS_AVAILABLE}
+            data-testid="button-mobile-nft-list-detail"
+            className="flex-1 py-3.5 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 transition-all disabled:opacity-50"
+            style={{ background: "#553838", color: "#bca0a0" }}>
+            Listing unavailable
           </button>
         </div>
         <div className="flex items-center gap-2">
@@ -1882,7 +1896,13 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
     ? Math.max(1, Math.min(remainingSupply, maxAffordable, 100))
     : Math.max(1, Math.min(maxAffordable, 100));
 
-  const [pendingTx, setPendingTx] = useState<string | null>(null);
+  const [pendingTx, setPendingTxState] = useState<string | null>(
+    () => loadPendingTx("social-mint", post.id, actorAddress));
+  const setPendingTx = (tx: string | null) => {
+    savePendingTx("social-mint", post.id, actorAddress, tx);
+    setPendingTxState(tx);
+  };
+  const paidDisabled = PAID_NFT_DISABLED && mintPrice > 0 && !pendingTx;
   const paidSupport = mintPrice > 0 ? paidNftSupport(post.chain, post.mint_currency) : null;
   const paidUnsupported = !!paidSupport && !paidSupport.ok;
   // A paid mint claims exactly one payment tx for exactly one mint, so
@@ -1893,6 +1913,7 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
   const [, navigate] = useLocation();
 
   async function doMint() {
+    if (!NFT_PAID_ACTIONS_AVAILABLE && mintPrice > 0 && !pendingTx) { setError(NFT_PAID_ACTIONS_UNAVAILABLE_MESSAGE); return; }
     if (!address) { navigate("/settings"); return; }
     if (!actorAddress) return;
     if (insufficientFunds && !pendingTx) return;
@@ -1935,8 +1956,8 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
         preflight: async () => {
           const statusRes = await fetch(`${API}/social/mint-status`).catch(() => null);
           const statusData = statusRes?.ok ? await statusRes.json().catch(() => null) : null;
-          if (!statusData?.mintEnabled) {
-            throw new Error("NFT minting is currently disabled. No payment was taken.");
+          if (!statusData?.mintEnabled || statusData?.paidMintEnabled === false) {
+            throw new Error(PAID_NFT_DISABLED_REASON);
           }
           if (!support.ok) throw new Error(support.reason);
           if (!isEvmAddress(actorAddress) || !isEvmAddress(address) ||
@@ -1995,9 +2016,8 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
         {done ? (
           <div className="text-center py-8">
             <div className="text-5xl mb-3">{mode === "buy" ? "🎉" : "🏷️"}</div>
-            <h3 className="text-xl font-bold mb-1" style={{ color: "var(--color-text)" }}>{mode === "buy" ? "Collected!" : "Listed!"}</h3>
-            <p className="text-sm mb-3" style={{ color: "var(--color-text-secondary)" }}>{mode === "buy" ? `${post.title} recorded as your social mint (off-chain record).` : `${post.title} is now listed for sale.`}</p>
-            {mode === "buy" && post.inscription_id && <div className="text-xs font-mono px-3 py-1.5 rounded-xl inline-block mb-4" style={{ background: "var(--color-surface)", color: "var(--color-accent)" }}>{post.inscription_id.slice(0, 24)}…</div>}
+            <h3 className="text-xl font-bold mb-1" style={{ color: "var(--color-text)" }}>{mode === "buy" ? "Off-chain collection record" : "Off-chain listing record"}</h3>
+            <p className="text-sm mb-3" style={{ color: "var(--color-text-secondary)" }}>No on-chain inscription is verified for this social post.</p>
             <button onClick={onClose} className="w-full py-3 rounded-xl font-bold text-sm" style={{ background: "var(--color-surface)", color: "var(--color-text)" }}>Done</button>
           </div>
         ) : (
@@ -2010,6 +2030,7 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
               </div>
               <button onClick={onClose}><X size={20} style={{ color: "var(--color-text-secondary)" }} /></button>
             </div>
+            <NftPaidActionsUnavailableNotice surface="mobile-mint-sheet" />
 
             {/* Buy / Sell toggle */}
             <div className="flex rounded-xl overflow-hidden mb-4" style={{ background: "var(--color-surface)" }}>
@@ -2104,7 +2125,7 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
                 </div>
 
                 {/* Remaining details */}
-                {[["Chain", `${post.chain ?? "BSV"} (off-chain post record)`], ["Minted", `${fmtNum(post.mint_count)}${post.max_supply ? ` / ${fmtNum(post.max_supply)}` : " (open edition)"}`], ["Post reference", post.inscription_id ? `${post.inscription_id.slice(0, 20)}… (legacy, not on-chain)` : "none — not an on-chain inscription"]].map(([l, v]) => (
+                {[["Chain", `${post.chain ?? "BSV"} (off-chain post record)`], ["Minted", `${fmtNum(post.mint_count)}${post.max_supply ? ` / ${fmtNum(post.max_supply)}` : " (open edition)"}`], ["Record", "Off-chain social post"]].map(([l, v]) => (
                   <div key={l} className="flex justify-between py-2.5 border-b" style={{ borderColor: "var(--color-border)" }}>
                     <span className="text-sm" style={{ color: "var(--color-text-secondary)" }}>{l}</span>
                     <span className="text-sm font-medium" style={{ color: "var(--color-text)" }}>{v}</span>
@@ -2112,7 +2133,8 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
                 ))}
                 <div className="mt-3"><SupplyBar minted={post.mint_count} max={post.max_supply} /></div>
                 {!address && <div className="mt-4 p-3 rounded-xl flex items-center gap-2" style={{ background: "rgba(255,170,0,0.12)" }}><Lock size={14} style={{ color: "#ffaa00" }} /><span className="text-xs" style={{ color: "#ffaa00" }}>Connect wallet to collect</span></div>}
-                {insufficientFunds && <div className="mt-4 p-3 rounded-xl text-xs flex items-center gap-2" style={{ background: "rgba(255,60,60,0.12)", color: "#ff4444" }}><span>Insufficient — need {safePrice(totalPrice)} {post.mint_currency} for {qty}×, you have {safePrice(availableNum)}</span></div>}
+                {insufficientFunds && !pendingTx && <div className="mt-4 p-3 rounded-xl text-xs flex items-center gap-2" style={{ background: "rgba(255,60,60,0.12)", color: "#ff4444" }}><span>Insufficient — need {safePrice(totalPrice)} {post.mint_currency} for {qty}×, you have {safePrice(availableNum)}</span></div>}
+                {paidDisabled && <div className="mt-4 p-3 rounded-xl text-xs" style={{ background: "rgba(255,170,0,0.12)", color: "#ffaa00" }}>{PAID_NFT_DISABLED_REASON}</div>}
                 {error && <div className="mt-4 p-3 rounded-xl text-xs" style={{ background: "rgba(255,60,60,0.12)", color: "#ff4444" }}>{error}</div>}
                 <div className="mt-4 rounded-xl overflow-hidden" style={{ border: "1px solid var(--color-border)" }}>
                   <button
@@ -2134,12 +2156,13 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
                 </div>
                 {paidUnsupported && <div className="mt-4 p-3 rounded-xl text-xs" style={{ background: "rgba(255,170,0,0.12)", color: "#ffaa00" }}>{paidSupport?.reason}</div>}
                 {pendingTx && <div className="mt-4 p-3 rounded-xl text-xs" style={{ background: "rgba(255,170,0,0.12)", color: "#ffaa00" }}>Payment sent ({pendingTx.slice(0, 10)}…). Retry recording the mint — you will not be charged again.</div>}
-                <button onClick={doMint} disabled={loading || insufficientFunds || (paidUnsupported && !pendingTx)}
+                <button onClick={doMint} disabled={loading || paidDisabled || (insufficientFunds && !pendingTx) || (paidUnsupported && !pendingTx)}
                   className="w-full py-3.5 rounded-xl font-bold text-sm mt-5 flex items-center justify-center gap-2 active:opacity-80 disabled:opacity-50"
-                  style={{ background: insufficientFunds ? "#555" : "linear-gradient(135deg,var(--color-accent),#00aaff)", color: insufficientFunds ? "#fff" : "#000" }}>
+                  style={{ background: (insufficientFunds && !pendingTx) || paidDisabled ? "#555" : "linear-gradient(135deg,var(--color-accent),#00aaff)", color: (insufficientFunds && !pendingTx) || paidDisabled ? "#fff" : "#000" }}>
                   {loading ? <div className="w-4 h-4 border-2 border-black/40 border-t-black rounded-full animate-spin" /> :
-                    insufficientFunds ? "Insufficient Balance" :
                     pendingTx ? "Retry recording mint (no new payment)" :
+                    paidDisabled ? "Paid mint disabled" :
+                    insufficientFunds ? "Insufficient Balance" :
                     paidUnsupported ? "Paid mint not supported on this chain" :
                     <><Zap size={16} />{address
                       ? effectiveQty > 1
@@ -2388,7 +2411,7 @@ function CreateTab({ onSuccess }: { onSuccess: () => void }) {
   const actorAddress = getNftProfileAddress({ address, provider, network, internalEvmAddress });
   const [form, setForm] = useState({
     title: "", description: "", imageUrl: "", ticker: "",
-    mintPrice: "0.001", mintCurrency: "BSV", category: "art", maxSupply: "", chain: "BSV",
+    mintPrice: "0", mintCurrency: "BSV", category: "art", maxSupply: "", chain: "BSV",
   });
   const [mediaMode, setMediaMode] = useState<"url" | "file">("url");
   const [filePreview, setFilePreview] = useState("");
@@ -2402,13 +2425,9 @@ function CreateTab({ onSuccess }: { onSuccess: () => void }) {
   const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) =>
     setForm(f => ({ ...f, [k]: e.target.value }));
 
-  const CHAIN_DEFAULT_PRICE: Record<string, string> = {
-    BSV: "0.001", ETH: "0.0001", BASE: "0.0001", OP: "0.0001", ARB: "0.0001",
-    BNB: "0.0005", MATIC: "0.01", SOL: "0.001", BTC: "0.00001", BCH: "0.001",
-  };
 
   function selectChain(c: string) {
-    setForm(f => ({ ...f, chain: c, mintCurrency: CHAIN_CURRENCY[c] ?? c, mintPrice: CHAIN_DEFAULT_PRICE[c] ?? "0.001" }));
+    setForm(f => ({ ...f, chain: c, mintCurrency: CHAIN_CURRENCY[c] ?? c, mintPrice: "0" }));
   }
 
   const inp: React.CSSProperties = {
@@ -2458,7 +2477,7 @@ function CreateTab({ onSuccess }: { onSuccess: () => void }) {
         title: form.title,
         description: form.description,
         image_url,
-        mint_price: parseFloat(form.mintPrice) || 0,
+        mint_price: 0,
         mint_currency: form.mintCurrency,
         category: form.category,
         max_supply: form.maxSupply ? parseInt(form.maxSupply, 10) : null,
@@ -2488,9 +2507,9 @@ function CreateTab({ onSuccess }: { onSuccess: () => void }) {
   if (success) return (
     <div className="flex flex-col items-center justify-center h-full py-20">
       <div className="text-6xl mb-4">✨</div>
-      <h3 className="text-xl font-bold mb-2" style={{ color: "var(--color-text)" }}>Posted on {CHAIN_LABEL[form.chain] ?? form.chain}!</h3>
+      <h3 className="text-xl font-bold mb-2" style={{ color: "var(--color-text)" }}>Post published</h3>
       <p className="text-sm text-center px-6" style={{ color: "var(--color-text-secondary)" }}>
-        Your post was recorded off-chain. Your creator coin was auto-created.
+        This social post is recorded off-chain. No on-chain inscription is verified, and paid minting is unavailable.
       </p>
     </div>
   );
@@ -2498,8 +2517,11 @@ function CreateTab({ onSuccess }: { onSuccess: () => void }) {
   return (
     <div className="p-4 pb-32 overflow-y-auto h-full">
       <h2 className="text-lg font-bold mb-1" style={{ color: "var(--color-text)" }}>Create Post</h2>
+      <div className="mb-3">
+        <NftPaidActionsUnavailableNotice surface="mobile-create-post" />
+      </div>
       <p className="text-xs mb-4" style={{ color: "var(--color-text-secondary)" }}>
-        Every post is an off-chain social record with a creator coin. Choose your chain below.
+        Create a social post. Chain selection is metadata only; posts are off-chain and paid minting is unavailable.
       </p>
 
       {/* Media preview */}
@@ -2627,12 +2649,11 @@ function CreateTab({ onSuccess }: { onSuccess: () => void }) {
 
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label className="text-xs font-medium block mb-1" style={{ color: "var(--color-text-secondary)" }}>Mint Price</label>
+            <label className="text-xs font-medium block mb-1" style={{ color: "var(--color-text-secondary)" }}>Mint Price (paid mint disabled)</label>
             <input style={inp} type="number" min="0" step="any" inputMode="decimal"
-              placeholder={CHAIN_DEFAULT_PRICE[form.chain] ?? "0.001"}
-              value={form.mintPrice} onChange={set("mintPrice")} />
+              placeholder="0" value="0" disabled />
             <div className="text-[10px] mt-1" style={{ color: "var(--color-text-secondary)" }}>
-              Micro: {CHAIN_DEFAULT_PRICE[form.chain] ?? "0.001"} · any amount OK
+              Free posts only until paid settlement is atomic.
             </div>
           </div>
           <div>
@@ -2663,7 +2684,7 @@ function CreateTab({ onSuccess }: { onSuccess: () => void }) {
             {CHAINS.map(c => <span key={c} className="text-[10px] px-2 py-0.5 rounded-full font-bold" style={{ background: `${CHAIN_COLOR[c]}20`, color: CHAIN_COLOR[c] }}>{c}</span>)}
           </div>
           <p className="text-[11px] mt-2" style={{ color: "var(--color-text-secondary)" }}>
-            Inscribed on BSV · Bridgeable to ETH, BNB, SOL via OrahBridge · Creator coin auto-created on first post
+            Social post records are off-chain unless verified. Paid minting and listing are unavailable.
           </p>
         </div>
 
@@ -2684,7 +2705,7 @@ function CreateTab({ onSuccess }: { onSuccess: () => void }) {
             ? <div className="w-4 h-4 border-2 border-black/40 border-t-black rounded-full animate-spin" />
             : !address
               ? <><Lock size={15} /> Connect Wallet to Publish</>
-              : <><Zap size={15} /> Inscribe on BSV</>
+              : <><Zap size={15} /> Publish free post</>
           }
         </button>
       </div>
@@ -2759,6 +2780,9 @@ function FeedTab({ likedIds, onLike, onMint, onOpen, onCreator }: {
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
+      <div className="px-3 pt-3">
+        <NftPaidActionsUnavailableNotice surface="mobile-feed" />
+      </div>
       <div className="px-3 pt-2 pb-1 shrink-0">
         <div className="flex items-center gap-2 px-3 py-2 rounded-xl mb-2" style={{ background: "var(--color-surface)" }}>
           <Search size={14} style={{ color: "var(--color-text-secondary)" }} />

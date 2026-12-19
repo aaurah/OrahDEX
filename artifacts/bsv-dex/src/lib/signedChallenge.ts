@@ -338,7 +338,18 @@ export const NFT_NATIVE_CURRENCY: Record<string, string> = {
   BNB: "BNB", MATIC: "MATIC", POL: "MATIC", AVAX: "AVAX",
 };
 
-/** Confirmations the backend requires before claiming a payment. */
+/**
+ * NFT01 hard disable (mirror of backend PAID_NFT_DISABLED, no env
+ * re-enable): new paid mints/listings/bids/buys must not start in the UI
+ * until settlement is atomic with a verified on-chain registry.
+ * Recovery retry of an already-paid tx remains available.
+ */
+export const PAID_NFT_DISABLED = true;
+export const PAID_NFT_DISABLED_REASON =
+  "Paid minting and marketplace trading are disabled until settlement is atomic and backed by a verified on-chain asset registry. No payment will be taken.";
+
+/** Confirmations the backend requires before claiming a payment.
+ *  Counted as head - txBlock + 1 on both sides (NFT06). */
 export const NFT_REQUIRED_CONFIRMATIONS: Record<string, number> = {
   ETH: 6, BASE: 12, ARB: 12, OP: 12, BNB: 15, MATIC: 30, POL: 30, AVAX: 6,
 };
@@ -470,7 +481,9 @@ export async function signCreatorProfileAction(
     deps,
     `/social/creators/${encodeURIComponent(params.address)}/challenge`,
     params.action === "update"
-      ? { action: params.action, fields: params.fields }
+      // NFT09: only hash+length bindings leave the device for the
+      // challenge — never the raw avatar/cover image data.
+      ? { action: params.action, context: buildCreatorProfileContext(params.fields!) }
       : { action: params.action, confirm: params.confirm ?? null },
     params.address,
     params.actionLabel,

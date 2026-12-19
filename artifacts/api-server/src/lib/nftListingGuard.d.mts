@@ -10,3 +10,12 @@ export function listingDeliveryBlockReason(
 export function nftTradeBlockReason(params?: {
   nftId?: string; collectionId?: string; owner?: string | null;
 }): string | null;
+export const PAID_NFT_DISABLED: boolean;
+export function paidNftBlockReason(kind?: string): string;
+export function verifiedOnChainRegistryBlockReason(
+  nft: unknown, collection?: unknown,
+): string | null;
+export function isMockCollection(collection: unknown): boolean;
+export function isMockNft(nft: unknown): boolean;
+export function isMockBid(bid: unknown): boolean;
+export function isMockActivity(row: unknown): boolean;

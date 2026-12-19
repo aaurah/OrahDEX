@@ -20,3 +20,4 @@ export function verifyEvmPaymentBinding(params: {
   headBlockTimestamp?: number | null;
   maxAgeSeconds?: number | null;
 }): { ok: boolean; reason?: string };
+export function confirmationCount(headBlock: unknown, txBlock: unknown): number | null;

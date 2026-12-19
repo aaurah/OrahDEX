@@ -83,10 +83,14 @@ test("B3: verifier fetches eth_chainId + block timestamps, single-use claim kept
   assert.match(verify, /eth_getBlockByNumber/);
   assert.match(verify, /PAYMENT_TX_MAX_AGE_SECONDS/);
   assert.match(verify, /expectedChainId: chainIdForChain\(chain\)/);
+  // NFT01: paid buy/mint settlement is hard-disabled, so no payment
+  // claim path remains reachable in either handler.
   const nft = await readSrc("../src/routes/nft.ts");
-  assert.match(nft, /claimPaymentTx\(client as any, tx_hash, "nft-buy"\)/);
+  assert.match(nft, /PAID_NFT_DISABLED/);
+  assert.doesNotMatch(nft, /claimPaymentTx|verifyNativeEvmPayment/);
   const social = await readSrc("../src/routes/socialNft.ts");
-  assert.match(social, /claimPaymentTx\(client as any, tx_hash, "social-mint"\)/);
+  assert.match(social, /PAID_NFT_DISABLED/);
+  assert.doesNotMatch(social, /claimPaymentTx|verifyNativeEvmPayment/);
 });
 
 /* ── B2 seeded / social-post listings ────────────────────────────────── */
@@ -116,23 +120,17 @@ test("B2: seeded mock and social-post listings are undeliverable", () => {
   assert.equal(nftTradeBlockReason({ nftId: "nft-real", collectionId: "real", owner: SELLER }), null);
 });
 
-test("B2: handlers purge/refuse undeliverable, one active listing, delivery-bound buy", async () => {
+test("B2/NFT01: handlers purge/refuse undeliverable and paid trades are disabled", async () => {
   const src = await readSrc("../src/routes/nft.ts");
-  // Seeding no longer creates mock listings.
   assert.doesNotMatch(src, /mockListings/);
   assert.match(src, /purgeUndeliverableListings/);
   assert.match(src, /collection_id = 'social-posts'/);
-  // Create/bid/buy/accept all consult the guard.
-  assert.ok((src.match(/UNDELIVERABLE_LISTING/g) ?? []).length >= 6);
-  assert.match(src, /listingDeliveryBlockReason\(listing, !!buyNft\)/);
-  // Duplicate active listing refused under the NFT row lock.
-  assert.match(src, /SELECT owner, collection_id FROM nfts WHERE id = \$1 FOR UPDATE/);
-  assert.match(src, /already has an active listing/);
-  // Buy no longer records a paid sale without an ownership transfer.
-  assert.doesNotMatch(src, /records the sale without rewriting/);
-  assert.match(src, /no NFT record to transfer; sale refused/);
-  // Single-sale CAS retained.
-  assert.match(src, /UPDATE nft_listings SET status = 'sold' WHERE id = \$1 AND status = 'active'/);
+  assert.ok((src.match(/UNDELIVERABLE_LISTING/g) ?? []).length >= 2);
+  // No settlement mutation remains: ownership is never rewritten here.
+  assert.doesNotMatch(src, /UPDATE nfts SET owner/);
+  assert.doesNotMatch(src, /status = 'sold'/);
+  assert.match(src, /sendPaidDisabled\(res, "marketplace purchase"\)/);
+  assert.match(src, /sendPaidDisabled\(res, "marketplace bidding"\)/);
 });
 
 /* ── B4 creator profile field binding ────────────────────────────────── */
@@ -184,10 +182,10 @@ test("B4: signed profile challenge cannot be replayed with different fields", as
   }), /expired or not found/);
 });
 
-test("B4: challenge endpoint requires fields; update recomputes from body", async () => {
+test("B4/NFT09: challenge takes hash+length context; update recomputes from body", async () => {
   const src = await readSrc("../src/routes/creatorCoins.ts");
-  assert.match(src, /creatorProfileFieldsError\(\(req\.body as any\)\?\.fields\)/);
-  assert.match(src, /context: creatorProfileUpdateContext\(\(req\.body as any\)\.fields\)/);
+  assert.match(src, /creatorProfileContextError\(\(req\.body as any\)\?\.context\)/);
+  assert.match(src, /send context \(sha256\+length per field\), not raw fields/);
   assert.match(src, /creatorProfileUpdateContext\(body\)/);
   assert.match(src, /creatorProfileDeleteContext\(confirm\)/);
 });
@@ -207,9 +205,10 @@ test("extras: payment requires >1 confirmation per chain, fail-closed", async ()
     txBlockTimestamp: now - 300, headBlockTimestamp: now, maxAgeSeconds: 3600,
     minConfirmations: requiredConfirmationsForChain("ETH"),
   };
-  // 1 confirmation (head = tx block + 1) must refuse now.
-  assert.equal(verifyEvmPaymentBinding({ ...base, headBlock: 101 }).ok, false);
-  assert.equal(verifyEvmPaymentBinding({ ...base, headBlock: 105 }).ok, false);
+  // NFT06 boundary: confirmations = head - txBlock + 1 (tx at 100).
+  assert.equal(verifyEvmPaymentBinding({ ...base, headBlock: 100 }).ok, false); // 1 conf
+  assert.equal(verifyEvmPaymentBinding({ ...base, headBlock: 104 }).ok, false); // 5 conf
+  assert.equal(verifyEvmPaymentBinding({ ...base, headBlock: 105 }).ok, true);  // 6 conf
   assert.equal(verifyEvmPaymentBinding({ ...base, headBlock: 106 }).ok, true);
   const verify = await readSrc("../src/lib/evmPaymentVerify.ts");
   assert.match(verify, /requiredConfirmationsForChain\(chain\)/);
