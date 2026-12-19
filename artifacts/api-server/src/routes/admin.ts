@@ -3353,7 +3353,11 @@ router.get("/mint-burn-log", requireAdminToken, async (_req, res) => {
  */
 router.get("/user-exchange-balance/:address", requireAdminToken, async (req, res) => {
   try {
-    const walletAddress = normalizeLedgerAddress(req.params.address.trim());
+    const address = req.params.address;
+    if (typeof address !== "string" || !address.trim()) {
+      return res.status(400).json({ error: "Invalid wallet address" });
+    }
+    const walletAddress = normalizeLedgerAddress(address.trim());
     const { rows } = await pool.query(
       `SELECT asset_symbol AS asset, available::text, locked::text
        FROM user_balances
