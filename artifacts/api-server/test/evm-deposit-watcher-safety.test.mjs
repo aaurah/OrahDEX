@@ -131,6 +131,7 @@ function createMemoryDb({ assignments = [], transactions = [], sweeps = [], bala
     },
     async connect() {
       let pendingSweep = null;
+      const pendingSweeps = new Map();
       let pendingBalance = null;
       let releaseLock = null;
       let released = false;
@@ -139,9 +140,10 @@ function createMemoryDb({ assignments = [], transactions = [], sweeps = [], bala
           const q = normalized(sql);
           if (q === "begin" || q.startsWith("lock table ")) return { rows: [], rowCount: 0 };
           if (q === "commit") {
-            if (pendingSweep) {
-              state.sweeps.set(`${pendingSweep.chain_id}|${pendingSweep.tx_hash}`, pendingSweep);
+            for (const row of pendingSweeps.values()) {
+              state.sweeps.set(`${row.chain_id}|${row.tx_hash}`, row);
             }
+            pendingSweeps.clear();
             if (pendingBalance) {
               const prior = state.balances.get(pendingBalance.key) ?? 0n;
               state.balances.set(pendingBalance.key, prior + pendingBalance.deltaWei);
@@ -152,6 +154,7 @@ function createMemoryDb({ assignments = [], transactions = [], sweeps = [], bala
           }
           if (q === "rollback") {
             pendingSweep = null;
+            pendingSweeps.clear();
             pendingBalance = null;
             releaseLock?.();
             releaseLock = null;
@@ -172,9 +175,17 @@ function createMemoryDb({ assignments = [], transactions = [], sweeps = [], bala
               .filter((row) => row.chain_id === chainId
                 && row.user_wallet.toLowerCase() === wallet.toLowerCase()
                 && row.asset === asset
-                && !row.tx_hash.startsWith("sweep:"))
+                && !row.tx_hash.startsWith("sweep:") && !row.tx_hash.startsWith("sweep-seeded:"))
               .reduce((sum, row) => sum + toWei(row.amount), 0n);
             return { rows: [{ amount: fromWei(amountWei) }], rowCount: 1 };
+          }
+          if (q.startsWith("select tx_hash, user_wallet, asset, amount::text from evm_deposits_verified")) {
+            const [chainId, sweepKey, seededKey] = params;
+            const rows = [sweepKey, seededKey]
+              .map((k) => pendingSweeps.get(`${chainId}|${k}`) ?? state.sweeps.get(`${chainId}|${k}`))
+              .filter(Boolean)
+              .map((row) => ({ tx_hash: row.tx_hash, user_wallet: row.user_wallet, asset: row.asset, amount: row.amount }));
+            return { rows, rowCount: rows.length };
           }
           if (q.startsWith("insert into evm_deposits_verified")) {
             const [txHash, chainId, userWallet, asset, amount] = params;
@@ -182,6 +193,7 @@ function createMemoryDb({ assignments = [], transactions = [], sweeps = [], bala
             const key = `${chainId}|${txHash}`;
             if (state.sweeps.has(key)) return { rows: [], rowCount: 0 };
             pendingSweep = { tx_hash: txHash, chain_id: chainId, user_wallet: userWallet, asset, amount };
+            pendingSweeps.set(key, pendingSweep);
             return { rows: [{ tx_hash: txHash }], rowCount: 1 };
           }
           if (q.startsWith("select user_wallet, asset, amount::text from evm_deposits_verified")) {
@@ -198,6 +210,7 @@ function createMemoryDb({ assignments = [], transactions = [], sweeps = [], bala
               : state.sweeps.get(`${chainId}|${txHash}`);
             if (!row) throw new Error("sweep row missing in test database");
             pendingSweep = { ...row, amount };
+            pendingSweeps.set(`${chainId}|${txHash}`, pendingSweep);
             return { rows: [], rowCount: 1 };
           }
           if (q.startsWith("insert into user_balances")) {
@@ -283,34 +296,90 @@ test("the legacy float-based sweep helper cannot issue ledger credits", async ()
   );
 });
 
-test("first scan records a baseline without crediting historical balance", async () => {
+
+test("first scan with unseeded funded balance refuses explicitly, writes no baseline", async () => {
   const db = createMemoryDb({
     assignments: [{ user_wallet: USER_A, deposit_address: ADDRESS }],
   });
   const watcher = await loadEnabledWatcher();
 
-  const delta = await watcher.applyEvmDeltaCredit(fundingParams(toWei("5")), db.pool);
-
-  assert.equal(delta, 0n);
+  await assert.rejects(
+    watcher.applyEvmDeltaCredit(fundingParams(toWei("5")), db.pool),
+    /baseline unseeded/,
+  );
   assert.equal(db.state.balances.size, 0);
-  assert.equal(db.state.sweeps.get(`1|sweep:1:${ADDRESS}`).amount, "5.000000000000000000");
+  assert.equal(db.state.sweeps.size, 0);
 });
 
-test("first scan with prior verified transaction rows still takes a no-credit baseline", async () => {
+test("operator-seeded baseline credits only the excess above it", async () => {
+  const db = createMemoryDb({
+    assignments: [{ user_wallet: USER_A, deposit_address: ADDRESS }],
+    sweeps: [{
+      tx_hash: `sweep-seeded:1:${ADDRESS}`,
+      chain_id: 1, user_wallet: USER_A, asset: "ETH",
+      amount: "5.000000000000000000",
+    }],
+  });
+  const watcher = await loadEnabledWatcher();
+
+  const delta = await watcher.applyEvmDeltaCredit(fundingParams(toWei("7")), db.pool);
+
+  assert.equal(delta, toWei("2"));
+  assert.equal(db.state.balances.get(`${USER_A}|ETH`), toWei("2"));
+  assert.equal(db.state.sweeps.get(`1|sweep:1:${ADDRESS}`).amount, "7.000000000000000000");
+});
+
+test("seeded-zero baseline credits the full first deposit", async () => {
+  const db = createMemoryDb({
+    assignments: [{ user_wallet: USER_A, deposit_address: ADDRESS }],
+    sweeps: [{
+      tx_hash: `sweep-seeded:1:${ADDRESS}`,
+      chain_id: 1, user_wallet: USER_A, asset: "ETH",
+      amount: "0.000000000000000000",
+    }],
+  });
+  const watcher = await loadEnabledWatcher();
+
+  const delta = await watcher.applyEvmDeltaCredit(fundingParams(toWei("3")), db.pool);
+
+  assert.equal(delta, toWei("3"));
+  assert.equal(db.state.balances.get(`${USER_A}|ETH`), toWei("3"));
+});
+
+test("zero-balance first observation seeds explicitly; later deposit credits", async () => {
+  const db = createMemoryDb({
+    assignments: [{ user_wallet: USER_A, deposit_address: ADDRESS }],
+  });
+  const watcher = await loadEnabledWatcher();
+
+  assert.equal(await watcher.applyEvmDeltaCredit(fundingParams(0n), db.pool), 0n);
+  assert.equal(
+    db.state.sweeps.get(`1|sweep-seeded:1:${ADDRESS}`).amount,
+    "0.000000000000000000",
+  );
+  const delta = await watcher.applyEvmDeltaCredit(fundingParams(toWei("2")), db.pool);
+  assert.equal(delta, toWei("2"));
+  assert.equal(db.state.balances.get(`${USER_A}|ETH`), toWei("2"));
+});
+
+
+test("first scan above verified total without a seeded baseline refuses", async () => {
   const db = createMemoryDb({
     assignments: [{ user_wallet: USER_A, deposit_address: ADDRESS }],
     transactions: [{ tx_hash: "0xold", chain_id: 1, user_wallet: USER_A, asset: "ETH", amount: "4.000000000000000000" }],
   });
   const watcher = await loadEnabledWatcher();
 
-  const delta = await watcher.applyEvmDeltaCredit(fundingParams(toWei("6")), db.pool);
-
-  assert.equal(delta, 0n);
+  await assert.rejects(
+    watcher.applyEvmDeltaCredit(fundingParams(toWei("6")), db.pool),
+    /baseline unseeded/,
+  );
   assert.equal(db.state.balances.size, 0);
-  assert.equal(db.state.sweeps.get(`1|sweep:1:${ADDRESS}`).amount, "6.000000000000000000");
+  assert.equal(db.state.sweeps.size, 0);
 });
 
-test("an existing zero baseline without transaction history is re-baselined safely", async () => {
+
+test("ambiguous legacy zero sweep row refuses instead of silently re-baselining", async () => {
   const db = createMemoryDb({
     assignments: [{ user_wallet: USER_A, deposit_address: ADDRESS }],
     sweeps: [{
@@ -323,11 +392,12 @@ test("an existing zero baseline without transaction history is re-baselined safe
   });
   const watcher = await loadEnabledWatcher();
 
-  const delta = await watcher.applyEvmDeltaCredit(fundingParams(toWei("5")), db.pool);
-
-  assert.equal(delta, 0n);
+  await assert.rejects(
+    watcher.applyEvmDeltaCredit(fundingParams(toWei("5")), db.pool),
+    /baseline unseeded/,
+  );
   assert.equal(db.state.balances.size, 0);
-  assert.equal(db.state.sweeps.get(`1|sweep:1:${ADDRESS}`).amount, "5.000000000000000000");
+  assert.equal(db.state.sweeps.get(`1|sweep:1:${ADDRESS}`).amount, "0.000000000000000000");
 });
 
 test("legacy zero baselines and prior verified transactions are not credited twice", async () => {

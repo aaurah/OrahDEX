@@ -37,6 +37,7 @@ import {
   issueP2PChallenge,
   verifyP2PSignature,
   hashP2PPostTarget,
+  hashP2PFillTarget,
 } from "../lib/walletAuth.js";
 
 const router = Router();
@@ -44,6 +45,9 @@ const P2P_SETTLEMENT_DISABLED = {
   error: "P2P offer posting and fills are unavailable until wallet-funded settlement and recovery are verified.",
   code: "P2P_SETTLEMENT_UNAVAILABLE",
 };
+// Typed boolean (not literal) so the preserved handler bodies below
+// still typecheck while unreachable.
+const HANDLER_HARD_DISABLED: boolean = true;
 
 router.use((req, res, next) => {
   // Express routes case-insensitively and tolerates trailing slashes, so the
@@ -272,7 +276,23 @@ router.post("/p2p/challenge", (req, res) => {
       if (tokenIn === tokenOut) throw new Error("tokenIn and tokenOut must differ");
       const amountIn     = normaliseAmount(body.amountIn,     "amountIn");
       const minAmountOut = normaliseAmount(body.minAmountOut, "minAmountOut");
-      target = hashP2PPostTarget({ tokenIn, tokenOut, amountIn, minAmountOut });
+      target = hashP2PPostTarget({
+        tokenIn, tokenOut, amountIn, minAmountOut,
+        price: normalisePrice(body.price, "price"),
+        fiat: normaliseFiat(body.fiat),
+        paymentMethods: normaliseString(body.paymentMethods, "paymentMethods", MAX_PAYMENTS_LEN),
+        terms: normaliseString(body.terms, "terms", MAX_TERMS_LEN),
+        ttlMs: normaliseTtlMs(body.expiresInMs),
+      });
+    } else if (action === "fill") {
+      const intentId = body.intentId;
+      if (typeof intentId !== "string" || !UUID_RE.test(intentId)) {
+        throw new Error("intentId is required and must be a UUID");
+      }
+      target = hashP2PFillTarget({
+        intentId,
+        amountOut: normaliseAmount(body.amountOut, "amountOut"),
+      });
     } else {
       const intentId = body.intentId;
       if (typeof intentId !== "string" || !UUID_RE.test(intentId)) {
@@ -291,6 +311,7 @@ router.post("/p2p/challenge", (req, res) => {
 
 // ── POST /api/p2p/intents ────────────────────────────────────────────────────
 router.post("/p2p/intents", async (req, res) => {
+  if (HANDLER_HARD_DISABLED) return res.status(503).json(P2P_SETTLEMENT_DISABLED);
   try {
     const body = (req.body ?? {}) as Record<string, unknown>;
 
@@ -325,7 +346,10 @@ router.post("/p2p/intents", async (req, res) => {
     }
 
     // Auth — bound to the canonical (tokens, amounts) target.
-    const target = hashP2PPostTarget({ tokenIn, tokenOut, amountIn, minAmountOut });
+    const target = hashP2PPostTarget({
+      tokenIn, tokenOut, amountIn, minAmountOut,
+      price: priceStr, fiat, paymentMethods, terms, ttlMs,
+    });
     try {
       await requireP2PAuth({
         walletAddress: makerAddress,
@@ -446,6 +470,7 @@ router.get("/p2p/intents/:id", async (req, res) => {
 
 // ── POST /api/p2p/intents/:id/fill ───────────────────────────────────────────
 router.post("/p2p/intents/:id/fill", async (req, res) => {
+  if (HANDLER_HARD_DISABLED) return res.status(503).json(P2P_SETTLEMENT_DISABLED);
   try {
     const id = req.params.id;
     if (!UUID_RE.test(id)) { res.status(400).json({ error: "Invalid intent id" }); return; }
@@ -475,7 +500,7 @@ router.post("/p2p/intents/:id/fill", async (req, res) => {
         nonce:     body.nonce,
         signature: body.signature,
         action:    "fill",
-        target:    id,
+        target:    hashP2PFillTarget({ intentId: id, amountOut }),
       });
     } catch (e: any) {
       res.status(e?.status ?? 401).json({ error: e?.message ?? "Unauthorised" });

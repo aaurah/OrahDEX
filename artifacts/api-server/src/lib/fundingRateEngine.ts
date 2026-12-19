@@ -36,11 +36,25 @@ export function calculateFundingRate(
   return Math.max(MIN_FUNDING_RATE, Math.min(MAX_FUNDING_RATE, rate));
 }
 
+/**
+ * Deterministic claim-once settlement key: one funding payment per position
+ * per 8-hour window, restart-safe. The funding_payments primary key is the
+ * claim; margin is mutated only when the claim insert wins, in the same
+ * transaction, so retries/restarts cannot double-charge.
+ */
+export function fundingSettlementKey(symbol: string, positionId: string, nowMs: number): string {
+  const windowStart = Math.floor(nowMs / FUNDING_INTERVAL_MS) * FUNDING_INTERVAL_MS;
+  return `funding:${symbol}:${windowStart}:${positionId}`;
+}
+
 export async function updateFundingRate(
   symbol: string,
   markPrice: number,
   indexPrice: number,
 ): Promise<void> {
+  if (!FUTURES_SETTLEMENT_ACTIVE) {
+    throw new Error("Futures funding settlement is paused; direct updateFundingRate calls are refused.");
+  }
   const rate         = calculateFundingRate(symbol, markPrice, indexPrice);
   const premium      = indexPrice > 0 ? (markPrice - indexPrice) / indexPrice : 0;
   const nextFundingAt = new Date(Date.now() + FUNDING_INTERVAL_MS);
@@ -108,20 +122,15 @@ export async function settleFundingPayments(symbol: string): Promise<void> {
 
       const direction: "paid" | "received" = pays ? "paid" : "received";
 
-      // Deduct from margin (or add for receiving side)
-      await client.query(
-        `UPDATE futures_positions
-         SET margin       = margin - $1,
-             funding_fee  = funding_fee + $2
-         WHERE id = $3`,
-        [payment.toFixed(8), absPayment.toFixed(8), pos.id],
-      );
-
-      await client.query(
+      // Claim-once: deterministic primary key per position per 8h window.
+      // Only the winning claim mutates margin, in the same transaction.
+      const claim = await client.query(
         `INSERT INTO funding_payments (id, wallet_address, position_id, symbol, funding_rate, position_size, payment, direction, settled_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())`,
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
+         ON CONFLICT (id) DO NOTHING
+         RETURNING id`,
         [
-          crypto.randomUUID(),
+          fundingSettlementKey(symbol, pos.id, Date.now()),
           pos.walletAddress,
           pos.id,
           symbol,
@@ -130,6 +139,16 @@ export async function settleFundingPayments(symbol: string): Promise<void> {
           absPayment.toFixed(8),
           direction,
         ],
+      );
+      if (claim.rows.length === 0) continue; // already settled this window
+
+      // Deduct from margin (or add for receiving side)
+      await client.query(
+        `UPDATE futures_positions
+         SET margin       = margin - $1,
+             funding_fee  = funding_fee + $2
+         WHERE id = $3 AND status = 'open'`,
+        [payment.toFixed(8), absPayment.toFixed(8), pos.id],
       );
     }
 

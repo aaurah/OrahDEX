@@ -996,9 +996,20 @@ function makeKeyPreview(key: string): string {
   return key.length > 16 ? `${key.slice(0, 12)}…${key.slice(-4)}` : key;
 }
 
-function publicKeyView(k: StoredApiKey): Omit<StoredApiKey, "keyHash"> & { keyPreview: string } {
-  const { keyHash: _h, ...rest } = k;
-  return { ...rest, keyPreview: k.keyPreview ?? "orah_…" };
+function publicKeyView(k: StoredApiKey) {
+  // Allowlist only: unknown/legacy stored fields must never pass through to
+  // developer-readable key listings.
+  return {
+    id: k.id,
+    name: k.name,
+    type: k.type,
+    rateLimit: k.rateLimit,
+    status: k.status,
+    createdAt: k.createdAt,
+    keyPreview: k.keyPreview ?? "orah_…",
+    calls24h: k.calls24h ?? 0,
+    lastUsedAt: k.lastUsedAt ?? null,
+  };
 }
 
 /* contracts stored in DB under key "admin_contracts" */

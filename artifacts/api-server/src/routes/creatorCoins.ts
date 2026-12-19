@@ -2,7 +2,10 @@ import { Router, type IRouter } from "express";
 import crypto from "node:crypto";
 import { pool } from "@workspace/db";
 import { logger } from "../lib/logger.js";
-import { issueTradeChallenge, verifyTradeSignature } from "../lib/walletAuth.js";
+import {
+  issueTradeChallenge, verifyTradeSignature,
+  issueCreatorProfileChallenge, verifyCreatorProfileSignature,
+} from "../lib/walletAuth.js";
 
 function isEvmAddress(s: unknown): s is string {
   return typeof s === "string" && /^0x[0-9a-fA-F]{40}$/.test(s);
@@ -210,11 +213,54 @@ router.get("/social/creators/:address", async (req, res) => {
   }
 });
 
+/* ── POST /social/creators/:address/challenge ─────────────────────────────── */
+// Signed challenge for profile update/delete. Non-EVM creator addresses have
+// no signed flow and fail closed until one exists.
+router.post("/social/creators/:address/challenge", (req, res) => {
+  const address = req.params.address ?? "";
+  const action = (req.body as any)?.action;
+  if (!isEvmAddress(address)) {
+    res.status(400).json({ error: "address must be an EVM (0x…) address", code: "UNSUPPORTED_WALLET_FORMAT" });
+    return;
+  }
+  if (action !== "update" && action !== "delete") {
+    res.status(400).json({ error: "action must be 'update' or 'delete'" });
+    return;
+  }
+  res.json(issueCreatorProfileChallenge({ walletAddress: address, action }));
+});
+
+function requireCreatorProfileAuth(
+  req: any, res: any, address: string, action: "update" | "delete",
+): boolean {
+  if (!isEvmAddress(address)) {
+    res.status(403).json({
+      error: "Creator profile changes require a signed EVM challenge; non-EVM creators are not supported yet.",
+      code: "UNSUPPORTED_WALLET_FORMAT",
+    });
+    return false;
+  }
+  const nonce = req.body?.nonce;
+  const signature = req.body?.signature;
+  if (typeof nonce !== "string" || typeof signature !== "string") {
+    res.status(401).json({ error: "Signed challenge required. Call POST /api/social/creators/:address/challenge first." });
+    return false;
+  }
+  try {
+    verifyCreatorProfileSignature({ walletAddress: address, nonce, signature, action });
+    return true;
+  } catch (e: any) {
+    res.status(401).json({ error: e?.message ?? "Invalid signature" });
+    return false;
+  }
+}
+
 /* ── POST /social/creators/:address/update ────────────────────────────────── */
 router.post("/social/creators/:address/update", async (req, res) => {
   try {
     const addr = (req.params.address ?? "").toLowerCase();
     if (!addr) { res.status(400).json({ error: "address required" }); return; }
+    if (!requireCreatorProfileAuth(req, res, req.params.address ?? "", "update")) return;
     const body = req.body as Record<string, string | null | undefined>;
     // Treat undefined as "leave alone"; treat empty string / null as "explicit clear".
     const norm = (v: string | null | undefined) =>
@@ -369,7 +415,7 @@ router.post("/social/creators/:address/trade", async (req, res) => {
 
         const { rows: bsvRows } = await client.query(
           // Seeded funds are demo liquidity and should not be spendable by users.
-          `SELECT GREATEST(0, available - COALESCE(seeded, 0)) AS available
+          `SELECT wallet_address, GREATEST(0, available - COALESCE(seeded, 0)) AS available
            FROM user_balances
            WHERE LOWER(wallet_address) = $1 AND asset_symbol = $2
           FOR UPDATE`,
@@ -378,6 +424,13 @@ router.post("/social/creators/:address/trade", async (req, res) => {
         if (!bsvRows.length) {
           await client.query("ROLLBACK");
           res.status(400).json({ error: `Insufficient ${payAsset} balance` });
+          return;
+        }
+        if (bsvRows.length > 1) {
+          // Case-variant duplicate rows: debiting WHERE LOWER(...) would hit
+          // every row. Refuse until duplicates are quarantined/canonicalised.
+          await client.query("ROLLBACK");
+          res.status(409).json({ error: "Duplicate balance rows for this wallet; contact support.", code: "DUPLICATE_BALANCE_ROWS" });
           return;
         }
         const availablePay = parseFloat((bsvRows[0] as { available?: string } | undefined)?.available ?? "0");
@@ -395,8 +448,8 @@ router.post("/social/creators/:address/trade", async (req, res) => {
         await client.query(
           `UPDATE user_balances
            SET available = available - $1, updated_at = NOW()
-           WHERE LOWER(wallet_address) = $2 AND asset_symbol = $3`,
-          [payIn.toFixed(18), trader, payAsset],
+           WHERE wallet_address = $2 AND asset_symbol = $3`,
+          [payIn.toFixed(18), (bsvRows[0] as any).wallet_address, payAsset],
         );
 
         // update holding
@@ -418,7 +471,7 @@ router.post("/social/creators/:address/trade", async (req, res) => {
         }
 
         const { rows: holdingRows } = await client.query(
-          `SELECT amount
+          `SELECT coin_creator, holder, amount
            FROM coin_holdings
            WHERE LOWER(coin_creator) = $1 AND LOWER(holder) = $2
           FOR UPDATE`,
@@ -427,6 +480,11 @@ router.post("/social/creators/:address/trade", async (req, res) => {
         if (!holdingRows.length) {
           await client.query("ROLLBACK");
           res.status(400).json({ error: "Insufficient token balance" });
+          return;
+        }
+        if (holdingRows.length > 1) {
+          await client.query("ROLLBACK");
+          res.status(409).json({ error: "Duplicate holdings rows for this wallet; contact support.", code: "DUPLICATE_HOLDINGS_ROWS" });
           return;
         }
         const held = parseFloat((holdingRows[0] as { amount?: string } | undefined)?.amount ?? "0");
@@ -443,8 +501,8 @@ router.post("/social/creators/:address/trade", async (req, res) => {
 
         await client.query(
           `UPDATE coin_holdings SET amount = amount - $1, updated_at = NOW()
-            WHERE LOWER(coin_creator) = $2 AND LOWER(holder) = $3`,
-          [tokensExchanged, address, trader],
+            WHERE coin_creator = $2 AND holder = $3`,
+          [tokensExchanged, (holdingRows[0] as any).coin_creator, (holdingRows[0] as any).holder],
         );
 
         // Credit proceeds in the same payment asset the user is trading with.
@@ -700,6 +758,7 @@ router.delete("/social/creators/:address", async (req, res) => {
     client = await pool.connect() as SqlClient;
     const address = (req.params.address ?? "").toLowerCase();
     const { confirm } = req.body as Record<string, string>;
+    if (!requireCreatorProfileAuth(req, res, req.params.address ?? "", "delete")) return;
     if (confirm !== "DELETE") {
       res.status(400).json({ error: "Confirmation required — send { confirm: 'DELETE' }" });
       return;

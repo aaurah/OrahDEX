@@ -662,6 +662,8 @@ interface LiquidityNonce {
   poolId:    string;
   amountA:   string;
   amountB:   string;
+  assetA:    string;
+  assetB:    string;
   positionId: number | null;
   expiresAt: number;
 }
@@ -689,19 +691,28 @@ export function issueLiquidityChallenge(params: {
   poolId:        string;
   amountA?:      string;
   amountB?:      string;
+  assetA?:       string;
+  assetB?:       string;
   positionId?:   number;
 }): { nonce: string; message: string } {
   const nonce   = crypto.randomBytes(16).toString("hex");
   const ts      = new Date().toISOString();
   const amountA = params.action === "add" ? params.amountA ?? "" : "";
   const amountB = params.action === "add" ? params.amountB ?? "" : "";
+  // Ordered assets are bound (REAUDIT12): poolId is sorted, so without this a
+  // signature for 1 BTC + 1000 USDT replays as 1 USDT + 1000 BTC.
+  const assetA = params.action === "add" ? (params.assetA ?? "").toUpperCase() : "";
+  const assetB = params.action === "add" ? (params.assetB ?? "").toUpperCase() : "";
+  if (params.action === "add" && (!assetA || !assetB || assetA === assetB)) {
+    throw new Error("Liquidity add challenge requires two distinct assets.");
+  }
   const positionId = params.action === "remove" ? params.positionId ?? null : null;
   const message =
     `Authorize OrahDEX liquidity ${params.action}\n\n` +
     `Wallet: ${params.walletAddress}\n` +
     `Pool: ${params.poolId}\n` +
     (params.action === "add"
-      ? `Amount A: ${amountA}\nAmount B: ${amountB}\n`
+      ? `Amount A: ${amountA} ${assetA}\nAmount B: ${amountB} ${assetB}\n`
       : `Position ID: ${positionId}\n`) +
     `Nonce: ${nonce}\n` +
     `Timestamp: ${ts}\n\n` +
@@ -714,6 +725,8 @@ export function issueLiquidityChallenge(params: {
     poolId:    params.poolId,
     amountA,
     amountB,
+    assetA,
+    assetB,
     positionId,
     expiresAt: Date.now() + LP_NONCE_TTL_MS,
   });
@@ -735,6 +748,8 @@ export function verifyLiquiditySignature(params: {
   poolId:        string;
   amountA?:      string;
   amountB?:      string;
+  assetA?:       string;
+  assetB?:       string;
   positionId?:   number;
 }): void {
   const addr   = params.walletAddress.toLowerCase();
@@ -764,6 +779,11 @@ export function verifyLiquiditySignature(params: {
   if (params.action === "add" &&
       (stored.amountA !== (params.amountA ?? "") || stored.amountB !== (params.amountB ?? ""))) {
     throw new Error("Liquidity challenge amounts do not match the submitted amounts.");
+  }
+  if (params.action === "add" &&
+      (stored.assetA !== (params.assetA ?? "").toUpperCase()
+        || stored.assetB !== (params.assetB ?? "").toUpperCase())) {
+    throw new Error("Liquidity challenge assets do not match the submitted assets.");
   }
   if (params.action === "remove" && stored.positionId !== (params.positionId ?? null)) {
     throw new Error("Liquidity challenge position does not match the submitted position.");
@@ -818,9 +838,24 @@ setInterval(() => {
 /** Hash the canonical fields of a post-intent challenge target. */
 export function hashP2PPostTarget(params: {
   tokenIn: string; tokenOut: string; amountIn: string; minAmountOut: string;
+  price?: string; fiat?: string; paymentMethods?: string; terms?: string; ttlMs?: number;
 }): string {
-  const canon = `${params.tokenIn.toUpperCase()}|${params.tokenOut.toUpperCase()}|${params.amountIn}|${params.minAmountOut}`;
+  // Bind every economically meaningful term (REAUDIT12), including the
+  // private-counterparty gate in `terms`, so a captured signature cannot be
+  // front-run with altered price/fiat/payment/terms/TTL.
+  const canon = [
+    params.tokenIn.toUpperCase(), params.tokenOut.toUpperCase(),
+    params.amountIn, params.minAmountOut,
+    params.price ?? "", (params.fiat ?? "").toUpperCase(),
+    params.paymentMethods ?? "", params.terms ?? "",
+    String(params.ttlMs ?? ""),
+  ].join("|");
   return crypto.createHash("sha256").update(canon, "utf8").digest("hex");
+}
+
+export function hashP2PFillTarget(params: { intentId: string; amountOut: string }): string {
+  return crypto.createHash("sha256")
+    .update(`fill|${params.intentId}|${params.amountOut}`, "utf8").digest("hex");
 }
 
 export function issueP2PChallenge(params: {
@@ -961,6 +996,65 @@ export function verifyTradeSignature(params: {
   if (stored.asset !== params.asset.toUpperCase()) throw new Error("Trade challenge asset mismatch.");
   verifyEvmSignature(params.walletAddress, stored.message, params.signature);
   tradeNonces.delete(addr);
+}
+
+// ── Creator profile nonce store ──────────────────────────────────────────────
+// Single-use challenges for POST /social/creators/:address/update and
+// DELETE /social/creators/:address (previously unauthenticated: anyone could
+// impersonate or wipe a creator and all holders' coin_holdings).
+interface CreatorProfileNonce {
+  nonce: string;
+  message: string;
+  action: "update" | "delete";
+  expiresAt: number;
+}
+const creatorProfileNonces = new BoundedMap<string, CreatorProfileNonce>(10_000);
+const CREATOR_PROFILE_NONCE_TTL_MS = 5 * 60 * 1_000;
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of creatorProfileNonces.entries()) {
+    if (v.expiresAt < now) creatorProfileNonces.delete(k);
+  }
+}, CREATOR_PROFILE_NONCE_TTL_MS).unref();
+
+export function issueCreatorProfileChallenge(params: {
+  walletAddress: string;
+  action: "update" | "delete";
+}): { nonce: string; message: string } {
+  const nonce = crypto.randomBytes(16).toString("hex");
+  const ts = new Date().toISOString();
+  const message =
+    `Authorize OrahDEX creator profile ${params.action}\n\n` +
+    `Wallet: ${params.walletAddress}\n` +
+    `Nonce: ${nonce}\n` +
+    `Timestamp: ${ts}\n\n` +
+    `This request will not trigger a blockchain transaction.`;
+  creatorProfileNonces.set(params.walletAddress.toLowerCase(), {
+    nonce, message, action: params.action,
+    expiresAt: Date.now() + CREATOR_PROFILE_NONCE_TTL_MS,
+  });
+  return { nonce, message };
+}
+
+export function verifyCreatorProfileSignature(params: {
+  walletAddress: string;
+  nonce: string;
+  signature: string;
+  action: "update" | "delete";
+}): void {
+  const addr = params.walletAddress.toLowerCase();
+  const stored = creatorProfileNonces.get(addr);
+  if (!stored || stored.expiresAt < Date.now()) {
+    throw new Error("Creator profile challenge expired or not found. Request a fresh challenge.");
+  }
+  if (!timingSafeStringEqual(stored.nonce, params.nonce)) {
+    throw new Error("Creator profile nonce mismatch.");
+  }
+  if (stored.action !== params.action) {
+    throw new Error(`Creator profile challenge was issued for '${stored.action}', not '${params.action}'.`);
+  }
+  verifyEvmSignature(params.walletAddress, stored.message, params.signature);
+  creatorProfileNonces.delete(addr);
 }
 
 // ── Consumed order nonce store ────────────────────────────────────────────────

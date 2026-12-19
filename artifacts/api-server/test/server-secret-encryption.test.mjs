@@ -356,16 +356,16 @@ for (const kind of Object.keys(WALLET_SETTINGS)) {
   });
 }
 
-test("BSV legacy encryption failure preserves the original wallet key and address", async () => {
+test("BSV legacy plaintext wallet fails closed when it cannot be envelope-encrypted", async () => {
   const harness = makeWalletHarness();
   const getWallet = await loadWalletApi("bsv", harness);
   const original = await getWallet();
   harness.settings.set(WALLET_SETTINGS.bsv.key, original.wif);
   harness.state.failEncryption = 1;
 
-  const recovered = await getWallet();
-  assert.equal(recovered.wif, original.wif);
-  assert.equal(recovered.address, original.address);
+  // C-4: never keep using a plaintext hot-wallet WIF that cannot be migrated.
+  // The stored row is preserved untouched for operator recovery.
+  await assert.rejects(getWallet(), /legacy plaintext.*refusing to use it/i);
   assert.equal(harness.settings.get(WALLET_SETTINGS.bsv.key), original.wif);
   assert.equal(harness.settings.get(WALLET_SETTINGS.bsv.address), original.address);
   assert.equal(harness.stats.updates, 0);

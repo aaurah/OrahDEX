@@ -5,6 +5,14 @@ import { randomUUID } from "node:crypto";
 
 const router: IRouter = Router();
 
+// Handler-level hard disable (REAUDIT12): even if the route gate above is
+// removed, money handlers stay closed until auth/server-pricing/margin
+// enforcement is implemented and independently re-audited.
+const ADVANCED_ORDERS_DISABLED = { error: "Advanced order strategies are temporarily unavailable pending signed-intent support.", code: "ADVANCED_ORDERS_UNAVAILABLE" };
+// Typed boolean (not literal) so the preserved handler bodies below
+// still typecheck while unreachable.
+const HANDLER_HARD_DISABLED: boolean = true;
+
 // These endpoints previously wrote orders without authenticated, funded intents.
 // Keep them closed until each strategy has signed authorization and settlement
 // accounting equivalent to the standard spot order path.
@@ -13,6 +21,7 @@ router.use(["/orders/oco", "/orders/trailing-stop", "/orders/twap", "/orders/ice
 });
 
 router.post("/orders/oco", async (req, res) => {
+  if (HANDLER_HARD_DISABLED) return res.status(503).json(ADVANCED_ORDERS_DISABLED);
   const { walletAddress, symbol, side, quantity, limitPrice, stopPrice, networkType, chainId } = req.body as {
     walletAddress?: string;
     symbol?: string;
@@ -93,6 +102,7 @@ router.post("/orders/oco", async (req, res) => {
 });
 
 router.post("/orders/trailing-stop", async (req, res) => {
+  if (HANDLER_HARD_DISABLED) return res.status(503).json(ADVANCED_ORDERS_DISABLED);
   const { walletAddress, symbol, side, quantity, trailPercent, activationPrice, networkType, chainId } = req.body as {
     walletAddress?: string;
     symbol?: string;
@@ -187,6 +197,7 @@ router.post("/orders/trailing-stop", async (req, res) => {
 });
 
 router.post("/orders/twap", async (req, res) => {
+  if (HANDLER_HARD_DISABLED) return res.status(503).json(ADVANCED_ORDERS_DISABLED);
   const {
     walletAddress,
     symbol,
@@ -276,6 +287,7 @@ router.post("/orders/twap", async (req, res) => {
 });
 
 router.post("/orders/iceberg", async (req, res) => {
+  if (HANDLER_HARD_DISABLED) return res.status(503).json(ADVANCED_ORDERS_DISABLED);
   const { walletAddress, symbol, side, price, totalQuantity, visibleQuantity, networkType, chainId } = req.body as {
     walletAddress?: string;
     symbol?: string;
@@ -389,6 +401,7 @@ router.get("/orders/advanced", async (req, res) => {
 });
 
 router.delete("/orders/oco/:id", async (req, res) => {
+  if (HANDLER_HARD_DISABLED) return res.status(503).json(ADVANCED_ORDERS_DISABLED);
   const { id } = req.params;
   const client = await pool.connect();
   try {
@@ -430,6 +443,7 @@ router.delete("/orders/oco/:id", async (req, res) => {
 });
 
 router.delete("/orders/trailing-stop/:id", async (req, res) => {
+  if (HANDLER_HARD_DISABLED) return res.status(503).json(ADVANCED_ORDERS_DISABLED);
   const { id } = req.params;
   const client = await pool.connect();
   try {
@@ -460,6 +474,7 @@ router.delete("/orders/trailing-stop/:id", async (req, res) => {
 });
 
 router.delete("/orders/twap/:id", async (req, res) => {
+  if (HANDLER_HARD_DISABLED) return res.status(503).json(ADVANCED_ORDERS_DISABLED);
   const { id } = req.params;
   const client = await pool.connect();
   try {
@@ -490,6 +505,7 @@ router.delete("/orders/twap/:id", async (req, res) => {
 });
 
 router.delete("/orders/iceberg/:id", async (req, res) => {
+  if (HANDLER_HARD_DISABLED) return res.status(503).json(ADVANCED_ORDERS_DISABLED);
   const { id } = req.params;
   const client = await pool.connect();
   try {

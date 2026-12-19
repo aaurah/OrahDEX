@@ -29,6 +29,9 @@ const STAKING_DISABLED = {
   error: "Staking is unavailable until wallet-funded deposits, settlement, and recovery are verified.",
   code: "STAKING_SETTLEMENT_UNAVAILABLE",
 };
+// Typed boolean (not literal) so the preserved handler bodies below
+// still typecheck while unreachable.
+const HANDLER_HARD_DISABLED: boolean = true;
 
 router.use((req, res, next) => {
   // Express routes case-insensitively and tolerates trailing slashes, so the
@@ -291,6 +294,7 @@ router.post("/staking/challenge", (req, res) => {
 
 // ── POST /api/staking/stake ───────────────────────────────────────────────────
 router.post("/staking/stake", async (req, res) => {
+  if (HANDLER_HARD_DISABLED) return res.status(503).json(STAKING_DISABLED);
   const { walletAddress, coin, amount, lockDays, nonce, signature } = req.body ?? {};
   if (!walletAddress || !coin || !amount || !lockDays) {
     res.status(400).json({ error: "walletAddress, coin, amount and lockDays are required" });
@@ -373,6 +377,7 @@ router.post("/staking/stake", async (req, res) => {
 
 // ── POST /api/staking/unstake/:id ─────────────────────────────────────────────
 router.post("/staking/unstake/:id", async (req, res) => {
+  if (HANDLER_HARD_DISABLED) return res.status(503).json(STAKING_DISABLED);
   const { id } = req.params;
   const { walletAddress } = req.body ?? {};
   if (!id || !walletAddress) {

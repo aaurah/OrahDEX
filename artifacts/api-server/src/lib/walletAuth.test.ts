@@ -5,7 +5,8 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import {
   buildOrderAuthMessage, buildOrderActionAuthMessage, issueExchangeChallenge,
   issueLiquidityChallenge, verifyExchangeSignature, verifyEvmSignature,
-  verifyLiquiditySignature,
+  verifyLiquiditySignature, issueCreatorProfileChallenge,
+  verifyCreatorProfileSignature, hashP2PPostTarget, hashP2PFillTarget,
 } from "./walletAuth.js";
 
 test("order signatures bind all execution terms", async () => {
@@ -48,16 +49,24 @@ test("cancellation signature cannot target another order", async () => {
 
 test("liquidity challenges bind add amounts and the exact removal position", async () => {
   const addAccount = privateKeyToAccount(generatePrivateKey());
-  const add = { walletAddress: addAccount.address, action: "add" as const, poolId: "ETH-USDT", amountA: "2", amountB: "5000" };
+  const add = { walletAddress: addAccount.address, action: "add" as const, poolId: "ETH-USDT", amountA: "2", amountB: "5000", assetA: "ETH", assetB: "USDT" };
   const addChallenge = issueLiquidityChallenge(add);
   const addSignature = await addAccount.signMessage({ message: addChallenge.message });
   assert.throws(() => verifyLiquiditySignature({
     walletAddress: add.walletAddress, nonce: addChallenge.nonce, signature: addSignature,
     action: "add", poolId: add.poolId, amountA: "20", amountB: add.amountB,
+    assetA: add.assetA, assetB: add.assetB,
   }), /amounts do not match/);
+  // Asset-order replay: same sorted pool and amounts, swapped assets.
+  assert.throws(() => verifyLiquiditySignature({
+    walletAddress: add.walletAddress, nonce: addChallenge.nonce, signature: addSignature,
+    action: "add", poolId: add.poolId, amountA: add.amountA, amountB: add.amountB,
+    assetA: "USDT", assetB: "ETH",
+  }), /assets do not match/);
   assert.doesNotThrow(() => verifyLiquiditySignature({
     walletAddress: add.walletAddress, nonce: addChallenge.nonce, signature: addSignature,
     action: "add", poolId: add.poolId, amountA: add.amountA, amountB: add.amountB,
+    assetA: add.assetA, assetB: add.assetB,
   }));
 
   const removeAccount = privateKeyToAccount(generatePrivateKey());
@@ -101,4 +110,39 @@ test("API rejects altered intents and unfunded orders without recording a fill",
     const history = await fetch(`${root}/orders?walletAddress=${account.address}`);
     assert.equal(history.status, 200);
     assert.deepEqual(await history.json(), []);
+});
+
+test("creator profile challenges bind action and are single-use", async () => {
+  const account = privateKeyToAccount(generatePrivateKey());
+  const challenge = issueCreatorProfileChallenge({
+    walletAddress: account.address, action: "delete",
+  });
+  const signature = await account.signMessage({ message: challenge.message });
+  assert.throws(() => verifyCreatorProfileSignature({
+    walletAddress: account.address, nonce: challenge.nonce, signature, action: "update",
+  }), /issued for 'delete'/);
+  assert.doesNotThrow(() => verifyCreatorProfileSignature({
+    walletAddress: account.address, nonce: challenge.nonce, signature, action: "delete",
+  }));
+  assert.throws(() => verifyCreatorProfileSignature({
+    walletAddress: account.address, nonce: challenge.nonce, signature, action: "delete",
+  }), /expired or not found/);
+});
+
+test("P2P targets bind full post terms and fill amount", () => {
+  const base = {
+    tokenIn: "USDT", tokenOut: "BSV", amountIn: "100", minAmountOut: "5",
+    price: "20", fiat: "USD", paymentMethods: "bank", terms: "private:0xabc", ttlMs: 3600000,
+  };
+  const target = hashP2PPostTarget(base);
+  for (const change of [
+    { price: "21" }, { fiat: "EUR" }, { paymentMethods: "cash" },
+    { terms: "" }, { ttlMs: 7200000 }, { amountIn: "101" },
+  ]) {
+    assert.notEqual(hashP2PPostTarget({ ...base, ...change }), target);
+  }
+  assert.notEqual(
+    hashP2PFillTarget({ intentId: "id-1", amountOut: "5" }),
+    hashP2PFillTarget({ intentId: "id-1", amountOut: "6" }),
+  );
 });

@@ -29,7 +29,12 @@ export function decryptPlatformSecret(settingKey: string, value: string): string
         [encrypted, settingKey, value],
       ).catch(() => undefined);
     } catch {
-      // No encryption key configured: keep the row readable until keys are set.
+      // Fail closed (C-4): a legacy plaintext secret must not keep being used
+      // when it cannot be envelope-encrypted. Operator sets
+      // PLATFORM_SECRETS_ENCRYPTION_KEY and runs the re-encryption sweep.
+      throw new Error(
+        `Legacy plaintext platform secret ${settingKey} cannot be migrated: platform secret encryption is not configured.`,
+      );
     }
     return value;
   }
@@ -54,8 +59,23 @@ export function isPlatformSecretConfigured(value: string | null | undefined): bo
  */
 export async function decryptPlatformSecretMigrating(settingKey: string, value: string): Promise<string> {
   if (!value) return "";
+  const purpose = `platform-setting:${settingKey}`;
+  if (isServerSecretEnvelope(value)) {
+    // Already under the CURRENT key: no write. (Envelope key IDs are random,
+    // so current-key membership is proven by trial decryption with CURRENT
+    // only.) This stops read paths re-encrypting and CAS-racing themselves.
+    try {
+      return decryptServerSecret(
+        value,
+        purpose,
+        loadCurrentServerEncryptionKey(CURRENT_KEY, NEXT_KEY),
+      );
+    } catch {
+      // Not current-key: fall through to rotation re-encryption below.
+    }
+  }
   const plaintext = isServerSecretEnvelope(value)
-    ? decryptServerSecret(value, `platform-setting:${settingKey}`, loadServerEncryptionKeys(CURRENT_KEY, NEXT_KEY))
+    ? decryptServerSecret(value, purpose, loadServerEncryptionKeys(CURRENT_KEY, NEXT_KEY))
     : value;
   const reencrypted = encryptPlatformSecret(settingKey, plaintext);
   const { rowCount } = await pool.query(
@@ -63,6 +83,24 @@ export async function decryptPlatformSecretMigrating(settingKey: string, value: 
     [reencrypted, settingKey, value],
   );
   if (rowCount !== 1) {
+    // CAS lost: another writer migrated/rotated first. Success iff the row
+    // now holds the same plaintext under the current key; a concurrent PUT
+    // with a different value is still a visible conflict.
+    const { rows } = await pool.query(
+      "SELECT value FROM platform_settings WHERE key = $1",
+      [settingKey],
+    );
+    const current = rows[0]?.value;
+    if (typeof current === "string" && isServerSecretEnvelope(current)) {
+      try {
+        const currentPlaintext = decryptServerSecret(
+          current,
+          purpose,
+          loadCurrentServerEncryptionKey(CURRENT_KEY, NEXT_KEY),
+        );
+        if (currentPlaintext === plaintext) return plaintext;
+      } catch { /* fall through to conflict */ }
+    }
     throw new Error(`PLATFORM_SECRET_MIGRATION_CONFLICT:${settingKey}`);
   }
   return plaintext;

@@ -23,6 +23,9 @@ const LP_DISABLED = {
   error: "Liquidity deposits are unavailable until wallet-funded settlement and withdrawals are verified.",
   code: "LP_SETTLEMENT_UNAVAILABLE",
 };
+// Typed boolean (not literal) so the preserved handler bodies below
+// still typecheck while unreachable.
+const HANDLER_HARD_DISABLED: boolean = true;
 
 router.use((req, res, next) => {
   // Express routes case-insensitively and tolerates trailing slashes, so the
@@ -172,6 +175,7 @@ router.get("/lp/positions", async (req, res) => {
 
 // ── POST /api/lp/deposit ──────────────────────────────────────────────────────
 router.post("/lp/deposit", async (req, res) => {
+  if (HANDLER_HARD_DISABLED) return res.status(503).json(LP_DISABLED);
   const { walletAddress, pool, coin, amount, lockDays } = req.body ?? {};
 
   if (!walletAddress || !pool || !coin || !amount) {
@@ -240,6 +244,7 @@ router.post("/lp/deposit", async (req, res) => {
 
 // ── POST /api/lp/withdraw/:id ─────────────────────────────────────────────────
 router.post("/lp/withdraw/:id", async (req, res) => {
+  if (HANDLER_HARD_DISABLED) return res.status(503).json(LP_DISABLED);
   const { id } = req.params;
   const { walletAddress } = req.body ?? {};
 

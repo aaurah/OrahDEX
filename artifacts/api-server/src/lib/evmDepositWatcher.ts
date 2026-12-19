@@ -7,8 +7,13 @@
  * Strategy: instead of scanning blocks (expensive and bursty), read the
  * confirmed native balance of each uniquely assigned deposit address and
  * credit only deltas beyond its stored sweep baseline and verified transaction
- * credits. The first observation establishes a baseline without crediting the
- * address's historical balance.
+ * credits. An address with no seeded baseline and a balance above its verified
+ * transaction total is REFUSED with a distinct unseeded-baseline error (never
+ * silently baselined, which would under-credit a real first deposit, and
+ * never credited, which could double-credit history). The operator seeds an
+ * explicit baseline row `sweep-seeded:{chainId}:{address}` in
+ * evm_deposits_verified (see scripts/seed-evm-deposit-baseline.mjs) after
+ * reconciling history, before the watcher is ever enabled.
  *
  * Sweep-to-hot-wallet is intentionally NOT performed here — funds remain at the
  * per-user deposit address until an operator chooses to sweep. The user's
@@ -118,12 +123,55 @@ export async function applyEvmDeltaCredit(
        WHERE chain_id = $1
          AND lower(user_wallet) = lower($2)
          AND asset = $3
-         AND tx_hash NOT LIKE 'sweep:%'`,
+         AND tx_hash NOT LIKE 'sweep:%'
+         AND tx_hash NOT LIKE 'sweep-seeded:%'`,
       [params.chainId, ownerWallet, params.asset],
     );
     const verifiedTransactionsWei = decimalToWei(verifiedRows[0]?.amount ?? "0");
-    const initialBaselineWei = maxBigInt(params.balanceWei, verifiedTransactionsWei);
+    const seededKey = `sweep-seeded:${params.chainId}:${params.address.toLowerCase()}`;
+    const { rows: existingRows } = await client.query<{
+      tx_hash: string; user_wallet: string; asset: string; amount: string;
+    }>(
+      `SELECT tx_hash, user_wallet, asset, amount::text
+       FROM evm_deposits_verified
+       WHERE chain_id = $1 AND tx_hash IN ($2, $3)
+       FOR UPDATE`,
+      [params.chainId, sweepKey, seededKey],
+    );
+    const seededRow = existingRows.find((r) => r.tx_hash === seededKey);
+    const existingSweepRow = existingRows.find((r) => r.tx_hash === sweepKey);
+    for (const row of existingRows) {
+      if (row.user_wallet.toLowerCase() !== ownerWallet.toLowerCase() || row.asset !== params.asset) {
+        throw new Error("EVM deposit credit refused: baseline record does not match its verified owner or asset.");
+      }
+    }
+    const seededBaselineWei = seededRow ? decimalToWei(seededRow.amount) : null;
+    if (!existingSweepRow && seededBaselineWei === null
+        && params.balanceWei > verifiedTransactionsWei) {
+      // Fail closed and explicit: retryable every tick until the operator
+      // seeds/reconciles. No baseline row is written, so nothing is
+      // silently swallowed.
+      throw new Error(
+        "EVM deposit credit refused: baseline unseeded for this address; operator must seed/reconcile the baseline before crediting.",
+      );
+    }
+    const initialBaselineWei = maxBigInt(
+      seededBaselineWei ?? params.balanceWei,
+      verifiedTransactionsWei,
+    );
 
+    // A zero-balance first observation is positive proof of an empty
+    // address: record an explicit seeded-zero baseline so a later first
+    // deposit credits normally instead of hitting the ambiguous-zero refusal.
+    if (!existingSweepRow && seededBaselineWei === null
+        && params.balanceWei === 0n && verifiedTransactionsWei === 0n) {
+      await client.query(
+        `INSERT INTO evm_deposits_verified (tx_hash, chain_id, user_wallet, asset, amount)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (tx_hash, chain_id) DO NOTHING`,
+        [seededKey, params.chainId, ownerWallet, params.asset, weiToDecimalString(0n)],
+      );
+    }
     // The first observation is a baseline, not a credit. The unique-key
     // insert serializes concurrent first scans for the same chain/address.
     const inserted = await client.query(
@@ -133,7 +181,7 @@ export async function applyEvmDeltaCredit(
        RETURNING tx_hash`,
       [sweepKey, params.chainId, ownerWallet, params.asset, weiToDecimalString(initialBaselineWei)],
     );
-    if (inserted.rows.length > 0 || inserted.rowCount === 1) {
+    if ((inserted.rows.length > 0 || inserted.rowCount === 1) && seededBaselineWei === null) {
       await client.query("COMMIT");
       return 0n;
     }
@@ -159,16 +207,25 @@ export async function applyEvmDeltaCredit(
     }
 
     const previousSweepWei = decimalToWei(sweep.amount);
-    const previouslyCreditedWei = maxBigInt(previousSweepWei, verifiedTransactionsWei);
+    const previouslyCreditedWei = maxBigInt(
+      maxBigInt(previousSweepWei, seededBaselineWei ?? 0n),
+      verifiedTransactionsWei,
+    );
     const nextBaselineWei = maxBigInt(params.balanceWei, previouslyCreditedWei);
     const deltaWei = params.balanceWei - previouslyCreditedWei;
 
-    // Old zero-valued rows are ambiguous. Re-baseline them once rather than
-    // treating the current balance as a newly funded deposit.
+    // Old zero-valued sweep rows are ambiguous (seeded-zero vs legacy
+    // placeholder). Without an explicit seeded row, refuse rather than
+    // silently re-baselining over a possible first deposit.
     if (
-      deltaWei <= 0n ||
-      (previousSweepWei === 0n && verifiedTransactionsWei === 0n)
+      previousSweepWei === 0n && verifiedTransactionsWei === 0n
+      && seededBaselineWei === null && params.balanceWei > 0n
     ) {
+      throw new Error(
+        "EVM deposit credit refused: baseline unseeded for this address (ambiguous zero sweep row); operator must seed/reconcile the baseline before crediting.",
+      );
+    }
+    if (deltaWei <= 0n) {
       await client.query(
         `UPDATE evm_deposits_verified
          SET amount = $3, verified_at = now()
@@ -345,7 +402,6 @@ async function scanChain(
       continue;
     }
     scanned++;
-    if (weiBig === 0n) continue;
 
     try {
       const delta = await creditDeposit({

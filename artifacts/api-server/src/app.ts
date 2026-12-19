@@ -174,33 +174,78 @@ pool.query(`
     ON bsv_pending_deposits (user_wallet, status);
 `).catch((err: Error) => logger.warn({ err: err.message }, "bsv_pending_deposits migration failed (non-fatal)"));
 
-// REAUDIT11: unique deposit-address indexes, quarantine-ready. Created only
-// when no duplicates exist; if duplicates are present this warns and leaves
-// the table untouched (deploy must not break) — operator quarantines the
-// duplicate/phantom rows first, then the next boot creates the index.
-pool.query(`
-  DO $$
-  BEGIN
-    IF to_regclass('internal_bsv_wallets') IS NOT NULL THEN
-      IF EXISTS (SELECT 1 FROM internal_bsv_wallets
-                 WHERE bsv_address <> '' GROUP BY bsv_address HAVING COUNT(*) > 1) THEN
-        RAISE WARNING 'internal_bsv_wallets has duplicate bsv_address rows; unique index deferred until quarantine';
-      ELSE
-        CREATE UNIQUE INDEX IF NOT EXISTS internal_bsv_wallets_bsv_address_uidx
-          ON internal_bsv_wallets (bsv_address) WHERE bsv_address <> '';
-      END IF;
-    END IF;
-    IF to_regclass('evm_deposit_addresses') IS NOT NULL THEN
-      IF EXISTS (SELECT 1 FROM evm_deposit_addresses
-                 GROUP BY lower(deposit_address) HAVING COUNT(*) > 1) THEN
-        RAISE WARNING 'evm_deposit_addresses has duplicate deposit_address rows; unique index deferred until quarantine';
-      ELSE
-        CREATE UNIQUE INDEX IF NOT EXISTS evm_deposit_addresses_address_uidx
-          ON evm_deposit_addresses (lower(deposit_address));
-      END IF;
-    END IF;
-  END $$;
-`).catch((err: Error) => logger.warn({ err: err.message }, "deposit-address unique index migration failed (non-fatal)"));
+// REAUDIT11/12: unique deposit-address indexes, quarantine-ready. Each index
+// is attempted independently (one failure must not roll back the other),
+// created only when no duplicates exist, and the outcome is logged from app
+// code (PG RAISE WARNING never reaches app logs). If duplicates are present
+// this warns and leaves the table untouched (deploy must not break) —
+// operator quarantines duplicate/phantom rows first, then the next boot
+// creates the index. A pre-existing same-name index with the wrong
+// definition is reported, not silently accepted.
+async function ensureDepositAddressUniqueIndex(spec: {
+  table: string;
+  index: string;
+  duplicateSql: string;
+  createSql: string;
+  expectedDefinitionFragment: string;
+}): Promise<void> {
+  try {
+    const { rows: tableRows } = await pool.query(
+      "SELECT to_regclass($1) AS reg", [spec.table],
+    );
+    if (!tableRows[0]?.reg) {
+      logger.warn({ table: spec.table, index: spec.index },
+        "deposit-address unique index skipped: table does not exist yet (created lazily); will retry next boot");
+      return;
+    }
+    const { rows: indexRows } = await pool.query(
+      "SELECT indexdef FROM pg_indexes WHERE indexname = $1", [spec.index],
+    );
+    if (indexRows.length) {
+      const def = String(indexRows[0].indexdef ?? "");
+      if (/CREATE UNIQUE INDEX/i.test(def) && def.includes(spec.expectedDefinitionFragment)) {
+        logger.info({ table: spec.table, index: spec.index },
+          "deposit-address unique index present");
+      } else {
+        logger.error({ table: spec.table, index: spec.index, indexdef: def },
+          "deposit-address index exists with unexpected definition; uniqueness NOT enforced — operator must fix manually");
+      }
+      return;
+    }
+    const { rows: dupRows } = await pool.query(spec.duplicateSql);
+    if (dupRows.length) {
+      logger.warn({ table: spec.table, index: spec.index },
+        "duplicate deposit-address rows present; unique index deferred until quarantine");
+      return;
+    }
+    await pool.query(spec.createSql);
+    logger.info({ table: spec.table, index: spec.index },
+      "deposit-address unique index created");
+  } catch (err) {
+    logger.warn(
+      { table: spec.table, index: spec.index, err: (err as Error).message },
+      "deposit-address unique index migration failed (non-fatal); will retry next boot",
+    );
+  }
+}
+void ensureDepositAddressUniqueIndex({
+  table: "internal_bsv_wallets",
+  index: "internal_bsv_wallets_bsv_address_uidx",
+  duplicateSql:
+    "SELECT 1 FROM internal_bsv_wallets WHERE bsv_address <> '' GROUP BY bsv_address HAVING COUNT(*) > 1 LIMIT 1",
+  createSql:
+    "CREATE UNIQUE INDEX internal_bsv_wallets_bsv_address_uidx ON internal_bsv_wallets (bsv_address) WHERE bsv_address <> ''",
+  expectedDefinitionFragment: "(bsv_address)",
+});
+void ensureDepositAddressUniqueIndex({
+  table: "evm_deposit_addresses",
+  index: "evm_deposit_addresses_address_uidx",
+  duplicateSql:
+    "SELECT 1 FROM evm_deposit_addresses WHERE deposit_address <> '' GROUP BY lower(deposit_address) HAVING COUNT(*) > 1 LIMIT 1",
+  createSql:
+    "CREATE UNIQUE INDEX evm_deposit_addresses_address_uidx ON evm_deposit_addresses (lower(deposit_address)) WHERE deposit_address <> ''",
+  expectedDefinitionFragment: "lower(deposit_address)",
+});
 
 // SPV block header chain — stores PoW-validated BSV block headers.
 pool.query(`
