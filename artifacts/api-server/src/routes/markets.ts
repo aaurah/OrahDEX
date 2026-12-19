@@ -20,6 +20,7 @@ import { SingleFlight } from "../lib/singleFlight.js";
 import { fetchExecutedCandleRanges, mergeExecutedCandleRanges } from "../lib/executedCandleRanges.js";
 import { aggregateExactOrderbookLevels } from "../lib/orderMatchingAmounts.js";
 import { getOrderbookChartTicker } from "../lib/orderbookChartSource.js";
+import { toCompactMarket } from "../lib/compactMarket.mjs";
 
 const router: IRouter = Router();
 
@@ -176,6 +177,10 @@ router.get("/markets", async (req, res) => {
   const rawOffset     = req.query.offset      as string | undefined;
   const rawQuoteAssets = req.query.quoteAssets as string | undefined;
   const pricedOnly = req.query.pricedOnly === "true";
+  // compact=1 — list-view fields only. Full rows are ~330 B; compact ~130 B.
+  // The markets list never reads fees/tick/min/max/status, and shipping them
+  // for 67k rows made the payload 22 MB and hung phones parsing it.
+  const compact = req.query.compact === "true" || req.query.compact === "1";
   const limit     = rawLimit  ? Math.max(1, Math.min(50_000, parseInt(rawLimit,  10) || 0)) : null;
   const offset    = rawOffset ? Math.max(0,                  parseInt(rawOffset, 10) || 0)  : 0;
   // Optional post-filter by quote asset(s). Applied to the in-memory sorted list
@@ -190,7 +195,8 @@ router.get("/markets", async (req, res) => {
   const applyFilters = (full: any[]) => {
     const priced = pricedOnly ? full.filter(m => Number(m.lastPrice) > 0) : full;
     const filtered = quoteFilter ? priced.filter(m => quoteFilter.has(m.quoteAsset)) : priced;
-    return limit == null ? filtered : filtered.slice(offset, offset + limit);
+    const sliced = limit == null ? filtered : filtered.slice(offset, offset + limit);
+    return compact ? sliced.map(toCompactMarket) : sliced;
   };
 
   const cached = marketsCache.get(cacheKey);
@@ -198,7 +204,7 @@ router.get("/markets", async (req, res) => {
     const out  = applyFilters(cached);
     const etag = (marketsETag.get(cacheKey) ?? "").replace(
       /"$/,
-      `:${offset}:${limit ?? "*"}:${pricedOnly ? "priced" : "all"}:${[...(quoteFilter ?? [])].sort().join(",")}"`,
+      `:${offset}:${limit ?? "*"}:${pricedOnly ? "priced" : "all"}:${compact ? "compact" : "full"}:${[...(quoteFilter ?? [])].sort().join(",")}"`,
     );
     if (etag) {
       res.setHeader("ETag", etag);
@@ -208,6 +214,7 @@ router.get("/markets", async (req, res) => {
       }
     }
     res.setHeader("X-Total-Count", String(out.length));
+    res.setHeader("Cache-Control", "public, max-age=15, stale-while-revalidate=30");
     res.json(out);
     return;
   }
@@ -315,9 +322,10 @@ router.get("/markets", async (req, res) => {
     const out = applyFilters(result);
     const sliceEtag = etag.replace(
       /"$/,
-      `:${offset}:${limit ?? "*"}:${pricedOnly ? "priced" : "all"}:${[...(quoteFilter ?? [])].sort().join(",")}"`,
+      `:${offset}:${limit ?? "*"}:${pricedOnly ? "priced" : "all"}:${compact ? "compact" : "full"}:${[...(quoteFilter ?? [])].sort().join(",")}"`,
     );
     res.setHeader("ETag", sliceEtag);
+    res.setHeader("Cache-Control", "public, max-age=15, stale-while-revalidate=30");
     res.setHeader("X-Total-Count", String(out.length));
     if (req.headers["if-none-match"] === sliceEtag) {
       res.status(304).end();
