@@ -1050,6 +1050,9 @@ interface CreatorProfileNonce {
   nonce: string;
   message: string;
   action: "update" | "delete";
+  // Re-audit 15 B4: hash of the canonical field context (every update
+  // field, or the delete confirmation) this challenge was issued for.
+  contextHash: string;
   expiresAt: number;
 }
 const creatorProfileNonces = new BoundedMap<string, CreatorProfileNonce>(10_000);
@@ -1064,18 +1067,23 @@ setInterval(() => {
 export function issueCreatorProfileChallenge(params: {
   walletAddress: string;
   action: "update" | "delete";
+  /** Canonical context from creatorProfileContext.mjs — required (B4). */
+  context: unknown;
 }): { nonce: string; message: string } {
   const nonce = crypto.randomBytes(16).toString("hex");
   const ts = new Date().toISOString();
+  const contextHash = socialContextHash(params.context);
   const message =
     `Authorize OrahDEX creator profile ${params.action}\n\n` +
     `Wallet: ${params.walletAddress}\n` +
+    `Context: ${canonicalSocialContext(params.context)}\n` +
+    `Context-Hash: ${contextHash}\n` +
     `Nonce: ${nonce}\n` +
     `Timestamp: ${ts}\n\n` +
     `This request will not trigger a blockchain transaction.`;
   storeChallenge(creatorProfileNonces, nonce, {
     wallet: params.walletAddress.toLowerCase(),
-    nonce, message, action: params.action,
+    nonce, message, action: params.action, contextHash,
     expiresAt: Date.now() + CREATOR_PROFILE_NONCE_TTL_MS,
   });
   return { nonce, message };
@@ -1086,6 +1094,8 @@ export function verifyCreatorProfileSignature(params: {
   nonce: string;
   signature: string;
   action: "update" | "delete";
+  /** Recomputed server-side from the actual mutation fields (B4). */
+  context: unknown;
 }): void {
   const stored = takeChallenge(creatorProfileNonces, params.nonce, params.walletAddress);
   if (!stored) {
@@ -1093,6 +1103,9 @@ export function verifyCreatorProfileSignature(params: {
   }
   if (stored.action !== params.action) {
     throw new Error(`Creator profile challenge was issued for '${stored.action}', not '${params.action}'.`);
+  }
+  if (!timingSafeStringEqual(stored.contextHash, socialContextHash(params.context))) {
+    throw new Error("Creator profile challenge context mismatch — the signed fields do not match this update.");
   }
   verifyEvmSignature(params.walletAddress, stored.message, params.signature);
   creatorProfileNonces.delete(params.nonce);

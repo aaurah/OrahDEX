@@ -186,7 +186,7 @@ test("creator profile / trade / liquidity hit their challenge endpoints", async 
   const a = fakeDeps();
   await signCreatorProfileAction(a.deps, { address: ADDR, action: "delete", actionLabel: "Deleting your profile" });
   assert.equal(a.calls[0].url, `https://example.test/api/social/creators/${ADDR}/challenge`);
-  assert.deepEqual(a.calls[0].body, { action: "delete" });
+  assert.deepEqual(a.calls[0].body, { action: "delete", confirm: null });
 
   const b = fakeDeps();
   await signCreatorTrade(b.deps, {
@@ -224,4 +224,187 @@ test("challenge failure and signature rejection surface honest errors", async ()
     }),
     (e) => e.code === "SIGNATURE_REJECTED" && /cancelled/.test(e.message),
   );
+});
+
+/* ── Re-audit 15 Group B ─────────────────────────────────────────────── */
+import {
+  buildSocialMintContext, buildNftBuyContext, buildNftBidContext,
+  buildNftListContext, buildCreatorProfileContext, paidNftSupport,
+  decimalToWeiExact, undeliverableListingReason,
+} from "../src/lib/signedChallenge.ts";
+import { runPaidNftFlow, PaidFlowError } from "../src/lib/nftPaidFlow.ts";
+import { readFile } from "node:fs/promises";
+
+test("B1: mint/buy/bid/list contexts mirror backend recomputation", () => {
+  const tx = "0x" + "AB".repeat(32);
+  assert.deepEqual(
+    buildSocialMintContext({
+      postId: "p1", minter: ADDR, txHash: tx,
+      mintPrice: "0.00100000", mintCurrency: "ETH", chain: "BASE",
+    }),
+    {
+      postId: "p1", minter: ADDR.toLowerCase(), tx_hash: tx.toLowerCase(),
+      mint_price: "0.00100000", mint_currency: "ETH", chain: "BASE",
+    },
+  );
+  // Free mint binds tx_hash null even if a stray hash is passed.
+  assert.equal(
+    buildSocialMintContext({
+      postId: "p1", minter: ADDR, txHash: tx,
+      mintPrice: "0", mintCurrency: "BSV", chain: "BSV",
+    }).tx_hash,
+    null,
+  );
+  assert.deepEqual(
+    buildNftBuyContext({
+      buyer: ADDR, listingId: "l1", nftId: "n1", seller: OTHER,
+      price: "1.50000000", currency: "ETH", chain: "ETH", txHash: tx,
+    }),
+    {
+      buyer: ADDR.toLowerCase(), listingId: "l1", nftId: "n1",
+      seller: OTHER.toLowerCase(), price: "1.50000000", currency: "ETH",
+      chain: "ETH", tx_hash: tx.toLowerCase(),
+    },
+  );
+  assert.deepEqual(
+    buildNftBidContext({
+      bidder: ADDR, nftId: "n1", collectionId: "c1",
+      chain: "base", price: "0.5", currency: "eth",
+    }),
+    {
+      bidder: ADDR.toLowerCase(), nftId: "n1", collectionId: "c1",
+      chain: "BASE", price: "0.5", currency: "ETH",
+    },
+  );
+  assert.equal(
+    buildNftListContext({
+      seller: ADDR, nftId: "n1", chain: "eth", price: "2", currency: "eth",
+    }).collectionId,
+    "uncategorized",
+  );
+});
+
+test("B1: paid support matrix refuses unverifiable payments before payment", () => {
+  assert.deepEqual(paidNftSupport("BASE", "ETH"), { ok: true, chainId: 8453, nativeCurrency: "ETH" });
+  assert.equal(paidNftSupport("BNB", "BNB").ok, true);
+  for (const [chain, currency] of [["BSV", "BSV"], ["SOL", "SOL"], ["BASE", "BNB"], ["ETH", "USDT"], [null, null]]) {
+    const support = paidNftSupport(chain, currency);
+    assert.equal(support.ok, false, `${chain}/${currency}`);
+    assert.match(support.reason, /no payment will be taken/);
+  }
+  assert.equal(decimalToWeiExact("0.001"), 1000000000000000n);
+  assert.equal(decimalToWeiExact("1.5"), 1500000000000000000n);
+  assert.equal(decimalToWeiExact("0.0000000000000000001"), null); // >18dp
+  assert.equal(decimalToWeiExact("-1"), null);
+  assert.equal(decimalToWeiExact("1e-3"), null);
+});
+
+test("B1: paid flow preflights, and retry after payment never re-pays", async () => {
+  const tx = "0x" + "cd".repeat(32);
+  let pays = 0;
+  // Preflight refusal: pay must not be called.
+  await assert.rejects(
+    runPaidNftFlow({
+      preflight: () => { throw new Error("unsupported"); },
+      pay: async () => { pays++; return tx; },
+      submit: async () => "ok",
+    }),
+    /unsupported/,
+  );
+  assert.equal(pays, 0);
+  // Submit fails after payment: error carries tx; retry submits only.
+  let submits = 0;
+  const deps = {
+    preflight: () => {},
+    pay: async () => { pays++; return tx; },
+    wait: async () => {},
+    submit: async (hash) => {
+      submits++;
+      assert.equal(hash, tx);
+      if (submits === 1) throw new Error("backend 401");
+      return "minted";
+    },
+  };
+  const failure = await runPaidNftFlow(deps).then(
+    () => null, (e) => e,
+  );
+  assert.ok(failure instanceof PaidFlowError);
+  assert.equal(failure.txHash, tx);
+  assert.match(failure.message, /no new payment/);
+  const retry = await runPaidNftFlow(deps, failure.txHash);
+  assert.equal(retry.result, "minted");
+  assert.equal(pays, 1, "exactly one payment across failure + retry");
+});
+
+test("B2: seeded/post listings are undeliverable in the UI mirror", () => {
+  assert.match(
+    undeliverableListingReason({ id: "lst-nft-col-bayc-0", nftId: "nft-col-bayc-0", collectionId: "col-bayc", seller: OTHER }),
+    /seeded demo/,
+  );
+  assert.match(
+    undeliverableListingReason({ id: "l", nftId: "p", collectionId: "social-posts", seller: OTHER }),
+    /Social-post listings are disabled/,
+  );
+  assert.match(
+    undeliverableListingReason({ id: "l", nftId: "n", collectionId: "real", seller: "0x0000000000000000000000000000000000000001" }),
+    /seeded demo/,
+  );
+  assert.equal(
+    undeliverableListingReason({ id: "l", nftId: "n", collectionId: "real", seller: OTHER }),
+    null,
+  );
+});
+
+test("B4: profile context binds fields; challenge request carries them", async () => {
+  const ctx = buildCreatorProfileContext({ username: "alice", bio: "" });
+  assert.equal(ctx.bio, null);
+  assert.equal(ctx.website, "absent");
+  assert.deepEqual(ctx.username, {
+    sha256: createHash("sha256").update("alice").digest("hex"), length: 5,
+  });
+  assert.notDeepEqual(buildCreatorProfileContext({ username: "mallory", bio: "" }), ctx);
+  assert.notDeepEqual(buildCreatorProfileContext({ username: "alice" }), ctx);
+
+  const fields = { username: "alice", bio: "hi" };
+  const a = fakeDeps();
+  await signCreatorProfileAction(a.deps, {
+    address: ADDR, action: "update", actionLabel: "Updating your creator profile", fields,
+  });
+  assert.deepEqual(a.calls[0].body, { action: "update", fields });
+
+  const b = fakeDeps();
+  await signCreatorProfileAction(b.deps, {
+    address: ADDR, action: "delete", actionLabel: "Deleting your profile", confirm: "DELETE",
+  });
+  assert.deepEqual(b.calls[0].body, { action: "delete", confirm: "DELETE" });
+
+  // Update without fields fails closed before any network call.
+  const c = fakeDeps();
+  await assert.rejects(
+    signCreatorProfileAction(c.deps, {
+      address: ADDR, action: "update", actionLabel: "Updating your creator profile",
+    }),
+    (e) => e.code === "PROFILE_FIELDS_REQUIRED",
+  );
+  assert.equal(c.calls.length, 0);
+});
+
+test("B1/B2: pages wire signing and never pay-then-unsigned-mint", async () => {
+  const desktop = await readFile(new URL("../src/pages/NFT.tsx", import.meta.url), "utf8");
+  const mobile = await readFile(new URL("../src/pages/mobile/MobileNFT.tsx", import.meta.url), "utf8");
+  for (const src of [desktop, mobile]) {
+    assert.match(src, /action: "social-mint"/);
+    assert.match(src, /runPaidNftFlow/);
+    assert.match(src, /paidNftSupport\(post\.chain, post\.mint_currency\)/);
+    assert.match(src, /Social-post listings are disabled/);
+    // The old unsigned mint body must be gone.
+    assert.doesNotMatch(src, /body: JSON\.stringify\(\{ minter: actorAddress \}\)/);
+    // Profile updates carry the exact signed fields.
+    assert.match(src, /fields[,:}]/);
+  }
+  assert.match(desktop, /action: "nft-buy"/);
+  assert.match(desktop, /action: "nft-bid"/);
+  assert.match(desktop, /undeliverableListingReason\(listing\)/);
+  // Mobile paid quantity is clamped to one mint per payment tx.
+  assert.match(mobile, /effectiveQty = mintPrice > 0 \? 1 : qty/);
 });

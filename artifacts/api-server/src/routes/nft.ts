@@ -9,6 +9,9 @@ import { FALLBACK_PRICES } from "../lib/priceUpdater.js";
 import { requireSocialMutationAuth } from "../lib/socialMutationAuth.js";
 import { verifyNativeEvmPayment } from "../lib/evmPaymentVerify.js";
 import { claimPaymentTx, ensurePaymentTxClaimTable } from "../lib/paymentTxClaim.js";
+import {
+  listingDeliveryBlockReason, nftTradeBlockReason,
+} from "../lib/nftListingGuard.mjs";
 
 // Re-audit 14 F-1: marketplace mutations were unauthenticated — seller/
 // buyer/bidder came from the body and buy rewrote ownership with no
@@ -183,20 +186,6 @@ function mockNftsForCollection(colId: string, chain: string, contract: string | 
   }));
 }
 
-function mockListings(nfts: ReturnType<typeof mockNftsForCollection>, col: typeof MOCK_COLLECTIONS[0]) {
-  return nfts.slice(0, 6).map((nft, i) => ({
-    id: `lst-${nft.id}`,
-    nftId: nft.id,
-    collectionId: col.id,
-    seller: nft.owner!,
-    chain: col.chain,
-    price: String((parseFloat(col.floorPrice) * (1 + i * 0.05)).toFixed(4)),
-    currency: col.floorCurrency,
-    priceUsd: String((parseFloat(col.floorPrice) * (1 + i * 0.05) * 1800).toFixed(2)),
-    status: "active",
-  }));
-}
-
 function mockActivity(col: typeof MOCK_COLLECTIONS[0], n = 8) {
   const types = ["sale", "listing", "bid", "transfer"];
   const PRICE_MULTIPLIERS = [0.90, 0.95, 1.00, 1.05, 0.92, 0.98, 1.03, 1.10];
@@ -231,10 +220,9 @@ async function ensureSeeded() {
       for (const nft of nfts) {
         await db.insert(nftsTable).values(nft as any).onConflictDoNothing();
       }
-      const listings = mockListings(nfts, col);
-      for (const lst of listings) {
-        await db.insert(nftListingsTable).values(lst as any).onConflictDoNothing();
-      }
+      // B2: seeded mock listings are NOT created any more — they had
+      // placeholder sellers and no deliverable asset, yet buy took real
+      // payment for them. Collections/NFTs remain display-only seed data.
       const activities = mockActivity(col);
       for (const act of activities) {
         await db.insert(nftActivityTable).values(act as any).onConflictDoNothing();
@@ -244,6 +232,35 @@ async function ensureSeeded() {
     logger.info("NFT collections seeded");
   } catch (err: any) {
     logger.warn({ err: err?.message }, "NFT seed failed");
+  }
+}
+
+let purgedUndeliverable = false;
+
+/**
+ * B2 purge: cancel every still-active seeded-mock / social-post listing
+ * (and bids on seeded NFTs) left in the database, once per process.
+ * Individual handlers also refuse these rows, so a failed purge never
+ * re-opens a sale — it only leaves dead rows visible until the next run.
+ */
+async function purgeUndeliverableListings(): Promise<void> {
+  if (purgedUndeliverable) return;
+  try {
+    await pool.query(
+      `UPDATE nft_listings SET status = 'cancelled'
+        WHERE status = 'active'
+          AND (collection_id = 'social-posts'
+            OR nft_id LIKE 'nft-col-%'
+            OR id LIKE 'lst-nft-col-%'
+            OR seller ~ '^0x0{38}0[1-9a-cA-C]$')`,
+    );
+    await pool.query(
+      `UPDATE nft_bids SET status = 'cancelled'
+        WHERE status = 'active' AND nft_id LIKE 'nft-col-%'`,
+    );
+    purgedUndeliverable = true;
+  } catch (err: any) {
+    logger.warn({ err: err?.message }, "NFT undeliverable-listing purge failed");
   }
 }
 
@@ -354,6 +371,7 @@ router.get("/nft/items/:id", async (req, res) => {
 /* GET /nft/listings — active marketplace listings */
 router.get("/nft/listings", async (req, res) => {
   await ensureSeeded();
+  await purgeUndeliverableListings();
   try {
     const { chain, collectionId } = req.query as Record<string, string>;
     let rows = await db.select().from(nftListingsTable)
@@ -361,6 +379,9 @@ router.get("/nft/listings", async (req, res) => {
       .orderBy(asc(nftListingsTable.price))
       .limit(100);
 
+    // Belt-and-braces: never surface an undeliverable listing for sale,
+    // even if the purge above could not run.
+    rows = rows.filter(r => !listingDeliveryBlockReason(r, true));
     if (chain)        rows = rows.filter(r => r.chain.toUpperCase() === chain.toUpperCase());
     if (collectionId) rows = rows.filter(r => r.collectionId === collectionId);
 
@@ -370,7 +391,8 @@ router.get("/nft/listings", async (req, res) => {
   }
 });
 
-/* POST /nft/listings — create listing (signed seller, must own asset) */
+/* POST /nft/listings — create listing (signed seller, must own a real,
+   deliverable NFT row; seeded/post listings refused, B2) */
 router.post("/nft/listings", async (req, res) => {
   try {
     const {
@@ -388,27 +410,20 @@ router.post("/nft/listings", async (req, res) => {
     if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) {
       res.status(400).json({ error: "price must be a positive number" }); return;
     }
+    // B2: refuse undeliverable listings before asking for a signature —
+    // a social post has no ownership record a sale can transfer, and a
+    // seeded mock NFT has no real asset behind it.
+    const earlyBlock = nftTradeBlockReason({
+      nftId: normalizedNftId, collectionId: normalizedCollectionId,
+    });
+    if (earlyBlock) {
+      res.status(403).json({ error: earlyBlock, code: "UNDELIVERABLE_LISTING" }); return;
+    }
     if (!requireSocialMutationAuth(req, res, seller, "nft-list", {
       seller: seller.toLowerCase(), nftId: normalizedNftId,
       collectionId: normalizedCollectionId ?? "uncategorized",
       chain: normalizedChain, price: String(normalizedPrice), currency: normalizedCurrency,
     })) return;
-
-    // Seller must own the asset being listed (NFT row or social post).
-    const [nft] = await db.select().from(nftsTable).where(eq(nftsTable.id, normalizedNftId));
-    if (nft) {
-      if ((nft.owner ?? "").toLowerCase() !== seller.toLowerCase()) {
-        res.status(403).json({ error: "Only the NFT owner can list it" }); return;
-      }
-    } else {
-      const { rows: posts } = await pool.query(
-        "SELECT creator FROM social_posts WHERE id = $1", [normalizedNftId],
-      ).catch(() => ({ rows: [] as any[] }));
-      if (!posts.length) { res.status(404).json({ error: "NFT not found" }); return; }
-      if (String(posts[0].creator ?? "").toLowerCase() !== seller.toLowerCase()) {
-        res.status(403).json({ error: "Only the post creator can list it" }); return;
-      }
-    }
 
     const quoteUsd = FALLBACK_PRICES[normalizedCurrency]
       ?? (USD_PEGGED_CURRENCIES.has(normalizedCurrency) ? 1 : null);
@@ -416,32 +431,69 @@ router.post("/nft/listings", async (req, res) => {
       res.status(400).json({ error: `Unsupported listing currency: ${normalizedCurrency}` }); return;
     }
     const priceUsd = String((parsedPrice * quoteUsd).toFixed(2));
+    const effectiveCollectionId = normalizedCollectionId ?? "uncategorized";
+    const listingId = uid();
 
-    const [listing] = await db.insert(nftListingsTable).values({
-      id: uid(),
-      nftId: normalizedNftId,
-      collectionId: normalizedCollectionId ?? "uncategorized",
-      seller: seller.toLowerCase(),
-      chain: normalizedChain,
-      price: String(normalizedPrice),
-      currency: normalizedCurrency,
-      priceUsd,
-      status: "active",
-    }).returning();
-
-    await db.insert(nftActivityTable).values({
-      id: uid(),
-      nftId: normalizedNftId,
-      collectionId: normalizedCollectionId ?? "uncategorized",
-      type: "listing",
-      fromAddress: seller.toLowerCase(),
-      price: String(normalizedPrice),
-      currency: normalizedCurrency,
-      priceUsd,
-      chain: normalizedChain,
-    });
-
-    res.json({ success: true, listing });
+    // One active listing per NFT, enforced under the NFT row lock: two
+    // live listings would let two buyers pay for one asset and strand
+    // the second payment with no delivery (B2 repeat-sale).
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const { rows: nftRows } = await client.query(
+        "SELECT owner, collection_id FROM nfts WHERE id = $1 FOR UPDATE",
+        [normalizedNftId],
+      );
+      if (!nftRows.length) {
+        await client.query("ROLLBACK");
+        res.status(404).json({
+          error: "NFT not found — only NFTs with a transferable ownership record can be listed. Social-post listings are disabled.",
+          code: "UNDELIVERABLE_LISTING",
+        }); return;
+      }
+      const block = nftTradeBlockReason({
+        nftId: normalizedNftId,
+        collectionId: nftRows[0].collection_id,
+        owner: nftRows[0].owner,
+      });
+      if (block) {
+        await client.query("ROLLBACK");
+        res.status(403).json({ error: block, code: "UNDELIVERABLE_LISTING" }); return;
+      }
+      if (String(nftRows[0].owner ?? "").toLowerCase() !== seller.toLowerCase()) {
+        await client.query("ROLLBACK");
+        res.status(403).json({ error: "Only the NFT owner can list it" }); return;
+      }
+      const { rows: active } = await client.query(
+        "SELECT id FROM nft_listings WHERE nft_id = $1 AND status = 'active' LIMIT 1",
+        [normalizedNftId],
+      );
+      if (active.length) {
+        await client.query("ROLLBACK");
+        res.status(409).json({ error: "This NFT already has an active listing" }); return;
+      }
+      const { rows: inserted } = await client.query(
+        `INSERT INTO nft_listings (id, nft_id, collection_id, seller, chain, price, currency, price_usd, status)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'active')
+         RETURNING id, nft_id AS "nftId", collection_id AS "collectionId", seller, chain,
+                   price, currency, price_usd AS "priceUsd", status`,
+        [listingId, normalizedNftId, effectiveCollectionId, seller.toLowerCase(),
+         normalizedChain, String(normalizedPrice), normalizedCurrency, priceUsd],
+      );
+      await client.query(
+        `INSERT INTO nft_activity (id, nft_id, collection_id, type, from_address, price, currency, price_usd, chain)
+         VALUES ($1,$2,$3,'listing',$4,$5,$6,$7,$8)`,
+        [uid(), normalizedNftId, effectiveCollectionId, seller.toLowerCase(),
+         String(normalizedPrice), normalizedCurrency, priceUsd, normalizedChain],
+      );
+      await client.query("COMMIT");
+      res.json({ success: true, listing: inserted[0] });
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });
   }
@@ -485,6 +537,24 @@ router.post("/nft/bids", async (req, res) => {
     }
     const normalizedCurrency = (currency ?? "ETH").toUpperCase();
     const normalizedChain = (chain ?? "ETH").toUpperCase();
+    // B2: no bids on seeded/post assets — accepting one could never deliver.
+    const bidBlock = nftTradeBlockReason({ nftId, collectionId });
+    if (bidBlock) {
+      res.status(403).json({ error: bidBlock, code: "UNDELIVERABLE_LISTING" }); return;
+    }
+    const [bidNft] = await db.select().from(nftsTable).where(eq(nftsTable.id, nftId));
+    if (!bidNft) {
+      res.status(404).json({
+        error: "NFT not found — only NFTs with a transferable ownership record can be bid on.",
+        code: "UNDELIVERABLE_LISTING",
+      }); return;
+    }
+    const bidNftBlock = nftTradeBlockReason({
+      nftId, collectionId: bidNft.collectionId, owner: bidNft.owner,
+    });
+    if (bidNftBlock) {
+      res.status(403).json({ error: bidNftBlock, code: "UNDELIVERABLE_LISTING" }); return;
+    }
     if (!requireSocialMutationAuth(req, res, bidder, "nft-bid", {
       bidder: bidder.toLowerCase(), nftId, collectionId: collectionId ?? null,
       chain: normalizedChain, price: String(price), currency: normalizedCurrency,
@@ -547,6 +617,16 @@ router.post("/nft/listings/:id/buy", async (req, res) => {
     const [listing] = await db.select().from(nftListingsTable)
       .where(and(eq(nftListingsTable.id, req.params.id), eq(nftListingsTable.status, "active")));
     if (!listing) { res.status(404).json({ error: "Listing not found or already sold" }); return; }
+    // B2: refuse seeded/post listings before signature or payment
+    // verification, and purge the dead row so it cannot be re-presented.
+    const [buyNft] = await db.select().from(nftsTable).where(eq(nftsTable.id, listing.nftId));
+    const buyBlock = listingDeliveryBlockReason(listing, !!buyNft);
+    if (buyBlock) {
+      await db.update(nftListingsTable).set({ status: "cancelled" })
+        .where(and(eq(nftListingsTable.id, listing.id), eq(nftListingsTable.status, "active")))
+        .catch(() => undefined);
+      res.status(403).json({ error: buyBlock, code: "UNDELIVERABLE_LISTING" }); return;
+    }
     if (listing.seller.toLowerCase() === buyer.toLowerCase()) {
       res.status(400).json({ error: "Cannot buy your own listing" }); return;
     }
@@ -578,19 +658,26 @@ router.post("/nft/listings/:id/buy", async (req, res) => {
         await client.query("ROLLBACK");
         res.status(409).json({ error: "Listing is no longer active" }); return;
       }
-      // Transfer only if the seller still owns the NFT row; a social-post
-      // listing has no nfts row and records the sale without rewriting one.
+      // Delivery is bound to the ownership transfer: no NFT row (or the
+      // seller no longer owning it) means no sale, payment claim rolled
+      // back with everything else. The old social-post path recorded a
+      // paid sale with no transfer at all (B2).
       const { rows: nftRows } = await client.query(
         "SELECT owner FROM nfts WHERE id = $1 FOR UPDATE", [listing.nftId],
       );
-      if (nftRows.length) {
-        if (String(nftRows[0].owner ?? "").toLowerCase() !== listing.seller.toLowerCase()) {
-          await client.query("ROLLBACK");
-          res.status(409).json({ error: "Seller no longer owns this NFT" }); return;
-        }
-        await client.query("UPDATE nfts SET owner = $1 WHERE id = $2",
-          [buyer.toLowerCase(), listing.nftId]);
+      if (!nftRows.length) {
+        await client.query("ROLLBACK");
+        res.status(409).json({
+          error: "This listing has no NFT record to transfer; sale refused.",
+          code: "UNDELIVERABLE_LISTING",
+        }); return;
       }
+      if (String(nftRows[0].owner ?? "").toLowerCase() !== listing.seller.toLowerCase()) {
+        await client.query("ROLLBACK");
+        res.status(409).json({ error: "Seller no longer owns this NFT" }); return;
+      }
+      await client.query("UPDATE nfts SET owner = $1 WHERE id = $2",
+        [buyer.toLowerCase(), listing.nftId]);
       await client.query(
         `INSERT INTO nft_activity (id, nft_id, collection_id, type, from_address, to_address, price, currency, price_usd, tx_hash, chain)
          VALUES ($1,$2,$3,'sale',$4,$5,$6,$7,$8,$9,$10)`,
@@ -628,6 +715,12 @@ router.post("/nft/bids/:id/accept", async (req, res) => {
     if (!bid) { res.status(404).json({ error: "Bid not found or no longer active" }); return; }
     const [nft] = await db.select().from(nftsTable).where(eq(nftsTable.id, bid.nftId));
     if (!nft) { res.status(404).json({ error: "NFT not found" }); return; }
+    const acceptBlock = nftTradeBlockReason({
+      nftId: bid.nftId, collectionId: nft.collectionId, owner: nft.owner,
+    });
+    if (acceptBlock) {
+      res.status(403).json({ error: acceptBlock, code: "UNDELIVERABLE_LISTING" }); return;
+    }
     if ((nft.owner ?? "").toLowerCase() !== seller.toLowerCase()) {
       res.status(403).json({ error: "Only the NFT owner can accept bids" }); return;
     }

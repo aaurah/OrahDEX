@@ -10,6 +10,9 @@ import {
 import { handleSocialChallenge, requireSocialMutationAuth } from "../lib/socialMutationAuth.js";
 import { calcBuy, calcSell, assertReserveInvariant, createKeyedMutex } from "../lib/creatorCoinReserve.mjs";
 import { validateImageUrl } from "../lib/socialPostValidation.mjs";
+import {
+  creatorProfileFieldsError, creatorProfileUpdateContext, creatorProfileDeleteContext,
+} from "../lib/creatorProfileContext.mjs";
 import rateLimit from "express-rate-limit";
 
 // Challenge issuance is unauthenticated; throttle it (re-audit 14 F-6).
@@ -219,11 +222,25 @@ router.post("/social/creators/:address/challenge", challengeLimiter, (req, res) 
     res.status(400).json({ error: "action must be 'update' or 'delete'" });
     return;
   }
-  res.json(issueCreatorProfileChallenge({ walletAddress: address, action }));
+  // B4: the challenge binds the exact fields being updated (or the delete
+  // confirmation), so a signature cannot be replayed with other fields.
+  if (action === "update") {
+    const fieldsError = creatorProfileFieldsError((req.body as any)?.fields);
+    if (fieldsError) { res.status(400).json({ error: fieldsError }); return; }
+    res.json(issueCreatorProfileChallenge({
+      walletAddress: address, action,
+      context: creatorProfileUpdateContext((req.body as any).fields),
+    }));
+    return;
+  }
+  res.json(issueCreatorProfileChallenge({
+    walletAddress: address, action,
+    context: creatorProfileDeleteContext((req.body as any)?.confirm),
+  }));
 });
 
 function requireCreatorProfileAuth(
-  req: any, res: any, address: string, action: "update" | "delete",
+  req: any, res: any, address: string, action: "update" | "delete", context: unknown,
 ): boolean {
   if (!isEvmAddress(address)) {
     res.status(403).json({
@@ -239,7 +256,7 @@ function requireCreatorProfileAuth(
     return false;
   }
   try {
-    verifyCreatorProfileSignature({ walletAddress: address, nonce, signature, action });
+    verifyCreatorProfileSignature({ walletAddress: address, nonce, signature, action, context });
     return true;
   } catch (e: any) {
     res.status(401).json({ error: e?.message ?? "Invalid signature" });
@@ -252,8 +269,13 @@ router.post("/social/creators/:address/update", async (req, res) => {
   try {
     const addr = (req.params.address ?? "").toLowerCase();
     if (!addr) { res.status(400).json({ error: "address required" }); return; }
-    if (!requireCreatorProfileAuth(req, res, req.params.address ?? "", "update")) return;
     const body = req.body as Record<string, string | null | undefined>;
+    const fieldsError = creatorProfileFieldsError(body);
+    if (fieldsError) { res.status(400).json({ error: fieldsError }); return; }
+    // B4: recompute the signed context from the actual mutation fields.
+    if (!requireCreatorProfileAuth(
+      req, res, req.params.address ?? "", "update", creatorProfileUpdateContext(body),
+    )) return;
     // Treat undefined as "leave alone"; treat empty string / null as "explicit clear".
     const norm = (v: string | null | undefined) =>
       v === undefined ? undefined : (v === null || v === "" ? null : v);
@@ -777,7 +799,9 @@ router.delete("/social/creators/:address", async (req, res) => {
     client = await pool.connect() as SqlClient;
     const address = (req.params.address ?? "").toLowerCase();
     const { confirm } = req.body as Record<string, string>;
-    if (!requireCreatorProfileAuth(req, res, req.params.address ?? "", "delete")) return;
+    if (!requireCreatorProfileAuth(
+      req, res, req.params.address ?? "", "delete", creatorProfileDeleteContext(confirm),
+    )) return;
     if (confirm !== "DELETE") {
       res.status(400).json({ error: "Confirmation required — send { confirm: 'DELETE' }" });
       return;

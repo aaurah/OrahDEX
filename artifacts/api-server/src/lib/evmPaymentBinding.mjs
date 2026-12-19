@@ -23,6 +23,26 @@ export const EVM_CHAIN_NATIVE_CURRENCY = {
   AVAX: "AVAX",
 };
 
+export const EVM_CHAIN_IDS = {
+  ETH: 1, BASE: 8453, ARB: 42161, OP: 10,
+  BNB: 56, MATIC: 137, POL: 137, AVAX: 43114,
+};
+
+export function chainIdForChain(chain) {
+  if (typeof chain !== "string") return null;
+  return EVM_CHAIN_IDS[chain.toUpperCase()] ?? null;
+}
+
+/**
+ * Re-audit 15 B3: a payment tx was a bearer voucher of unlimited age —
+ * any old transfer from buyer to seller of >= price could be presented
+ * for a later listing/mint. Payments must now be fresh: the tx block
+ * timestamp must be within this window of the chain head timestamp.
+ * One hour leaves room to pay, wait for confirmations, sign, submit and
+ * retry a failed submission without paying again.
+ */
+export const PAYMENT_TX_MAX_AGE_SECONDS = 3600;
+
 export function nativeCurrencyForChain(chain) {
   if (typeof chain !== "string") return null;
   return EVM_CHAIN_NATIVE_CURRENCY[chain.toUpperCase()] ?? null;
@@ -66,6 +86,11 @@ export function verifyEvmPaymentBinding({
   expectedTo,
   minValueWei,
   minConfirmations = 1,
+  expectedChainId = null,
+  rpcChainId = null,
+  txBlockTimestamp = null,
+  headBlockTimestamp = null,
+  maxAgeSeconds = null,
 } = {}) {
   const fail = (reason) => ({ ok: false, reason });
   if (!EVM_ADDR_RE.test(expectedFrom ?? "") || !EVM_ADDR_RE.test(expectedTo ?? "")) {
@@ -96,6 +121,39 @@ export function verifyEvmPaymentBinding({
   }
   if (BigInt(headBlock) - txBlock < BigInt(minConfirmations)) {
     return fail(`Payment transaction has fewer than ${minConfirmations} confirmation(s) — please wait.`);
+  }
+  // B3: the RPC we queried must actually be the chain being paid on, and
+  // a typed tx naming a different chainId must not verify here.
+  if (expectedChainId !== null) {
+    if (typeof rpcChainId !== "number" || rpcChainId !== expectedChainId) {
+      return fail("Payment chain could not be verified (RPC chainId mismatch).");
+    }
+    const txChainId = hexToBigInt(tx.chainId);
+    if (tx.chainId != null && txChainId === null) {
+      return fail("Payment transaction chainId is not verifiable.");
+    }
+    if (txChainId !== null && txChainId !== BigInt(expectedChainId)) {
+      return fail("Payment transaction was made on a different chain.");
+    }
+  }
+  // B3 freshness: bound the tx age against the chain head timestamp so an
+  // old transfer cannot be replayed as payment for a new purchase. Fail
+  // closed when timestamps cannot be established.
+  if (maxAgeSeconds !== null) {
+    if (typeof txBlockTimestamp !== "number" || !Number.isFinite(txBlockTimestamp) ||
+        typeof headBlockTimestamp !== "number" || !Number.isFinite(headBlockTimestamp)) {
+      return fail("Payment transaction age could not be verified.");
+    }
+    const age = headBlockTimestamp - txBlockTimestamp;
+    if (age < -300) {
+      return fail("Payment transaction timestamp is in the future; refusing.");
+    }
+    if (age > maxAgeSeconds) {
+      return fail(
+        `Payment transaction is too old (${Math.floor(age / 60)} minutes; limit ${Math.floor(maxAgeSeconds / 60)}). ` +
+        "Pay again for this purchase — do not reuse an earlier transfer.",
+      );
+    }
   }
   return { ok: true };
 }
