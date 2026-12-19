@@ -18,9 +18,11 @@ import { useWalletStore } from "@/store/useWalletStore";
 import { signWalletMessage } from "@/lib/tradeAuth";
 import {
   AI_ASPECT_OPTIONS, AI_PROVIDER_OPTIONS, aiPhaseLabel, aiWaitHint,
-  buildAiGenerateBody, buildAiGenerateContext, effectiveSize, isEvmAddress,
+  buildAiGenerateBody, buildAiGenerateContext, buildAiPollHeaders, effectiveSize, isEvmAddress,
   pickDefaultProvider, providerOption, validateAiPrompt,
+  readAiProviderAvailability,
   type AiAspect, type AiGenerateResult, type AiImageProvider, type AiJobPhase,
+  type AiProviderAvailability,
 } from "@/lib/aiImageGenerate";
 
 const API = (import.meta.env.BASE_URL?.replace(/\/$/, "") ?? "") + "/api";
@@ -353,8 +355,7 @@ function AIPanel({ preview, setPreview }: { preview: string; setPreview: (s: str
 
   const [available, setAvailable] = useState<boolean | null>(null);
   const [unavailableReason, setUnavailableReason] = useState("");
-  const [providers, setProviders] = useState<Record<string, boolean>>(
-    { termux: false, flux: false, openai: false, ideogram: false });
+  const [providers, setProviders] = useState<AiProviderAvailability | null>(null);
   const [providerSel, setProviderSel] = useState<AiImageProvider>("termux");
   const [prompt, setPrompt] = useState("");
   const [aspect, setAspect] = useState<AiAspect>("square");
@@ -372,10 +373,9 @@ function AIPanel({ preview, setPreview }: { preview: string; setPreview: (s: str
         if (cancelled) return;
         setAvailable(!!d.available);
         setUnavailableReason(d.reason ?? "");
-        if (d.providers) {
-          setProviders(d.providers);
-          setProviderSel(pickDefaultProvider(d.providers, d.defaultProvider));
-        }
+        const availability = readAiProviderAvailability(d);
+        setProviders(availability);
+        setProviderSel(pickDefaultProvider(availability, d.defaultProvider));
       })
       .catch(() => {
         if (!cancelled) {
@@ -393,12 +393,15 @@ function AIPanel({ preview, setPreview }: { preview: string; setPreview: (s: str
   const selected = providerOption(providerSel);
   const size = effectiveSize(providerSel, aspect);
 
-  function poll(jobId: string, owner: string) {
+  function poll(jobId: string, owner: string, pollToken: string) {
     if (pollRef.current) clearInterval(pollRef.current);
     const startedAt = Date.now();
     pollRef.current = setInterval(async () => {
       try {
-        const r = await fetch(`${API}/nft/ai/generate/${encodeURIComponent(jobId)}?address=${encodeURIComponent(owner)}`);
+        const r = await fetch(
+          `${API}/nft/ai/generate/${encodeURIComponent(jobId)}?address=${encodeURIComponent(owner)}`,
+          { headers: buildAiPollHeaders(pollToken) },
+        );
         const job = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(job.error ?? "Lost track of this generation job");
         setQueuePosition(job.queuePosition ?? 0);
@@ -436,7 +439,7 @@ function AIPanel({ preview, setPreview }: { preview: string; setPreview: (s: str
       setError("Connect an EVM wallet to generate — signed authorization is required and non-EVM wallets are not supported yet.");
       return;
     }
-    if (!providers[providerSel]) {
+    if (providers?.[providerSel] === false) {
       setError(selected.unconfiguredHint);
       return;
     }
@@ -474,9 +477,12 @@ function AIPanel({ preview, setPreview }: { preview: string; setPreview: (s: str
         return;
       }
       if (!res.ok) throw new Error(job.error ?? "Failed to start generation");
+      if (typeof job.jobId !== "string" || typeof job.pollToken !== "string" || !job.pollToken) {
+        throw new Error("The server did not return secure polling authorization. Please try again.");
+      }
       setPhase(job.status ?? "queued");
       setQueuePosition(job.queuePosition ?? 0);
-      poll(job.jobId, actorAddress);
+      poll(job.jobId, actorAddress, job.pollToken);
     } catch (err: any) {
       setPhase("error");
       setError(err?.message ?? "Generation failed");
@@ -552,13 +558,13 @@ function AIPanel({ preview, setPreview }: { preview: string; setPreview: (s: str
           aria-label="Image provider"
           style={{ ...inp, opacity: busy ? 0.5 : 1 }}>
           {AI_PROVIDER_OPTIONS.map(o => (
-            <option key={o.id} value={o.id} disabled={!providers[o.id]}>
-              {o.label}{providers[o.id] ? "" : o.cloud ? " (not configured)" : " (unavailable)"}
+            <option key={o.id} value={o.id} disabled={providers?.[o.id] === false}>
+              {o.label}{providers?.[o.id] === false ? o.cloud ? " (not configured)" : " (unavailable)" : ""}
             </option>
           ))}
         </select>
         <p className="text-[11px] mt-1" style={label}>
-          {providers[providerSel] ? selected.hint : selected.unconfiguredHint}
+          {providers?.[providerSel] === false ? selected.unconfiguredHint : selected.hint}
         </p>
       </div>
 
@@ -598,7 +604,7 @@ function AIPanel({ preview, setPreview }: { preview: string; setPreview: (s: str
       {error && <p className="text-xs text-red-400">{error}</p>}
 
       <button onClick={generate}
-        disabled={busy || available === null || !prompt.trim() || !providers[providerSel]}
+        disabled={busy || available === null || !prompt.trim() || providers?.[providerSel] === false}
         className="w-full py-3 rounded-xl text-sm font-bold disabled:opacity-50 flex items-center justify-center gap-2"
         style={{ background: "var(--color-accent, #00ff88)", color: "#000" }}>
         {busy

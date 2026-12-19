@@ -18,6 +18,7 @@ export type AiImageProvider = "termux" | "flux" | "openai" | "ideogram";
 export type AiImageSize = "1024x1024" | "1024x1536" | "1536x1024";
 export type AiImageQuality = "low" | "medium" | "high";
 export type AiAspect = "square" | "portrait" | "landscape";
+export type AiProviderAvailability = Partial<Record<AiImageProvider, boolean>>;
 export type AiJobPhase =
   | "idle" | "signing" | "queued" | "enhancing" | "generating" | "done" | "error";
 
@@ -136,18 +137,40 @@ export function buildAiGenerateBody(
   };
 }
 
+/** Read per-provider availability when the status endpoint includes it. */
+export function readAiProviderAvailability(response: unknown): AiProviderAvailability | null {
+  if (!response || typeof response !== "object") return null;
+  const raw = (response as { providers?: unknown }).providers;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+
+  const source = raw as Record<string, unknown>;
+  const providers: AiProviderAvailability = {};
+  for (const { id } of AI_PROVIDER_OPTIONS) {
+    if (typeof source[id] === "boolean") providers[id] = source[id] as boolean;
+  }
+  return Object.keys(providers).length > 0 ? providers : null;
+}
+
+/** The job poll token is sent only in this header, never in the poll URL. */
+export function buildAiPollHeaders(pollToken: string): Record<string, string> {
+  const token = pollToken.trim();
+  if (!token) throw new Error("NFT AI poll token is required.");
+  return { "x-nft-ai-poll-token": token };
+}
+
 /** Pick the server default if configured, else the first configured provider. */
 export function pickDefaultProvider(
-  providers: Record<string, boolean> | null | undefined,
+  providers: AiProviderAvailability | null | undefined,
   defaultProvider?: string | null,
 ): AiImageProvider {
   const known = AI_PROVIDER_OPTIONS.map(o => o.id);
+  if (defaultProvider && known.includes(defaultProvider as AiImageProvider)) {
+    const preferred = defaultProvider as AiImageProvider;
+    if (!providers || providers[preferred] !== false) return preferred;
+  }
   if (providers) {
-    if (defaultProvider && known.includes(defaultProvider as AiImageProvider) && providers[defaultProvider]) {
-      return defaultProvider as AiImageProvider;
-    }
-    const first = known.find(id => providers[id]);
-    if (first) return first;
+    const configured = known.find(id => providers[id] === true);
+    if (configured) return configured;
   }
   return "termux";
 }

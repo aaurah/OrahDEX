@@ -8,7 +8,8 @@ import assert from "node:assert/strict";
 import {
   aspectToSize, effectiveSize, isEvmAddress, normalizeAiPrompt,
   validateAiPrompt, buildAiGenerateContext, buildAiGenerateBody,
-  pickDefaultProvider, aiPhaseLabel, aiWaitHint,
+  pickDefaultProvider, readAiProviderAvailability, buildAiPollHeaders,
+  aiPhaseLabel, aiWaitHint,
 } from "../src/lib/aiImageGenerate.ts";
 
 const ADDR = "0xAbC0000000000000000000000000000000000001";
@@ -66,6 +67,23 @@ test("default provider prefers configured server default, else first configured"
   assert.equal(pickDefaultProvider({ termux: false, flux: true }, "termux"), "flux");
   assert.equal(pickDefaultProvider(null, null), "termux");
   assert.equal(pickDefaultProvider({}, "bogus"), "termux");
+  assert.equal(pickDefaultProvider(null, "flux"), "flux");
+});
+
+test("provider availability is consumed only when the server supplies known providers", () => {
+  assert.equal(readAiProviderAvailability({ available: true }), null);
+  assert.equal(readAiProviderAvailability({ providers: [] }), null);
+  assert.deepEqual(
+    readAiProviderAvailability({ providers: { termux: false, flux: true, unknown: true } }),
+    { termux: false, flux: true },
+  );
+});
+
+test("poll authorization uses the required header and rejects a missing token", () => {
+  assert.deepEqual(buildAiPollHeaders("test-poll-token"), {
+    "x-nft-ai-poll-token": "test-poll-token",
+  });
+  assert.throws(() => buildAiPollHeaders("  "), /poll token is required/i);
 });
 
 test("EVM address gate", () => {
