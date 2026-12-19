@@ -54,10 +54,10 @@ export function buildOperatorGates(counts = {}) {
             : "no-duplicates-observed",
         detail:
           dupTotal !== null && dupTotal > 0
-            ? `${dupTotal} duplicate group(s) observed — quarantine before any watcher re-enable.`
+            ? `${dupTotal} duplicate group(s) observed — run scripts/quarantine-duplicate-rows.mjs (dry-run first) before any watcher re-enable.`
             : dupIncomplete
               ? "Duplicate inventory could not be fully read from this database; not evidence of no duplicates."
-              : "No duplicate groups observed in this database. Baseline seeding still requires operator evidence.",
+              : "No duplicate groups observed in this database. Baseline seeding (scripts/seed-bsv-deposit-baseline.mjs, scripts/seed-evm-deposit-baseline.mjs) still requires operator evidence.",
         duplicates,
       },
       {
