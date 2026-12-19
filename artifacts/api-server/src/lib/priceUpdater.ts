@@ -1723,7 +1723,7 @@ function normalizeSsTicker(ticker: string): string | null {
  */
 export async function syncSSPairs(): Promise<{ coins: number; inserted: number }> {
   if (!isSimpleSwapConfigured()) {
-    logger.debug("syncSSPairs: SIMPLESWAP_API_KEY not configured — skipping");
+    logger.warn("syncSSPairs: SIMPLESWAP_API_KEY not configured — SimpleSwap pairs will be missing from chain tabs; seed with scripts/seed-simpleswap-pairs.mjs or configure the key");
     return { coins: 0, inserted: 0 };
   }
 
