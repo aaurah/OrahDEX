@@ -39,7 +39,7 @@ import { logger } from "../lib/logger.js";
 const router: IRouter = Router();
 
 // ── Constants ──────────────────────────────────────────────────────────────────
-const SYMBOL_RE      = /^[A-Z0-9.]{1,20}$/;
+const SYMBOL_RE      = /^[A-Z0-9][A-Z0-9._-]{0,23}$/;
 const MAX_SPEND      = 1_000_000; // hard cap — prevents overflow attacks
 
 // ── Helpers ────────────────────────────────────────────────────────────────────

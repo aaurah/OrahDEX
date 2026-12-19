@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { pool } from "@workspace/db";
+import { assertLedgerIdentityAllowed } from "../lib/reservedLedgerIdentity.mjs";
 import { logger } from "../lib/logger.js";
 import { FALLBACK_PRICES } from "../lib/priceUpdater.js";
 import { requireFinancialActionProof } from "../lib/financialActionAuth.js";
@@ -365,6 +366,7 @@ router.post("/prediction/bet", async (req, res) => {
 
     const normalizedRoundId = roundId.trim();
     const normalizedWallet = wallet.trim();
+    try { assertLedgerIdentityAllowed(normalizedWallet); } catch { res.status(400).json({ error: "Unsupported or reserved wallet identity", code: "UNSUPPORTED_WALLET_FORMAT" }); return; }
     const sym = symbol.trim().toUpperCase();
     if (!await requireFinancialActionProof(req, res, normalizedWallet, {
       action: "prediction.bet",
@@ -446,6 +448,7 @@ router.post("/prediction/claim", async (req, res) => {
     }
     const normalizedRoundId = roundId.trim();
     const normalizedWallet = wallet.trim();
+    try { assertLedgerIdentityAllowed(normalizedWallet); } catch { res.status(400).json({ error: "Unsupported or reserved wallet identity", code: "UNSUPPORTED_WALLET_FORMAT" }); return; }
     const sym = symbol.trim().toUpperCase();
     if (!await requireFinancialActionProof(req, res, normalizedWallet, {
       action: "prediction.claim",

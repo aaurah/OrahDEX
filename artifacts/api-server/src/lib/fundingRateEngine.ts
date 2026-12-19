@@ -7,6 +7,8 @@ import { guardedInterval } from "./selfHealing.js";
 import { liquidateFuturesPosition } from "./futuresSettlement.js";
 import { isDbConnError } from "./dbErrors.js";
 
+// Keep funding settlement off until independently verified; direct calls refused too.
+const FUTURES_SETTLEMENT_ACTIVE = false;
 const INTEREST_RATE_PER_8H = 0.0001 / 8;       // 0.01% / 8 intervals = 0.00125% per interval
 const MAX_FUNDING_RATE     = 0.0075;             // 0.75%
 const MIN_FUNDING_RATE     = -0.0075;            // -0.75%
@@ -57,6 +59,9 @@ export async function updateFundingRate(
 }
 
 export async function settleFundingPayments(symbol: string): Promise<void> {
+  if (!FUTURES_SETTLEMENT_ACTIVE) {
+    throw new Error("Futures funding settlement is paused; direct settleFundingPayments calls are refused.");
+  }
   const [latestRate] = await withDbRetry(() =>
     db.select()
       .from(fundingRatesTable)
@@ -175,11 +180,6 @@ export async function settleFundingPayments(symbol: string): Promise<void> {
     }
   }
 }
-
-// Keep funding settlement and liquidation off until futures funding and
-// settlement are independently verified. This is an explicit code gate, not a
-// client or environment switch.
-const FUTURES_SETTLEMENT_ACTIVE = false;
 
 export function startFundingRateEngine(): void {
   if (!FUTURES_SETTLEMENT_ACTIVE) {

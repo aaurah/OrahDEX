@@ -68,8 +68,10 @@ test("developer api grant cannot mint private keys or rewrite routing", () => {
 
 test("webhook secret and Transak token cache are envelope-encrypted at rest", async () => {
   const admin = await readFile(new URL("../src/routes/admin.ts", import.meta.url), "utf8");
-  assert.match(admin, /encryptPlatformSecret\(dbKey, String\(value\)\)/);
-  assert.match(admin, /decryptPlatformSecret\(r\.key, r\.value\)/);
+  assert.match(admin, /encryptPlatformSecret\("api_config::webhookSecret", value\.trim\(\)\)/);
+  // REAUDIT11: GET never returns the decrypted secret.
+  assert.doesNotMatch(admin, /decryptPlatformSecret\(r\.key, r\.value\)/);
+  assert.match(admin, /_configuredSecrets: \{ webhookSecret: webhookSecretConfigured \}/);
 
   const transak = await readFile(new URL("../src/routes/transak.ts", import.meta.url), "utf8");
   assert.match(transak, /encryptPlatformSecret\(CACHE_KEY, JSON\.stringify\(cache\)\)/);

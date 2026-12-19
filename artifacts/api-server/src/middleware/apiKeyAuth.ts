@@ -28,7 +28,6 @@ export interface StoredApiKey {
   createdAt: string;
   keyHash?: string;
   keyPreview?: string;
-  key?: string;
   calls24h?: number;
   lastUsedAt?: string | null;
   rateWindowStart?: number;
@@ -53,6 +52,7 @@ export async function loadStoredApiKeys(): Promise<StoredApiKey[]> {
     return [];
   }
   const valid: StoredApiKey[] = [];
+  let legacyPlaintextCount = 0;
   for (const item of parsed) {
     if (!item || typeof item !== "object") {
       logger.warn("apiKeyAuth: skipping malformed API key entry");
@@ -76,7 +76,18 @@ export async function loadStoredApiKeys(): Promise<StoredApiKey[]> {
       logger.warn({ id: key.id }, "apiKeyAuth: skipping API key with malformed rate count");
       continue;
     }
-    valid.push(key as StoredApiKey);
+    // Legacy plaintext `key` must not persist at rest: derive preview, strip.
+    const { key: legacyPlaintext, ...rest } = key as StoredApiKey & { key?: string };
+    if (legacyPlaintext && !rest.keyPreview) {
+      rest.keyPreview = legacyPlaintext.slice(0, 8) + "…";
+    }
+    if (legacyPlaintext) legacyPlaintextCount++;
+    valid.push(rest as StoredApiKey);
+  }
+  if (legacyPlaintextCount > 0) {
+    // Persist cleaned list awaited so plaintext is actually removed.
+    logger.warn({ count: legacyPlaintextCount }, "apiKeyAuth: stripping legacy plaintext API keys at rest");
+    await saveStoredApiKeys(valid);
   }
   return valid;
 }

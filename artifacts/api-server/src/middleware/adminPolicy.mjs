@@ -84,6 +84,7 @@ export function requiredAdminPermission(method, path) {
   // Minting private API keys and rewriting routing profiles are privileged:
   // a developer "api" grant must not be able to do either. Writes require
   // owner, or an admin holding the api permission.
+  if (normalizedPath === "/api-config" || normalizedPath.startsWith("/api-config/")) return "api:admin";
   if (!safeMethod && (normalizedPath.startsWith("/api-keys") || normalizedPath.startsWith("/routing-profiles"))) {
     return "api:admin";
   }

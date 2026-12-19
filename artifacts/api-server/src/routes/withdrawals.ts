@@ -1,5 +1,6 @@
 import { Router, type IRouter } from "express";
 import { db, pool } from "@workspace/db";
+import { assertLedgerIdentityAllowed } from "../lib/reservedLedgerIdentity.mjs";
 import { withdrawalRequestsTable, platformSettingsTable } from "@workspace/db/schema";
 import { eq, desc } from "drizzle-orm";
 import crypto from "node:crypto";
@@ -124,6 +125,7 @@ router.post("/withdrawals", async (req, res) => {
   const { walletAddress, asset, amount, network, networkLabel, recipient, signature, bsvSignerAddress } = req.body;
   if (walletAddress && !checkWithdrawRateLimit(req, res, String(walletAddress).toLowerCase())) return;
 
+  try { assertLedgerIdentityAllowed(String(walletAddress ?? "")); } catch { res.status(400).json({ error: "Unsupported or reserved wallet identity", code: "UNSUPPORTED_WALLET_FORMAT" }); return; }
   if (!walletAddress || !asset || typeof amount !== "string" || !amount.trim() || !network || !recipient) {
     res.status(400).json({ error: "Missing required fields: walletAddress, asset, amount, network, recipient" });
     return;

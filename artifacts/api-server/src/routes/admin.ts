@@ -31,7 +31,7 @@ import { invalidatePairConfigCache } from "../lib/hybridRouter.js";
 import { invalidateCnKeyCache } from "../lib/changenow.js";
 import { invalidateSzKeyCache } from "../lib/swapzone.js";
 import { invalidateLetsExchangeCredentialCache } from "../lib/lePriceCache.js";
-import { encryptPlatformSecret, decryptPlatformSecret } from "../lib/platformSecrets.js";
+import { encryptPlatformSecret, decryptPlatformSecret, decryptPlatformSecretMigrating } from "../lib/platformSecrets.js";
 import { eq, asc, desc, and, sql, ne, isNotNull, or, like, ilike, sum, gte, gt, inArray } from "drizzle-orm";
 import { getOrCreateWallet, fetchWalletBalance, privKeyToWif, privKeyToAddress, privKeyToPubKey, buildAndBroadcastBsvTx, isBsvAddress } from "../lib/bsvWallet.js";
 import { EXCHANGE_MARKET_TYPES, exchangeMarketScope, getExchangePairCounts } from "../lib/marketPairCounts.js";
@@ -996,9 +996,9 @@ function makeKeyPreview(key: string): string {
   return key.length > 16 ? `${key.slice(0, 12)}…${key.slice(-4)}` : key;
 }
 
-function publicKeyView(k: StoredApiKey): Omit<StoredApiKey, "key" | "keyHash"> & { keyPreview: string } {
-  const { key: _k, keyHash: _h, ...rest } = k;
-  return { ...rest, keyPreview: k.keyPreview ?? (k.key ? makeKeyPreview(k.key) : "orah_…") };
+function publicKeyView(k: StoredApiKey): Omit<StoredApiKey, "keyHash"> & { keyPreview: string } {
+  const { keyHash: _h, ...rest } = k;
+  return { ...rest, keyPreview: k.keyPreview ?? "orah_…" };
 }
 
 /* contracts stored in DB under key "admin_contracts" */
@@ -1745,40 +1745,71 @@ const API_CONFIG_DEFAULTS: Record<string, string> = {
 };
 
 router.get("/api-config", async (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   try {
     const rows = await db.select().from(platformSettingsTable)
       .where(sql`${platformSettingsTable.key} like ${"api_config::%"}`);
     const stored: Record<string, string> = {};
+    let webhookSecretConfigured = false;
     for (const r of rows) {
       const name = r.key.replace("api_config::", "");
-      // webhookSecret is envelope-encrypted at rest; decryptPlatformSecret
-      // also migrates any legacy plaintext row on first read.
-      stored[name] = name === "webhookSecret" && r.value
-        ? decryptPlatformSecret(r.key, r.value)
-        : r.value;
+      if (!(name in API_CONFIG_DEFAULTS)) continue;
+      if (name === "webhookSecret") {
+        // Never return the secret. Migrate legacy plaintext / rotate the
+        // envelope awaited + fail-visible, then report only configured-bit.
+        if (r.value) {
+          await decryptPlatformSecretMigrating(r.key, r.value);
+          webhookSecretConfigured = true;
+        }
+        stored[name] = "";
+      } else {
+        stored[name] = r.value;
+      }
     }
-    res.json({ ...API_CONFIG_DEFAULTS, ...stored });
-  } catch { res.json(API_CONFIG_DEFAULTS); }
+    res.json({ ...API_CONFIG_DEFAULTS, ...stored, webhookSecret: "", _configuredSecrets: { webhookSecret: webhookSecretConfigured } });
+  } catch { res.status(503).json({ error: "Failed to load API config" }); }
 });
 
 router.put("/api-config", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   try {
-    const body = req.body as Record<string, string>;
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const clearKeys = Array.isArray(body.clearKeys) ? body.clearKeys : [];
+    // Validate/encrypt everything before any write (no partial config).
+    const writes: Array<{ key: string; value: string }> = [];
     for (const [key, value] of Object.entries(body)) {
-      if (!(key in API_CONFIG_DEFAULTS)) continue;
-      const dbKey = `api_config::${key}`;
-      const storedValue = key === "webhookSecret" && String(value).length > 0
-        ? encryptPlatformSecret(dbKey, String(value))
-        : String(value);
+      if (key === "clearKeys" || !(key in API_CONFIG_DEFAULTS)) continue;
+      if (key === "webhookSecret") {
+        if (clearKeys.includes("webhookSecret")) {
+          writes.push({ key: "api_config::webhookSecret", value: "" });
+        } else if (typeof value === "string" && value.trim().length > 0) {
+          writes.push({ key: "api_config::webhookSecret", value: encryptPlatformSecret("api_config::webhookSecret", value.trim()) });
+        }
+        // Empty = keep existing (GET never returns it to round-trip).
+        continue;
+      }
+      writes.push({ key: `api_config::${key}`, value: String(value) });
+    }
+    if (clearKeys.includes("webhookSecret") && !writes.some(w => w.key === "api_config::webhookSecret")) {
+      writes.push({ key: "api_config::webhookSecret", value: "" });
+    }
+    for (const w of writes) {
       await db.insert(platformSettingsTable)
-        .values({ key: dbKey, value: storedValue })
-        .onConflictDoUpdate({ target: platformSettingsTable.key, set: { value: storedValue, updatedAt: new Date() } });
+        .values(w)
+        .onConflictDoUpdate({ target: platformSettingsTable.key, set: { value: w.value, updatedAt: new Date() } });
     }
     res.json({ success: true });
-  } catch (e: any) { res.status(500).json({ error: "Failed to save" }); }
+  } catch (e: any) {
+    if (e?.message?.includes("No encryption key is configured")) {
+      res.status(503).json({ error: "Platform secret encryption is not configured." });
+      return;
+    }
+    res.status(500).json({ error: "Failed to save" });
+  }
 });
 
 router.post("/api-config/reset", async (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   try {
     for (const key of Object.keys(API_CONFIG_DEFAULTS)) {
       const dbKey = `api_config::${key}`;
@@ -1786,7 +1817,7 @@ router.post("/api-config/reset", async (_req, res) => {
         .values({ key: dbKey, value: API_CONFIG_DEFAULTS[key] })
         .onConflictDoUpdate({ target: platformSettingsTable.key, set: { value: API_CONFIG_DEFAULTS[key], updatedAt: new Date() } });
     }
-    res.json({ success: true, config: API_CONFIG_DEFAULTS });
+    res.json({ success: true, config: { ...API_CONFIG_DEFAULTS, webhookSecret: "", _configuredSecrets: { webhookSecret: false } } });
   } catch (e: any) { res.status(500).json({ error: "Reset failed" }); }
 });
 
@@ -2174,6 +2205,10 @@ router.put("/integrations", async (req, res) => {
       await db.insert(platformSettingsTable)
         .values({ key, value: storedValue })
         .onConflictDoUpdate({ target: platformSettingsTable.key, set: { value: storedValue, updatedAt: new Date() } });
+    }
+    if ("transak_api_key" in updates || "transak_api_secret" in updates ||
+        clearKeys.includes("transak_api_key") || clearKeys.includes("transak_api_secret")) {
+      await db.delete(platformSettingsTable).where(eq(platformSettingsTable.key, "transak_partner_access_token_cache"));
     }
     if ("changenow_api_key" in updates || clearKeys.includes("changenow_api_key")) invalidateCnKeyCache();
     if ("swapzone_api_key" in updates || clearKeys.includes("swapzone_api_key")) invalidateSzKeyCache();
@@ -3411,9 +3446,9 @@ router.post("/mint-burn", requireAdminToken, async (req, res) => {
     const { creditAvailable, debitAvailable } = await import("../lib/ledger.js");
 
     if (action === "mint") {
-      await creditAvailable(canonicalWalletAddress, asset, exactAmount);
+      await creditAvailable(canonicalWalletAddress, asset, exactAmount, { allowReservedSystemIdentity: true }); // owner-only route
     } else {
-      await debitAvailable(canonicalWalletAddress, asset, exactAmount);
+      await debitAvailable(canonicalWalletAddress, asset, exactAmount, { allowReservedSystemIdentity: true }); // owner-only route
     }
 
     await pool.query(
@@ -3472,9 +3507,9 @@ router.post("/ledger-adjust", requireAdminToken, async (req, res) => {
     const { creditAvailable, debitAvailable } = await import("../lib/ledger.js");
 
     if (action === "deposit") {
-      await creditAvailable(canonicalWalletAddress, normalizedAsset, exactAmount);
+      await creditAvailable(canonicalWalletAddress, normalizedAsset, exactAmount, { allowReservedSystemIdentity: true }); // owner-only route
     } else {
-      await debitAvailable(canonicalWalletAddress, normalizedAsset, exactAmount);
+      await debitAvailable(canonicalWalletAddress, normalizedAsset, exactAmount, { allowReservedSystemIdentity: true }); // owner-only route
     }
 
     // Audit log — reuse mint_burn_log table, mapping deposit→mint, withdraw→burn

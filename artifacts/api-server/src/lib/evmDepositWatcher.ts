@@ -22,6 +22,7 @@
 
 import { createPublicClient, http, type Address } from "viem";
 import { pool } from "@workspace/db";
+import { assertLedgerIdentityAllowed } from "./reservedLedgerIdentity.mjs";
 import { logger } from "./logger.js";
 import { guardedInterval } from "./selfHealing.js";
 import { verifyDepositKeyMatchesAddress } from "./depositAddresses.js";
@@ -106,6 +107,7 @@ export async function applyEvmDeltaCredit(
       throw new Error("EVM deposit credit refused: stored key does not control the deposit address.");
     }
     const ownerWallet = owners[0].user_wallet;
+    assertLedgerIdentityAllowed(ownerWallet);
 
     // Transaction-level verification already credits these rows directly.
     // Use their total as a floor so the balance watcher cannot credit those

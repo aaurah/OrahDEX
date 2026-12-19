@@ -40,7 +40,7 @@ async function fetchVenue(v: (typeof VENUES)[number], symbol: string) {
 
 router.get("/external-depth", async (req, res) => {
   const symbol = String(req.query.symbol || "BSV/USDT").toUpperCase();
-  if (!/^[A-Z0-9]+\/[A-Z0-9]+$/.test(symbol)) {
+  if (!/^[A-Z0-9][A-Z0-9._-]{0,23}\/[A-Z0-9][A-Z0-9._-]{0,23}$/.test(symbol)) {
     return res.status(400).json({ error: "symbol must look like BSV/USDT" });
   }
   const hit = cache.get(symbol);

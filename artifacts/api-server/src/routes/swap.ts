@@ -8,6 +8,7 @@
 
 import { Router, type IRouter, type Response } from "express";
 import { db, pool } from "@workspace/db";
+import { assertLedgerIdentityAllowed } from "../lib/reservedLedgerIdentity.mjs";
 import { marketsTable, ordersTable } from "@workspace/db/schema";
 import { or, eq, and, ne, desc, sql as sqlRaw } from "drizzle-orm";
 import {
@@ -261,7 +262,7 @@ router.post("/swap", async (req, res) => {
   }
 
   // Validate asset symbols — alphanumeric only, max 20 chars
-  const symbolRe = /^[A-Z0-9.]{1,20}$/;
+  const symbolRe = /^[A-Z0-9][A-Z0-9._-]{0,23}$/;
   if (!symbolRe.test(String(assetIn).toUpperCase()) || !symbolRe.test(String(assetOut).toUpperCase())) {
     res.status(400).json({ error: "Invalid asset symbol" });
     return;
@@ -613,6 +614,7 @@ router.post("/swap/execute", async (req, res) => {
         // succeed or both roll back — no partial refund leaves the user short.
         const refundClient = await pool.connect();
         try {
+          assertLedgerIdentityAllowed(walletAddress);
           await refundClient.query("BEGIN");
           await refundClient.query(
             `UPDATE user_balances

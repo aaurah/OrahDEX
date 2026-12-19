@@ -1,5 +1,6 @@
 import { Router, type IRouter } from "express";
 import { db, pool } from "@workspace/db";
+import { assertLedgerIdentityAllowed } from "../lib/reservedLedgerIdentity.mjs";
 import {
   optionsContractsTable,
   optionsPositionsTable,
@@ -60,6 +61,7 @@ async function getUserUsdtBalance(walletAddress: string): Promise<string> {
 }
 
 async function debitUserBalance(walletAddress: string, amount: string | number): Promise<void> {
+  assertLedgerIdentityAllowed(walletAddress);
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -90,6 +92,7 @@ async function debitUserBalance(walletAddress: string, amount: string | number):
 }
 
 async function creditUserBalance(walletAddress: string, amount: string | number): Promise<void> {
+  assertLedgerIdentityAllowed(walletAddress);
   const amountRaw = parseUnits(String(amount), LEDGER_DECIMALS);
   await pool.query(
     `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, updated_at)
@@ -652,6 +655,7 @@ router.post("/options/cancel/:orderId", async (req, res) => {
       res.status(400).json({ error: "orderId and walletAddress are required." });
       return;
     }
+    try { assertLedgerIdentityAllowed(walletAddress); } catch { res.status(400).json({ error: "Unsupported or reserved wallet identity", code: "UNSUPPORTED_WALLET_FORMAT" }); return; }
     if (!await requireFinancialActionProof(req, res, walletAddress, {
       action: "options.cancel",
       orderId,

@@ -1,5 +1,6 @@
 import { Router, type IRouter } from "express";
 import { db, pool } from "@workspace/db";
+import { assertLedgerIdentityAllowed } from "../lib/reservedLedgerIdentity.mjs";
 import {
   copyVaultsTable,
   copyVaultPositionsTable,
@@ -146,6 +147,7 @@ router.post("/copy/vaults/:id/deposit", async (req, res) => {
     return;
   }
   const wallet = followerWallet.trim();
+  try { assertLedgerIdentityAllowed(wallet); } catch { res.status(400).json({ error: "Unsupported or reserved wallet identity", code: "UNSUPPORTED_WALLET_FORMAT" }); return; }
   const rawAmount = Number(amountUsdt);
   if (!wallet || !Number.isFinite(rawAmount) || rawAmount <= 0) {
     res.status(400).json({ error: "amountUsdt > 0 required" });
@@ -303,6 +305,7 @@ router.post("/copy/vaults/:id/withdraw", async (req, res) => {
     }
 
     const wallet = followerWallet.trim();
+    try { assertLedgerIdentityAllowed(wallet); } catch { res.status(400).json({ error: "Unsupported or reserved wallet identity", code: "UNSUPPORTED_WALLET_FORMAT" }); return; }
     const normalizedPositionId = positionId.trim();
     const vaultId = req.params.id;
     if (!await requireFinancialActionProof(req, res, wallet, {

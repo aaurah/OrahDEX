@@ -174,6 +174,34 @@ pool.query(`
     ON bsv_pending_deposits (user_wallet, status);
 `).catch((err: Error) => logger.warn({ err: err.message }, "bsv_pending_deposits migration failed (non-fatal)"));
 
+// REAUDIT11: unique deposit-address indexes, quarantine-ready. Created only
+// when no duplicates exist; if duplicates are present this warns and leaves
+// the table untouched (deploy must not break) — operator quarantines the
+// duplicate/phantom rows first, then the next boot creates the index.
+pool.query(`
+  DO $$
+  BEGIN
+    IF to_regclass('internal_bsv_wallets') IS NOT NULL THEN
+      IF EXISTS (SELECT 1 FROM internal_bsv_wallets
+                 WHERE bsv_address <> '' GROUP BY bsv_address HAVING COUNT(*) > 1) THEN
+        RAISE WARNING 'internal_bsv_wallets has duplicate bsv_address rows; unique index deferred until quarantine';
+      ELSE
+        CREATE UNIQUE INDEX IF NOT EXISTS internal_bsv_wallets_bsv_address_uidx
+          ON internal_bsv_wallets (bsv_address) WHERE bsv_address <> '';
+      END IF;
+    END IF;
+    IF to_regclass('evm_deposit_addresses') IS NOT NULL THEN
+      IF EXISTS (SELECT 1 FROM evm_deposit_addresses
+                 GROUP BY lower(deposit_address) HAVING COUNT(*) > 1) THEN
+        RAISE WARNING 'evm_deposit_addresses has duplicate deposit_address rows; unique index deferred until quarantine';
+      ELSE
+        CREATE UNIQUE INDEX IF NOT EXISTS evm_deposit_addresses_address_uidx
+          ON evm_deposit_addresses (lower(deposit_address));
+      END IF;
+    END IF;
+  END $$;
+`).catch((err: Error) => logger.warn({ err: err.message }, "deposit-address unique index migration failed (non-fatal)"));
+
 // SPV block header chain — stores PoW-validated BSV block headers.
 pool.query(`
   CREATE TABLE IF NOT EXISTS bsv_block_headers (

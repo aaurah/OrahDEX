@@ -38,7 +38,6 @@ import {
   verifyP2PSignature,
   hashP2PPostTarget,
 } from "../lib/walletAuth.js";
-import { isInternalEvmWallet } from "../lib/internalEvmWallet.js";
 
 const router = Router();
 const P2P_SETTLEMENT_DISABLED = {
@@ -188,9 +187,10 @@ function cmpDecimal(a: string, b: string): number {
 }
 
 /**
- * Enforce signed-challenge auth for external EVM wallets.
- * Internal-EVM (server-provisioned) and non-EVM wallets fall through.
- * Throws a structured error the route handler maps to a 401.
+ * Enforce signed-challenge auth for every P2P mutation (REAUDIT11 sibling
+ * of the creator-coin hole): non-EVM wallets are rejected until a signed
+ * scheme exists for them, and internal-EVM registry membership is NOT
+ * proof of ownership, so it no longer exempts a caller from signing.
  */
 async function requireP2PAuth(params: {
   walletAddress: string;
@@ -200,43 +200,26 @@ async function requireP2PAuth(params: {
   target:        string;
 }): Promise<void> {
   const { walletAddress, action, target } = params;
-  if (!isEvmAddress(walletAddress)) return;  // BSV / SOL / other → fall through
-
+  if (!isEvmAddress(walletAddress)) {
+    const err = new Error("UNSUPPORTED_WALLET_FORMAT: P2P requires a signed EVM wallet");
+    (err as any).status = 400;
+    throw err;
+  }
   const nonce     = typeof params.nonce     === "string" ? params.nonce     : "";
   const signature = typeof params.signature === "string" ? params.signature : "";
-  const internal  = await isInternalEvmWallet(walletAddress);
-
-  if (!internal) {
-    if (!nonce || !signature) {
-      // Re-check the registry once to close the TOCTOU race where the
-      // wallet was provisioned in another request between our first check
-      // and now — don't spuriously 401 a freshly-created internal wallet.
-      const recheck = await isInternalEvmWallet(walletAddress);
-      if (recheck) return;
-      const err = new Error(
-        "Signed challenge required for external EVM wallets. " +
-        "Call POST /api/p2p/challenge first.",
-      );
-      (err as any).status = 401;
-      throw err;
-    }
-    try {
-      verifyP2PSignature({ walletAddress, nonce, signature, action, target });
-    } catch (e: any) {
-      const err = new Error(e?.message ?? "Invalid signature");
-      (err as any).status = 401;
-      throw err;
-    }
-  } else if (signature) {
-    // Internal wallet but caller still supplied a sig — verify strictly so
-    // a forged sig can't masquerade as a valid one.
-    try {
-      verifyP2PSignature({ walletAddress, nonce, signature, action, target });
-    } catch (e: any) {
-      const err = new Error(e?.message ?? "Invalid signature");
-      (err as any).status = 401;
-      throw err;
-    }
+  if (!nonce || !signature) {
+    const err = new Error(
+      "Signed challenge required. Call POST /api/p2p/challenge first.",
+    );
+    (err as any).status = 401;
+    throw err;
+  }
+  try {
+    verifyP2PSignature({ walletAddress, nonce, signature, action, target });
+  } catch (e: any) {
+    const err = new Error(e?.message ?? "Invalid signature");
+    (err as any).status = 401;
+    throw err;
   }
 }
 

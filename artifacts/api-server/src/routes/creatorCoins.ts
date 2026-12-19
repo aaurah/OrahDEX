@@ -3,7 +3,6 @@ import crypto from "node:crypto";
 import { pool } from "@workspace/db";
 import { logger } from "../lib/logger.js";
 import { issueTradeChallenge, verifyTradeSignature } from "../lib/walletAuth.js";
-import { isInternalEvmWallet } from "../lib/internalEvmWallet.js";
 
 function isEvmAddress(s: unknown): s is string {
   return typeof s === "string" && /^0x[0-9a-fA-F]{40}$/.test(s);
@@ -281,35 +280,35 @@ router.post("/social/trade/challenge", (req, res) => {
 /* ── POST /social/creators/:address/trade ─────────────────────────────────── */
 router.post("/social/creators/:address/trade", async (req, res) => {
   try {
-    // ── Require a signed challenge for external EVM traders ────────────────
+    // ── Require a signed challenge for every trader ─────────────────────
+    // Non-EVM identifiers (incl. reserved system rows) have no signed flow
+    // and are rejected; internal/custodial EVM wallets get no exemption —
+    // existence in the registry is not proof the caller owns the row.
     const reqTrader = (req.body as any)?.trader;
-    if (isEvmAddress(reqTrader)) {
-      const internal = await isInternalEvmWallet(reqTrader);
+    if (!isEvmAddress(reqTrader)) {
+      res.status(400).json({ error: "trader must be an EVM (0x…) address", code: "UNSUPPORTED_WALLET_FORMAT" });
+      return;
+    }
+    {
       const sig   = (req.body as any)?.signature;
       const nonce = (req.body as any)?.nonce;
-      if (!internal) {
-        if (typeof sig !== "string" || typeof nonce !== "string") {
-          const recheck = await isInternalEvmWallet(reqTrader);
-          if (!recheck) {
-            res.status(401).json({ error: "Signed challenge required. Call POST /api/social/trade/challenge first." });
-            return;
-          }
-        } else {
-          const side = (req.body as any)?.trade_type;
-          const amount = side === "buy"
-            ? String((req.body as any)?.bsv_amount ?? "")
-            : String((req.body as any)?.token_amount ?? "");
-          const asset = String((req.body as any)?.payment_asset ?? "BSV").toUpperCase();
-          try {
-            verifyTradeSignature({
-              walletAddress: reqTrader, nonce, signature: sig,
-              creator: req.params.address, side, amount, asset,
-            });
-          } catch (e: any) {
-            res.status(401).json({ error: e?.message ?? "Invalid signature" });
-            return;
-          }
-        }
+      if (typeof sig !== "string" || typeof nonce !== "string") {
+        res.status(401).json({ error: "Signed challenge required. Call POST /api/social/trade/challenge first." });
+        return;
+      }
+      const side = (req.body as any)?.trade_type;
+      const amount = side === "buy"
+        ? String((req.body as any)?.bsv_amount ?? "")
+        : String((req.body as any)?.token_amount ?? "");
+      const asset = String((req.body as any)?.payment_asset ?? "BSV").toUpperCase();
+      try {
+        verifyTradeSignature({
+          walletAddress: reqTrader, nonce, signature: sig,
+          creator: req.params.address, side, amount, asset,
+        });
+      } catch (e: any) {
+        res.status(401).json({ error: e?.message ?? "Invalid signature" });
+        return;
       }
     }
 

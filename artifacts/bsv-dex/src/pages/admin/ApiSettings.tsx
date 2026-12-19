@@ -549,7 +549,7 @@ export function AdminApiSettings() {
                         type={webhookSecretVisible ? "text" : "password"}
                         value={cfg.webhookSecret ?? ""}
                         onChange={e => set("webhookSecret", e.target.value)}
-                        placeholder="HMAC-SHA256 secret for signature verification"
+                        placeholder={(cfg as any)._configuredSecrets?.webhookSecret ? "Configured — enter a new secret to replace it" : "HMAC-SHA256 secret for signature verification"}
                         className="w-full bg-secondary border border-border rounded-xl px-3 py-2.5 text-sm font-mono focus:outline-none focus:border-primary pr-10"
                       />
                       <button onClick={() => setWebhookSecretVisible(v => !v)} className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
@@ -565,7 +565,7 @@ export function AdminApiSettings() {
                       {copiedWebhook ? <Check className="w-4 h-4 text-green-400" /> : <Copy className="w-4 h-4" />}
                     </button>
                   </div>
-                  <p className="text-[10px] text-muted-foreground/70">Sent as <code>X-OrahDEX-Signature: sha256=…</code> header on every webhook call</p>
+                  <p className="text-[10px] text-muted-foreground/70">Sent as <code>X-OrahDEX-Signature: sha256=…</code> header on every webhook call. The stored secret is never shown again; leave blank to keep it.</p>
                 </div>
 
                 <Grid>

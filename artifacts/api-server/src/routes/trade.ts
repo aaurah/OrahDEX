@@ -14,6 +14,7 @@
 import { Router, type IRouter } from "express";
 import { createPublicClient, http } from "viem";
 import { db } from "@workspace/db";
+import { assertLedgerIdentityAllowed } from "../lib/reservedLedgerIdentity.mjs";
 import { marketsTable, tradesTable } from "@workspace/db/schema";
 import { or, eq, desc, ne, and as andOp } from "drizzle-orm";
 import {
@@ -360,6 +361,7 @@ router.post("/trade/wallet/settle", async (req, res) => {
 
     const tradeId = crypto.randomUUID();
 
+    assertLedgerIdentityAllowed(ledgerWalletAddress);
     const dbClient = await pool.connect();
     try {
       await dbClient.query("BEGIN");
