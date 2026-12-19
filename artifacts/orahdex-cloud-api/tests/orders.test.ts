@@ -134,6 +134,7 @@ test("on-chain order recovery reports unavailable until escrow scan is configure
   assert.equal(response.status, 503);
   assert.deepEqual(await response.json(), {
     error: "Ethereum order recovery is not configured",
+    code: "RECOVERY_SIGNED_API_REQUIRED",
   });
 });
 
