@@ -491,7 +491,7 @@ test("route: auth failure blocks job creation; success binds prompt+style contex
   assert.equal(res.statusCode, 202);
   assert.equal(res.body.jobId, "job-1");
   assert.equal(seenContext.action, "nft-ai-generate");
-  assert.equal(JSON.stringify(seenContext.context), JSON.stringify({ address: ADDR, prompt: "a fox", style: "anime" }));
+  assert.equal(JSON.stringify(seenContext.context), JSON.stringify({ address: ADDR, prompt: "a fox", style: "anime", provider: "termux", quality: "high", size: "1024x1024" }));
   assert.equal(submitted.length, 1);
 });
 
