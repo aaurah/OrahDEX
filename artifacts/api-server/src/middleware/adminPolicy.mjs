@@ -81,6 +81,12 @@ export function requiredAdminPermission(method, path) {
   const safeMethod = ["GET", "HEAD", "OPTIONS"].includes(upperMethod);
 
   if (OWNER_ONLY_PATHS.some((pattern) => pattern.test(normalizedPath))) return "owner:manage";
+  // Minting private API keys and rewriting routing profiles are privileged:
+  // a developer "api" grant must not be able to do either. Writes require
+  // owner, or an admin holding the api permission.
+  if (!safeMethod && (normalizedPath.startsWith("/api-keys") || normalizedPath.startsWith("/routing-profiles"))) {
+    return "api:admin";
+  }
   if (normalizedPath === "/auth/logout" || normalizedPath === "/auth/session") return "admin:read";
 
   let permission = null;
@@ -110,6 +116,9 @@ export function canAdminSessionAccess(claims, requiredPermission) {
   if (claims.role === "owner") return true;
   if (requiredPermission === "admin:read") return true;
   if (requiredPermission === "owner:manage") return false;
+  if (requiredPermission === "api:admin") {
+    return claims.role === "admin" && claims.permissions.includes("api");
+  }
   if (requiredPermission.endsWith(":write")) {
     const basePermission = requiredPermission.slice(0, -":write".length);
     if (claims.role === "admin") return claims.permissions.includes(basePermission);

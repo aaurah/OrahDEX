@@ -9,6 +9,7 @@ import { getBsvChainStatus, queryHtlcStatus } from "../lib/bsvChainMonitor.js";
 import { pushNotification } from "../lib/notifQueue.js";
 import { recordTradeMetric, getMetricsSummary } from "../lib/tradeMetrics.js";
 import { unlockFunds, getBalances } from "../lib/ledger.js";
+import { isReservedLedgerIdentity } from "../lib/reservedLedgerIdentity.mjs";
 import { verifyAndLockFunding }  from "../lib/fundingVerifier.js";
 import { settleSpotFill }        from "../lib/spotSettlement.js";
 import { parseUnits, formatUnits, mulPriceQty, mulDiv, pow10 } from "../lib/money.js";
@@ -458,9 +459,9 @@ router.post("/orders", async (req, res) => {
     }
 
     const symbol = typeof body.symbol === "string" && body.symbol.length > 0
-      ? body.symbol.replace(/-/g, "/")
+      ? body.symbol.replace(/-/g, "/").toUpperCase()
       : null;
-    if (!symbol) {
+    if (!symbol || !/^[A-Z0-9]{1,20}\/[A-Z0-9]{1,20}$/.test(symbol)) {
       res.status(400).json({ error: "Invalid symbol" });
       return;
     }
@@ -587,7 +588,17 @@ router.post("/orders", async (req, res) => {
     const isExternalWallet = walletSource === "external";
     const isExplicitOrahLedgerOrder = body.walletSource === "orah";
 
-    if (isExplicitOrahLedgerOrder && !isEvmAddress && !isBsvAddress && !isSolAddress) {
+    // Unrecognised formats are rejected unconditionally: defaulting them to
+    // the internal ledger let an unsigned caller lock any ledger row keyed
+    // by that string, including reserved system rows.
+    if (isReservedLedgerIdentity(body.walletAddress)) {
+      res.status(403).json({
+        error: "This ledger identity is reserved for system use.",
+        code: "RESERVED_LEDGER_IDENTITY",
+      });
+      return;
+    }
+    if (!isEvmAddress && !isBsvAddress && !isSolAddress) {
       res.status(400).json({
         error: "This wallet format is not supported for Orah wallet orders.",
         code: "UNSUPPORTED_WALLET_FORMAT",

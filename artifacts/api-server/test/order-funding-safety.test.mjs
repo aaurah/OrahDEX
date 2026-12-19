@@ -38,25 +38,12 @@ async function loadWalletAuth() {
 async function loadFundingVerifier({ lockError } = {}) {
   const calls = { locks: [], utxoReads: 0, rpcReads: 0, marginReads: 0 };
   const dependencies = {
-    "node:crypto": nodeRequire("node:crypto"),
-    viem: {
-      createPublicClient() {
-        calls.rpcReads++;
-        throw new Error("RPC must not be queried by the fixture");
-      },
-      http() {
-        calls.rpcReads++;
-        throw new Error("RPC must not be configured by the fixture");
-      },
-    },
     "@workspace/db": {
       pool: {
         async query() { calls.marginReads++; return { rows: [] }; },
         async connect() { calls.marginReads++; throw new Error("margin connection must not be opened"); },
       },
     },
-    "./logger.js": { logger: { warn() {}, error() {} } },
-    "./solanaWallet.js": { getSolBalance: async () => 0 },
     "./ledger.js": {
       async lockForOrder(params) {
         calls.locks.push(params);
@@ -66,23 +53,11 @@ async function loadFundingVerifier({ lockError } = {}) {
     },
     "./orderIntent.js": {
       ledgerFundingRef: (wallet, asset, amount) => `ledger:${wallet}:${asset}:${amount}`,
-      evmSigFundingRef: value => `evm-sig:${value}`,
-      utxoFundingRef: (txid, vout) => `utxo:${txid}:${vout}`,
       marginFundingRef: (wallet, asset, amount) => `margin:${wallet}:${asset}:${amount}`,
     },
-    "./tokenRegistry.js": {
-      getTokenInfo() { return null; },
-      isNativeAsset() { return false; },
-    },
-    "./bsvSpvVerifier.js": {
-      async fetchUtxoValue() { calls.utxoReads++; return 1_000_000n; },
-    },
-    "./money.js": {
-      parseUnits(value, decimals) {
-        const [whole, fraction = ""] = String(value).split(".");
-        return BigInt(whole) * 10n ** BigInt(decimals) +
-          BigInt((fraction + "0".repeat(decimals)).slice(0, decimals) || "0");
-      },
+    "./reservedLedgerIdentity.mjs": {
+      isReservedLedgerIdentity: (v) => typeof v === "string" &&
+        ["BOT_LIQUIDITY_ENGINE", "BOT_ARB_ENGINE", "EXCHANGE_TREASURY"].includes(v.trim().toUpperCase()),
     },
   };
 
@@ -262,26 +237,26 @@ test("an order signature from another wallet or for changed terms is rejected", 
   );
 });
 
-test("external venue auto-routing fails closed without creating exchanges or credits", async () => {
-  const source = await readFile(
-    new URL("../src/lib/leAutoRoute.ts", import.meta.url),
-    "utf8",
+test("external venue auto-routing code is deleted, not merely disabled", async () => {
+  await assert.rejects(
+    readFile(new URL("../src/lib/leAutoRoute.ts", import.meta.url), "utf8"),
+    /ENOENT/,
   );
-  const exports = {};
-  vm.runInNewContext(compile(source), { exports });
+  const orders = await readFile(new URL("../src/routes/orders.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(orders, /leAutoRoute|attemptLeAutoRoute/);
+});
 
-  const result = await exports.attemptLeAutoRoute({
-    orderId: "order-1",
-    walletAddress: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    symbol: "A8/ETH",
-    side: "buy",
-    quantity: 1,
-    lockAmount: 2,
-    fundingRef: "ledger:0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:ETH:2",
-    feeRate: 0.001,
-  });
-
-  assert.equal(result.ok, false);
-  assert.match(result.error, /disabled/i);
-  assert.doesNotMatch(source, /creditAvailable|createVenueExchange|getBestExternalQuote/);
+test("reserved system identities cannot lock ledger or margin funds", async () => {
+  const { verifier, calls } = await loadFundingVerifier();
+  for (const walletAddress of ["BOT_LIQUIDITY_ENGINE", " bot_arb_engine ", "EXCHANGE_TREASURY"]) {
+    for (const kind of ["SPOT", "FUTURES"]) {
+      const result = await verifier.verifyAndLockFunding({
+        walletAddress, kind, walletSource: "orah", asset: "USDT", amount: "10",
+      });
+      assert.equal(result.valid, false, walletAddress);
+      assert.equal(result.code, "RESERVED_LEDGER_IDENTITY", walletAddress);
+    }
+  }
+  assert.deepEqual(calls.locks, []);
+  assert.equal(calls.marginReads, 0);
 });

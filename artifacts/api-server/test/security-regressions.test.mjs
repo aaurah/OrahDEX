@@ -174,15 +174,14 @@ test("trading screens do not recommend exchange-account top-ups", async () => {
   assert.match(desktop, /Exchange deposits are not supported/);
 });
 
-test("funding verifier fails closed for unverifiable external EVM funding", async () => {
+test("funding verifier rejects external funding outright; dead proof branches deleted", async () => {
   const src = await read(fundingVerifierPath);
 
-  assert.match(src, /code:\s+"FUNDING_PROOF_REQUIRED"/);
-  assert.match(src, /code:\s+"CHAIN_ID_REQUIRED"/);
-  assert.match(src, /code:\s+"UNSUPPORTED_ASSET"/);
-  assert.match(src, /code:\s+"BALANCE_VERIFICATION_UNAVAILABLE"/);
-  assert.match(src, /if \(params\.ledgerOnly\)[\s\S]*?Wallet-to-wallet order settlement is paused/);
-  assert.doesNotMatch(src, /on-chain RPC balance check failed — falling through/);
+  assert.match(src, /params\.walletSource === "external"/);
+  assert.match(src, /code:\s+"WALLET_SETTLEMENT_UNAVAILABLE"/);
+  // Signature-length, UTXO-existence and RPC-balance "proof" branches are
+  // gone, so removing the entry guard cannot restore them.
+  assert.doesNotMatch(src, /FUNDING_PROOF_REQUIRED|CHAIN_ID_REQUIRED|fetchUtxoValue|createPublicClient|11155111/);
 });
 
 test("withdrawals router is mounted before trade router", async () => {

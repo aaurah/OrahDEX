@@ -44,6 +44,14 @@ async function loadWatcher({ pool, guardedInterval = () => {}, logs = [] }, acti
         ])) };
       }
       if (name === "./selfHealing.js") return { guardedInterval };
+      if (name === "./depositAddresses.js") {
+        return {
+          // Fixture keys encode the address they control; a planted row
+          // pointing at a third-party address carries a mismatched key.
+          verifyDepositKeyMatchesAddress: (encryptedKey, address) =>
+            encryptedKey === `key-for:${String(address).toLowerCase()}`,
+        };
+      }
       return nodeRequire(name);
     },
   });
@@ -102,7 +110,7 @@ function createMutex() {
 
 function createMemoryDb({ assignments = [], transactions = [], sweeps = [], balances = [] } = {}) {
   const state = {
-    assignments: assignments.map((row) => ({ ...row })),
+    assignments: assignments.map((row) => ({ encrypted_key: `key-for:${row.deposit_address.toLowerCase()}`, ...row })),
     transactions: transactions.map((row) => ({ ...row })),
     sweeps: new Map(sweeps.map((row) => [`${row.chain_id}|${row.tx_hash}`, { ...row }])),
     balances: new Map(balances.map((row) => [`${row.wallet_address}|${row.asset_symbol}`, row.amountWei])),
@@ -146,12 +154,12 @@ function createMemoryDb({ assignments = [], transactions = [], sweeps = [], bala
             releaseLock = null;
             return { rows: [], rowCount: 0 };
           }
-          if (q.startsWith("select user_wallet from evm_deposit_addresses")) {
+          if (q.startsWith("select user_wallet, encrypted_key from evm_deposit_addresses")) {
             const address = String(params[0]).toLowerCase();
             return {
               rows: state.assignments
                 .filter((row) => row.deposit_address.toLowerCase() === address)
-                .map((row) => ({ user_wallet: row.user_wallet })),
+                .map((row) => ({ user_wallet: row.user_wallet, encrypted_key: row.encrypted_key })),
               rowCount: state.assignments.filter((row) => row.deposit_address.toLowerCase() === address).length,
             };
           }
@@ -485,5 +493,29 @@ test("credit-time ownership recheck rejects a changed address assignment", async
 
   assert.equal(result.credited, 0);
   assert.equal(calls.getBalance, 1);
+  assert.equal(db.state.balances.size, 0);
+});
+
+test("a misbound deposit row whose key does not control the address cannot credit", async () => {
+  const db = createMemoryDb({
+    assignments: [{
+      user_wallet: USER_A,
+      deposit_address: ADDRESS,
+      encrypted_key: `key-for:${otherAddress}`,
+    }],
+    sweeps: [{
+      tx_hash: `sweep:1:${ADDRESS}`,
+      chain_id: 1,
+      user_wallet: USER_A,
+      asset: "ETH",
+      amount: "1.000000000000000000",
+    }],
+  });
+  const watcher = await loadEnabledWatcher();
+
+  await assert.rejects(
+    watcher.applyEvmDeltaCredit(fundingParams(toWei("5")), db.pool),
+    /stored key does not control/,
+  );
   assert.equal(db.state.balances.size, 0);
 });

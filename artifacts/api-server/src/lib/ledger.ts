@@ -14,6 +14,7 @@
 import { pool } from "@workspace/db";
 import { logger } from "./logger.js";
 import { parseUnits, formatUnits, mulDiv, pow10 } from "./money.js";
+import { assertNotReservedLedgerIdentity } from "./reservedLedgerIdentity.mjs";
 
 const LEDGER_DECIMALS = 18;
 const MAX_LEDGER_AMOUNT_RAW = pow10(36) - 1n;
@@ -521,6 +522,7 @@ export async function lockForOrder(params: {
   asset:         string;
   amount:        string;
 }): Promise<void> {
+  assertNotReservedLedgerIdentity(params.walletAddress);
   params = { ...params, walletAddress: normalizeLedgerAddress(params.walletAddress) };
   parseUnits(params.amount, 18);
   const client = await pool.connect();
