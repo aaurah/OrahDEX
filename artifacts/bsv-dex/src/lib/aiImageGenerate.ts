@@ -1,0 +1,189 @@
+/**
+ * aiImageGenerate.ts — shared request shaping for AI image generation.
+ *
+ * Create Post's AI tab (MediaCapture) and the NFT "Generate with AI" panel
+ * both talk to the same signed-challenge job API:
+ *   GET  /api/nft/ai/status            provider availability probe
+ *   POST /api/social/challenge         action "nft-ai-generate"
+ *   POST /api/nft/ai/generate          create job (202)
+ *   GET  /api/nft/ai/generate/:jobId   poll until done/error
+ *
+ * The challenge context is recomputed server-side from the generate body,
+ * so the context and body built here MUST carry identical field values.
+ * These helpers are pure (no fetch, no React) so they can be unit-tested
+ * directly with `node --test`.
+ */
+
+export type AiImageProvider = "termux" | "flux" | "openai" | "ideogram";
+export type AiImageSize = "1024x1024" | "1024x1536" | "1536x1024";
+export type AiImageQuality = "low" | "medium" | "high";
+export type AiAspect = "square" | "portrait" | "landscape";
+export type AiJobPhase =
+  | "idle" | "signing" | "queued" | "enhancing" | "generating" | "done" | "error";
+
+export interface AiProviderOption {
+  id: AiImageProvider;
+  label: string;
+  /** Shown when the provider is configured. */
+  hint: string;
+  /** Shown (and the option disabled) when it is not. */
+  unconfiguredHint: string;
+  cloud: boolean;
+}
+
+export const AI_PROVIDER_OPTIONS: AiProviderOption[] = [
+  {
+    id: "termux",
+    label: "Termux SDXL — free, ~3 min",
+    hint: "Free on-device SDXL Turbo. Lower quality, a few minutes per image, square only.",
+    unconfiguredHint: "Termux SDXL is unavailable on this server.",
+    cloud: false,
+  },
+  {
+    id: "flux",
+    label: "FLUX cloud — best value, seconds",
+    hint: "Cloud generation in seconds (~$0.025–0.05 per image, charged to the server's provider account).",
+    unconfiguredHint: "FLUX is not configured on this server yet.",
+    cloud: true,
+  },
+  {
+    id: "openai",
+    label: "OpenAI GPT Image — best prompt/text",
+    hint: "Cloud generation in seconds (charged to the server's provider account).",
+    unconfiguredHint: "OpenAI image generation is not configured on this server yet.",
+    cloud: true,
+  },
+  {
+    id: "ideogram",
+    label: "Ideogram — best text/logo",
+    hint: "Cloud generation in seconds (charged to the server's provider account).",
+    unconfiguredHint: "Ideogram is not configured on this server yet.",
+    cloud: true,
+  },
+];
+
+export const AI_ASPECT_OPTIONS: { id: AiAspect; label: string; size: AiImageSize }[] = [
+  { id: "square", label: "Square", size: "1024x1024" },
+  { id: "portrait", label: "Portrait", size: "1024x1536" },
+  { id: "landscape", label: "Landscape", size: "1536x1024" },
+];
+
+export function aspectToSize(aspect: AiAspect): AiImageSize {
+  return AI_ASPECT_OPTIONS.find(o => o.id === aspect)?.size ?? "1024x1024";
+}
+
+/**
+ * The local Termux engine always renders square and ignores size, so for
+ * that provider the request is pinned to square — the signed context then
+ * honestly matches what will be produced. Cloud providers honour aspect.
+ */
+export function effectiveSize(provider: AiImageProvider, aspect: AiAspect): AiImageSize {
+  return provider === "termux" ? "1024x1024" : aspectToSize(aspect);
+}
+
+export function isEvmAddress(address: string | null | undefined): address is string {
+  return !!address && /^0x[0-9a-fA-F]{40}$/.test(address);
+}
+
+/** Server accepts 3–500 chars; collapse whitespace like the NFT panel. */
+export function normalizeAiPrompt(raw: string): string {
+  return raw.trim().replace(/\s+/g, " ");
+}
+
+export function validateAiPrompt(raw: string): string | null {
+  const prompt = normalizeAiPrompt(raw);
+  if (prompt.length < 3) return "Describe the image in at least 3 characters.";
+  if (prompt.length > 500) return "Prompt must be 500 characters or less.";
+  return null;
+}
+
+export interface AiGenerateParams {
+  address: string;
+  prompt: string;
+  provider: AiImageProvider;
+  aspect: AiAspect;
+  quality?: AiImageQuality;
+  style?: string;
+}
+
+/** Context bound into the signed challenge — must mirror the generate body. */
+export function buildAiGenerateContext(params: AiGenerateParams) {
+  return {
+    address: params.address.toLowerCase(),
+    prompt: normalizeAiPrompt(params.prompt),
+    style: params.style ?? "digital-art",
+    provider: params.provider,
+    quality: params.quality ?? "high",
+    size: effectiveSize(params.provider, params.aspect),
+  };
+}
+
+export function buildAiGenerateBody(
+  params: AiGenerateParams,
+  nonce: string,
+  signature: string,
+) {
+  const context = buildAiGenerateContext(params);
+  return {
+    address: params.address,
+    prompt: context.prompt,
+    style: context.style,
+    provider: context.provider,
+    quality: context.quality,
+    size: context.size,
+    nonce,
+    signature,
+  };
+}
+
+/** Pick the server default if configured, else the first configured provider. */
+export function pickDefaultProvider(
+  providers: Record<string, boolean> | null | undefined,
+  defaultProvider?: string | null,
+): AiImageProvider {
+  const known = AI_PROVIDER_OPTIONS.map(o => o.id);
+  if (providers) {
+    if (defaultProvider && known.includes(defaultProvider as AiImageProvider) && providers[defaultProvider]) {
+      return defaultProvider as AiImageProvider;
+    }
+    const first = known.find(id => providers[id]);
+    if (first) return first;
+  }
+  return "termux";
+}
+
+export function providerOption(id: AiImageProvider): AiProviderOption {
+  return AI_PROVIDER_OPTIONS.find(o => o.id === id) ?? AI_PROVIDER_OPTIONS[0];
+}
+
+/** Honest button/status copy per phase, including queue position. */
+export function aiPhaseLabel(phase: AiJobPhase, queuePosition = 0): string {
+  switch (phase) {
+    case "signing": return "Sign in your wallet…";
+    case "queued": return queuePosition > 0 ? `Queued (#${queuePosition})…` : "Queued…";
+    case "enhancing": return "Enhancing prompt…";
+    case "generating": return "Generating image…";
+    case "done": return "Done";
+    case "error": return "Try again";
+    default: return "Generate";
+  }
+}
+
+/** Honest wait-time copy: local jobs run one at a time and take minutes. */
+export function aiWaitHint(provider: AiImageProvider, queuePosition = 0): string {
+  const base = provider === "termux"
+    ? "Jobs run one at a time on a local device — this can take a few minutes"
+    : "Cloud generation usually takes seconds";
+  const queue = queuePosition > 0 ? ` (${queuePosition} ahead of you)` : "";
+  return `${base}${queue}. Keep this open.`;
+}
+
+export interface AiGenerateResult {
+  imageDataUri: string;
+  metadata: {
+    title: string;
+    description: string;
+    enhancedPrompt: string;
+    traits: { trait_type: string; value: string }[];
+  };
+}

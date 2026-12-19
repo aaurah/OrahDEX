@@ -5,7 +5,8 @@
  *   • Camera   — live getUserMedia preview with switch / torch / capture / retake.
  *                Falls back to the native OS camera (input capture="environment")
  *                when getUserMedia is unavailable or denied.
- *   • AI       — prompt → POST /api/social/ai/image (gpt-image-1) → preview.
+ *   • AI       — prompt → signed-challenge job on /api/nft/ai/generate
+ *                (Termux SDXL / FLUX / OpenAI / Ideogram) → preview.
  *   • Upload   — plain file picker (so this single sheet covers all paths).
  *
  * onSelect receives a data-URL string ready to assign to <img src> or persist.
@@ -13,6 +14,14 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { Camera, Sparkles, Upload, X, RefreshCw, Zap, ZapOff, RotateCcw, Check, Image as ImageIcon } from "lucide-react";
+import { useWalletStore } from "@/store/useWalletStore";
+import { signWalletMessage } from "@/lib/tradeAuth";
+import {
+  AI_ASPECT_OPTIONS, AI_PROVIDER_OPTIONS, aiPhaseLabel, aiWaitHint,
+  buildAiGenerateBody, buildAiGenerateContext, effectiveSize, isEvmAddress,
+  pickDefaultProvider, providerOption, validateAiPrompt,
+  type AiAspect, type AiGenerateResult, type AiImageProvider, type AiJobPhase,
+} from "@/lib/aiImageGenerate";
 
 const API = (import.meta.env.BASE_URL?.replace(/\/$/, "") ?? "") + "/api";
 
@@ -327,26 +336,151 @@ function CameraPanel({ preview, setPreview }: { preview: string; setPreview: (s:
 
 /* ── AI panel ─────────────────────────────────────────────────────────────── */
 
+/**
+ * AI tab — same signed-challenge job API as the NFT "Generate with AI"
+ * panel (GET /nft/ai/status, POST /social/challenge action
+ * "nft-ai-generate", POST /nft/ai/generate, poll the job). The result
+ * image fills the Create Post media preview; generated title/traits are
+ * shown for reference only and are optional.
+ */
 function AIPanel({ preview, setPreview }: { preview: string; setPreview: (s: string) => void }) {
-  const [prompt, setPrompt]   = useState("");
-  const [size, setSize]       = useState<"1024x1024" | "1024x1536" | "1536x1024">("1024x1024");
-  const [loading, setLoading] = useState(false);
-  const [error, setError]     = useState("");
+  const { address, provider, internalEvmAddress } = useWalletStore();
+  // Same actor resolution as the NFT page: Orah-wallet users act as their
+  // stable internal EVM address; everyone else as the connected address.
+  const actorAddress = provider === "orah-wallet" && internalEvmAddress
+    ? internalEvmAddress
+    : address;
+
+  const [available, setAvailable] = useState<boolean | null>(null);
+  const [unavailableReason, setUnavailableReason] = useState("");
+  const [providers, setProviders] = useState<Record<string, boolean>>(
+    { termux: false, flux: false, openai: false, ideogram: false });
+  const [providerSel, setProviderSel] = useState<AiImageProvider>("termux");
+  const [prompt, setPrompt] = useState("");
+  const [aspect, setAspect] = useState<AiAspect>("square");
+  const [phase, setPhase] = useState<AiJobPhase>("idle");
+  const [queuePosition, setQueuePosition] = useState(0);
+  const [result, setResult] = useState<AiGenerateResult | null>(null);
+  const [error, setError] = useState("");
+  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`${API}/nft/ai/status`)
+      .then(r => (r.ok ? r.json() : Promise.reject(new Error("status"))))
+      .then(d => {
+        if (cancelled) return;
+        setAvailable(!!d.available);
+        setUnavailableReason(d.reason ?? "");
+        if (d.providers) {
+          setProviders(d.providers);
+          setProviderSel(pickDefaultProvider(d.providers, d.defaultProvider));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setAvailable(false);
+          setUnavailableReason("AI generation is unavailable right now.");
+        }
+      });
+    return () => {
+      cancelled = true;
+      if (pollRef.current) clearInterval(pollRef.current);
+    };
+  }, []);
+
+  const busy = phase === "signing" || phase === "queued" || phase === "enhancing" || phase === "generating";
+  const selected = providerOption(providerSel);
+  const size = effectiveSize(providerSel, aspect);
+
+  function poll(jobId: string, owner: string) {
+    if (pollRef.current) clearInterval(pollRef.current);
+    const startedAt = Date.now();
+    pollRef.current = setInterval(async () => {
+      try {
+        const r = await fetch(`${API}/nft/ai/generate/${encodeURIComponent(jobId)}?address=${encodeURIComponent(owner)}`);
+        const job = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(job.error ?? "Lost track of this generation job");
+        setQueuePosition(job.queuePosition ?? 0);
+        if (job.status === "done" && job.result) {
+          if (pollRef.current) clearInterval(pollRef.current);
+          setResult(job.result);
+          // Re-encode like camera/upload so the post payload stays small.
+          compressImage(job.result.imageDataUri, 1200, 0.85).then(setPreview);
+          setPhase("done");
+        } else if (job.status === "error") {
+          if (pollRef.current) clearInterval(pollRef.current);
+          setPhase("error");
+          setError(job.error ?? "Image generation failed. Please try again.");
+        } else {
+          setPhase(job.status);
+          if (Date.now() - startedAt > 15 * 60_000) {
+            if (pollRef.current) clearInterval(pollRef.current);
+            setPhase("error");
+            setError("Generation timed out. Please try again.");
+          }
+        }
+      } catch (err: any) {
+        if (pollRef.current) clearInterval(pollRef.current);
+        setPhase("error");
+        setError(err?.message ?? "Lost track of this generation job");
+      }
+    }, 3000);
+  }
 
   async function generate() {
-    if (!prompt.trim()) { setError("Describe what you want"); return; }
-    setLoading(true); setError("");
+    setError(""); setResult(null);
+    const promptError = validateAiPrompt(prompt);
+    if (promptError) { setError(promptError); return; }
+    if (!isEvmAddress(actorAddress)) {
+      setError("Connect an EVM wallet to generate — signed authorization is required and non-EVM wallets are not supported yet.");
+      return;
+    }
+    if (!providers[providerSel]) {
+      setError(selected.unconfiguredHint);
+      return;
+    }
+    const params = { address: actorAddress, prompt, provider: providerSel, aspect };
+    setPhase("signing");
     try {
-      const r = await fetch(`${API}/social/ai/image`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: prompt.trim(), size }),
+      const challengeRes = await fetch(`${API}/social/challenge`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          address: actorAddress,
+          action: "nft-ai-generate",
+          context: buildAiGenerateContext(params),
+        }),
       });
-      const d = await r.json();
-      if (!r.ok) throw new Error(d.error ?? "Generation failed");
-      setPreview(d.image);
-    } catch (e: any) {
-      setError(e?.message ?? "Generation failed");
-    } finally { setLoading(false); }
+      const challenge = await challengeRes.json().catch(() => ({}));
+      if (!challengeRes.ok) throw new Error(challenge.error ?? "Failed to obtain signing challenge");
+      const signature = await signWalletMessage(actorAddress, provider ?? undefined, challenge.message);
+
+      const res = await fetch(`${API}/nft/ai/generate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(buildAiGenerateBody(params, challenge.nonce, signature)),
+      });
+      const job = await res.json().catch(() => ({}));
+      if (res.status === 503) {
+        if (job.code === "CLOUD_PROVIDER_UNCONFIGURED") {
+          setProviders(prev => ({ ...prev, [providerSel]: false }));
+          setError(job.error ?? "That cloud provider is not configured yet.");
+        } else {
+          setAvailable(false);
+          setUnavailableReason(job.error ?? "AI generation is unavailable on this server.");
+        }
+        setPhase("idle");
+        return;
+      }
+      if (!res.ok) throw new Error(job.error ?? "Failed to start generation");
+      setPhase(job.status ?? "queued");
+      setQueuePosition(job.queuePosition ?? 0);
+      poll(job.jobId, actorAddress);
+    } catch (err: any) {
+      setPhase("error");
+      setError(err?.message ?? "Generation failed");
+    }
   }
 
   const inp: React.CSSProperties = {
@@ -355,41 +489,90 @@ function AIPanel({ preview, setPreview }: { preview: string; setPreview: (s: str
     padding: "10px 12px", fontSize: 14, width: "100%", outline: "none",
     boxSizing: "border-box",
   };
+  const label: React.CSSProperties = { color: "var(--color-text-secondary, #aaa)" };
+
+  if (available === false) {
+    return (
+      <div className="p-4 space-y-2">
+        <p className="text-xs" style={label}>
+          {unavailableReason || "AI generation is unavailable on this server."}{" "}
+          You can still add your own image from Camera or Photos.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="p-4 space-y-3">
       {preview && (
-        <div className="rounded-xl overflow-hidden" style={{ aspectRatio: size === "1024x1536" ? "2/3" : size === "1536x1024" ? "3/2" : "1/1" }}>
+        <div className="rounded-xl overflow-hidden"
+             style={{ aspectRatio: size === "1024x1536" ? "2/3" : size === "1536x1024" ? "3/2" : "1/1" }}>
           <img src={preview} alt="ai" className="w-full h-full object-cover" />
         </div>
       )}
 
+      {result && phase === "done" && (
+        <div>
+          <p className="text-sm font-bold" style={{ color: "var(--color-text, #fff)" }}>{result.metadata.title}</p>
+          {result.metadata.traits.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 mt-1.5">
+              {result.metadata.traits.map((t, i) => (
+                <span key={i} className="text-[10px] px-2 py-1 rounded-md"
+                      style={{ background: "rgba(255,255,255,0.06)", ...label }}>
+                  {t.trait_type}: <span style={{ color: "var(--color-text, #fff)", fontWeight: 600 }}>{t.value}</span>
+                </span>
+              ))}
+            </div>
+          )}
+          <p className="text-[11px] mt-1.5" style={label}>
+            Tap “Use this image” below to attach it to your post, or regenerate.
+          </p>
+        </div>
+      )}
+
       <div>
-        <label className="text-xs font-semibold block mb-1.5" style={{ color: "var(--color-text-secondary, #aaa)" }}>
+        <label className="text-xs font-semibold block mb-1.5" style={label}>
           Describe the image
         </label>
-        <textarea value={prompt} onChange={e => setPrompt(e.target.value)} rows={4} maxLength={1000}
-          placeholder="A neon-lit cyberpunk city at dusk, ultra-detailed, 4k…"
-          style={{ ...inp, resize: "none" }} />
-        <div className="text-[10px] mt-1 text-right" style={{ color: "var(--color-text-secondary, #aaa)" }}>
-          {prompt.length}/1000
+        <textarea value={prompt} onChange={e => setPrompt(e.target.value)} rows={3} maxLength={500}
+          placeholder="A crypto dragon guarding a neon gate…"
+          disabled={busy || available === null}
+          style={{ ...inp, resize: "none", opacity: busy ? 0.5 : 1 }} />
+        <div className="text-[10px] mt-1 text-right" style={label}>
+          {prompt.length}/500
         </div>
       </div>
 
       <div>
-        <label className="text-xs font-semibold block mb-1.5" style={{ color: "var(--color-text-secondary, #aaa)" }}>
+        <label className="text-xs font-semibold block mb-1.5" style={label}>
+          Provider
+        </label>
+        <select value={providerSel} disabled={busy}
+          onChange={e => setProviderSel(e.target.value as AiImageProvider)}
+          aria-label="Image provider"
+          style={{ ...inp, opacity: busy ? 0.5 : 1 }}>
+          {AI_PROVIDER_OPTIONS.map(o => (
+            <option key={o.id} value={o.id} disabled={!providers[o.id]}>
+              {o.label}{providers[o.id] ? "" : o.cloud ? " (not configured)" : " (unavailable)"}
+            </option>
+          ))}
+        </select>
+        <p className="text-[11px] mt-1" style={label}>
+          {providers[providerSel] ? selected.hint : selected.unconfiguredHint}
+        </p>
+      </div>
+
+      <div>
+        <label className="text-xs font-semibold block mb-1.5" style={label}>
           Aspect
         </label>
         <div className="grid grid-cols-3 gap-1.5">
-          {([
-            { id: "1024x1024", label: "Square" },
-            { id: "1024x1536", label: "Portrait" },
-            { id: "1536x1024", label: "Landscape" },
-          ] as const).map(o => {
-            const active = size === o.id;
+          {AI_ASPECT_OPTIONS.map(o => {
+            const active = aspect === o.id;
+            const disabled = busy || (providerSel === "termux" && o.id !== "square");
             return (
-              <button key={o.id} onClick={() => setSize(o.id)}
-                className="py-2 rounded-lg text-[11px] font-bold"
+              <button key={o.id} onClick={() => setAspect(o.id)} disabled={disabled}
+                className="py-2 rounded-lg text-[11px] font-bold disabled:opacity-40"
                 style={{
                   background: active ? "var(--color-accent, #00ff88)" : "rgba(255,255,255,0.04)",
                   color: active ? "#000" : "var(--color-text-secondary, #aaa)",
@@ -400,19 +583,34 @@ function AIPanel({ preview, setPreview }: { preview: string; setPreview: (s: str
             );
           })}
         </div>
+        {providerSel === "termux" && (
+          <p className="text-[11px] mt-1" style={label}>
+            The local Termux engine renders square only — pick a cloud provider for portrait or landscape.
+          </p>
+        )}
       </div>
 
+      {!isEvmAddress(actorAddress) && (
+        <p className="text-[11px]" style={label}>
+          Connect an EVM wallet to generate — you'll sign a free authorization message (no transaction, no gas).
+        </p>
+      )}
       {error && <p className="text-xs text-red-400">{error}</p>}
 
-      <button onClick={generate} disabled={loading || !prompt.trim()}
+      <button onClick={generate}
+        disabled={busy || available === null || !prompt.trim() || !providers[providerSel]}
         className="w-full py-3 rounded-xl text-sm font-bold disabled:opacity-50 flex items-center justify-center gap-2"
         style={{ background: "var(--color-accent, #00ff88)", color: "#000" }}>
-        {loading
-          ? <><RefreshCw size={14} className="animate-spin" /> Generating…</>
-          : <><Sparkles size={14} /> {preview ? "Regenerate" : "Generate"}</>}
+        {busy
+          ? <><RefreshCw size={14} className="animate-spin" /> {aiPhaseLabel(phase, queuePosition)}</>
+          : <><Sparkles size={14} /> {available === null ? "Checking availability…" : preview ? "Regenerate" : "Generate"}</>}
       </button>
-      <p className="text-[10px] text-center" style={{ color: "var(--color-text-secondary, #aaa)" }}>
-        Powered by gpt-image-1. Generation takes ~10–20s.
+      <p className="text-[10px] text-center" style={label}>
+        {busy && phase !== "signing"
+          ? aiWaitHint(providerSel, phase === "queued" ? queuePosition : 0)
+          : providerSel === "termux"
+            ? "Free local generation, ~3 minutes per image."
+            : "Cloud generation usually takes seconds. Daily limit applies."}
       </p>
     </div>
   );
