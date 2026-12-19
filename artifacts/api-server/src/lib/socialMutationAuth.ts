@@ -21,7 +21,7 @@ import {
 
 export type { SocialMutationAction };
 
-const ACTIONS = new Set<string>(["follow", "post", "like", "comment", "follow-official"]);
+const ACTIONS = new Set<string>(["follow", "post", "like", "comment", "follow-official", "nft-ai-generate"]);
 const EVM_RE = /^0x[0-9a-fA-F]{40}$/;
 
 export function isSocialMutationAction(v: unknown): v is SocialMutationAction {
@@ -38,7 +38,7 @@ export function handleSocialChallenge(req: any, res: any): void {
     return;
   }
   if (!isSocialMutationAction(action)) {
-    res.status(400).json({ error: "action must be follow, post, like, comment, or follow-official" });
+    res.status(400).json({ error: "action must be follow, post, like, comment, follow-official, or nft-ai-generate" });
     return;
   }
   if (context === null || typeof context !== "object" || Array.isArray(context)) {

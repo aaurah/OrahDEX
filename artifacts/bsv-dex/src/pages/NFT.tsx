@@ -18,6 +18,7 @@ import { useLocation } from "wouter";
 import { deriveChannelKey, encryptMessage, decryptMessage } from "@/lib/chatCrypto";
 import { useHybridBalance } from "@/hooks/useHybridBalance";
 import { signTradeIfNeeded } from "@/lib/tradeSig";
+import { signWalletMessage } from "@/lib/tradeAuth";
 import { MediaCapture } from "@/components/MediaCapture";
 
 const API = (import.meta.env.BASE_URL?.replace(/\/$/, "") ?? "") + "/api";
@@ -625,6 +626,224 @@ function SearchTab({ onCreator, onOpenPost }: { onCreator: (a: string) => void; 
   );
 }
 
+const AI_STYLES = [
+  "digital-art", "anime", "photoreal", "pixel-art",
+  "3d-render", "watercolor", "cyberpunk", "fantasy",
+] as const;
+
+interface AiGenerateResult {
+  imageDataUri: string;
+  metadata: {
+    title: string;
+    description: string;
+    enhancedPrompt: string;
+    traits: { trait_type: string; value: string }[];
+  };
+}
+
+/**
+ * "Generate with AI" panel — local-engine NFT image generation.
+ * The server runs jobs one at a time on a local device, so generation can
+ * take minutes; the panel polls and shows queue position honestly. Where
+ * the engine is unavailable (e.g. production) it shows an unavailable
+ * state instead of a dead button. A finished result prefills the create
+ * form below via onUse.
+ */
+function AiGeneratePanel({ actorAddress, provider, onUse }: {
+  actorAddress: string | null;
+  provider: string | null;
+  onUse: (result: AiGenerateResult) => void;
+}) {
+  const [available, setAvailable] = useState<boolean | null>(null);
+  const [unavailableReason, setUnavailableReason] = useState("");
+  const [prompt, setPrompt] = useState("");
+  const [style, setStyle] = useState<string>("digital-art");
+  const [phase, setPhase] = useState<"idle" | "signing" | "queued" | "enhancing" | "generating" | "done" | "error">("idle");
+  const [queuePosition, setQueuePosition] = useState(0);
+  const [result, setResult] = useState<AiGenerateResult | null>(null);
+  const [error, setError] = useState("");
+  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`${API}/nft/ai/status`)
+      .then(r => (r.ok ? r.json() : Promise.reject(new Error("status"))))
+      .then(d => {
+        if (cancelled) return;
+        setAvailable(!!d.available);
+        setUnavailableReason(d.reason ?? "");
+      })
+      .catch(() => { if (!cancelled) { setAvailable(false); setUnavailableReason("AI generation is unavailable right now."); } });
+    return () => {
+      cancelled = true;
+      if (pollRef.current) clearInterval(pollRef.current);
+    };
+  }, []);
+
+  const busy = phase === "signing" || phase === "queued" || phase === "enhancing" || phase === "generating";
+  const isEvmActor = !!actorAddress && /^0x[0-9a-fA-F]{40}$/.test(actorAddress);
+
+  async function generate() {
+    setError(""); setResult(null);
+    const cleanPrompt = prompt.trim().replace(/\s+/g, " ");
+    if (cleanPrompt.length < 3) { setError("Describe your artwork in at least 3 characters."); return; }
+    if (cleanPrompt.length > 500) { setError("Prompt must be 500 characters or less."); return; }
+    if (!isEvmActor || !actorAddress) {
+      setError("Connect an EVM wallet to generate — signed authorization is required and non-EVM wallets are not supported yet.");
+      return;
+    }
+    setPhase("signing");
+    try {
+      const context = { address: actorAddress.toLowerCase(), prompt: cleanPrompt, style };
+      const challengeRes = await fetch(`${API}/social/challenge`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ address: actorAddress, action: "nft-ai-generate", context }),
+      });
+      const challenge = await challengeRes.json().catch(() => ({}));
+      if (!challengeRes.ok) throw new Error(challenge.error ?? "Failed to obtain signing challenge");
+      const signature = await signWalletMessage(actorAddress, provider ?? undefined, challenge.message);
+
+      const res = await fetch(`${API}/nft/ai/generate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          address: actorAddress, prompt: cleanPrompt, style,
+          nonce: challenge.nonce, signature,
+        }),
+      });
+      const job = await res.json().catch(() => ({}));
+      if (res.status === 503) {
+        setAvailable(false);
+        setUnavailableReason(job.error ?? "AI generation is unavailable on this server.");
+        setPhase("idle");
+        return;
+      }
+      if (!res.ok) throw new Error(job.error ?? "Failed to start generation");
+      setPhase(job.status ?? "queued");
+      setQueuePosition(job.queuePosition ?? 0);
+      poll(job.jobId, actorAddress);
+    } catch (err: any) {
+      setPhase("error");
+      setError(err?.message ?? "Generation failed");
+    }
+  }
+
+  function poll(jobId: string, address: string) {
+    if (pollRef.current) clearInterval(pollRef.current);
+    const startedAt = Date.now();
+    pollRef.current = setInterval(async () => {
+      try {
+        const r = await fetch(`${API}/nft/ai/generate/${encodeURIComponent(jobId)}?address=${encodeURIComponent(address)}`);
+        const job = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(job.error ?? "Lost track of this generation job");
+        setQueuePosition(job.queuePosition ?? 0);
+        if (job.status === "done" && job.result) {
+          if (pollRef.current) clearInterval(pollRef.current);
+          setResult(job.result);
+          setPhase("done");
+        } else if (job.status === "error") {
+          if (pollRef.current) clearInterval(pollRef.current);
+          setPhase("error");
+          setError(job.error ?? "Image generation failed. Please try again.");
+        } else {
+          setPhase(job.status);
+          if (Date.now() - startedAt > 15 * 60_000) {
+            if (pollRef.current) clearInterval(pollRef.current);
+            setPhase("error");
+            setError("Generation timed out. Please try again.");
+          }
+        }
+      } catch (err: any) {
+        if (pollRef.current) clearInterval(pollRef.current);
+        setPhase("error");
+        setError(err?.message ?? "Lost track of this generation job");
+      }
+    }, 3000);
+  }
+
+  return (
+    <div className="rounded-2xl border border-border p-4 space-y-3" style={{ background: "rgba(0,255,136,0.04)" }}>
+      <div className="flex items-center gap-2">
+        <Sparkles size={16} style={{ color: "#00ff88" }} />
+        <h3 className="text-sm font-bold text-foreground">Generate with AI</h3>
+        <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-muted/40 text-muted-foreground">local engine</span>
+      </div>
+
+      {available === false ? (
+        <p className="text-xs text-muted-foreground">
+          {unavailableReason || "AI generation is unavailable on this server."} You can still create a post with your own image below.
+        </p>
+      ) : (
+        <>
+          <textarea value={prompt} onChange={e => setPrompt(e.target.value)} rows={2} maxLength={500}
+            placeholder="Describe your artwork… e.g. a golden fox keeper guarding a neon gate"
+            disabled={busy || available === null}
+            className="w-full px-3 py-2.5 rounded-xl text-sm bg-muted/30 border border-border text-foreground outline-none focus:border-primary resize-none disabled:opacity-50" />
+          <div className="flex gap-2">
+            <select value={style} onChange={e => setStyle(e.target.value)} disabled={busy}
+              aria-label="Art style"
+              className="px-3 py-2.5 rounded-xl text-sm bg-muted/30 border border-border text-foreground outline-none disabled:opacity-50">
+              {AI_STYLES.map(s => <option key={s} value={s}>{s}</option>)}
+            </select>
+            <button type="button" onClick={generate} disabled={busy || available === null}
+              className="flex-1 py-2.5 rounded-xl text-sm font-bold disabled:opacity-50 transition-all flex items-center justify-center gap-1.5"
+              style={{ background: "#00ff88", color: "#000" }}>
+              <Sparkles size={14} />
+              {phase === "signing" ? "Sign in your wallet…"
+                : phase === "queued" ? `Queued${queuePosition > 0 ? ` (#${queuePosition})` : ""}…`
+                : phase === "enhancing" ? "Enhancing prompt…"
+                : phase === "generating" ? "Generating image…"
+                : available === null ? "Checking availability…"
+                : "Generate"}
+            </button>
+          </div>
+          {busy && phase !== "signing" && (
+            <p className="text-[11px] text-muted-foreground">
+              Jobs run one at a time on a local device — this can take a few minutes
+              {phase === "queued" && queuePosition > 0 ? ` (${queuePosition} ahead of you)` : ""}. Keep this tab open.
+            </p>
+          )}
+          {!isEvmActor && (
+            <p className="text-[11px] text-muted-foreground">
+              Connect an EVM wallet to generate — you'll sign a free authorization message (no transaction, no gas).
+            </p>
+          )}
+          {error && <p className="text-xs text-red-400">{error}</p>}
+          {phase === "done" && result && (
+            <div className="space-y-2">
+              <div className="rounded-xl overflow-hidden border border-border" style={{ aspectRatio: "1/1", maxWidth: 280 }}>
+                <img src={sanitizeImageUrl(result.imageDataUri)} alt={result.metadata.title} className="w-full h-full object-cover" />
+              </div>
+              <div>
+                <p className="text-sm font-bold text-foreground">{result.metadata.title}</p>
+                <p className="text-xs text-muted-foreground">{result.metadata.description}</p>
+                {result.metadata.traits.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 mt-2">
+                    {result.metadata.traits.map((t, i) => (
+                      <span key={i} className="text-[10px] px-2 py-1 rounded-md bg-muted/40 text-muted-foreground">
+                        {t.trait_type}: <span className="text-foreground font-semibold">{t.value}</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <button type="button" onClick={() => onUse(result)}
+                className="w-full py-2.5 rounded-xl text-sm font-bold transition-all"
+                style={{ background: "#00ff88", color: "#000" }}>
+                Use for mint ↓
+              </button>
+              <p className="text-[11px] text-muted-foreground">
+                Fills the create form below — review the title, price and supply, then publish.
+              </p>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 function CreateTab({ onSuccess }: { onSuccess: () => void }) {
   const { address, provider, network, internalEvmAddress } = useWalletStore();
   const actorAddress = getNftProfileAddress({ address, provider, network, internalEvmAddress });
@@ -677,6 +896,17 @@ function CreateTab({ onSuccess }: { onSuccess: () => void }) {
     <div className="h-full overflow-y-auto px-4 py-4">
       <div className="max-w-2xl mx-auto space-y-4">
         <h2 className="text-lg font-bold text-foreground">Create Post</h2>
+        <AiGeneratePanel
+          actorAddress={actorAddress}
+          provider={provider}
+          onUse={(aiResult) => {
+            setTitle(aiResult.metadata.title.slice(0, 200));
+            setDesc(aiResult.metadata.description);
+            setCat("ai");
+            setValidatedImageUrl(aiResult.imageDataUri);
+            setError("");
+          }}
+        />
         {!address && (
           <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs"
                style={{ background: "rgba(255,170,0,0.12)", color: "#ffaa00" }}>

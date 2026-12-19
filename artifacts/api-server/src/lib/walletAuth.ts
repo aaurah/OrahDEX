@@ -1067,7 +1067,7 @@ export function verifyCreatorProfileSignature(params: {
 // allowing creator impersonation and priced mint posts under a victim.
 // The challenge binds action + actor + a hash of the canonical context
 // (target and payload essentials) recomputed server-side at mutation time.
-export type SocialMutationAction = "follow" | "post" | "like" | "comment" | "follow-official";
+export type SocialMutationAction = "follow" | "post" | "like" | "comment" | "follow-official" | "nft-ai-generate";
 interface SocialMutationNonce {
   nonce: string;
   message: string;
