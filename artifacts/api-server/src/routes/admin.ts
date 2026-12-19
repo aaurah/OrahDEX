@@ -49,6 +49,12 @@ import { sendMail, testSmtpConnection, getSmtpStatus, autoSetupTestEmail } from 
 import { updateMarketPrices, syncAllLEPairs } from "../lib/priceUpdater.js";
 import { processWithdrawal } from "../lib/withdrawalProcessor.js";
 import { normalizeLedgerAddress, normalizeLedgerAmount } from "../lib/ledger.js";
+import { requirePrivilegedLedgerPolicy } from "../lib/privilegedLedgerPolicy.mjs";
+import {
+  applyPrivilegedLedgerMutation,
+  ensurePrivilegedLedgerAuditTable,
+  insertPrivilegedLedgerAudit,
+} from "../lib/privilegedLedgerMutation.js";
 import { logger } from "../lib/logger.js";
 import { parseUnits, mulDiv, pow10 } from "../lib/money.js";
 import {
@@ -3475,6 +3481,8 @@ router.get("/user-exchange-balance/:address", requireAdminToken, async (req, res
  * Body: { action: "mint"|"burn", asset: string, amount: string, walletAddress: string, note?: string }
  */
 router.post("/mint-burn", requireAdminToken, async (req, res) => {
+  const policy = requirePrivilegedLedgerPolicy(req, res);
+  if (!policy) return;
   const { action, asset, amount, walletAddress, note } = req.body ?? {};
 
   const SUPPORTED_STABLES = ["USDT","USDC","BUSD","DAI","oUSD"];
@@ -3496,20 +3504,18 @@ router.post("/mint-burn", requireAdminToken, async (req, res) => {
     return;
   }
 
+  const client = await pool.connect();
   try {
-    const { creditAvailable, debitAvailable } = await import("../lib/ledger.js");
-
-    if (action === "mint") {
-      await creditAvailable(canonicalWalletAddress, asset, exactAmount, { allowReservedSystemIdentity: true }); // owner-only route
-    } else {
-      await debitAvailable(canonicalWalletAddress, asset, exactAmount, { allowReservedSystemIdentity: true }); // owner-only route
-    }
-
-    await pool.query(
-      `INSERT INTO mint_burn_log (action, asset, amount, wallet_address, note)
-       VALUES ($1, $2, $3, $4, $5)`,
-      [action, asset, exactAmount, canonicalWalletAddress, note ?? null]
-    );
+    await client.query("BEGIN");
+    // Owner-only route (reserved identities allowed as before); the
+    // audit row commits or rolls back with the balance change.
+    await applyPrivilegedLedgerMutation(client as any, {
+      action, asset, amount: exactAmount, walletAddress: canonicalWalletAddress,
+      route: "POST /admin/mint-burn",
+      reason: policy.reason!, reference: policy.reference,
+      principal: req.adminSession!.principal,
+    });
+    await client.query("COMMIT");
 
     res.json({
       success: true,
@@ -3522,12 +3528,15 @@ router.post("/mint-burn", requireAdminToken, async (req, res) => {
         : `Burned ${exactAmount} ${asset} from ${canonicalWalletAddress}`,
     });
   } catch (err: any) {
+    await client.query("ROLLBACK").catch(() => {});
     const isInsufficient = err.message?.startsWith("INSUFFICIENT_FUNDS");
     res.status(isInsufficient ? 400 : 500).json({
       error: isInsufficient
         ? `Insufficient ${asset} balance to burn that amount`
         : "Internal error — see server logs for details",
     });
+  } finally {
+    client.release();
   }
 });
 
@@ -3538,6 +3547,8 @@ router.post("/mint-burn", requireAdminToken, async (req, res) => {
  * Body: { action: "deposit"|"withdraw", walletAddress, asset, amount, note? }
  */
 router.post("/ledger-adjust", requireAdminToken, async (req, res) => {
+  const policy = requirePrivilegedLedgerPolicy(req, res);
+  if (!policy) return;
   const { action, walletAddress, asset, amount, note } = req.body ?? {};
 
   if (!action || !["deposit","withdraw"].includes(action))
@@ -3556,22 +3567,22 @@ router.post("/ledger-adjust", requireAdminToken, async (req, res) => {
     return;
   }
   const normalizedAsset = asset.trim().toUpperCase();
+  if (normalizedAsset.length > 20)
+    { res.status(400).json({ error: "asset symbol is too long" }); return; }
 
+  const client = await pool.connect();
   try {
-    const { creditAvailable, debitAvailable } = await import("../lib/ledger.js");
-
-    if (action === "deposit") {
-      await creditAvailable(canonicalWalletAddress, normalizedAsset, exactAmount, { allowReservedSystemIdentity: true }); // owner-only route
-    } else {
-      await debitAvailable(canonicalWalletAddress, normalizedAsset, exactAmount, { allowReservedSystemIdentity: true }); // owner-only route
-    }
-
-    // Audit log — reuse mint_burn_log table, mapping deposit→mint, withdraw→burn
-    await pool.query(
-      `INSERT INTO mint_burn_log (action, asset, amount, wallet_address, note)
-       VALUES ($1, $2, $3, $4, $5)`,
-      [action === "deposit" ? "mint" : "burn", normalizedAsset, exactAmount, canonicalWalletAddress, note ?? null]
-    );
+    await client.query("BEGIN");
+    // Audit log — reuse mint_burn_log, mapping deposit→mint,
+    // withdraw→burn, in the same transaction as the balance change.
+    await applyPrivilegedLedgerMutation(client as any, {
+      action: action === "deposit" ? "mint" : "burn",
+      asset: normalizedAsset, amount: exactAmount, walletAddress: canonicalWalletAddress,
+      route: "POST /admin/ledger-adjust",
+      reason: policy.reason!, reference: policy.reference,
+      principal: req.adminSession!.principal,
+    });
+    await client.query("COMMIT");
 
     res.json({
       success: true,
@@ -3584,12 +3595,15 @@ router.post("/ledger-adjust", requireAdminToken, async (req, res) => {
         : `Withdrew ${exactAmount} ${normalizedAsset} from ${canonicalWalletAddress}`,
     });
   } catch (err: any) {
+    await client.query("ROLLBACK").catch(() => {});
     const isInsufficient = err.message?.startsWith("INSUFFICIENT_FUNDS");
     res.status(isInsufficient ? 400 : 500).json({
       error: isInsufficient
         ? `Insufficient ${asset?.toUpperCase()} balance to withdraw that amount`
         : "Internal error — see server logs for details",
     });
+  } finally {
+    client.release();
   }
 });
 
@@ -3671,17 +3685,34 @@ router.get("/ledger-stats", requireAdminToken, async (req, res) => {
 // ── DELETE /admin/ledger-wipe-all ─────────────────────────────────────────────
 // Wipes ALL internal ledger balances. Requires confirmation token in body.
 router.delete("/ledger-wipe-all", requireAdminToken, async (req, res) => {
+  const policy = requirePrivilegedLedgerPolicy(req, res);
+  if (!policy) return;
   const { confirm } = req.body as { confirm?: string };
   if (confirm !== "WIPE_ALL_BALANCES") {
     res.status(400).json({ error: "Send { confirm: 'WIPE_ALL_BALANCES' } to confirm." });
     return;
   }
+  const client = await pool.connect();
   try {
-    const result = await pool.query("DELETE FROM user_balances");
+    await client.query("BEGIN");
+    await ensurePrivilegedLedgerAuditTable(client as any);
+    const result = await client.query("DELETE FROM user_balances");
+    // The wipe and its audit row commit together or not at all.
+    await insertPrivilegedLedgerAudit(client as any, {
+      action: "burn", asset: "ALL", amount: "0", walletAddress: "ALL_WALLETS",
+      route: "DELETE /admin/ledger-wipe-all",
+      reason: `${policy.reason!} (rowsDeleted=${result.rowCount ?? 0})`,
+      reference: policy.reference,
+      principal: req.adminSession!.principal,
+    });
+    await client.query("COMMIT");
     req.log.warn({ rowsDeleted: result.rowCount }, "admin: ledger-wipe-all executed");
     res.json({ success: true, rowsDeleted: result.rowCount });
   } catch (err: any) {
+    await client.query("ROLLBACK").catch(() => {});
     res.status(500).json({ error: "Internal server error" });
+  } finally {
+    client.release();
   }
 });
 
@@ -4196,27 +4227,45 @@ router.get("/seeded-pool/summary", requireAdminToken, async (req, res) => {
    column — effectively the platform pulling back its liquidity.
 ──────────────────────────────────────────────────────────────────────────────── */
 router.post("/seeded-pool/reclaim", requireAdminToken, async (req, res) => {
+  const policy = requirePrivilegedLedgerPolicy(req, res);
+  if (!policy) return;
+  const client = await pool.connect();
   try {
+    await client.query("BEGIN");
+    await ensurePrivilegedLedgerAuditTable(client as any);
     const { asset } = req.body ?? {};
     let result;
     if (asset) {
       const sym = (asset as string).toUpperCase();
-      result = await pool.query(
+      result = await client.query(
         `UPDATE user_balances
             SET updated_at  = now()
           WHERE asset_symbol = $1 AND available > 0`,
         [sym],
       );
     } else {
-      result = await pool.query(
+      result = await client.query(
         `UPDATE user_balances
             SET updated_at  = now()`,
       );
     }
+    await insertPrivilegedLedgerAudit(client as any, {
+      action: "burn",
+      asset: asset ? String(asset).toUpperCase().slice(0, 20) : "ALL",
+      amount: "0", walletAddress: "SEEDED_POOL",
+      route: "POST /admin/seeded-pool/reclaim",
+      reason: `${policy.reason!} (rowsAffected=${result.rowCount ?? 0})`,
+      reference: policy.reference,
+      principal: req.adminSession!.principal,
+    });
+    await client.query("COMMIT");
     req.log.info({ asset: asset ?? "ALL", rowsAffected: result.rowCount }, "admin: seeded pool reclaimed");
     res.json({ success: true, rowsAffected: result.rowCount });
   } catch (err: any) {
+    await client.query("ROLLBACK").catch(() => {});
     res.status(500).json({ error: "Internal server error" });
+  } finally {
+    client.release();
   }
 });
 

@@ -21,8 +21,6 @@ import { or, eq, desc, ne, and as andOp } from "drizzle-orm";
 import {
   settleSwap,
   getBalances,
-  creditAvailable,
-  debitAvailable,
   normalizeLedgerAddress,
   normalizeLedgerAmount,
 } from "../lib/ledger.js";
@@ -33,6 +31,8 @@ import crypto from "node:crypto";
 import { logger } from "../lib/logger.js";
 import { BSV_NET } from "../lib/bsvNetworkConfig.js";
 import { requireAdminToken } from "../middleware/adminAuth.js";
+import { requirePrivilegedLedgerPolicy } from "../lib/privilegedLedgerPolicy.mjs";
+import { applyPrivilegedLedgerMutation } from "../lib/privilegedLedgerMutation.js";
 import {
   buildExchangeAuthMessage,
   verifyEvmSignature,
@@ -727,6 +727,10 @@ router.post("/trade/exchange/advanced", async (req, res) => {
 
 // ── POST /trade/exchange/mint ───────────────────────────────────────────────────
 router.post("/trade/exchange/mint", requireAdminToken, async (req, res) => {
+  // Privileged ledger policy (A2): default-off emergency enable +
+  // kill switch + per-request confirmation/reason, audited in-tx.
+  const policy = requirePrivilegedLedgerPolicy(req, res);
+  if (!policy) return;
   const rawWalletAddress = req.body?.walletAddress;
   const asset = normalizeAssetSymbol(req.body?.asset) ?? "USDC";
   let walletAddress: string;
@@ -743,8 +747,18 @@ router.post("/trade/exchange/mint", requireAdminToken, async (req, res) => {
     return;
   }
 
+  const client = await pool.connect();
   try {
-    await creditAvailable(walletAddress, asset, amount);
+    // Preserve the reserved-identity refusal creditAvailable enforced.
+    assertLedgerIdentityAllowed(walletAddress);
+    await client.query("BEGIN");
+    await applyPrivilegedLedgerMutation(client as any, {
+      action: "mint", asset, amount, walletAddress,
+      route: "POST /trade/exchange/mint",
+      reason: policy.reason!, reference: policy.reference,
+      principal: req.adminSession!.principal,
+    });
+    await client.query("COMMIT");
     const balances = await getBalances(walletAddress);
     res.status(201).json({
       success: true,
@@ -755,13 +769,18 @@ router.post("/trade/exchange/mint", requireAdminToken, async (req, res) => {
       balances,
     });
   } catch (err: any) {
+    await client.query("ROLLBACK").catch(() => {});
     logger.error({ err: err?.message }, "trade/exchange/mint failed");
     res.status(500).json({ error: "Mint failed" });
+  } finally {
+    client.release();
   }
 });
 
 // ── POST /trade/exchange/burn ───────────────────────────────────────────────────
 router.post("/trade/exchange/burn", requireAdminToken, async (req, res) => {
+  const policy = requirePrivilegedLedgerPolicy(req, res);
+  if (!policy) return;
   const rawWalletAddress = req.body?.walletAddress;
   const asset = normalizeAssetSymbol(req.body?.asset) ?? "USDC";
   let walletAddress: string;
@@ -778,8 +797,17 @@ router.post("/trade/exchange/burn", requireAdminToken, async (req, res) => {
     return;
   }
 
+  const client = await pool.connect();
   try {
-    await debitAvailable(walletAddress, asset, amount);
+    assertLedgerIdentityAllowed(walletAddress);
+    await client.query("BEGIN");
+    await applyPrivilegedLedgerMutation(client as any, {
+      action: "burn", asset, amount, walletAddress,
+      route: "POST /trade/exchange/burn",
+      reason: policy.reason!, reference: policy.reference,
+      principal: req.adminSession!.principal,
+    });
+    await client.query("COMMIT");
     const balances = await getBalances(walletAddress);
     res.json({
       success: true,
@@ -790,12 +818,15 @@ router.post("/trade/exchange/burn", requireAdminToken, async (req, res) => {
       balances,
     });
   } catch (err: any) {
+    await client.query("ROLLBACK").catch(() => {});
     logger.error({ err: err?.message }, "trade/exchange/burn failed");
     if (err?.message?.includes("INSUFFICIENT_FUNDS")) {
       res.status(400).json({ error: "Internal server error", code: "INSUFFICIENT_FUNDS" });
     } else {
       res.status(500).json({ error: "Burn failed" });
     }
+  } finally {
+    client.release();
   }
 });
 

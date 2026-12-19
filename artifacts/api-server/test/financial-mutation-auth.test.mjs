@@ -7,6 +7,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import * as reservedLedgerIdentity from "../src/lib/reservedLedgerIdentity.mjs";
 import * as spotTradingFlags from "../src/lib/spotTradingFlags.mjs";
+import * as privilegedLedgerPolicy from "../src/lib/privilegedLedgerPolicy.mjs";
 
 const nodeRequire = createRequire(import.meta.url);
 const compile = source => ts.transpileModule(source, {
@@ -33,6 +34,13 @@ async function load(relativePath, dependencies, globals = {}) {
     require(name) {
       if (name.endsWith("reservedLedgerIdentity.mjs")) return reservedLedgerIdentity;
       if (name.endsWith("spotTradingFlags.mjs")) return spotTradingFlags;
+      if (name.endsWith("privilegedLedgerPolicy.mjs")) return privilegedLedgerPolicy;
+      if (name.endsWith("privilegedLedgerMutation.js")) return {
+        applyPrivilegedLedgerMutation: async () => { throw new Error("DB_REACHED"); },
+        debitAvailableCanonical: async () => { throw new Error("DB_REACHED"); },
+        ensurePrivilegedLedgerAuditTable: async () => { throw new Error("DB_REACHED"); },
+        insertPrivilegedLedgerAudit: async () => { throw new Error("DB_REACHED"); },
+      };
       if (name.endsWith("canonicalCredit.js")) return {
         creditBalanceCanonical: async () => { throw new Error("DB_REACHED"); },
         ensureBalanceCanonical: async () => { throw new Error("DB_REACHED"); },

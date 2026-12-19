@@ -14,12 +14,13 @@ export const SPOT_KILL_SWITCH_ENV: string;
 export const SPOT_DEFAULT_MAX_ORDER_NOTIONAL: string;
 
 export function spotKillSwitchActive(env?: Record<string, string | undefined>): boolean;
+export function spotKillSwitchAmbiguous(env?: Record<string, string | undefined>): boolean;
 export function spotGateDecision(
   capability: SpotCapability | string,
   env?: Record<string, string | undefined>,
 ): SpotGateDecision;
 export function spotReadinessStatus(env?: Record<string, string | undefined>): {
-  killSwitch: { env: string; active: boolean };
+  killSwitch: { env: string; active: boolean; ambiguous: boolean };
   capabilities: Record<string, { env: string; flagEnabled: boolean; allowed: boolean; code: string | null }>;
   limits: Record<string, unknown>;
   note: string;
@@ -44,3 +45,21 @@ export function evaluateOrderLimits(
   order: { symbol?: unknown; walletAddress?: unknown; quantity?: unknown; price?: unknown },
   env?: Record<string, string | undefined>,
 ): { allowed: boolean; code: string | null; error: string | null; notional?: string; limit?: string };
+
+export function planExecutionCappedFill(
+  fill: {
+    symbol?: unknown;
+    parties?: Array<{ walletAddress?: unknown; priorExecutedNotional?: unknown }>;
+    fillQuantity?: unknown;
+    fillPrice?: unknown;
+  },
+  env?: Record<string, string | undefined>,
+): {
+  allowed: boolean;
+  code: string | null;
+  error: string | null;
+  maxFillQuantity: string;
+  capped: boolean;
+  limit: string | null;
+  headroomNotional: string;
+};

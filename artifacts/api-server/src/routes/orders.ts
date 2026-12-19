@@ -62,6 +62,7 @@ import {
   spotGateDecision,
   evaluatePricedPair,
   evaluateOrderLimits,
+  planExecutionCappedFill,
 } from "../lib/spotTradingFlags.mjs";
 
 const router: IRouter = Router();
@@ -1294,6 +1295,100 @@ router.post("/orders", async (req, res) => {
           fillValueRaw = planned.quoteAmount;
         }
 
+        // ── Execution-time notional cap (re-audit 15 A4) ──────────────────
+        // Entry valuation (limit/last price) does not bound execution
+        // for sells or market orders, so re-apply the cap here on the
+        // actual fill price, cumulatively per order, for both parties.
+        // The maker's prior executed notional is persisted in
+        // orders.total once it has filled (see counter-order finalize
+        // below); take the max with filledQty × fillPrice so legacy
+        // rows whose total still holds the entry valuation fail closed
+        // (over-counted prior) rather than under-counted.
+        const makerFilledBeforeRaw = parseUnits(match.filledQuantity ?? "0", LEDGER_DECIMALS);
+        let makerPriorExecutedRaw = 0n;
+        let makerPriorKnown = true;
+        if (makerFilledBeforeRaw > 0n) {
+          try {
+            if (match.total == null) throw new Error("missing executed total");
+            const recordedRaw = parseUnits(String(match.total), LEDGER_DECIMALS);
+            const atFillPriceRaw = mulPriceQty({
+              priceRaw: fillPriceRaw,
+              priceDecimals: LEDGER_DECIMALS,
+              quantityRaw: makerFilledBeforeRaw,
+              quantityDecimals: LEDGER_DECIMALS,
+              outputDecimals: LEDGER_DECIMALS,
+              rounding: "ceil",
+            });
+            makerPriorExecutedRaw = recordedRaw > atFillPriceRaw ? recordedRaw : atFillPriceRaw;
+          } catch {
+            makerPriorKnown = false;
+          }
+        }
+        const executionCap = planExecutionCappedFill(
+          {
+            symbol,
+            parties: [
+              {
+                walletAddress: body.walletAddress,
+                priorExecutedNotional: formatUnits(totalFillValueRaw, LEDGER_DECIMALS),
+              },
+              ...(match.walletAddress === BOT_ADDRESS
+                ? []
+                : [{
+                    walletAddress: match.walletAddress,
+                    // Unknown prior state must fail closed, never read as 0.
+                    priorExecutedNotional: makerPriorKnown
+                      ? formatUnits(makerPriorExecutedRaw, LEDGER_DECIMALS)
+                      : "unknown",
+                  }]),
+            ],
+            fillQuantity: formatUnits(fillQtyRaw, LEDGER_DECIMALS),
+            fillPrice: formatUnits(fillPriceRaw, LEDGER_DECIMALS),
+          },
+          process.env,
+        );
+        if (!executionCap.allowed) {
+          req.log.warn(
+            { incomingId: id, matchId: match.id, code: executionCap.code, limit: executionCap.limit },
+            "orders: fill blocked by execution notional cap — skipping match",
+          );
+          continue;
+        }
+        if (executionCap.capped) {
+          // Escrow fills settle a planned quote amount on-chain;
+          // truncating quantity here would desync that plan, so skip
+          // the match instead of settling a re-priced partial.
+          if (bothEvmOrderbookEscrow) {
+            req.log.warn(
+              { incomingId: id, matchId: match.id, limit: executionCap.limit },
+              "orders: escrow fill exceeds execution notional cap — skipping match",
+            );
+            continue;
+          }
+          fillQtyRaw = parseUnits(executionCap.maxFillQuantity, LEDGER_DECIMALS);
+          if (fillQtyRaw <= 0n) continue;
+          fillValueRaw = mulPriceQty({
+            priceRaw: fillPriceRaw,
+            priceDecimals: LEDGER_DECIMALS,
+            quantityRaw: fillQtyRaw,
+            quantityDecimals: LEDGER_DECIMALS,
+            outputDecimals: LEDGER_DECIMALS,
+            rounding: "ceil",
+          });
+        }
+        // Defence in depth: the settled quote amount itself (escrow
+        // plans can differ from qty × price) must fit the headroom.
+        if (
+          executionCap.headroomNotional !== "unlimited" &&
+          fillValueRaw > parseUnits(executionCap.headroomNotional, LEDGER_DECIMALS)
+        ) {
+          req.log.warn(
+            { incomingId: id, matchId: match.id, limit: executionCap.limit },
+            "orders: fill value exceeds execution cap headroom — skipping match",
+          );
+          continue;
+        }
+
         // Exact values for settlement; legacy numeric mirrors for existing loop accounting.
         const fillQtyStr = formatUnits(fillQtyRaw, LEDGER_DECIMALS);
         const fillPriceStr = formatUnits(fillPriceRaw, LEDGER_DECIMALS);
@@ -1668,6 +1763,11 @@ router.post("/orders", async (req, res) => {
               status:            isMatchFullyFilled ? "filled" : "open",
               filledQuantity:    formatUnits(newMatchFilledRaw, LEDGER_DECIMALS),
               remainingQuantity: formatUnits(newMatchRemainingRaw, LEDGER_DECIMALS),
+              // Persist cumulative EXECUTED notional (A4): the next
+              // matching pass reads it as this order's prior executed
+              // total, so the cap binds across partial fills, not just
+              // within one request.
+              total:             formatUnits(makerPriorExecutedRaw + fillValueRaw, LEDGER_DECIMALS),
               txid:              broadcastTxid,
               matchedOrderId:    id,
               updatedAt:         new Date(),

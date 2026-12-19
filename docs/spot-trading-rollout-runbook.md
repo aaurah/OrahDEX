@@ -79,6 +79,29 @@ must never silently drop a cap mid-rollout. Exceeding a cap returns `403`
 `SPOT_ORDER_LIMIT_EXCEEDED`; outside an allowlist returns `403`
 `PAIR_NOT_IN_ROLLOUT` / `USER_NOT_IN_ROLLOUT`.
 
+The cap is also an **execution cap** (re-audit 15 A4): entry valuation
+(limit/last price) does not bound a sell or market fill, so the matcher
+re-applies the cap on the actual fill price, cumulatively per order
+across partial fills (prior executed notional is persisted in
+`orders.total`), for both parties, truncating or skipping fills that
+would exceed it. Legacy partially-filled orders whose `total` still
+holds the entry valuation over-count prior execution and may need
+cancel/replace after a cap is introduced or lowered.
+
+Kill-switch parsing is fail-closed (A6): only unset or exactly
+`TRADING_KILL_SWITCH=false` means off; `true` or any ambiguous value
+(`TRUE`, `1`, `yes`, whitespace, …) halts trading, deposit crediting,
+withdrawals **and** privileged ledger mutations. Readiness reports
+`spotFlags.killSwitch.ambiguous` when the value is misspelled.
+
+Privileged ledger mutations (exchange/admin mint-burn, ledger-adjust,
+balance-adjust, ledger wipe, seeded-pool reclaim) are default-off
+behind `PRIVILEGED_LEDGER_MUTATIONS_ENABLED=true` (emergency only,
+then off again), require the owner admin session as before plus a
+per-request `confirmPrivilegedLedgerMutation: "PRIVILEGED_LEDGER_MUTATION"`
+and a reason, and write the audit row (`mint_burn_log`, with admin
+principal) in the same transaction as the balance change.
+
 Current flag/limit state is visible (counts only, no wallet lists) at
 `GET /api/trading/readiness?symbol=BTC/USDT` under `spotFlags`.
 

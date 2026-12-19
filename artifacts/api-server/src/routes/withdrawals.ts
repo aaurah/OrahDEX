@@ -30,6 +30,8 @@ import {
 import { verifyWalletRequestProof } from "../lib/walletRequestAuth.js";
 import { BoundedMap } from "../lib/boundedMap.js";
 import { spotGateDecision } from "../lib/spotTradingFlags.mjs";
+import { requirePrivilegedLedgerPolicy } from "../lib/privilegedLedgerPolicy.mjs";
+import { applyPrivilegedLedgerMutation } from "../lib/privilegedLedgerMutation.js";
 
 const router: IRouter = Router();
 
@@ -803,6 +805,8 @@ router.patch(["/withdrawals/:id", "/admin/withdrawals/:id/status"], requireAdmin
 // ── POST /admin/balance-adjust ────────────────────────────────────────────────
 // Admin: manually credit or deduct a user's internal balance for a given asset.
 router.post("/admin/balance-adjust", requireAdminToken, async (req, res) => {
+  const policy = requirePrivilegedLedgerPolicy(req, res);
+  if (!policy) return;
   const { walletAddress, asset, amount, type, reason } = req.body as {
     walletAddress: string; asset: string; amount: string; type: "credit" | "deduct"; reason?: string;
   };
@@ -830,39 +834,33 @@ router.post("/admin/balance-adjust", requireAdminToken, async (req, res) => {
   }
   const amountExact = formatUnits(amountRaw, 18);
 
+  if (typeof asset !== "string" || asset.trim().length > 20) {
+    res.status(400).json({ error: "asset symbol is too long" });
+    return;
+  }
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-
-    if (type === "deduct") {
-      const { rows } = await client.query<{ available: string }>(
-        `SELECT available FROM user_balances WHERE wallet_address = $1::varchar AND asset_symbol = $2::varchar FOR UPDATE`,
-        [walletAddress, asset],
-      );
-      const availableRaw = parseUnits(rows[0]?.available ?? "0", 18);
-      if (availableRaw < amountRaw) {
-        await client.query("ROLLBACK");
-        res.status(400).json({
-          error: `Insufficient balance: ${formatUnits(availableRaw, 18)} ${asset} available`,
-        });
-        return;
-      }
-      await client.query(
-        `UPDATE user_balances SET available = available - $1::numeric, updated_at = now()
-         WHERE wallet_address = $2::varchar AND asset_symbol = $3::varchar`,
-        [amountExact, walletAddress, asset],
-      );
-    } else {
-      await creditBalanceCanonical(client, walletAddress, asset, amountExact);
-    }
-
+    // Same-transaction audit (mint_burn_log); previously this route
+    // adjusted balances with only a server log line.
+    await applyPrivilegedLedgerMutation(client as any, {
+      action: type === "credit" ? "mint" : "burn",
+      asset, amount: amountExact, walletAddress,
+      route: "POST /admin/balance-adjust",
+      reason: policy.reason!, reference: policy.reference,
+      principal: req.adminSession!.principal,
+    });
     await client.query("COMMIT");
     req.log.info({ walletAddress, asset, amount: amountExact, type, reason }, "admin: manual balance adjustment");
     res.json({ success: true, walletAddress, asset, amount: Number(amountExact), amountExact, type });
-  } catch (err) {
+  } catch (err: any) {
     await client.query("ROLLBACK").catch(() => {});
     req.log.error({ err }, "admin/balance-adjust: failed");
-    res.status(500).json({ error: "Balance adjustment failed" });
+    if (String(err?.message ?? "").startsWith("INSUFFICIENT_FUNDS")) {
+      res.status(400).json({ error: `Insufficient balance to deduct ${amountExact} ${asset}` });
+    } else {
+      res.status(500).json({ error: "Balance adjustment failed" });
+    }
   } finally {
     client.release();
   }
