@@ -18,7 +18,8 @@ import {
   sendPayment,
   getChannelBalance,
 } from "../lib/lightningClient.js";
-import { creditAvailable, debitAvailable } from "../lib/ledger.js";
+import { creditAvailable } from "../lib/ledger.js";
+import { debitAvailableCanonical } from "../lib/privilegedLedgerMutation.js";
 import { creditBalanceCanonical } from "../lib/canonicalCredit.js";
 import { spotGateDecision } from "../lib/spotTradingFlags.mjs";
 import { claimLightningInvoice, type LightningClaimResult } from "../lib/lightningClaim.js";
@@ -258,8 +259,24 @@ router.post("/lightning/withdraw", async (req, res) => {
   const btcAmount = (amountSat / 1e8).toFixed(8);
 
   try {
-    // Debit BTC balance before sending (throws INSUFFICIENT_FUNDS if balance too low)
-    await debitAvailable(walletAddress.toLowerCase(), "BTC", btcAmount);
+    // Debit BTC before sending, excluding seeded/mock BTC: only
+    // max(available - seeded, 0) is withdrawable, exactly as on the
+    // regular withdrawal path. Seeded demo BTC must never leave via
+    // Lightning (re-audit 15 Group A2).
+    const debitClient = await pool.connect();
+    try {
+      await debitClient.query("BEGIN");
+      await debitAvailableCanonical(
+        debitClient as any, walletAddress.toLowerCase(), "BTC", btcAmount,
+        { excludeSeeded: true },
+      );
+      await debitClient.query("COMMIT");
+    } catch (debitErr) {
+      await debitClient.query("ROLLBACK").catch(() => {});
+      throw debitErr;
+    } finally {
+      debitClient.release();
+    }
 
     // Send Lightning payment
     let payment;

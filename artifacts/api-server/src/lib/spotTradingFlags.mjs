@@ -14,7 +14,13 @@
  *   DEPOSIT_CREDITING_ENABLED  crediting deposits to the internal ledger
  *   WITHDRAWALS_ENABLED        creating / processing withdrawals
  *   TRADING_KILL_SWITCH        "true" blocks all three, whatever the
- *                              individual flags say (emergency stop)
+ *                              individual flags say (emergency stop).
+ *                              Only unset or exactly "false" means the
+ *                              switch is off: an operator who typed
+ *                              "TRUE", "1", "yes", " true" or any other
+ *                              ambiguous value intended to stop trading,
+ *                              so every other present value is treated
+ *                              as KILLED (re-audit 15 A6, fail-closed).
  *
  * These flags are an ADDITIONAL gate. They never resurrect a path that is
  * hard-disabled in code (CR-1 futures/staking/LP/P2P, the removed exchange
@@ -53,8 +59,23 @@ function flagOn(env, name) {
   return env?.[name] === "true";
 }
 
+/**
+ * Kill-switch parsing is deliberately asymmetric (A6): enabling a
+ * capability requires exactly "true", but DISABLING the kill switch
+ * requires exactly "false" (or the var being unset). Any other present
+ * value — "TRUE", "1", "yes", "on", " true", "", "0", garbage — is an
+ * ambiguous operator intent and fails closed as KILLED, never as live.
+ */
 export function spotKillSwitchActive(env = {}) {
-  return flagOn(env, SPOT_KILL_SWITCH_ENV);
+  const value = env?.[SPOT_KILL_SWITCH_ENV];
+  if (value === undefined || value === "false") return false;
+  return true;
+}
+
+/** True when the kill switch is active only because its value is ambiguous. */
+export function spotKillSwitchAmbiguous(env = {}) {
+  const value = env?.[SPOT_KILL_SWITCH_ENV];
+  return value !== undefined && value !== "false" && value !== "true";
 }
 
 /**
@@ -112,7 +133,13 @@ export function spotReadinessStatus(env = {}) {
   }
   const limits = parseSpotLimitConfig(env);
   return {
-    killSwitch: { env: SPOT_KILL_SWITCH_ENV, active: spotKillSwitchActive(env) },
+    killSwitch: {
+      env: SPOT_KILL_SWITCH_ENV,
+      active: spotKillSwitchActive(env),
+      // An ambiguous value (not unset/"false"/"true") also kills; surface
+      // that so the operator fixes the spelling instead of guessing.
+      ambiguous: spotKillSwitchAmbiguous(env),
+    },
     capabilities: caps,
     limits: limits.error
       ? { valid: false, error: limits.error }
@@ -356,6 +383,15 @@ export function parseSpotLimitConfig(env = {}) {
   };
 }
 
+/** Tightest finite cap for one (pair, user); null = explicitly unlimited. */
+function effectiveCapRawFor(config, normalized, user) {
+  const caps = [config.maxOrderNotionalRaw];
+  if (Object.hasOwn(config.perPair, normalized)) caps.push(config.perPair[normalized]);
+  if (Object.hasOwn(config.perUser, user)) caps.push(config.perUser[user]);
+  const finiteCaps = caps.filter((c) => c > 0n);
+  return finiteCaps.length ? finiteCaps.reduce((a, b) => (a < b ? a : b)) : null;
+}
+
 /**
  * Evaluate rollout allowlists + notional caps for one order.
  * `price` must be the server-side effective price (signed limit/stop
@@ -383,11 +419,7 @@ export function evaluateOrderLimits({ symbol, walletAddress, quantity, price } =
     return { allowed: false, code: "SPOT_ORDER_NOTIONAL_INVALID", error: "Order quantity and server price must be positive decimals." };
   }
   const notionalRaw = (quantityRaw * priceRaw) / 10n ** 18n;
-  const caps = [config.maxOrderNotionalRaw];
-  if (Object.hasOwn(config.perPair, normalized)) caps.push(config.perPair[normalized]);
-  if (Object.hasOwn(config.perUser, user)) caps.push(config.perUser[user]);
-  const finiteCaps = caps.filter((c) => c > 0n);
-  const effectiveCapRaw = finiteCaps.length ? finiteCaps.reduce((a, b) => (a < b ? a : b)) : null;
+  const effectiveCapRaw = effectiveCapRawFor(config, normalized, user);
   const notional = formatRawDecimal(notionalRaw);
   if (effectiveCapRaw !== null && notionalRaw > effectiveCapRaw) {
     return {
@@ -404,5 +436,102 @@ export function evaluateOrderLimits({ symbol, walletAddress, quantity, price } =
     error: null,
     notional,
     limit: effectiveCapRaw === null ? "unlimited" : formatRawDecimal(effectiveCapRaw),
+  };
+}
+
+// ── Execution-time notional cap (re-audit 15 A4) ────────────────────────────
+// The entry cap values an order at its limit price (or the last price for
+// market orders). That is NOT an execution bound for sells or market
+// orders: a sell limit priced at 1 can fill against a resting buy at
+// 60,000, and a market order fills at whatever the book holds, not at
+// lastPrice. The cap must therefore be re-applied at fill time, on the
+// ACTUAL fill price, cumulatively per order (prior executed notional +
+// this fill), for BOTH parties. This planner returns the largest fill
+// quantity that keeps every party within their effective cap; the
+// matcher truncates to it (or skips the match when it is zero).
+// Fail-closed: malformed config, price, quantity, prior-notional, an
+// unlisted pair/user, or a missing party all yield maxFillQuantity "0".
+
+export function planExecutionCappedFill(
+  { symbol, parties, fillQuantity, fillPrice } = {},
+  env = {},
+) {
+  const refuse = (code, error) => ({
+    allowed: false,
+    code,
+    error,
+    maxFillQuantity: "0",
+    capped: true,
+    limit: null,
+    headroomNotional: "0",
+  });
+  const config = parseSpotLimitConfig(env);
+  if (config.error) {
+    return refuse(
+      "SPOT_LIMIT_CONFIG_INVALID",
+      `Spot limit configuration is invalid: ${config.error}`,
+    );
+  }
+  const normalized = normalizePairSymbol(symbol);
+  if (!normalized) return refuse("PAIR_NOT_PRICED", "Invalid pair symbol.");
+  if (config.pairAllowlist.length && !config.pairAllowlist.includes(normalized)) {
+    return refuse("PAIR_NOT_IN_ROLLOUT", `Pair ${normalized} is not in the current spot rollout.`);
+  }
+  const fillQuantityRaw = parseDecimalToRaw(fillQuantity);
+  const fillPriceRaw = parseDecimalToRaw(fillPrice);
+  if (
+    fillQuantityRaw === null || fillQuantityRaw <= 0n ||
+    fillPriceRaw === null || fillPriceRaw <= 0n
+  ) {
+    return refuse(
+      "SPOT_ORDER_NOTIONAL_INVALID",
+      "Fill quantity and fill price must be positive decimals.",
+    );
+  }
+  if (!Array.isArray(parties) || parties.length === 0) {
+    return refuse("SPOT_USER_REQUIRED", "At least one order party is required.");
+  }
+  let maxFillQuantityRaw = fillQuantityRaw;
+  let tightestLimitRaw = null;
+  let tightestHeadroomRaw = null;
+  for (const party of parties) {
+    const user = String(party?.walletAddress ?? "").trim().toLowerCase();
+    if (!user) return refuse("SPOT_USER_REQUIRED", "A wallet address is required for every party.");
+    if (config.userAllowlist.length && !config.userAllowlist.includes(user)) {
+      return refuse("USER_NOT_IN_ROLLOUT", "A party to this fill is not in the current spot rollout.");
+    }
+    // Prior executed notional must be exact and known; unknown or
+    // malformed prior state fails closed rather than assuming zero.
+    const priorRaw = parseDecimalToRaw(party?.priorExecutedNotional ?? "0");
+    if (priorRaw === null) {
+      return refuse(
+        "SPOT_ORDER_NOTIONAL_INVALID",
+        "Prior executed notional for a party is not a valid decimal.",
+      );
+    }
+    const capRaw = effectiveCapRawFor(config, normalized, user);
+    if (capRaw === null) continue; // explicitly unlimited for this party
+    if (tightestLimitRaw === null || capRaw < tightestLimitRaw) tightestLimitRaw = capRaw;
+    const headroomRaw = capRaw > priorRaw ? capRaw - priorRaw : 0n;
+    if (tightestHeadroomRaw === null || headroomRaw < tightestHeadroomRaw) {
+      tightestHeadroomRaw = headroomRaw;
+    }
+    // Largest quantity whose fill value (rounded UP, as settlement
+    // does) still fits the remaining headroom.
+    const partyMaxRaw = (headroomRaw * 10n ** 18n) / fillPriceRaw;
+    if (partyMaxRaw < maxFillQuantityRaw) maxFillQuantityRaw = partyMaxRaw;
+  }
+  return {
+    allowed: maxFillQuantityRaw > 0n,
+    code: maxFillQuantityRaw > 0n ? null : "SPOT_ORDER_LIMIT_EXCEEDED",
+    error: maxFillQuantityRaw > 0n
+      ? null
+      : "Executed notional for this order has reached the current spot limit.",
+    maxFillQuantity: formatRawDecimal(maxFillQuantityRaw),
+    capped: maxFillQuantityRaw < fillQuantityRaw,
+    limit: tightestLimitRaw === null ? "unlimited" : formatRawDecimal(tightestLimitRaw),
+    headroomNotional: tightestHeadroomRaw === null
+      ? "unlimited"
+      : formatRawDecimal(tightestHeadroomRaw),
   };
 }
