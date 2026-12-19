@@ -418,7 +418,7 @@ export function spotPilotDecision(env = {}) {
     return { allowed: false, code: "SPOT_PILOT_LEDGER_ENABLED", error: "Ledger deposits and withdrawals must remain disabled for this wallet-only pilot." };
   }
   const config = parseSpotLimitConfig(env);
-  if (config.error || !env.SPOT_MAX_ORDER_NOTIONAL || !config.maxOrderNotionalRaw || !config.pairAllowlist?.length || !config.userAllowlist?.length) {
+  if (config.error || !String(env.SPOT_MAX_ORDER_NOTIONAL ?? "").trim() || !config.maxOrderNotionalRaw || !config.pairAllowlist?.length || !config.userAllowlist?.length) {
     return { allowed: false, code: "SPOT_PILOT_LIMITS_REQUIRED", error: "Explicit finite nonzero notional cap and nonempty wallet/pair allowlists are required." };
   }
   return { allowed: true, code: null, error: null };

@@ -17,7 +17,7 @@ test("spot pilot requires explicit approval, finite cap, both allowlists and no 
     { TRADING_KILL_SWITCH: "1" }, { TRADING_KILL_SWITCH: undefined },
     { EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED: undefined },
     { SPOT_MAX_ORDER_NOTIONAL: "0" }, { SPOT_MAX_ORDER_NOTIONAL: undefined },
-    { SPOT_MAX_ORDER_NOTIONAL: "invalid" }, { SPOT_TRADING_PAIR_ALLOWLIST: "" },
+    { SPOT_MAX_ORDER_NOTIONAL: "   " }, { SPOT_MAX_ORDER_NOTIONAL: "invalid" }, { SPOT_TRADING_PAIR_ALLOWLIST: "" },
     { SPOT_TRADING_USER_ALLOWLIST: "" }, { DEPOSIT_CREDITING_ENABLED: "true" },
     { WITHDRAWALS_ENABLED: "true" },
   ].map(override => ({...approved, ...override}))]) assert.equal(spotPilotDecision(env).allowed, false);
