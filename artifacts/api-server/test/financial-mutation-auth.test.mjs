@@ -6,6 +6,7 @@ import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
 import * as reservedLedgerIdentity from "../src/lib/reservedLedgerIdentity.mjs";
+import * as spotTradingFlags from "../src/lib/spotTradingFlags.mjs";
 
 const nodeRequire = createRequire(import.meta.url);
 const compile = source => ts.transpileModule(source, {
@@ -31,6 +32,7 @@ async function load(relativePath, dependencies, globals = {}) {
     process: { env: {} },
     require(name) {
       if (name.endsWith("reservedLedgerIdentity.mjs")) return reservedLedgerIdentity;
+      if (name.endsWith("spotTradingFlags.mjs")) return spotTradingFlags;
       if (name.endsWith("canonicalCredit.js")) return {
         creditBalanceCanonical: async () => { throw new Error("DB_REACHED"); },
         ensureBalanceCanonical: async () => { throw new Error("DB_REACHED"); },
@@ -350,7 +352,7 @@ test("withdrawal asset/network mismatches fail before signature checks or balanc
     },
     "../lib/walletRequestAuth.js": { verifyWalletRequestProof() {} },
     "../lib/boundedMap.js": { BoundedMap: class extends Map { constructor(_limit) { super(); } } },
-  });
+  }, { process: { env: { WITHDRAWALS_ENABLED: "true" } } });
   const res = response();
   await harness.routes.get("POST /withdrawals")({
     body: {

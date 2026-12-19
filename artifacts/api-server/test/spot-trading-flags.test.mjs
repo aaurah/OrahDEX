@@ -1,0 +1,258 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import {
+  spotGateDecision,
+  spotReadinessStatus,
+  classifySpotRoute,
+  spotReadinessGate,
+  evaluatePricedPair,
+  evaluateOrderLimits,
+} from "../src/lib/spotTradingFlags.mjs";
+
+const ALL_ON = {
+  TRADING_ENABLED: "true",
+  DEPOSIT_CREDITING_ENABLED: "true",
+  WITHDRAWALS_ENABLED: "true",
+};
+
+function runGate(env, method, path, body) {
+  const gate = spotReadinessGate(() => env);
+  const res = {
+    statusCode: null,
+    body: null,
+    status(code) { this.statusCode = code; return this; },
+    json(payload) { this.body = payload; return this; },
+  };
+  let nextCalled = false;
+  gate({ method, path, body }, res, () => { nextCalled = true; });
+  return { res, nextCalled };
+}
+
+test("all three spot flags default OFF and only exact \"true\" enables", () => {
+  for (const capability of ["trading", "depositCrediting", "withdrawals"]) {
+    assert.equal(spotGateDecision(capability, {}).allowed, false, capability);
+    for (const value of ["false", "1", "TRUE", "yes", " true", "true ", ""]) {
+      const env = {
+        TRADING_ENABLED: value,
+        DEPOSIT_CREDITING_ENABLED: value,
+        WITHDRAWALS_ENABLED: value,
+      };
+      assert.equal(spotGateDecision(capability, env).allowed, false, `${capability}=${JSON.stringify(value)}`);
+    }
+    assert.equal(spotGateDecision(capability, ALL_ON).allowed, true, capability);
+  }
+  assert.equal(spotGateDecision("trading", {}).code, "SPOT_TRADING_DISABLED");
+  assert.equal(spotGateDecision("depositCrediting", {}).code, "DEPOSIT_CREDITING_DISABLED");
+  assert.equal(spotGateDecision("withdrawals", {}).code, "WITHDRAWALS_DISABLED");
+  // Unknown capability fails closed, never open.
+  assert.equal(spotGateDecision("futures", ALL_ON).allowed, false);
+});
+
+test("flags are separate: enabling one does not enable the others", () => {
+  const env = { TRADING_ENABLED: "true" };
+  assert.equal(spotGateDecision("trading", env).allowed, true);
+  assert.equal(spotGateDecision("depositCrediting", env).allowed, false);
+  assert.equal(spotGateDecision("withdrawals", env).allowed, false);
+});
+
+test("kill switch blocks all three even when every flag is on", () => {
+  const env = { ...ALL_ON, TRADING_KILL_SWITCH: "true" };
+  for (const capability of ["trading", "depositCrediting", "withdrawals"]) {
+    const d = spotGateDecision(capability, env);
+    assert.equal(d.allowed, false, capability);
+    assert.equal(d.code, "SPOT_KILL_SWITCH_ACTIVE", capability);
+    assert.equal(d.flagEnabled, true, "flag state still reported honestly");
+  }
+  // Kill switch itself is exact-"true" only.
+  assert.equal(spotGateDecision("trading", { ...ALL_ON, TRADING_KILL_SWITCH: "1" }).allowed, true);
+});
+
+test("gate middleware rejects spot mutations when off, before handlers", () => {
+  const blocked = [
+    ["POST", "/orders", "SPOT_TRADING_DISABLED"],
+    ["POST", "/ORDERS/", "SPOT_TRADING_DISABLED"],
+    ["POST", "/orders/oco", "SPOT_TRADING_DISABLED"],
+    ["POST", "/orders/abc-123/retry-sync", "SPOT_TRADING_DISABLED"],
+    ["POST", "/trade/exchange", "SPOT_TRADING_DISABLED"],
+    ["POST", "/trade/exchange/advanced", "SPOT_TRADING_DISABLED"],
+    ["POST", "/swap", "SPOT_TRADING_DISABLED"],
+    ["POST", "/universal-liquidity/execute", "SPOT_TRADING_DISABLED"],
+    ["POST", "/deposit/verify", "DEPOSIT_CREDITING_DISABLED"],
+    ["POST", "/deposit/bsv-verify", "DEPOSIT_CREDITING_DISABLED"],
+    ["POST", "/deposit/solana-verify", "DEPOSIT_CREDITING_DISABLED"],
+    ["POST", "/deposit/sweep-wallet", "DEPOSIT_CREDITING_DISABLED"],
+    ["POST", "/trade/wallet/settle", "DEPOSIT_CREDITING_DISABLED"],
+    ["POST", "/withdrawals", "WITHDRAWALS_DISABLED"],
+    ["POST", "/withdraw", "WITHDRAWALS_DISABLED"],
+    ["POST", "/admin/withdrawals/abc-123/retry", "WITHDRAWALS_DISABLED"],
+    ["POST", "/admin/retry-pending-withdrawals", "WITHDRAWALS_DISABLED"],
+    ["PATCH", "/admin/withdrawals/abc-123/status", "WITHDRAWALS_DISABLED"],
+  ];
+  for (const [method, path, code] of blocked) {
+    const body = method === "PATCH" ? { status: "completed" } : undefined;
+    const { res, nextCalled } = runGate({}, method, path, body);
+    assert.equal(res.statusCode, 503, `${method} ${path}`);
+    assert.equal(res.body.code, code, `${method} ${path}`);
+    assert.equal(nextCalled, false, `${method} ${path} must not reach its handler`);
+  }
+});
+
+test("exit paths and reads stay reachable while flags are off / kill switch on", () => {
+  const env = { ...ALL_ON, TRADING_KILL_SWITCH: "true" };
+  const open = [
+    ["DELETE", "/orders/abc-123", undefined], // order cancel
+    ["PATCH", "/withdrawals/abc-123", { status: "cancelled" }], // refund
+    ["PATCH", "/admin/withdrawals/abc-123/status", { status: "cancelled" }],
+    ["GET", "/orders", undefined],
+    ["GET", "/deposit/history", undefined],
+    ["POST", "/withdraw/challenge", undefined],
+    ["POST", "/orders/bsv-challenge", undefined],
+    ["POST", "/swap/quote", undefined],
+    ["POST", "/buy/execute", undefined], // provider-backed, separate route
+  ];
+  for (const [method, path, body] of open) {
+    assert.equal(runGate(env, method, path, body).nextCalled, true, `${method} ${path}`);
+    assert.equal(runGate({}, method, path, body).nextCalled, true, `${method} ${path} (flags off)`);
+  }
+});
+
+test("gate middleware passes gated routes only when their own flag is on", () => {
+  assert.equal(runGate(ALL_ON, "POST", "/orders").nextCalled, true);
+  assert.equal(runGate(ALL_ON, "POST", "/withdrawals").nextCalled, true);
+  assert.equal(runGate({ TRADING_ENABLED: "true" }, "POST", "/orders").nextCalled, true);
+  assert.equal(runGate({ TRADING_ENABLED: "true" }, "POST", "/withdrawals").nextCalled, false);
+  const killed = runGate({ ...ALL_ON, TRADING_KILL_SWITCH: "true" }, "POST", "/orders");
+  assert.equal(killed.res.statusCode, 503);
+  assert.equal(killed.res.body.code, "SPOT_KILL_SWITCH_ACTIVE");
+  assert.equal(classifySpotRoute("POST", "//orders//"), "trading");
+});
+
+test("priced-pair check requires active, enabled, matching, positive server price", () => {
+  const market = {
+    symbol: "BTC/USDT", baseAsset: "BTC", quoteAsset: "USDT",
+    status: "active", enabled: true, lastPrice: "65000.50", type: "spot",
+  };
+  const ok = evaluatePricedPair(market, "btc-usdt");
+  assert.equal(ok.ok, true);
+  assert.equal(ok.lastPrice, "65000.5");
+  for (const [m, symbol, why] of [
+    [null, "BTC/USDT", "missing market"],
+    [{ ...market, status: "inactive" }, "BTC/USDT", "inactive"],
+    [{ ...market, enabled: false }, "BTC/USDT", "disabled"],
+    [{ ...market, lastPrice: "0" }, "BTC/USDT", "zero price"],
+    [{ ...market, lastPrice: null }, "BTC/USDT", "no price"],
+    [{ ...market, lastPrice: "-5" }, "BTC/USDT", "negative price"],
+    [{ ...market, baseAsset: "ETH" }, "BTC/USDT", "base mismatch"],
+    [{ ...market, type: "futures" }, "BTC/USDT", "futures market"],
+    [{ ...market, type: "simpleswap" }, "BTC/USDT", "provider market"],
+    [{ ...market, type: "letsexchange" }, "BTC/USDT", "provider market"],
+    [{ ...market, type: undefined }, "BTC/USDT", "missing type fails closed"],
+    [market, "ETH/USDT", "symbol mismatch"],
+    [market, "not-a-pair", "invalid symbol"],
+  ]) {
+    assert.equal(evaluatePricedPair(m, symbol).ok, false, why);
+  }
+});
+
+test("order limits: default cap, per-pair and per-user tightening, exact decimals", () => {
+  const order = { symbol: "BTC/USDT", walletAddress: "0xAbC", quantity: "0.01", price: "65000" };
+  // Notional 650 fits the default 1000 cap.
+  assert.equal(evaluateOrderLimits(order, {}).allowed, true);
+  assert.equal(evaluateOrderLimits(order, {}).notional, "650");
+  // Over the default cap.
+  const big = evaluateOrderLimits({ ...order, quantity: "0.02" }, {});
+  assert.equal(big.allowed, false);
+  assert.equal(big.code, "SPOT_ORDER_LIMIT_EXCEEDED");
+  // Per-pair override tightens.
+  const pairCapped = evaluateOrderLimits(order, { SPOT_PER_PAIR_MAX_ORDER_NOTIONAL: "BTC/USDT=100" });
+  assert.equal(pairCapped.allowed, false);
+  assert.equal(pairCapped.limit, "100");
+  // Per-user override is case-insensitive on the wallet.
+  const userCapped = evaluateOrderLimits(order, { SPOT_PER_USER_MAX_ORDER_NOTIONAL: "0xabc=10" });
+  assert.equal(userCapped.allowed, false);
+  assert.equal(userCapped.limit, "10");
+  // An override above the global cap cannot loosen it.
+  const notLoosened = evaluateOrderLimits(
+    { ...order, quantity: "0.02" },
+    { SPOT_PER_PAIR_MAX_ORDER_NOTIONAL: "BTC/USDT=999999" },
+  );
+  assert.equal(notLoosened.allowed, false);
+  assert.equal(notLoosened.limit, "1000");
+  // Explicit unlimited global cap.
+  assert.equal(evaluateOrderLimits({ ...order, quantity: "100" }, { SPOT_MAX_ORDER_NOTIONAL: "0" }).allowed, true);
+  // Exact boundary: notional == cap is allowed, one tick over is not.
+  assert.equal(evaluateOrderLimits({ ...order, quantity: "1", price: "1000" }, {}).allowed, true);
+  assert.equal(evaluateOrderLimits({ ...order, quantity: "1", price: "1000.00000001" }, {}).allowed, false);
+});
+
+test("rollout allowlists restrict pairs and users when configured", () => {
+  const order = { symbol: "BTC/USDT", walletAddress: "0xAbC", quantity: "0.001", price: "65000" };
+  assert.equal(evaluateOrderLimits(order, { SPOT_TRADING_PAIR_ALLOWLIST: "ETH/USDT" }).code, "PAIR_NOT_IN_ROLLOUT");
+  assert.equal(evaluateOrderLimits(order, { SPOT_TRADING_PAIR_ALLOWLIST: "btc-usdt,ETH/USDT" }).allowed, true);
+  assert.equal(evaluateOrderLimits(order, { SPOT_TRADING_USER_ALLOWLIST: "0xdef" }).code, "USER_NOT_IN_ROLLOUT");
+  assert.equal(evaluateOrderLimits(order, { SPOT_TRADING_USER_ALLOWLIST: "0xABC" }).allowed, true);
+  // Empty allowlists = everyone (caps still apply).
+  assert.equal(evaluateOrderLimits(order, { SPOT_TRADING_PAIR_ALLOWLIST: "", SPOT_TRADING_USER_ALLOWLIST: "" }).allowed, true);
+});
+
+test("malformed limit config fails closed instead of dropping caps", () => {
+  const order = { symbol: "BTC/USDT", walletAddress: "0xabc", quantity: "0.001", price: "65000" };
+  for (const env of [
+    { SPOT_MAX_ORDER_NOTIONAL: "lots" },
+    { SPOT_MAX_ORDER_NOTIONAL: "-5" },
+    { SPOT_PER_PAIR_MAX_ORDER_NOTIONAL: "BTC/USDT" },
+    { SPOT_PER_PAIR_MAX_ORDER_NOTIONAL: "BTC/USDT=abc" },
+    { SPOT_PER_PAIR_MAX_ORDER_NOTIONAL: "BTC/USDT=1,BTC/USDT=2" },
+    { SPOT_PER_USER_MAX_ORDER_NOTIONAL: "=50" },
+    { SPOT_TRADING_PAIR_ALLOWLIST: "BTC/USDT,,ETH/USDT" },
+  ]) {
+    const d = evaluateOrderLimits(order, env);
+    assert.equal(d.allowed, false, JSON.stringify(env));
+    assert.equal(d.code, "SPOT_LIMIT_CONFIG_INVALID", JSON.stringify(env));
+  }
+  // Invalid order amounts also fail closed.
+  assert.equal(evaluateOrderLimits({ ...order, quantity: "0" }, {}).allowed, false);
+  assert.equal(evaluateOrderLimits({ ...order, price: "0" }, {}).allowed, false);
+  assert.equal(evaluateOrderLimits({ ...order, price: null }, {}).allowed, false);
+});
+
+test("readiness status reports defaults honestly and never echoes allowlist wallets", () => {
+  const status = spotReadinessStatus({});
+  assert.equal(status.killSwitch.active, false);
+  for (const cap of Object.values(status.capabilities)) {
+    assert.equal(cap.flagEnabled, false);
+    assert.equal(cap.allowed, false);
+  }
+  assert.equal(status.limits.maxOrderNotional, "1000");
+  const withList = spotReadinessStatus({ SPOT_TRADING_USER_ALLOWLIST: "0xsecretwallet" });
+  assert.equal(withList.limits.userAllowlistSize, 1);
+  assert.doesNotMatch(JSON.stringify(withList), /secretwallet/);
+});
+
+test("handlers re-check flags and CR-1 hard disables are untouched", async () => {
+  const read = (p) => readFile(new URL(p, import.meta.url), "utf8");
+  const [index, orders, withdrawals, deposit, readiness] = await Promise.all([
+    read("../src/routes/index.ts"),
+    read("../src/routes/orders.ts"),
+    read("../src/routes/withdrawals.ts"),
+    read("../src/routes/deposit.ts"),
+    read("../src/routes/tradingReadiness.ts"),
+  ]);
+  // Central gate mounts before the first router.
+  assert.ok(index.indexOf("spotReadinessGate()") < index.indexOf("router.use(externalDepthRouter)"));
+  // Handler-level re-checks + priced-pair/limit checks before funding lock.
+  assert.match(orders, /spotGateDecision\("trading", process\.env\)/);
+  assert.ok(orders.indexOf("evaluatePricedPair") < orders.indexOf("verifyAndLockFunding({"));
+  assert.ok(orders.indexOf("evaluateOrderLimits") < orders.indexOf("verifyAndLockFunding({"));
+  assert.match(withdrawals, /spotGateDecision\("withdrawals", process\.env\)/);
+  assert.match(deposit, /spotGateDecision\("depositCrediting", process\.env\)/);
+  // Removed deposit endpoints stay 410 even when the flag is on.
+  assert.match(deposit, /EXCHANGE_DEPOSITS_DISABLED/);
+  assert.match(readiness, /spotReadinessStatus\(process\.env\)/);
+  // CR-1: futures/staking/LP/P2P remain handler hard-disabled.
+  for (const file of ["futures.ts", "staking.ts", "lpStaking.ts", "p2pIntents.ts"]) {
+    const source = await read(`../src/routes/${file}`);
+    assert.match(source, /HANDLER_HARD_DISABLED: boolean = true/, file);
+  }
+});

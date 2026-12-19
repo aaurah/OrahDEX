@@ -1,0 +1,46 @@
+export type SpotCapability = "trading" | "depositCrediting" | "withdrawals";
+
+export interface SpotGateDecision {
+  allowed: boolean;
+  capability: string;
+  flagEnabled: boolean;
+  killSwitch: boolean;
+  code: string | null;
+  error: string | null;
+}
+
+export const SPOT_FLAG_ENV: Record<SpotCapability, string>;
+export const SPOT_KILL_SWITCH_ENV: string;
+export const SPOT_DEFAULT_MAX_ORDER_NOTIONAL: string;
+
+export function spotKillSwitchActive(env?: Record<string, string | undefined>): boolean;
+export function spotGateDecision(
+  capability: SpotCapability | string,
+  env?: Record<string, string | undefined>,
+): SpotGateDecision;
+export function spotReadinessStatus(env?: Record<string, string | undefined>): {
+  killSwitch: { env: string; active: boolean };
+  capabilities: Record<string, { env: string; flagEnabled: boolean; allowed: boolean; code: string | null }>;
+  limits: Record<string, unknown>;
+  note: string;
+};
+export function normalizeSpotPath(path: unknown): string;
+export function classifySpotRoute(method: unknown, path: unknown, body?: unknown): SpotCapability | null;
+export function spotReadinessGate(
+  envProvider?: () => Record<string, string | undefined>,
+): (req: any, res: any, next: () => void) => unknown;
+export function parseDecimalToRaw(value: unknown, decimals?: number): bigint | null;
+export function formatRawDecimal(raw: bigint, decimals?: number): string;
+export function normalizePairSymbol(value: unknown): string | null;
+export function evaluatePricedPair(
+  market:
+    | { symbol?: unknown; baseAsset?: unknown; quoteAsset?: unknown; status?: unknown; enabled?: unknown; lastPrice?: unknown; type?: unknown }
+    | null
+    | undefined,
+  symbol: unknown,
+): { ok: boolean; code: string | null; error: string | null; symbol?: string; lastPrice?: string };
+export function parseSpotLimitConfig(env?: Record<string, string | undefined>): Record<string, any>;
+export function evaluateOrderLimits(
+  order: { symbol?: unknown; walletAddress?: unknown; quantity?: unknown; price?: unknown },
+  env?: Record<string, string | undefined>,
+): { allowed: boolean; code: string | null; error: string | null; notional?: string; limit?: string };

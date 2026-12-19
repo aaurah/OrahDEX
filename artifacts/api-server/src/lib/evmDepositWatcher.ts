@@ -40,6 +40,7 @@ const CONFIRMATIONS = 6;
 const WEI_DECIMALS = 18;
 // Keep disabled until an independently approved production reconciliation.
 import { EVM_DEPOSIT_WATCHER_ACTIVE } from "./moneyPathState.mjs";
+import { spotGateDecision } from "./spotTradingFlags.mjs";
 
 /** Format a wei bigint as a fixed-point decimal string with 18 places (lossless). */
 function weiToDecimalString(wei: bigint): string {
@@ -70,6 +71,13 @@ export async function applyEvmDeltaCredit(
 ): Promise<bigint> {
   if (!EVM_DEPOSIT_WATCHER_ACTIVE) {
     throw new Error("EVM deposit credit is paused until production deposit reconciliation is approved.");
+  }
+  // Tranche 3B: even if the watcher constant is ever flipped, ledger
+  // crediting additionally requires DEPOSIT_CREDITING_ENABLED=true and
+  // no active kill switch.
+  const spotGate = spotGateDecision("depositCrediting", process.env);
+  if (!spotGate.allowed) {
+    throw new Error(`EVM deposit credit refused: ${spotGate.code}.`);
   }
   if (!Number.isSafeInteger(params.chainId) || params.chainId <= 0) {
     throw new Error("EVM deposit credit refused: invalid chain ID.");

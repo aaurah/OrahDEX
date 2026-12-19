@@ -4,6 +4,7 @@ import test from "node:test";
 import vm from "node:vm";
 import express from "express";
 import { createServer } from "node:http";
+import { spotGateDecision } from "../src/lib/spotTradingFlags.mjs";
 
 // Execute the actual policy registration from deposit.ts without importing its
 // database and wallet dependencies. Mount it at /api, just like routes/index.ts.
@@ -14,6 +15,8 @@ assert.ok(start > 0 && end > start, "deposit policy registration must be found")
 let policy;
 vm.runInNewContext(source.slice(start, end), {
   router: { use: (handler) => { policy = handler; } },
+  spotGateDecision,
+  process: { env: {} }, // DEPOSIT_CREDITING_ENABLED unset = off (default)
 });
 assert.equal(typeof policy, "function");
 
@@ -48,8 +51,16 @@ test("deposit policy blocks top-ups without swallowing later API routers", async
   ]) {
     for (const method of ["GET", "POST", "HEAD", "PUT", "DELETE"]) {
       const response = await fetch(`${base}${path}`, { method });
-      assert.equal(response.status, 410, `${method} ${path} must not enable deposits`);
-      if (method !== "HEAD") assert.equal((await response.json()).code, "EXCHANGE_DEPOSITS_DISABLED");
+      // Tranche 3B: mutations are stopped by the deposit-crediting flag
+      // (default off, 503) before the removed-endpoint 410; reads get 410.
+      const mutation = !["GET", "HEAD"].includes(method);
+      assert.equal(response.status, mutation ? 503 : 410, `${method} ${path} must not enable deposits`);
+      if (method !== "HEAD") {
+        assert.equal(
+          (await response.json()).code,
+          mutation ? "DEPOSIT_CREDITING_DISABLED" : "EXCHANGE_DEPOSITS_DISABLED",
+        );
+      }
     }
   }
 
@@ -61,6 +72,6 @@ test("deposit policy blocks top-ups without swallowing later API routers", async
     assert.equal(response.status, 200, `legacy read ${path} must remain reachable`);
     assert.deepEqual(await response.json(), { downstream: true });
     const write = await fetch(`${base}${path}`, { method: "POST" });
-    assert.equal(write.status, 410, "legacy reads must not allow writes");
+    assert.equal(write.status, 503, "legacy reads must not allow writes (deposit-crediting flag off)");
   }
 });

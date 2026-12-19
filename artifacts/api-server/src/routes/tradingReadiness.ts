@@ -16,6 +16,7 @@ import {
   evaluateEthereumOrderbookReadiness,
   resolvePairNetworkIdentity,
 } from "../lib/tradingReadinessPolicy.js";
+import { spotReadinessStatus, spotGateDecision } from "../lib/spotTradingFlags.mjs";
 
 const router = Router();
 
@@ -239,6 +240,9 @@ router.get(["/trading/readiness", "/order-engine/status"], async (req, res) => {
       verifiedEthereumAssets: ethereumAssets,
     });
     const canPlaceEthereumLimit =
+      // Tranche 3B: readiness must not claim orders can be placed while
+      // the spot trading flag is off or the kill switch is active.
+      spotGateDecision("trading", process.env).allowed &&
       ethereumOrderbook.available &&
       ethereumOrderbook.walletCompatible &&
       walletChainId === 1;
@@ -266,6 +270,8 @@ router.get(["/trading/readiness", "/order-engine/status"], async (req, res) => {
       backend: "replit-orderbook",
       symbol,
       checkedAt: new Date().toISOString(),
+      // Tranche 3B spot readiness flags (default OFF) + rollout limits.
+      spotFlags: spotReadinessStatus(process.env),
       activation: {
         matcherEnabled,
         escrowEnabled,

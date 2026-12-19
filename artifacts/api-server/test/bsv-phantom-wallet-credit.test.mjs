@@ -11,6 +11,7 @@ import {
 } from "../src/lib/bsvWalletCrypto.mjs";
 import * as reservedLedgerIdentity from "../src/lib/reservedLedgerIdentity.mjs";
 import * as moneyPathState from "../src/lib/moneyPathState.mjs";
+import * as spotTradingFlags from "../src/lib/spotTradingFlags.mjs";
 
 const nodeRequire = createRequire(import.meta.url);
 const compile = source => ts.transpileModule(source, {
@@ -34,11 +35,13 @@ async function load(relativePath, dependencies, globals = {}, transformSource) {
     BigInt,
     console,
     crypto,
-    process: { env: {} },
+    // Harness simulates an active watcher, so deposit crediting is enabled too.
+    process: { env: { DEPOSIT_CREDITING_ENABLED: "true" } },
     setTimeout,
     clearTimeout,
     require(name) {
       if (name === "./moneyPathState.mjs" && !(name in dependencies)) return moneyPathState;
+      if (name.endsWith("spotTradingFlags.mjs")) return spotTradingFlags;
       return name in dependencies ? dependencies[name] : nodeRequire(name);
     },
     ...globals,
