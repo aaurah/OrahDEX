@@ -1,0 +1,489 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import vm from "node:vm";
+import ts from "typescript";
+
+const nodeRequire = createRequire(import.meta.url);
+const compile = (source) => ts.transpileModule(source, {
+  compilerOptions: {
+    module: ts.ModuleKind.CommonJS,
+    target: ts.ScriptTarget.ES2022,
+    esModuleInterop: true,
+  },
+}).outputText;
+
+async function loadWatcher({ pool, guardedInterval = () => {}, logs = [] }, active = false) {
+  let source = await readFile(new URL("../src/lib/evmDepositWatcher.ts", import.meta.url), "utf8");
+  if (active) {
+    source = source.replace(
+      "const EVM_DEPOSIT_WATCHER_ACTIVE = false;",
+      "const EVM_DEPOSIT_WATCHER_ACTIVE = true;",
+    );
+  }
+  const exports = {};
+  vm.runInNewContext(compile(source), {
+    exports,
+    BigInt,
+    Buffer,
+    console,
+    process: { env: {} },
+    require(name) {
+      if (name === "@workspace/db") return { pool };
+      if (name === "viem") {
+        return {
+          createPublicClient() { throw new Error("unexpected live RPC client"); },
+          http: (url) => ({ url }),
+        };
+      }
+      if (name === "./logger.js") {
+        return { logger: Object.fromEntries(["debug", "info", "warn", "error"].map((level) => [
+          level,
+          (...args) => logs.push({ level, args }),
+        ])) };
+      }
+      if (name === "./selfHealing.js") return { guardedInterval };
+      return nodeRequire(name);
+    },
+  });
+  return exports;
+}
+
+const loadEnabledWatcher = (pool = {}) => loadWatcher({ pool }, true);
+
+async function loadDepositAddressHelpers() {
+  const source = await readFile(new URL("../src/lib/depositAddresses.ts", import.meta.url), "utf8");
+  const exports = {};
+  vm.runInNewContext(compile(source), {
+    exports,
+    Buffer,
+    process: { env: {} },
+    require(name) {
+      if (name === "@noble/secp256k1") return {};
+      if (name === "@noble/hashes/sha3.js") return { keccak_256() { throw new Error("unused in this test"); } };
+      if (name === "@workspace/db") return { pool: {} };
+      return nodeRequire(name);
+    },
+  });
+  return exports;
+}
+
+const toWei = (value) => {
+  const [whole, fraction = ""] = String(value).split(".");
+  return BigInt(whole) * 10n ** 18n + BigInt((fraction + "0".repeat(18)).slice(0, 18) || "0");
+};
+const fromWei = (wei) => {
+  const whole = wei / 10n ** 18n;
+  const fraction = String(wei % 10n ** 18n).padStart(18, "0");
+  return `${whole}.${fraction}`;
+};
+const normalized = (sql) => sql.replace(/\s+/g, " ").trim().toLowerCase();
+const USER_A = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const USER_B = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const ADDRESS = "0xcccccccccccccccccccccccccccccccccccccccc";
+const otherAddress = "0xdddddddddddddddddddddddddddddddddddddddd";
+
+function createMutex() {
+  const tails = new Map();
+  return async (key) => {
+    const previous = tails.get(key) ?? Promise.resolve();
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const tail = previous.then(() => gate);
+    tails.set(key, tail);
+    await previous;
+    return () => {
+      release();
+      if (tails.get(key) === tail) tails.delete(key);
+    };
+  };
+}
+
+function createMemoryDb({ assignments = [], transactions = [], sweeps = [], balances = [] } = {}) {
+  const state = {
+    assignments: assignments.map((row) => ({ ...row })),
+    transactions: transactions.map((row) => ({ ...row })),
+    sweeps: new Map(sweeps.map((row) => [`${row.chain_id}|${row.tx_hash}`, { ...row }])),
+    balances: new Map(balances.map((row) => [`${row.wallet_address}|${row.asset_symbol}`, row.amountWei])),
+  };
+  const acquire = createMutex();
+
+  const pool = {
+    async query(sql) {
+      const q = normalized(sql);
+      if (q.includes("information_schema.tables")) return { rows: [{ exists: true }], rowCount: 1 };
+      if (q.includes("count(*) over (partition by lower(deposit_address))")) {
+        return { rows: state.assignments.map((row) => ({ address_assignment_count: 1, ...row })), rowCount: state.assignments.length };
+      }
+      throw new Error(`Unexpected pool query: ${q}`);
+    },
+    async connect() {
+      let pendingSweep = null;
+      let pendingBalance = null;
+      let releaseLock = null;
+      let released = false;
+      const client = {
+        async query(sql, params = []) {
+          const q = normalized(sql);
+          if (q === "begin" || q.startsWith("lock table ")) return { rows: [], rowCount: 0 };
+          if (q === "commit") {
+            if (pendingSweep) {
+              state.sweeps.set(`${pendingSweep.chain_id}|${pendingSweep.tx_hash}`, pendingSweep);
+            }
+            if (pendingBalance) {
+              const prior = state.balances.get(pendingBalance.key) ?? 0n;
+              state.balances.set(pendingBalance.key, prior + pendingBalance.deltaWei);
+            }
+            releaseLock?.();
+            releaseLock = null;
+            return { rows: [], rowCount: 0 };
+          }
+          if (q === "rollback") {
+            pendingSweep = null;
+            pendingBalance = null;
+            releaseLock?.();
+            releaseLock = null;
+            return { rows: [], rowCount: 0 };
+          }
+          if (q.startsWith("select user_wallet from evm_deposit_addresses")) {
+            const address = String(params[0]).toLowerCase();
+            return {
+              rows: state.assignments
+                .filter((row) => row.deposit_address.toLowerCase() === address)
+                .map((row) => ({ user_wallet: row.user_wallet })),
+              rowCount: state.assignments.filter((row) => row.deposit_address.toLowerCase() === address).length,
+            };
+          }
+          if (q.startsWith("select coalesce(sum(amount), 0)::text as amount")) {
+            const [chainId, wallet, asset] = params;
+            const amountWei = state.transactions
+              .filter((row) => row.chain_id === chainId
+                && row.user_wallet.toLowerCase() === wallet.toLowerCase()
+                && row.asset === asset
+                && !row.tx_hash.startsWith("sweep:"))
+              .reduce((sum, row) => sum + toWei(row.amount), 0n);
+            return { rows: [{ amount: fromWei(amountWei) }], rowCount: 1 };
+          }
+          if (q.startsWith("insert into evm_deposits_verified")) {
+            const [txHash, chainId, userWallet, asset, amount] = params;
+            releaseLock = await acquire(`${chainId}|${txHash}`);
+            const key = `${chainId}|${txHash}`;
+            if (state.sweeps.has(key)) return { rows: [], rowCount: 0 };
+            pendingSweep = { tx_hash: txHash, chain_id: chainId, user_wallet: userWallet, asset, amount };
+            return { rows: [{ tx_hash: txHash }], rowCount: 1 };
+          }
+          if (q.startsWith("select user_wallet, asset, amount::text from evm_deposits_verified")) {
+            const [txHash, chainId] = params;
+            const row = pendingSweep?.tx_hash === txHash && pendingSweep.chain_id === chainId
+              ? pendingSweep
+              : state.sweeps.get(`${chainId}|${txHash}`);
+            return { rows: row ? [{ user_wallet: row.user_wallet, asset: row.asset, amount: row.amount }] : [], rowCount: row ? 1 : 0 };
+          }
+          if (q.startsWith("update evm_deposits_verified")) {
+            const [txHash, chainId, amount] = params;
+            const row = pendingSweep?.tx_hash === txHash && pendingSweep.chain_id === chainId
+              ? pendingSweep
+              : state.sweeps.get(`${chainId}|${txHash}`);
+            if (!row) throw new Error("sweep row missing in test database");
+            pendingSweep = { ...row, amount };
+            return { rows: [], rowCount: 1 };
+          }
+          if (q.startsWith("insert into user_balances")) {
+            const [walletAddress, assetSymbol, amount] = params;
+            pendingBalance = {
+              key: `${walletAddress}|${assetSymbol}`,
+              deltaWei: toWei(amount),
+            };
+            return { rows: [], rowCount: 1 };
+          }
+          throw new Error(`Unexpected client query: ${q}`);
+        },
+        release() {
+          if (!released) {
+            released = true;
+            releaseLock?.();
+          }
+        },
+      };
+      return client;
+    },
+  };
+  return { pool, state };
+}
+
+function scanDb(targets) {
+  return {
+    async query(sql) {
+      const q = normalized(sql);
+      if (q.includes("information_schema.tables")) return { rows: [{ exists: true }], rowCount: 1 };
+      if (q.includes("count(*) over (partition by lower(deposit_address))")) return { rows: targets, rowCount: targets.length };
+      throw new Error(`Unexpected scan query: ${q}`);
+    },
+    connect() {
+      throw new Error("scan test should not open a ledger transaction");
+    },
+  };
+}
+
+const validAddressRow = (extra = {}) => ({
+  user_wallet: USER_A,
+  deposit_address: ADDRESS,
+  address_assignment_count: 1,
+  ...extra,
+});
+const fundingParams = (balanceWei, extra = {}) => ({
+  chainId: 1,
+  userWallet: USER_A,
+  address: ADDRESS,
+  asset: "ETH",
+  balanceWei,
+  ...extra,
+});
+
+test("the EVM deposit watcher stays paused until separately approved", async () => {
+  const scheduled = [];
+  const watcher = await loadWatcher({
+    pool: {},
+    guardedInterval: (...args) => scheduled.push(args),
+  });
+
+  watcher.startEvmDepositWatcher();
+  assert.equal(scheduled.length, 0);
+  await assert.rejects(watcher.scanTick(), /paused/);
+  await assert.rejects(
+    watcher.applyEvmDeltaCredit(fundingParams(0n)),
+    /paused/,
+  );
+});
+
+test("the legacy float-based sweep helper cannot issue ledger credits", async () => {
+  const helpers = await loadDepositAddressHelpers();
+
+  await assert.rejects(
+    helpers.sweepAndCreditDeposit({
+      sweepKey: `sweep:1:${ADDRESS}`,
+      chainId: 1,
+      userWallet: USER_A,
+      asset: "ETH",
+      balanceNative: 5,
+    }),
+    /disabled/,
+  );
+});
+
+test("first scan records a baseline without crediting historical balance", async () => {
+  const db = createMemoryDb({
+    assignments: [{ user_wallet: USER_A, deposit_address: ADDRESS }],
+  });
+  const watcher = await loadEnabledWatcher();
+
+  const delta = await watcher.applyEvmDeltaCredit(fundingParams(toWei("5")), db.pool);
+
+  assert.equal(delta, 0n);
+  assert.equal(db.state.balances.size, 0);
+  assert.equal(db.state.sweeps.get(`1|sweep:1:${ADDRESS}`).amount, "5.000000000000000000");
+});
+
+test("first scan with prior verified transaction rows still takes a no-credit baseline", async () => {
+  const db = createMemoryDb({
+    assignments: [{ user_wallet: USER_A, deposit_address: ADDRESS }],
+    transactions: [{ tx_hash: "0xold", chain_id: 1, user_wallet: USER_A, asset: "ETH", amount: "4.000000000000000000" }],
+  });
+  const watcher = await loadEnabledWatcher();
+
+  const delta = await watcher.applyEvmDeltaCredit(fundingParams(toWei("6")), db.pool);
+
+  assert.equal(delta, 0n);
+  assert.equal(db.state.balances.size, 0);
+  assert.equal(db.state.sweeps.get(`1|sweep:1:${ADDRESS}`).amount, "6.000000000000000000");
+});
+
+test("an existing zero baseline without transaction history is re-baselined safely", async () => {
+  const db = createMemoryDb({
+    assignments: [{ user_wallet: USER_A, deposit_address: ADDRESS }],
+    sweeps: [{
+      tx_hash: `sweep:1:${ADDRESS}`,
+      chain_id: 1,
+      user_wallet: USER_A,
+      asset: "ETH",
+      amount: "0.000000000000000000",
+    }],
+  });
+  const watcher = await loadEnabledWatcher();
+
+  const delta = await watcher.applyEvmDeltaCredit(fundingParams(toWei("5")), db.pool);
+
+  assert.equal(delta, 0n);
+  assert.equal(db.state.balances.size, 0);
+  assert.equal(db.state.sweeps.get(`1|sweep:1:${ADDRESS}`).amount, "5.000000000000000000");
+});
+
+test("legacy zero baselines and prior verified transactions are not credited twice", async () => {
+  const db = createMemoryDb({
+    assignments: [{ user_wallet: USER_A, deposit_address: ADDRESS }],
+    transactions: [{ tx_hash: "0xverified", chain_id: 1, user_wallet: USER_A, asset: "ETH", amount: "4.000000000000000000" }],
+    sweeps: [{
+      tx_hash: `sweep:1:${ADDRESS}`,
+      chain_id: 1,
+      user_wallet: USER_A,
+      asset: "ETH",
+      amount: "0.000000000000000000",
+    }],
+  });
+  const watcher = await loadEnabledWatcher();
+
+  const delta = await watcher.applyEvmDeltaCredit(fundingParams(toWei("4")), db.pool);
+
+  assert.equal(delta, 0n);
+  assert.equal(db.state.balances.size, 0);
+  assert.equal(db.state.sweeps.get(`1|sweep:1:${ADDRESS}`).amount, "4.000000000000000000");
+});
+
+test("verified transaction totals permit crediting only new excess", async () => {
+  const db = createMemoryDb({
+    assignments: [{ user_wallet: USER_A, deposit_address: ADDRESS }],
+    transactions: [{ tx_hash: "0xverified", chain_id: 1, user_wallet: USER_A, asset: "ETH", amount: "4.000000000000000000" }],
+    sweeps: [{
+      tx_hash: `sweep:1:${ADDRESS}`,
+      chain_id: 1,
+      user_wallet: USER_A,
+      asset: "ETH",
+      amount: "0.000000000000000000",
+    }],
+  });
+  const watcher = await loadEnabledWatcher();
+
+  const delta = await watcher.applyEvmDeltaCredit(fundingParams(toWei("6")), db.pool);
+
+  assert.equal(delta, toWei("2"));
+  assert.equal(db.state.balances.get(`${USER_A}|ETH`), toWei("2"));
+  assert.equal(db.state.sweeps.get(`1|sweep:1:${ADDRESS}`).amount, "6.000000000000000000");
+});
+
+test("wrong-owner and duplicate address assignments cannot receive ledger credit", async () => {
+  const watcher = await loadEnabledWatcher();
+  const wrongOwner = createMemoryDb({
+    assignments: [{ user_wallet: USER_B, deposit_address: ADDRESS }],
+  });
+  const duplicate = createMemoryDb({
+    assignments: [
+      { user_wallet: USER_A, deposit_address: ADDRESS },
+      { user_wallet: USER_B, deposit_address: ADDRESS.toUpperCase().replace("0X", "0x") },
+    ],
+  });
+
+  await assert.rejects(
+    watcher.applyEvmDeltaCredit(fundingParams(toWei("3")), wrongOwner.pool),
+    /belongs to another wallet/,
+  );
+  await assert.rejects(
+    watcher.applyEvmDeltaCredit(fundingParams(toWei("3")), duplicate.pool),
+    /duplicated/,
+  );
+  assert.equal(wrongOwner.state.balances.size, 0);
+  assert.equal(duplicate.state.balances.size, 0);
+});
+
+test("concurrent first scans establish one baseline and never double-credit history", async () => {
+  const db = createMemoryDb({
+    assignments: [{ user_wallet: USER_A, deposit_address: ADDRESS }],
+    transactions: [{ tx_hash: "0xold", chain_id: 1, user_wallet: USER_A, asset: "ETH", amount: "10.000000000000000000" }],
+  });
+  const watcher = await loadEnabledWatcher();
+  const params = fundingParams(toWei("10"));
+
+  const deltas = await Promise.all([
+    watcher.applyEvmDeltaCredit(params, db.pool),
+    watcher.applyEvmDeltaCredit(params, db.pool),
+  ]);
+
+  assert.deepEqual(deltas, [0n, 0n]);
+  assert.equal(db.state.balances.size, 0);
+  assert.equal(db.state.sweeps.get(`1|sweep:1:${ADDRESS}`).amount, "10.000000000000000000");
+});
+
+test("concurrent sweeps credit the same later balance delta only once", async () => {
+  const db = createMemoryDb({
+    assignments: [{ user_wallet: USER_A, deposit_address: ADDRESS }],
+    sweeps: [{
+      tx_hash: `sweep:1:${ADDRESS}`,
+      chain_id: 1,
+      user_wallet: USER_A,
+      asset: "ETH",
+      amount: "5.000000000000000000",
+    }],
+  });
+  const watcher = await loadEnabledWatcher();
+  const params = fundingParams(toWei("8"));
+
+  const deltas = await Promise.all([
+    watcher.applyEvmDeltaCredit(params, db.pool),
+    watcher.applyEvmDeltaCredit(params, db.pool),
+  ]);
+
+  assert.deepEqual(deltas.sort((a, b) => a < b ? -1 : a > b ? 1 : 0), [0n, toWei("3")]);
+  assert.equal(db.state.balances.get(`${USER_A}|ETH`), toWei("3"));
+});
+
+test("duplicate assignments are skipped before querying chain balances", async () => {
+  const calls = { getChainId: 0, getBlockNumber: 0, getBalance: 0, credit: 0 };
+  const watcher = await loadWatcher({ pool: {} }, true);
+  const result = await watcher.scanTick({
+    db: scanDb([validAddressRow({ address_assignment_count: 2 })]),
+    chains: [{ id: 1, key: "ETH", rpcUrl: "test", asset: "ETH" }],
+    clientFor: () => ({
+      async getChainId() { calls.getChainId++; return 1; },
+      async getBlockNumber() { calls.getBlockNumber++; return 10n; },
+      async getBalance() { calls.getBalance++; return toWei("2"); },
+    }),
+    async applyDeltaCredit() { calls.credit++; return toWei("2"); },
+  });
+
+  assert.equal(result.credited, 0);
+  assert.equal(calls.getBalance, 0);
+  assert.equal(calls.credit, 0);
+});
+
+test("an unexpected RPC chain ID prevents block and balance reads", async () => {
+  const calls = { getChainId: 0, getBlockNumber: 0, getBalance: 0, credit: 0 };
+  const watcher = await loadWatcher({ pool: {} }, true);
+  const result = await watcher.scanTick({
+    db: scanDb([validAddressRow()]),
+    chains: [{ id: 1, key: "ETH", rpcUrl: "test", asset: "ETH" }],
+    clientFor: () => ({
+      async getChainId() { calls.getChainId++; return 8453; },
+      async getBlockNumber() { calls.getBlockNumber++; return 10n; },
+      async getBalance() { calls.getBalance++; return toWei("2"); },
+    }),
+    async applyDeltaCredit() { calls.credit++; return toWei("2"); },
+  });
+
+  assert.equal(result.credited, 0);
+  assert.equal(calls.getChainId, 1);
+  assert.equal(calls.getBlockNumber, 0);
+  assert.equal(calls.getBalance, 0);
+  assert.equal(calls.credit, 0);
+});
+
+test("credit-time ownership recheck rejects a changed address assignment", async () => {
+  const db = createMemoryDb({
+    assignments: [{ user_wallet: USER_B, deposit_address: ADDRESS }],
+  });
+  const calls = { getBalance: 0 };
+  const watcher = await loadWatcher({ pool: {} }, true);
+  const result = await watcher.scanTick({
+    db: scanDb([validAddressRow()]),
+    chains: [{ id: 1, key: "ETH", rpcUrl: "test", asset: "ETH" }],
+    clientFor: () => ({
+      async getChainId() { return 1; },
+      async getBlockNumber() { return 10n; },
+      async getBalance() { calls.getBalance++; return toWei("2"); },
+    }),
+    applyDeltaCredit: (params, database) => watcher.applyEvmDeltaCredit(params, database),
+  });
+
+  assert.equal(result.credited, 0);
+  assert.equal(calls.getBalance, 1);
+  assert.equal(db.state.balances.size, 0);
+});

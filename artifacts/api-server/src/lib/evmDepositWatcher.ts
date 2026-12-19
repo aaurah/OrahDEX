@@ -4,13 +4,11 @@
  * Polls each configured EVM chain for native-token deposits to per-user custodial
  * deposit addresses (rows in `evm_deposit_addresses`).
  *
- * Strategy: instead of scanning blocks (expensive and bursty), we read the
- * current native balance of each deposit address via `eth_getBalance` and
- * credit the delta vs. what was previously credited. The existing
- * `sweepAndCreditDeposit` helper already implements the dedup-and-delta-credit
- * pattern atomically against `evm_deposits_verified` (the dedup row uses a
- * synthetic key `sweep:{chainId}:{address}` so it never collides with real txid
- * dedup rows).
+ * Strategy: instead of scanning blocks (expensive and bursty), read the
+ * confirmed native balance of each uniquely assigned deposit address and
+ * credit only deltas beyond its stored sweep baseline and verified transaction
+ * credits. The first observation establishes a baseline without crediting the
+ * address's historical balance.
  *
  * Sweep-to-hot-wallet is intentionally NOT performed here — funds remain at the
  * per-user deposit address until an operator chooses to sweep. The user's
@@ -32,6 +30,8 @@ const MAX_ADDRESSES_PER_CHAIN_PER_TICK = 25;
 /** Required block confirmations before crediting an EVM deposit. */
 const CONFIRMATIONS = 6;
 const WEI_DECIMALS = 18;
+// Keep disabled until an independently approved production reconciliation.
+const EVM_DEPOSIT_WATCHER_ACTIVE = false;
 
 /** Format a wei bigint as a fixed-point decimal string with 18 places (lossless). */
 function weiToDecimalString(wei: bigint): string {
@@ -50,39 +50,123 @@ function weiToDecimalString(wei: bigint): string {
  * `sweep:{chainId}:{address}` so it never collides with real txid dedup rows.
  * Returns the credited delta in wei (0n = no-op).
  */
-async function applyEvmDeltaCredit(params: {
-  chainId:    number;
-  userWallet: string;
-  address:    string;
-  asset:      string;
-  balanceWei: bigint;
-}): Promise<bigint> {
-  const sweepKey  = `sweep:${params.chainId}:${params.address.toLowerCase()}`;
-  const newTotal  = weiToDecimalString(params.balanceWei);
-  const client    = await pool.connect();
+export async function applyEvmDeltaCredit(
+  params: {
+    chainId:    number;
+    userWallet: string;
+    address:    string;
+    asset:      string;
+    balanceWei: bigint;
+  },
+  database: Pick<typeof pool, "connect"> = pool,
+): Promise<bigint> {
+  if (!EVM_DEPOSIT_WATCHER_ACTIVE) {
+    throw new Error("EVM deposit credit is paused until production deposit reconciliation is approved.");
+  }
+  if (!Number.isSafeInteger(params.chainId) || params.chainId <= 0) {
+    throw new Error("EVM deposit credit refused: invalid chain ID.");
+  }
+  if (!/^0x[0-9a-fA-F]{40}$/.test(params.address)) {
+    throw new Error("EVM deposit credit refused: invalid deposit address.");
+  }
+  if (!/^0x[0-9a-fA-F]{40}$/.test(params.userWallet)) {
+    throw new Error("EVM deposit credit refused: invalid owner wallet.");
+  }
+  if (params.balanceWei < 0n) {
+    throw new Error("EVM deposit credit refused: negative chain balance.");
+  }
+
+  const sweepKey = `sweep:${params.chainId}:${params.address.toLowerCase()}`;
+  const client = await database.connect();
   try {
     await client.query("BEGIN");
-    // Claim the dedup row first so the FOR UPDATE below has something to lock.
-    await client.query(
-      `INSERT INTO evm_deposits_verified (tx_hash, chain_id, user_wallet, asset, amount)
-       VALUES ($1, $2, $3, $4, '0')
-       ON CONFLICT (tx_hash, chain_id) DO NOTHING`,
-      [sweepKey, params.chainId, params.userWallet, params.asset],
+
+    // Hold a share lock while checking the address mapping. It blocks a
+    // concurrent assignment insert until this credit commits, without adding
+    // a uniqueness constraint before legacy rows are reconciled.
+    await client.query("LOCK TABLE evm_deposit_addresses IN SHARE MODE");
+    const { rows: owners } = await client.query<{ user_wallet: string }>(
+      `SELECT user_wallet
+       FROM evm_deposit_addresses
+       WHERE lower(deposit_address) = lower($1)
+       FOR SHARE`,
+      [params.address],
     );
-    const { rows } = await client.query<{ amount: string }>(
-      `SELECT amount::text FROM evm_deposits_verified
-       WHERE tx_hash = $1 AND chain_id = $2 FOR UPDATE`,
+    if (
+      owners.length !== 1 ||
+      owners[0]?.user_wallet?.toLowerCase() !== params.userWallet.toLowerCase()
+    ) {
+      throw new Error("EVM deposit credit refused: address assignment is missing, duplicated, or belongs to another wallet.");
+    }
+    const ownerWallet = owners[0].user_wallet;
+
+    // Transaction-level verification already credits these rows directly.
+    // Use their total as a floor so the balance watcher cannot credit those
+    // same historical transfers a second time.
+    const { rows: verifiedRows } = await client.query<{ amount: string }>(
+      `SELECT COALESCE(SUM(amount), 0)::text AS amount
+       FROM evm_deposits_verified
+       WHERE chain_id = $1
+         AND lower(user_wallet) = lower($2)
+         AND asset = $3
+         AND tx_hash NOT LIKE 'sweep:%'`,
+      [params.chainId, ownerWallet, params.asset],
+    );
+    const verifiedTransactionsWei = decimalToWei(verifiedRows[0]?.amount ?? "0");
+    const initialBaselineWei = maxBigInt(params.balanceWei, verifiedTransactionsWei);
+
+    // The first observation is a baseline, not a credit. The unique-key
+    // insert serializes concurrent first scans for the same chain/address.
+    const inserted = await client.query(
+      `INSERT INTO evm_deposits_verified (tx_hash, chain_id, user_wallet, asset, amount)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (tx_hash, chain_id) DO NOTHING
+       RETURNING tx_hash`,
+      [sweepKey, params.chainId, ownerWallet, params.asset, weiToDecimalString(initialBaselineWei)],
+    );
+    if (inserted.rows.length > 0 || inserted.rowCount === 1) {
+      await client.query("COMMIT");
+      return 0n;
+    }
+
+    const { rows } = await client.query<{
+      user_wallet: string;
+      asset: string;
+      amount: string;
+    }>(
+      `SELECT user_wallet, asset, amount::text
+       FROM evm_deposits_verified
+       WHERE tx_hash = $1 AND chain_id = $2
+       FOR UPDATE`,
       [sweepKey, params.chainId],
     );
-    // Parse the previously credited fixed-decimal amount back to wei (bigint, lossless).
-    const prevStr = rows[0]?.amount ?? "0";
-    const [intStr, fracStrRaw = ""] = prevStr.split(".");
-    const fracStr = (fracStrRaw + "0".repeat(WEI_DECIMALS)).slice(0, WEI_DECIMALS);
-    const previouslyCredited = BigInt(intStr) * (10n ** BigInt(WEI_DECIMALS)) + BigInt(fracStr || "0");
-    const deltaWei = params.balanceWei - previouslyCredited;
+    const sweep = rows[0];
+    if (
+      !sweep ||
+      sweep.user_wallet.toLowerCase() !== ownerWallet.toLowerCase() ||
+      sweep.asset !== params.asset
+    ) {
+      throw new Error("EVM deposit credit refused: sweep record does not match its verified owner or asset.");
+    }
 
-    if (deltaWei <= 0n) {
-      await client.query("ROLLBACK");
+    const previousSweepWei = decimalToWei(sweep.amount);
+    const previouslyCreditedWei = maxBigInt(previousSweepWei, verifiedTransactionsWei);
+    const nextBaselineWei = maxBigInt(params.balanceWei, previouslyCreditedWei);
+    const deltaWei = params.balanceWei - previouslyCreditedWei;
+
+    // Old zero-valued rows are ambiguous. Re-baseline them once rather than
+    // treating the current balance as a newly funded deposit.
+    if (
+      deltaWei <= 0n ||
+      (previousSweepWei === 0n && verifiedTransactionsWei === 0n)
+    ) {
+      await client.query(
+        `UPDATE evm_deposits_verified
+         SET amount = $3, verified_at = now()
+         WHERE tx_hash = $1 AND chain_id = $2`,
+        [sweepKey, params.chainId, weiToDecimalString(nextBaselineWei)],
+      );
+      await client.query("COMMIT");
       return 0n;
     }
 
@@ -90,14 +174,14 @@ async function applyEvmDeltaCredit(params: {
       `UPDATE evm_deposits_verified
          SET amount = $3, verified_at = now()
        WHERE tx_hash = $1 AND chain_id = $2`,
-      [sweepKey, params.chainId, newTotal],
+      [sweepKey, params.chainId, weiToDecimalString(params.balanceWei)],
     );
     await client.query(
       `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, updated_at)
        VALUES ($1, $2, $3, '0', now())
        ON CONFLICT (wallet_address, asset_symbol)
        DO UPDATE SET available = user_balances.available + $3, updated_at = now()`,
-      [params.userWallet, params.asset, weiToDecimalString(deltaWei)],
+      [ownerWallet, params.asset, weiToDecimalString(deltaWei)],
     );
     await client.query("COMMIT");
     return deltaWei;
@@ -107,6 +191,19 @@ async function applyEvmDeltaCredit(params: {
   } finally {
     client.release();
   }
+}
+
+function decimalToWei(value: string): bigint {
+  const match = /^(-?)(\d+)(?:\.(\d{0,18}))?$/.exec(String(value).trim());
+  if (!match) throw new Error("EVM deposit credit refused: invalid stored decimal amount.");
+  const [, sign, whole, fraction = ""] = match;
+  const wei = BigInt(whole) * 10n ** BigInt(WEI_DECIMALS)
+    + BigInt((fraction + "0".repeat(WEI_DECIMALS)).slice(0, WEI_DECIMALS) || "0");
+  return sign === "-" ? -wei : wei;
+}
+
+function maxBigInt(a: bigint, b: bigint): bigint {
+  return a > b ? a : b;
 }
 
 interface WatchChain {
@@ -138,19 +235,42 @@ function clientFor(chain: WatchChain) {
 const _cursors = new Map<number, number>();
 // _busy lock managed by guardedInterval (selfHealing.ts)
 
-async function tableExists(name: string): Promise<boolean> {
-  const { rows } = await pool.query<{ exists: boolean }>(
+async function tableExists(
+  name: string,
+  database: Pick<typeof pool, "query"> = pool,
+): Promise<boolean> {
+  const { rows } = await database.query<{ exists: boolean }>(
     `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = $1) AS exists`,
     [name],
   );
   return rows[0]?.exists === true;
 }
 
-async function scanChain(chain: WatchChain): Promise<{ scanned: number; credited: number; creditedWei: bigint }> {
-  const cursor = _cursors.get(chain.id) ?? 0;
+interface WatcherDependencies {
+  db?: Pick<typeof pool, "query" | "connect">;
+  chains?: WatchChain[];
+  clientFor?: (chain: WatchChain) => {
+    getChainId(): Promise<number>;
+    getBlockNumber(): Promise<bigint>;
+    getBalance(args: { address: Address; blockNumber: bigint }): Promise<bigint>;
+  };
+  applyDeltaCredit?: typeof applyEvmDeltaCredit;
+}
 
-  const { rows: targets } = await pool.query<{ user_wallet: string; deposit_address: string }>(
-    `SELECT user_wallet, deposit_address
+async function scanChain(
+  chain: WatchChain,
+  dependencies: WatcherDependencies,
+): Promise<{ scanned: number; credited: number; creditedWei: bigint }> {
+  const cursor = _cursors.get(chain.id) ?? 0;
+  const database = dependencies.db ?? pool;
+
+  const { rows: targets } = await database.query<{
+    user_wallet: string;
+    deposit_address: string;
+    address_assignment_count: number | string;
+  }>(
+    `SELECT user_wallet, deposit_address,
+            COUNT(*) OVER (PARTITION BY lower(deposit_address)) AS address_assignment_count
      FROM evm_deposit_addresses
      ORDER BY created_at NULLS LAST
      LIMIT $1 OFFSET $2`,
@@ -163,23 +283,51 @@ async function scanChain(chain: WatchChain): Promise<{ scanned: number; credited
   }
   _cursors.set(chain.id, cursor + targets.length);
 
-  const client = clientFor(chain);
+  const getClient = dependencies.clientFor ?? clientFor;
+  const creditDeposit = dependencies.applyDeltaCredit ?? applyEvmDeltaCredit;
+  const client = getClient(chain);
 
   // Read current head once so we can ask for balance at (head - CONFIRMATIONS).
   // This requires the deposit funds to be at least N blocks deep before being
   // credited, giving simple finality protection vs. shallow reorgs.
   let confirmedBlock: bigint | undefined;
   try {
+    const actualChainId = await client.getChainId();
+    if (actualChainId !== chain.id) {
+      logger.error(
+        { chain: chain.key, expectedChainId: chain.id, actualChainId },
+        "EVM watcher: RPC chain ID mismatch; skipping chain",
+      );
+      return { scanned: 0, credited: 0, creditedWei: 0n };
+    }
     const head = await client.getBlockNumber();
     confirmedBlock = head > BigInt(CONFIRMATIONS) ? head - BigInt(CONFIRMATIONS) : 0n;
   } catch (err) {
-    logger.debug({ err, chain: chain.key }, "EVM watcher: getBlockNumber failed; skipping chain this tick");
+    logger.debug({ err, chain: chain.key }, "EVM watcher: chain identity or block lookup failed; skipping chain this tick");
     return { scanned: 0, credited: 0, creditedWei: 0n };
   }
 
   let scanned = 0, credited = 0, creditedWei = 0n;
 
   for (const t of targets) {
+    if (Number(t.address_assignment_count) !== 1) {
+      logger.error(
+        { user: t.user_wallet, address: t.deposit_address, assignments: t.address_assignment_count },
+        "EVM watcher: ambiguous deposit address assignment; skipping address",
+      );
+      continue;
+    }
+    if (
+      !/^0x[0-9a-fA-F]{40}$/.test(t.deposit_address) ||
+      !/^0x[0-9a-fA-F]{40}$/.test(t.user_wallet)
+    ) {
+      logger.error(
+        { user: t.user_wallet, address: t.deposit_address },
+        "EVM watcher: invalid wallet or deposit address; skipping address",
+      );
+      continue;
+    }
+
     let weiBig: bigint;
     try {
       weiBig = await client.getBalance({ address: t.deposit_address as Address, blockNumber: confirmedBlock });
@@ -191,13 +339,13 @@ async function scanChain(chain: WatchChain): Promise<{ scanned: number; credited
     if (weiBig === 0n) continue;
 
     try {
-      const delta = await applyEvmDeltaCredit({
+      const delta = await creditDeposit({
         chainId:    chain.id,
         userWallet: t.user_wallet,
         address:    t.deposit_address,
         asset:      chain.asset,
         balanceWei: weiBig,
-      });
+      }, database);
       if (delta > 0n) {
         credited++;
         creditedWei += delta;
@@ -218,15 +366,21 @@ async function scanChain(chain: WatchChain): Promise<{ scanned: number; credited
   return { scanned, credited, creditedWei };
 }
 
-async function scanTick(): Promise<void> {
-  if (!(await tableExists("evm_deposit_addresses"))) {
+export async function scanTick(
+  dependencies: WatcherDependencies = {},
+): Promise<{ scanned: number; credited: number; creditedWei: bigint }> {
+  if (!EVM_DEPOSIT_WATCHER_ACTIVE) {
+    throw new Error("EVM deposit watcher is paused; direct scanTick calls are refused.");
+  }
+  const database = dependencies.db ?? pool;
+  if (!(await tableExists("evm_deposit_addresses", database))) {
     // Table is created lazily on first /deposit/address call; nothing to scan yet.
-    return;
+    return { scanned: 0, credited: 0, creditedWei: 0n };
   }
 
   const summaries = await Promise.all(
-    WATCH_CHAINS.map(c =>
-      scanChain(c).catch(err => {
+    (dependencies.chains ?? WATCH_CHAINS).map(c =>
+      scanChain(c, dependencies).catch(err => {
         logger.warn({ err, chain: c.key }, "EVM watcher: chain scan failed");
         return { scanned: 0, credited: 0, creditedWei: 0n };
       }),
@@ -239,9 +393,14 @@ async function scanTick(): Promise<void> {
   );
 
   logger.info({ ...total, creditedWei: total.creditedWei.toString() }, "EVM deposit watcher: tick complete");
+  return total;
 }
 
 export function startEvmDepositWatcher(): void {
+  if (!EVM_DEPOSIT_WATCHER_ACTIVE) {
+    logger.info("EVM deposit watcher is paused until production deposit reconciliation is approved.");
+    return;
+  }
   logger.info(
     {
       intervalMs: POLL_INTERVAL_MS,
@@ -251,7 +410,7 @@ export function startEvmDepositWatcher(): void {
     },
     "EVM deposit watcher starting",
   );
-  guardedInterval("evm-deposit-watcher", scanTick, POLL_INTERVAL_MS, {
+  guardedInterval("evm-deposit-watcher", async () => { await scanTick(); }, POLL_INTERVAL_MS, {
     timeoutMs: POLL_INTERVAL_MS - 10_000,
     initialDelayMs: 8_000,
   });

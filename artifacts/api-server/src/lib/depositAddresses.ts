@@ -204,8 +204,8 @@ export async function recordVerifiedDeposit(params: {
  * back and false is returned — preventing double-credit on retried requests.
  * Returns true the first (and only) time a credit is applied.
  *
- * Note: for recurring sweep credits (where the same key is reused across multiple
- * sweeps), use sweepAndCreditDeposit() instead — it upserts the running total.
+ * Note: recurring balance-sweep credits remain disabled until the EVM watcher
+ * has a verified ownership map and approved historical baseline.
  */
 export async function recordAndCreditDeposit(params: {
   txHash:     string;
@@ -253,11 +253,9 @@ export async function recordAndCreditDeposit(params: {
 }
 
 /**
- * Atomically handle a sweep-wallet credit.
- * Reads the previously-credited sweep amount, computes the delta, credits the delta,
- * and upserts the sweep record to the new total — all in one transaction.
- * Returns { ok: false } if the on-chain balance has not increased since the last sweep.
- * Returns { ok: true, delta } when a new credit was applied.
+ * Legacy sweep helper retained for compatibility, but disabled because it
+ * cannot verify address ownership, establish a safe first-scan baseline, or
+ * reconcile transaction-level credits. The guarded watcher owns this path.
  */
 export async function sweepAndCreditDeposit(params: {
   sweepKey:   string;
@@ -266,54 +264,6 @@ export async function sweepAndCreditDeposit(params: {
   asset:      string;
   balanceNative: number;
 }): Promise<{ ok: false } | { ok: true; delta: number }> {
-  await ensureTable();
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-
-    // Lock the existing sweep row (if any) so concurrent sweeps serialize
-    const { rows } = await client.query<{ amount: string }>(
-      `SELECT amount::text FROM evm_deposits_verified
-       WHERE tx_hash = $1 AND chain_id = $2
-       FOR UPDATE`,
-      [params.sweepKey, params.chainId],
-    );
-
-    const previouslyCredited = rows[0] ? parseFloat(rows[0].amount) : 0;
-    const delta = params.balanceNative - previouslyCredited;
-
-    if (delta <= 0) {
-      await client.query("ROLLBACK");
-      return { ok: false };
-    }
-
-    const newTotal = params.balanceNative.toFixed(18);
-    const deltaStr = delta.toFixed(18);
-
-    // Upsert the sweep record with the new total balance
-    await client.query(
-      `INSERT INTO evm_deposits_verified (tx_hash, chain_id, user_wallet, asset, amount)
-       VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (tx_hash, chain_id) DO UPDATE
-         SET amount = EXCLUDED.amount, verified_at = now()`,
-      [params.sweepKey, params.chainId, params.userWallet, params.asset, newTotal],
-    );
-
-    // Credit only the incremental delta to the user's balance
-    await client.query(
-      `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, updated_at)
-       VALUES ($1, $2, $3, '0', now())
-       ON CONFLICT (wallet_address, asset_symbol)
-       DO UPDATE SET available = user_balances.available + $3, updated_at = now()`,
-      [params.userWallet, params.asset, deltaStr],
-    );
-
-    await client.query("COMMIT");
-    return { ok: true, delta };
-  } catch (err) {
-    await client.query("ROLLBACK");
-    throw err;
-  } finally {
-    client.release();
-  }
+  void params;
+  throw new Error("Legacy EVM deposit sweep is disabled; only the verified watcher may reconcile deposits.");
 }
