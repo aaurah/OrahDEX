@@ -48,9 +48,9 @@ async function ssRequest(
   params: Record<string, string | number | boolean> = {},
   method: "GET" | "POST" = "GET",
   body?: unknown,
-): Promise<{ ok: boolean; status: number; data: unknown }> {
+): Promise<{ ok: boolean; status: number; data: unknown; requestMayHaveReachedProvider: boolean }> {
   if (!API_KEY) {
-    return { ok: false, status: 0, data: { error: "SIMPLESWAP_API_KEY not configured" } };
+    return { ok: false, status: 0, data: { error: "SIMPLESWAP_API_KEY not configured" }, requestMayHaveReachedProvider: false };
   }
   const qs = new URLSearchParams({ api_key: API_KEY });
   for (const [k, v] of Object.entries(params)) qs.set(k, String(v));
@@ -58,7 +58,7 @@ async function ssRequest(
 
   // SSRF guard: verify the URL stays within the hardcoded API base.
   if (!url.startsWith(SS_BASE + "/")) {
-    return { ok: false, status: 0, data: { error: "Invalid request path" } };
+    return { ok: false, status: 0, data: { error: "Invalid request path" }, requestMayHaveReachedProvider: false };
   }
 
   try {
@@ -71,9 +71,9 @@ async function ssRequest(
     const text = await res.text();
     let data: unknown = null;
     try { data = text ? JSON.parse(text) : null; } catch { data = text; }
-    return { ok: res.ok, status: res.status, data };
+    return { ok: res.ok, status: res.status, data, requestMayHaveReachedProvider: true };
   } catch (e: any) {
-    return { ok: false, status: 0, data: { error: e?.message ?? "network error" } };
+    return { ok: false, status: 0, data: { error: e?.message ?? "network error" }, requestMayHaveReachedProvider: true };
   }
 }
 
@@ -260,9 +260,28 @@ export async function createSsExchange(args: {
   netUsdt:         number;
   walletAddress:   string;
   walletExtraId?:  string;
-}): Promise<{ ok: true; exchange: SsExchange } | { ok: false; error: string }> {
+}): Promise<
+  | { ok: true; exchange: SsExchange }
+  | {
+      ok: false;
+      error: string;
+      status: number;
+      requestMayHaveReachedProvider: boolean;
+      exchangeId?: string;
+      depositAddress?: string;
+      depositExtraId?: string | null;
+      withdrawalAmount?: string | null;
+    }
+> {
   const ticker = SS_COIN_TICKER[args.coinSymbol.toUpperCase()];
-  if (!ticker) return { ok: false, error: `No SimpleSwap ticker for ${args.coinSymbol}` };
+  if (!ticker) {
+    return {
+      ok: false,
+      error: `No SimpleSwap ticker for ${args.coinSymbol}`,
+      status: 0,
+      requestMayHaveReachedProvider: false,
+    };
+  }
 
   const body = {
     fixed:                  false,
@@ -275,19 +294,28 @@ export async function createSsExchange(args: {
     user_refund_extra_id:   "",
   };
 
-  const { ok, status, data } = await ssRequest("/create_exchange", {}, "POST", body);
+  const { ok, status, data, requestMayHaveReachedProvider } = await ssRequest("/create_exchange", {}, "POST", body);
   if (!ok || !data || typeof data !== "object") {
     const d = data as Record<string, unknown> | null;
     const msg = (d?.message as string) ?? (d?.error as string) ?? `SimpleSwap HTTP ${status}`;
     logger.error({ msg, body }, "SimpleSwap: create_exchange failed");
-    return { ok: false, error: msg };
+    return { ok: false, error: msg, status, requestMayHaveReachedProvider };
   }
 
   const d = data as Record<string, unknown>;
   const id = String(d.id ?? "");
   const depositAddress = String(d.address_from ?? "");
   if (!id || !depositAddress) {
-    return { ok: false, error: "SimpleSwap response missing id or address_from" };
+    return {
+      ok: false,
+      error: "SimpleSwap response missing id or address_from",
+      status,
+      requestMayHaveReachedProvider,
+      exchangeId: id || undefined,
+      depositAddress: depositAddress || undefined,
+      depositExtraId: d.extra_id_from ? String(d.extra_id_from) : null,
+      withdrawalAmount: d.amount_to ? String(d.amount_to) : null,
+    };
   }
   return {
     ok: true,

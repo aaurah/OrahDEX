@@ -7,11 +7,15 @@ import { leRequest, AFFILIATE_ID } from "../lib/lePriceCache.js";
 import { quoteFromSS, getSsRange, isSimpleSwapConfigured, SS_COIN_TICKER } from "../lib/simpleswap.js";
 import { getLeCoinNetwork } from "../lib/leCoinNetwork.js";
 import { FALLBACK_PRICES } from "../lib/priceUpdater.js";
+import { ensureStripeOrdersSchema } from "../lib/stripeOrdersSchema.js";
 
 /* Small-order threshold: orders with net USDT under this amount route to
    SimpleSwap (≈$10 min). At/above, they route to LetsExchange ($120 min after fee). */
 const LE_THRESHOLD_USD = 122;
 const SS_FLOOR_USD     = 10;
+void ensureStripeOrdersSchema().catch((error) =>
+  logger.warn({ err: error?.message }, "crypto_orders schema setup failed"),
+);
 
 /* Ask LE: "for `netUsdt` USDT (ERC-20), how much TARGET coin do we get?"
    Returns { coinAmount, ratePerCoin } where ratePerCoin = USD price the
@@ -78,41 +82,6 @@ async function getFallbackUsdPrice(coinSymbol: string): Promise<{
 }
 
 const router = Router();
-
-/* ── Ensure crypto_orders table exists ──────────────────────────────────────*/
-async function ensureCryptoOrdersTable() {
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS crypto_orders (
-      id TEXT PRIMARY KEY,
-      stripe_payment_intent_id TEXT UNIQUE,
-      wallet_address TEXT NOT NULL,
-      user_wallet TEXT,
-      coin_symbol TEXT NOT NULL,
-      fiat_amount_cents INTEGER NOT NULL,
-      fiat_currency TEXT NOT NULL DEFAULT 'usd',
-      crypto_amount TEXT NOT NULL,
-      exchange_rate TEXT NOT NULL,
-      fee_usd TEXT NOT NULL DEFAULT '0',
-      status TEXT NOT NULL DEFAULT 'pending',
-      payment_method TEXT,
-      error_message TEXT,
-      created_at TIMESTAMPTZ DEFAULT NOW(),
-      updated_at TIMESTAMPTZ DEFAULT NOW()
-    )
-  `);
-  /* Migrate existing tables that predate the user_wallet column */
-  await pool.query(`
-    ALTER TABLE crypto_orders ADD COLUMN IF NOT EXISTS user_wallet TEXT
-  `).catch(() => {});
-  /* Provider column must exist before any INSERT below — don't rely on the
-     webhookHandlers side-effect migration winning the race at startup. */
-  await pool.query(`
-    ALTER TABLE crypto_orders ADD COLUMN IF NOT EXISTS provider TEXT
-  `).catch(() => {});
-}
-ensureCryptoOrdersTable().catch(e =>
-  logger.warn({ err: e?.message }, "crypto_orders table setup failed (non-fatal)")
-);
 
 /* ── GET /api/stripe/config — return publishable key (safe to expose) ────── */
 router.get("/stripe/config", async (_req, res) => {
@@ -222,6 +191,7 @@ router.post("/stripe/create-payment-intent", async (req, res) => {
     }
     logger.info({ coinSymbol, fiatAmountUsd, netUsd, price, cryptoAmount, priceSource }, "Stripe checkout price quote");
 
+    await ensureStripeOrdersSchema();
     const stripe = await getUncachableStripeClient();
 
     /* Create Stripe Payment Intent */
@@ -391,8 +361,11 @@ router.delete("/stripe/orders/:id", async (req, res) => {
   if (!addrs.length) return res.status(400).json({ error: "walletAddress invalid" });
 
   try {
+    await ensureStripeOrdersSchema();
     const { rows } = await pool.query(
-      `SELECT id, stripe_payment_intent_id, status, user_wallet, wallet_address
+      `SELECT id, stripe_payment_intent_id, status, user_wallet, wallet_address,
+              fulfillment_state, fulfillment_event_id, le_transaction_id,
+              le_deposit_address, ss_transaction_id, ss_deposit_address
          FROM crypto_orders WHERE id = $1`,
       [req.params.id]
     );
@@ -413,18 +386,51 @@ router.delete("/stripe/orders/:id", async (req, res) => {
       });
       return;
     }
+    const fulfillmentState = String(order.fulfillment_state ?? "idle").toLowerCase();
+    if (
+      !["idle", "rejected"].includes(fulfillmentState) ||
+      order.le_transaction_id ||
+      order.le_deposit_address ||
+      order.ss_transaction_id ||
+      order.ss_deposit_address ||
+      (fulfillmentState === "idle" && order.fulfillment_event_id)
+    ) {
+      return res.status(409).json({
+        error: "Cannot delete an order with an active or unresolved provider fulfillment.",
+      });
+    }
 
-    /* Best-effort cancel of the Stripe PaymentIntent so it can't later succeed */
-    if (order.stripe_payment_intent_id) {
+    /* A pending payment must be canceled at Stripe before deleting its record. */
+    if (status === "pending" && order.stripe_payment_intent_id) {
       try {
         const stripe = await getUncachableStripeClient();
         await stripe.paymentIntents.cancel(order.stripe_payment_intent_id);
       } catch (e: any) {
         logger.warn({ err: e?.message, orderId: order.id }, "user delete: stripe cancel failed");
+        return res.status(409).json({
+          error: "Stripe could not confirm cancellation. Keep the order record and reconcile its payment status.",
+        });
       }
     }
 
-    await pool.query(`DELETE FROM crypto_orders WHERE id = $1`, [order.id]);
+    const deleted = await pool.query(
+      `DELETE FROM crypto_orders
+        WHERE id = $1
+          AND LOWER(status) = $2
+          AND COALESCE(fulfillment_state, 'idle') IN ('idle', 'rejected')
+          AND le_transaction_id IS NULL
+          AND le_deposit_address IS NULL
+          AND ss_transaction_id IS NULL
+          AND ss_deposit_address IS NULL
+          AND (COALESCE(fulfillment_state, 'idle') <> 'idle' OR fulfillment_event_id IS NULL)
+        RETURNING id`,
+      [order.id, status],
+    );
+    if (!deleted.rowCount) {
+      return res.status(409).json({
+        error: "Order state changed while deleting. Refresh and reconcile the order before trying again.",
+      });
+    }
     return res.json({ ok: true });
   } catch (err: any) {
     logger.error({ err: err?.message }, "user delete stripe order failed");
@@ -440,6 +446,7 @@ router.delete("/stripe/orders/:id", async (req, res) => {
 /* GET /api/admin/stripe-orders?status=&q=&limit= */
 router.get("/admin/stripe-orders", requireAdminToken, async (req, res) => {
   try {
+    await ensureStripeOrdersSchema();
     const status = String(req.query.status ?? "").trim().toLowerCase();
     const q = String(req.query.q ?? "").trim().toLowerCase();
     const limit = Math.min(500, Math.max(1, parseInt(String(req.query.limit ?? "100"), 10) || 100));
@@ -456,8 +463,11 @@ router.get("/admin/stripe-orders", requireAdminToken, async (req, res) => {
     const sql = `
       SELECT co.id, co.stripe_payment_intent_id, co.wallet_address, co.user_wallet,
              co.coin_symbol, co.fiat_amount_cents, co.fiat_currency, co.crypto_amount,
-             co.exchange_rate, co.fee_usd, co.status, co.payment_method,
-             co.error_message, co.created_at, co.updated_at,
+             co.exchange_rate, co.fee_usd, co.status, co.payment_method, co.provider,
+             co.fulfillment_state, co.fulfillment_event_id, co.fulfillment_attempt_id,
+             co.fulfillment_started_at, co.le_transaction_id, co.le_deposit_address,
+             co.le_deposit_extra_id, co.ss_transaction_id, co.ss_deposit_address,
+             co.ss_deposit_extra_id, co.error_message, co.created_at, co.updated_at,
              kv.first_name       AS kyc_first_name,
              kv.last_name        AS kyc_last_name,
              kv.date_of_birth    AS kyc_date_of_birth,
@@ -523,26 +533,56 @@ router.post("/admin/stripe-orders/:id/refund", requireAdminToken, async (req, re
 /* POST /api/admin/stripe-orders/:id/cancel — cancel a pending PaymentIntent */
 router.post("/admin/stripe-orders/:id/cancel", requireAdminToken, async (req, res) => {
   try {
+    await ensureStripeOrdersSchema();
     const { rows } = await pool.query(
-      `SELECT id, stripe_payment_intent_id, status FROM crypto_orders WHERE id = $1`,
+      `SELECT id, stripe_payment_intent_id, status, fulfillment_state,
+              fulfillment_event_id, le_transaction_id, le_deposit_address,
+              ss_transaction_id, ss_deposit_address
+         FROM crypto_orders WHERE id = $1`,
       [req.params.id]
     );
     const order = rows[0];
     if (!order) { res.status(404).json({ error: "Order not found" }); return; }
+    if (
+      order.status !== "pending" ||
+      (order.fulfillment_state ?? "idle") !== "idle" ||
+      order.fulfillment_event_id ||
+      order.le_transaction_id ||
+      order.le_deposit_address ||
+      order.ss_transaction_id ||
+      order.ss_deposit_address
+    ) {
+      return res.status(409).json({ error: "Only untouched pending orders can be canceled." });
+    }
 
     if (order.stripe_payment_intent_id) {
       try {
         const stripe = await getUncachableStripeClient();
         await stripe.paymentIntents.cancel(order.stripe_payment_intent_id);
       } catch (e: any) {
-        // If Stripe says it can't be canceled (already paid/etc), surface but still mark canceled locally
         logger.warn({ err: e?.message, orderId: order.id }, "stripe cancel returned error");
+        return res.status(409).json({
+          error: "Stripe could not confirm cancellation. Keep the order record and reconcile its payment status.",
+        });
       }
     }
-    await pool.query(
-      `UPDATE crypto_orders SET status = 'canceled', updated_at = NOW() WHERE id = $1`,
+    const update = await pool.query(
+      `UPDATE crypto_orders
+          SET status = 'canceled', updated_at = NOW()
+        WHERE id = $1
+          AND status = 'pending'
+          AND COALESCE(fulfillment_state, 'idle') = 'idle'
+          AND fulfillment_event_id IS NULL
+          AND le_transaction_id IS NULL
+          AND le_deposit_address IS NULL
+          AND ss_transaction_id IS NULL
+          AND ss_deposit_address IS NULL
+        RETURNING id`,
       [order.id]
     );
+    if (!update.rowCount) {
+      return res.status(409).json({ error: "Order state changed while cancellation was in progress." });
+    }
     res.json({ ok: true });
   } catch (err: any) {
     res.status(500).json({ error: "Cancel failed" });
@@ -552,69 +592,137 @@ router.post("/admin/stripe-orders/:id/cancel", requireAdminToken, async (req, re
 /* DELETE /api/admin/stripe-orders/:id — delete the local DB row (does NOT touch Stripe) */
 router.delete("/admin/stripe-orders/:id", requireAdminToken, async (req, res) => {
   try {
-    const r = await pool.query(`DELETE FROM crypto_orders WHERE id = $1`, [req.params.id]);
-    res.json({ ok: true, deleted: r.rowCount ?? 0 });
+    await ensureStripeOrdersSchema();
+    const r = await pool.query(
+      `DELETE FROM crypto_orders
+        WHERE id = $1
+          AND LOWER(status) IN ('pending', 'failed', 'canceled', 'cancelled')
+          AND COALESCE(fulfillment_state, 'idle') IN ('idle', 'rejected')
+          AND (COALESCE(fulfillment_state, 'idle') <> 'idle' OR fulfillment_event_id IS NULL)
+          AND le_transaction_id IS NULL
+          AND le_deposit_address IS NULL
+          AND ss_transaction_id IS NULL
+          AND ss_deposit_address IS NULL
+        RETURNING id`,
+      [req.params.id],
+    );
+    if (r.rowCount) return res.json({ ok: true, deleted: r.rowCount });
+    const { rows } = await pool.query(`SELECT id FROM crypto_orders WHERE id = $1`, [req.params.id]);
+    if (!rows.length) return res.status(404).json({ error: "Order not found" });
+    return res.status(409).json({ error: "Only unfulfilled orders without unresolved provider attempts can be deleted." });
   } catch (err: any) {
     res.status(500).json({ error: "Delete failed" });
   }
 });
 
-/* POST /api/admin/stripe-orders/:id/fulfill — manually trigger crypto delivery
-   Creates a LetsExchange swap (USDT → coin → customer wallet) for this order.
-   Use when the Stripe webhook didn't fire or the previous fulfillment failed. */
+/* POST /api/admin/stripe-orders/:id/fulfill — verify payment and claim an
+   untouched order or a provider rejection explicitly eligible for retry. */
 router.post("/admin/stripe-orders/:id/fulfill", requireAdminToken, async (req, res) => {
   try {
+    await ensureStripeOrdersSchema();
     const { rows } = await pool.query(
-      `SELECT id, stripe_payment_intent_id, wallet_address, coin_symbol, status, le_transaction_id, fiat_amount_cents
+      `SELECT id, stripe_payment_intent_id, wallet_address, coin_symbol, status,
+              le_transaction_id, le_deposit_address, ss_transaction_id,
+              ss_deposit_address, fulfillment_state,
+              fulfillment_event_id, fiat_amount_cents
          FROM crypto_orders WHERE id = $1`,
       [req.params.id]
     );
     const order = rows[0];
     if (!order) { res.status(404).json({ error: "Order not found" }); return; }
-
-    // Force the order back to 'pending' so fulfillOrder will process it
-    await pool.query(
-      `UPDATE crypto_orders SET status = 'pending', error_message = NULL, updated_at = NOW() WHERE id = $1`,
-      [order.id]
-    );
-
+    if (!order.stripe_payment_intent_id) {
+      return res.status(400).json({ error: "Order has no Stripe payment intent" });
+    }
     const paidAmountCents = Number(order.fiat_amount_cents);
-    if (!Number.isFinite(paidAmountCents) || paidAmountCents <= 0) {
+    if (!Number.isSafeInteger(paidAmountCents) || paidAmountCents <= 0) {
       return res.status(400).json({ error: "Order fiat amount is missing or invalid" });
+    }
+    const hasProviderTransaction = Boolean(
+      order.le_transaction_id ||
+      order.le_deposit_address ||
+      order.ss_transaction_id ||
+      order.ss_deposit_address
+    );
+    const isInitialAttempt =
+      order.status === "pending" &&
+      (order.fulfillment_state ?? "idle") === "idle" &&
+      !order.fulfillment_event_id &&
+      !hasProviderTransaction;
+    const isSafeRetry =
+      order.status === "failed" &&
+      order.fulfillment_state === "rejected" &&
+      !hasProviderTransaction;
+    if (!isInitialAttempt && !isSafeRetry) {
+      return res.status(409).json({
+        error: "This order is not eligible for fulfillment retry. Review its existing provider outcome first.",
+        fulfillmentState: order.fulfillment_state ?? "idle",
+      });
+    }
+
+    const stripe = await getUncachableStripeClient();
+    const paymentIntent = await stripe.paymentIntents.retrieve(order.stripe_payment_intent_id);
+    if (paymentIntent.status !== "succeeded" || paymentIntent.amount !== paidAmountCents) {
+      return res.status(409).json({
+        error: "Stripe does not confirm a successful payment for this order and amount.",
+      });
     }
 
     const { fulfillOrder } = await import("../webhookHandlers.js");
-    await fulfillOrder(order.stripe_payment_intent_id ?? `manual:${order.id}`, {
-      orderId: order.id,
-      coinSymbol: order.coin_symbol,
-      walletAddress: order.wallet_address,
-    }, paidAmountCents);
+    const outcome = await fulfillOrder(paymentIntent.id, order.id, paymentIntent.amount, {
+      source: "admin",
+      retryRejected: isSafeRetry,
+    });
+    if (["ineligible", "not_found", "amount_mismatch", "duplicate_event"].includes(outcome.action)) {
+      return res.status(409).json({
+        error: "Another fulfillment attempt owns this order or its state changed.",
+        outcome,
+      });
+    }
 
     const { rows: updated } = await pool.query(
-      `SELECT id, status, le_transaction_id, le_deposit_address, le_deposit_extra_id,
-              le_status, error_message, crypto_amount
+      `SELECT id, status, provider, fulfillment_state, fulfillment_event_id, fulfillment_attempt_id,
+              fulfillment_started_at, le_transaction_id, le_deposit_address,
+              le_deposit_extra_id, le_status, ss_transaction_id, ss_deposit_address,
+              ss_deposit_extra_id, ss_status, error_message, crypto_amount
          FROM crypto_orders WHERE id = $1`,
       [order.id]
     );
-    logger.info({ orderId: order.id }, "admin: manual fulfillment triggered");
-    return res.json({ ok: true, order: updated[0] });
+    logger.info({ orderId: order.id, action: outcome.action }, "admin: manual fulfillment processed");
+    return res.json({ ok: true, outcome, order: updated[0] });
   } catch (err: any) {
-    logger.error({ err: err?.message }, "admin: manual fulfillment failed");
-    return res.status(500).json({ error: "Fulfillment failed" });
+    logger.error({ err: err?.message }, "admin: manual fulfillment review failed");
+    return res.status(500).json({ error: "Could not verify and claim fulfillment" });
   }
 });
 
 /* POST /api/admin/stripe-orders/:id/mark-paid — force-set status (e.g. for manual reconciliation) */
 router.post("/admin/stripe-orders/:id/mark", requireAdminToken, async (req, res) => {
   try {
+    await ensureStripeOrdersSchema();
     const newStatus = String(req.body?.status ?? "").trim().toLowerCase();
-    const allowed = ["pending", "paid", "processing", "failed", "refunded", "canceled", "completed"];
+    const allowed = ["paid", "failed", "refunded", "canceled", "completed"];
     if (!allowed.includes(newStatus)) { res.status(400).json({ error: `status must be one of ${allowed.join(", ")}` }); return; }
     const r = await pool.query(
-      `UPDATE crypto_orders SET status = $1, updated_at = NOW() WHERE id = $2 RETURNING id, status`,
+      `UPDATE crypto_orders
+          SET status = $1, updated_at = NOW()
+        WHERE id = $2
+          AND COALESCE(fulfillment_state, 'idle') = 'idle'
+          AND fulfillment_event_id IS NULL
+          AND le_transaction_id IS NULL
+          AND le_deposit_address IS NULL
+          AND ss_transaction_id IS NULL
+          AND ss_deposit_address IS NULL
+        RETURNING id, status`,
       [newStatus, req.params.id]
     );
-    if (!r.rowCount) { res.status(404).json({ error: "Order not found" }); return; }
+    if (!r.rowCount) {
+      const { rows } = await pool.query(
+        `SELECT id FROM crypto_orders WHERE id = $1`,
+        [req.params.id],
+      );
+      if (!rows.length) { res.status(404).json({ error: "Order not found" }); return; }
+      return res.status(409).json({ error: "Orders with an active, completed, or provider-backed fulfillment cannot be manually reset." });
+    }
     res.json({ ok: true, order: r.rows[0] });
   } catch (err: any) {
     res.status(500).json({ error: "Update failed" });
@@ -624,6 +732,7 @@ router.post("/admin/stripe-orders/:id/mark", requireAdminToken, async (req, res)
 /* POST /api/admin/stripe-orders/bulk-delete — body: { status?: string, olderThanDays?: number } */
 router.post("/admin/stripe-orders/bulk-delete", requireAdminToken, async (req, res) => {
   try {
+    await ensureStripeOrdersSchema();
     const { status, olderThanDays } = req.body ?? {};
     const where: string[] = [];
     const params: any[] = [];
@@ -636,7 +745,18 @@ router.post("/admin/stripe-orders/bulk-delete", requireAdminToken, async (req, r
       where.push(`created_at < NOW() - ($${params.length} || ' days')::interval`);
     }
     if (!where.length) { res.status(400).json({ error: "Refusing to wipe all orders without a filter (status or olderThanDays required)" }); return; }
-    const r = await pool.query(`DELETE FROM crypto_orders WHERE ${where.join(" AND ")}`, params);
+    const r = await pool.query(
+      `DELETE FROM crypto_orders
+        WHERE ${where.join(" AND ")}
+          AND LOWER(status) IN ('pending', 'failed', 'canceled', 'cancelled')
+          AND COALESCE(fulfillment_state, 'idle') IN ('idle', 'rejected')
+          AND (COALESCE(fulfillment_state, 'idle') <> 'idle' OR fulfillment_event_id IS NULL)
+          AND le_transaction_id IS NULL
+          AND le_deposit_address IS NULL
+          AND ss_transaction_id IS NULL
+          AND ss_deposit_address IS NULL`,
+      params,
+    );
     res.json({ ok: true, deleted: r.rowCount ?? 0 });
   } catch (err: any) {
     res.status(500).json({ error: "Bulk delete failed" });

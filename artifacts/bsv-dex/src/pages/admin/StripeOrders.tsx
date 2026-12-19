@@ -3,7 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   RefreshCw, Search, CreditCard, CheckCircle2, XCircle, Clock,
   RotateCcw, Trash2, Ban, Copy, Check, Loader2, AlertTriangle, Send,
-  MoreHorizontal, DollarSign, PlayCircle, Flag, ShieldCheck, ShieldOff,
+  MoreHorizontal, DollarSign, Flag, ShieldCheck, ShieldOff,
   User, X,
 } from "lucide-react";
 import { adminFetch } from "@/lib/adminFetch";
@@ -21,12 +21,20 @@ interface StripeOrder {
   exchange_rate: string;
   fee_usd: string;
   status: string;
+  provider?: string | null;
   payment_method: string | null;
   error_message: string | null;
   le_transaction_id?: string | null;
   le_deposit_address?: string | null;
   le_deposit_extra_id?: string | null;
   le_status?: string | null;
+  ss_transaction_id?: string | null;
+  ss_deposit_address?: string | null;
+  ss_deposit_extra_id?: string | null;
+  fulfillment_state?: string | null;
+  fulfillment_event_id?: string | null;
+  fulfillment_attempt_id?: string | null;
+  fulfillment_started_at?: string | null;
   created_at: string;
   updated_at: string;
   kyc_first_name?: string | null;
@@ -98,6 +106,19 @@ export function AdminStripeOrders() {
 
   const orders = data?.orders ?? [];
   const stats = data?.stats ?? {};
+  const deliveryProvider = (deliveryModal?.provider || "letsexchange").toLowerCase();
+  const deliveryDepositAddress = deliveryProvider === "simpleswap"
+    ? deliveryModal?.ss_deposit_address
+    : deliveryModal?.le_deposit_address;
+  const deliveryDepositExtraId = deliveryProvider === "simpleswap"
+    ? deliveryModal?.ss_deposit_extra_id
+    : deliveryModal?.le_deposit_extra_id;
+  const deliveryTransactionId = deliveryProvider === "simpleswap"
+    ? deliveryModal?.ss_transaction_id
+    : deliveryModal?.le_transaction_id;
+  const deliveryNeedsReview = ["review", "in_progress"].includes(
+    (deliveryModal?.fulfillment_state ?? "").toLowerCase(),
+  );
 
   const statCards = useMemo(() => ([
     { key: "total",    label: "Total Orders", value: Number(stats.total ?? 0).toLocaleString() },
@@ -141,10 +162,14 @@ export function AdminStripeOrders() {
     onSuccess: (j: any) => {
       qc.invalidateQueries({ queryKey: ["admin", "stripe-orders"] });
       const o = j?.order as StripeOrder | undefined;
-      if (o?.le_deposit_address) {
+      if (o?.fulfillment_state === "review") {
+        window.alert(`Provider outcome needs manual review. Do not retry this order until its provider state is verified.${o.error_message ? `\n\n${o.error_message}` : ""}`);
+      } else if (o?.fulfillment_state === "accepted" && (o.le_deposit_address || o.ss_deposit_address)) {
         setDeliveryModal(o);
+      } else if (o?.fulfillment_state === "rejected") {
+        window.alert(`The provider definitively rejected the request. This order is eligible for a manual retry after reviewing the cause.${o.error_message ? `\n\n${o.error_message}` : ""}`);
       } else if (o?.error_message) {
-        window.alert(`Fulfillment failed:\n\n${o.error_message}\n\nCheck that LETSEXCHANGE_API_KEY is set, the coin is supported, and the customer wallet is valid.`);
+        window.alert(`Fulfillment failed:\n\n${o.error_message}\n\nReview the provider configuration, supported asset, and destination wallet.`);
       } else {
         window.alert("Fulfillment endpoint returned no deposit address. Check API server logs for the exchange response.");
       }
@@ -242,13 +267,13 @@ export function AdminStripeOrders() {
           <option value="canceled">Canceled</option>
         </select>
         <button
-          onClick={() => withBusy("bulk-failed", () => bulkM.mutateAsync({ status: "failed" }), "Delete ALL failed orders from the local database? This does not touch Stripe.")}
+          onClick={() => withBusy("bulk-failed", () => bulkM.mutateAsync({ status: "failed" }), "Delete failed orders that have no unresolved provider attempt or transaction? This does not touch Stripe.")}
           className="px-3 py-2 rounded-lg bg-red-500/10 border border-red-500/30 text-red-400 text-xs hover:bg-red-500/20 flex items-center gap-1.5"
         >
           <Trash2 className="w-3.5 h-3.5" /> Wipe failed
         </button>
         <button
-          onClick={() => withBusy("bulk-old", () => bulkM.mutateAsync({ olderThanDays: 30 }), "Delete all orders older than 30 days from the local database?")}
+          onClick={() => withBusy("bulk-old", () => bulkM.mutateAsync({ olderThanDays: 30 }), "Delete eligible pending, failed, or canceled order records older than 30 days? Orders with provider attempts are preserved.")}
           className="px-3 py-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-400 text-xs hover:bg-amber-500/20 flex items-center gap-1.5"
         >
           <Trash2 className="w-3.5 h-3.5" /> Wipe &gt;30d
@@ -295,8 +320,35 @@ export function AdminStripeOrders() {
                 const meta = STATUS_META[o.status?.toLowerCase()] ?? { label: o.status, cls: "bg-zinc-500/15 text-zinc-400 border-zinc-500/25", icon: AlertTriangle };
                 const StatusIcon = meta.icon;
                 const isBusy = busyId === o.id;
+                const fulfillmentState = (o.fulfillment_state ?? "idle").toLowerCase();
+                const hasProviderTransaction = Boolean(
+                  o.le_transaction_id ||
+                  o.le_deposit_address ||
+                  o.ss_transaction_id ||
+                  o.ss_deposit_address
+                );
+                const canFulfill =
+                  !hasProviderTransaction &&
+                  ((o.status === "pending" && fulfillmentState === "idle" && !o.fulfillment_event_id) ||
+                    (o.status === "failed" && fulfillmentState === "rejected"));
+                const canEditStatus = fulfillmentState === "idle" && !o.fulfillment_event_id && !hasProviderTransaction;
                 const canRefund = o.status === "paid" && !!o.stripe_payment_intent_id;
-                const canCancel = o.status === "pending";
+                const canCancel = o.status === "pending" && canEditStatus;
+                const canDelete =
+                  ["pending", "failed", "canceled", "cancelled"].includes(o.status.toLowerCase()) &&
+                  ["idle", "rejected"].includes(fulfillmentState) &&
+                  !hasProviderTransaction &&
+                  (fulfillmentState !== "idle" || !o.fulfillment_event_id);
+                const fulfillmentLabel: Record<string, string> = {
+                  in_progress: "Attempt in progress — do not retry",
+                  accepted: "Provider accepted — awaiting delivery",
+                  rejected: "Provider rejected — safe retry available",
+                  review: "Needs manual review — do not retry",
+                  completed: "Provider delivery completed",
+                  provider_failed: "Provider failed — retry blocked",
+                };
+                const providerReference = o.le_transaction_id || o.ss_transaction_id;
+                const depositAddress = o.le_deposit_address || o.ss_deposit_address;
                 return (
                   <tr key={o.id} className="border-t border-border/40 hover:bg-secondary/20">
                     <td className="px-3 py-2 align-top">
@@ -348,14 +400,28 @@ export function AdminStripeOrders() {
                         <StatusIcon className={cn("w-3 h-3", o.status === "processing" && "animate-spin")} />
                         {meta.label}
                       </span>
-                      {o.le_deposit_address && (
+                      {fulfillmentLabel[fulfillmentState] && (
+                        <div className={cn(
+                          "mt-1 text-[10px] max-w-[220px]",
+                          fulfillmentState === "review" ? "text-amber-300" :
+                            fulfillmentState === "rejected" ? "text-red-300" : "text-sky-300",
+                        )}>
+                          {fulfillmentLabel[fulfillmentState]}
+                        </div>
+                      )}
+                      {depositAddress && (
                         <button
                           onClick={() => setDeliveryModal(o)}
                           className="mt-1 block text-[10px] text-sky-400 hover:text-sky-300 underline truncate max-w-[200px] font-mono text-left"
-                          title="Show full LE deposit address"
+                          title="Show provider deposit details"
                         >
-                          → USDT: {shorten(o.le_deposit_address, 10, 8)}
+                          → Deposit: {shorten(depositAddress, 10, 8)}
                         </button>
+                      )}
+                      {providerReference && (
+                        <div className="mt-1 text-[10px] text-muted-foreground font-mono" title={providerReference}>
+                          Provider ref: {shorten(providerReference, 9, 7)}
+                        </div>
                       )}
                       {o.error_message && (
                         <div className="mt-1 text-[10px] text-red-400 max-w-[200px] truncate" title={o.error_message}>{o.error_message}</div>
@@ -364,15 +430,21 @@ export function AdminStripeOrders() {
                     <td className="px-3 py-2 align-top text-xs text-muted-foreground whitespace-nowrap">{fmtDate(o.created_at)}</td>
                     <td className="px-3 py-2 align-top">
                       <div className="flex items-center justify-end gap-1 flex-wrap">
-                        <button
-                          disabled={isBusy}
-                          onClick={() => withBusy(o.id, () => fulfillM.mutateAsync(o.id), `Manually create a cross-chain swap to deliver ${o.coin_symbol} to the customer's wallet?`)}
-                          className="px-2 py-1 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-[11px] hover:bg-emerald-500/20 disabled:opacity-50 flex items-center gap-1"
-                          title="Manually trigger crypto delivery via OrahDEX"
-                        >
-                          <Send className="w-3 h-3" /> Send coins
-                        </button>
-                        {o.le_deposit_address && (
+                        {canFulfill && (
+                          <button
+                            disabled={isBusy}
+                            onClick={() => withBusy(
+                              o.id,
+                              () => fulfillM.mutateAsync(o.id),
+                              `Verify Stripe payment and ${fulfillmentState === "rejected" ? "retry the rejected" : "start"} exchange for ${o.coin_symbol}?`,
+                            )}
+                            className="px-2 py-1 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-[11px] hover:bg-emerald-500/20 disabled:opacity-50 flex items-center gap-1"
+                            title="Verify payment and claim one fulfillment attempt"
+                          >
+                            <Send className="w-3 h-3" /> {fulfillmentState === "rejected" ? "Retry exchange" : "Send coins"}
+                          </button>
+                        )}
+                        {depositAddress && (
                           <button
                             onClick={() => setDeliveryModal(o)}
                             className="px-2 py-1 rounded bg-sky-500/10 border border-sky-500/30 text-sky-300 text-[11px] hover:bg-sky-500/20 flex items-center gap-1"
@@ -382,10 +454,10 @@ export function AdminStripeOrders() {
                           </button>
                         )}
                         <button
-                          disabled={isBusy}
+                          disabled={isBusy || !canDelete}
                           onClick={() => withBusy(o.id, () => deleteM.mutateAsync(o.id), "Delete this order from the local database? Stripe is not affected.")}
-                          className="px-2 py-1 rounded bg-red-500/10 border border-red-500/30 text-red-300 text-[11px] hover:bg-red-500/20 disabled:opacity-50 flex items-center gap-1"
-                          title="Clear from local DB"
+                          className="px-2 py-1 rounded bg-red-500/10 border border-red-500/30 text-red-300 text-[11px] hover:bg-red-500/20 disabled:opacity-40 flex items-center gap-1"
+                          title={canDelete ? "Clear unfulfilled local order" : "Provider attempts and unresolved orders are preserved"}
                         >
                           <Trash2 className="w-3 h-3" />
                         </button>
@@ -405,9 +477,7 @@ export function AdminStripeOrders() {
                                   Mark status
                                 </div>
                                 {[
-                                  { v: "pending",    label: "Pending",    icon: Clock,        cls: "text-amber-400" },
                                   { v: "paid",       label: "Paid",       icon: DollarSign,   cls: "text-emerald-400" },
-                                  { v: "processing", label: "Processing", icon: PlayCircle,   cls: "text-sky-400" },
                                   { v: "completed",  label: "Completed",  icon: CheckCircle2, cls: "text-emerald-400" },
                                   { v: "failed",     label: "Failed",     icon: XCircle,      cls: "text-red-400" },
                                   { v: "refunded",   label: "Refunded",   icon: RotateCcw,    cls: "text-violet-400" },
@@ -417,7 +487,7 @@ export function AdminStripeOrders() {
                                   return (
                                     <button
                                       key={s.v}
-                                      disabled={o.status === s.v}
+                                      disabled={!canEditStatus || o.status === s.v}
                                       onClick={() => { setOpenMenuId(null); withBusy(o.id, () => markM.mutateAsync({ id: o.id, status: s.v })); }}
                                       className="w-full text-left px-3 py-1.5 text-xs hover:bg-secondary/60 disabled:opacity-40 flex items-center gap-2"
                                     >
@@ -461,8 +531,9 @@ export function AdminStripeOrders() {
                                     </a>
                                   )}
                                   <button
+                                    disabled={!canDelete}
                                     onClick={() => { setOpenMenuId(null); withBusy(o.id, () => deleteM.mutateAsync(o.id), "Delete this order from the local database? Stripe is not affected."); }}
-                                    className="w-full text-left px-3 py-1.5 text-xs hover:bg-red-500/10 text-red-300 flex items-center gap-2 border-t border-border/50"
+                                    className="w-full text-left px-3 py-1.5 text-xs hover:bg-red-500/10 text-red-300 disabled:opacity-40 flex items-center gap-2 border-t border-border/50"
                                   >
                                     <Trash2 className="w-3 h-3" /> Clear from DB
                                   </button>
@@ -587,8 +658,12 @@ export function AdminStripeOrders() {
           >
             <div className="flex items-start justify-between">
               <div>
-                <div className="text-xs text-emerald-400 font-semibold uppercase tracking-wide">Send Coins to Customer</div>
-                <h2 className="text-xl font-bold mt-1">Deliver {deliveryModal.coin_symbol} via OrahDEX</h2>
+                <div className={cn("text-xs font-semibold uppercase tracking-wide", deliveryNeedsReview ? "text-amber-300" : "text-emerald-400")}>
+                  {deliveryNeedsReview ? "Provider details — manual review" : "Send Coins to Customer"}
+                </div>
+                <h2 className="text-xl font-bold mt-1">
+                  {deliveryNeedsReview ? "Do not send funds yet" : `Deliver ${deliveryModal.coin_symbol} via OrahDEX`}
+                </h2>
                 <p className="text-xs text-muted-foreground mt-1">Order {shorten(deliveryModal.id, 10, 6)}</p>
               </div>
               <button
@@ -600,14 +675,18 @@ export function AdminStripeOrders() {
             </div>
 
             <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 p-3">
-              <div className="text-[11px] uppercase font-semibold text-amber-300 mb-2">Step 1 — Send USDT (ERC-20) to this address</div>
-              <div className="bg-black/40 rounded-lg p-3 font-mono text-sm break-all text-emerald-300 select-all">
-                {deliveryModal.le_deposit_address}
+              <div className="text-[11px] uppercase font-semibold text-amber-300 mb-2">
+                {deliveryNeedsReview
+                  ? `Unverified ${deliveryProvider === "simpleswap" ? "SimpleSwap" : "LetsExchange"} deposit details — do not send`
+                  : `Step 1 — Send USDT (ERC-20) to this ${deliveryProvider === "simpleswap" ? "SimpleSwap" : "LetsExchange"} address`}
               </div>
-              <div className="flex gap-2 mt-2">
+              <div className="bg-black/40 rounded-lg p-3 font-mono text-sm break-all text-emerald-300 select-all">
+                {deliveryDepositAddress || "Provider accepted the order but did not return a deposit address. Review before retrying."}
+              </div>
+              {deliveryDepositAddress && !deliveryNeedsReview && <div className="flex gap-2 mt-2">
                 <button
                   onClick={() => {
-                    navigator.clipboard.writeText(deliveryModal.le_deposit_address ?? "");
+                    navigator.clipboard.writeText(deliveryDepositAddress);
                     setCopiedId("modal-addr");
                     setTimeout(() => setCopiedId(null), 1500);
                   }}
@@ -615,23 +694,25 @@ export function AdminStripeOrders() {
                 >
                   {copiedId === "modal-addr" ? <><Check className="w-4 h-4" /> Copied!</> : <><Copy className="w-4 h-4" /> Copy address</>}
                 </button>
-                <a
-                  href={`https://etherscan.io/address/${deliveryModal.le_deposit_address}`}
-                  target="_blank" rel="noopener noreferrer"
-                  className="px-3 py-2 rounded-lg bg-secondary border border-border text-sm hover:bg-secondary/80"
-                >
-                  Etherscan ↗
-                </a>
-              </div>
-              {deliveryModal.le_deposit_extra_id && (
+                {deliveryProvider !== "simpleswap" && (
+                  <a
+                    href={`https://etherscan.io/address/${deliveryDepositAddress}`}
+                    target="_blank" rel="noopener noreferrer"
+                    className="px-3 py-2 rounded-lg bg-secondary border border-border text-sm hover:bg-secondary/80"
+                  >
+                    Etherscan ↗
+                  </a>
+                )}
+              </div>}
+              {deliveryDepositExtraId && (
                 <div className="mt-2 text-xs">
                   <span className="text-amber-300 font-semibold">Memo / Extra ID:</span>{" "}
-                  <span className="font-mono">{deliveryModal.le_deposit_extra_id}</span>
+                  <span className="font-mono">{deliveryDepositExtraId}</span>
                 </div>
               )}
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            {!deliveryNeedsReview && <div className="grid grid-cols-2 gap-3">
               <div className="rounded-lg bg-secondary/40 p-3">
                 <div className="text-[10px] uppercase text-muted-foreground">Amount to send</div>
                 <div className="text-lg font-bold text-amber-300 mt-1">
@@ -646,34 +727,41 @@ export function AdminStripeOrders() {
                 </div>
                 <div className="text-[10px] text-muted-foreground mt-0.5">delivered automatically</div>
               </div>
-            </div>
+            </div>}
 
             <div className="rounded-lg border border-border/60 bg-card/60 p-3 space-y-2">
               <div>
                 <div className="text-[10px] uppercase text-muted-foreground">Customer wallet ({deliveryModal.coin_symbol})</div>
                 <div className="font-mono text-xs break-all mt-0.5">{deliveryModal.wallet_address}</div>
               </div>
-              {deliveryModal.le_transaction_id && (
+              {deliveryTransactionId && (
                 <div>
                   <div className="text-[10px] uppercase text-muted-foreground">Exchange Tx ID</div>
                   <div className="flex items-center gap-2">
-                    <span className="font-mono text-xs">{deliveryModal.le_transaction_id}</span>
-                    <a
-                      href={`https://letsexchange.io/transaction/${deliveryModal.le_transaction_id}`}
-                      target="_blank" rel="noopener noreferrer"
-                      className="text-[11px] text-sky-400 hover:text-sky-300 underline"
-                    >
-                      Track ↗
-                    </a>
+                    <span className="font-mono text-xs">{deliveryTransactionId}</span>
+                    {deliveryProvider !== "simpleswap" && (
+                      <a
+                        href={`https://letsexchange.io/transaction/${deliveryTransactionId}`}
+                        target="_blank" rel="noopener noreferrer"
+                        className="text-[11px] text-sky-400 hover:text-sky-300 underline"
+                      >
+                        Track ↗
+                      </a>
+                    )}
                   </div>
                 </div>
               )}
             </div>
 
             <div className="text-xs text-muted-foreground border-t border-border/50 pt-3">
-              <strong className="text-foreground">How it works:</strong> Once your USDT deposit confirms on Ethereum,
-              OrahDEX automatically swaps it and sends {deliveryModal.coin_symbol} to the customer's wallet.
-              Status will update to <em>completed</em> here when delivery finishes.
+              {deliveryNeedsReview ? (
+                <><strong className="text-amber-300">Review required:</strong> The provider response was incomplete or ambiguous.
+                  Verify its status before copying or sending funds. Retrying could create a duplicate exchange.</>
+              ) : (
+                <><strong className="text-foreground">How it works:</strong> Once your USDT deposit confirms on Ethereum,
+                  OrahDEX automatically swaps it and sends {deliveryModal.coin_symbol} to the customer's wallet.
+                  Status will update to <em>completed</em> here when delivery finishes.</>
+              )}
             </div>
           </div>
         </div>

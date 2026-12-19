@@ -14,206 +14,142 @@
  */
 
 import Stripe from "stripe";
+import { randomUUID } from "node:crypto";
 import { pool } from "@workspace/db";
 import { leRequest, AFFILIATE_ID } from "./lib/lePriceCache.js";
-import { createSsExchange, getSsExchange, isSimpleSwapConfigured } from "./lib/simpleswap.js";
+import { createSsExchange, getSsExchange } from "./lib/simpleswap.js";
 import { logger } from "./lib/logger.js";
 import { getLeCoinNetwork } from "./lib/leCoinNetwork.js";
 import { STRIPE_API_VERSION } from "./lib/stripeVersion.js";
-
-// ── Column migration — runs once at startup ────────────────────────────────────
-async function ensureFulfillmentColumns(): Promise<void> {
-  const cols = [
-    "ALTER TABLE crypto_orders ADD COLUMN IF NOT EXISTS le_transaction_id   TEXT",
-    "ALTER TABLE crypto_orders ADD COLUMN IF NOT EXISTS le_deposit_address  TEXT",
-    "ALTER TABLE crypto_orders ADD COLUMN IF NOT EXISTS le_deposit_extra_id TEXT",
-    "ALTER TABLE crypto_orders ADD COLUMN IF NOT EXISTS le_status           TEXT",
-    "ALTER TABLE crypto_orders ADD COLUMN IF NOT EXISTS fulfilled_at        TIMESTAMPTZ",
-    // SimpleSwap (small-order) fulfillment columns
-    "ALTER TABLE crypto_orders ADD COLUMN IF NOT EXISTS provider            TEXT",
-    "ALTER TABLE crypto_orders ADD COLUMN IF NOT EXISTS ss_transaction_id   TEXT",
-    "ALTER TABLE crypto_orders ADD COLUMN IF NOT EXISTS ss_deposit_address  TEXT",
-    "ALTER TABLE crypto_orders ADD COLUMN IF NOT EXISTS ss_deposit_extra_id TEXT",
-    "ALTER TABLE crypto_orders ADD COLUMN IF NOT EXISTS ss_status           TEXT",
-  ];
-  for (const sql of cols) {
-    await pool.query(sql).catch(() => {});
-  }
-}
-ensureFulfillmentColumns();
+import { classifyProviderFailure, claimAndRunStripeFulfillment } from "./lib/stripeFulfillmentCore.js";
+import { stripeFulfillmentStore } from "./lib/stripeFulfillmentRepository.js";
+import { ensureStripeOrdersSchema } from "./lib/stripeOrdersSchema.js";
 
 // LE_COIN_NETWORK is imported from lib/leCoinNetwork.ts (single source-of-truth)
 
 // ── Core fulfillment logic ─────────────────────────────────────────────────────
 export async function fulfillOrder(
   paymentIntentId: string,
-  metadata:        Record<string, string>,
-  paidAmountCents: number,               // amount from Stripe event (authoritative)
-): Promise<void> {
-  const { orderId, coinSymbol, walletAddress } = metadata;
-  if (!orderId || !coinSymbol || !walletAddress) {
-    logger.warn({ orderId, paymentIntentId }, "Fulfillment: missing metadata — cannot process");
-    return;
+  orderId: string,
+  paidAmountCents: number,
+  options: {
+    eventId?: string | null;
+    source?: "stripe_webhook" | "admin";
+    retryRejected?: boolean;
+  } = {},
+) {
+  await ensureStripeOrdersSchema();
+  if (!paymentIntentId || !orderId || !Number.isSafeInteger(paidAmountCents) || paidAmountCents <= 0) {
+    logger.warn({ orderId, paymentIntentId }, "Fulfillment: invalid payment or order identity");
+    return { action: "ineligible" as const, orderId, attemptId: "not-created", detail: "invalid payment or order identity" };
   }
 
-  // Load order from DB
-  const res = await pool.query(`SELECT * FROM crypto_orders WHERE id = $1`, [orderId]);
-  if (!res.rows.length) {
-    logger.warn({ orderId }, "Fulfillment: order not found in DB");
-    return;
-  }
-  const order = res.rows[0];
-
-  // ── Amount integrity check ────────────────────────────────────────────────
-  // Verify the Stripe event's charged amount matches what the DB recorded at
-  // order creation. A mismatch indicates metadata tampering or a race condition.
-  const expectedCents = Number(order.fiat_amount_cents ?? 0);
-  if (paidAmountCents !== expectedCents) {
-    const msg = `Amount mismatch: Stripe charged ${paidAmountCents}¢ but DB expects ${expectedCents}¢`;
-    logger.error({ orderId, paidAmountCents, expectedCents }, `Fulfillment: ${msg}`);
-    await pool.query(
-      `UPDATE crypto_orders SET status = 'failed', error_message = $1, updated_at = NOW() WHERE id = $2`,
-      [msg, orderId]
-    );
-    return;
-  }
-
-  // Idempotency guard — don't re-process if already past pending
-  if (order.status !== "pending") {
-    logger.info({ orderId, status: order.status }, "Fulfillment: already processed, skipping");
-    return;
-  }
-
-  // Mark processing immediately so duplicate webhooks don't race
-  await pool.query(
-    `UPDATE crypto_orders SET status = 'processing', updated_at = NOW() WHERE id = $1`,
-    [orderId]
-  );
-
-  let leMeta: ReturnType<typeof getLeCoinNetwork>;
-  try {
-    leMeta = getLeCoinNetwork(coinSymbol);
-  } catch (err: any) {
-    const msg = `No LetsExchange network mapping for ${coinSymbol}`;
-    logger.error({ orderId, coinSymbol, err: err?.message }, `Fulfillment: ${msg}`);
-    await pool.query(
-      `UPDATE crypto_orders SET status = 'failed', error_message = $1, updated_at = NOW() WHERE id = $2`,
-      [msg, orderId]
-    );
-    return;
-  }
-
-  // Net USD = fiat paid − 1.5% fee (already calculated at order creation time)
-  const fiatUsd = order.fiat_amount_cents / 100;
-  const netUsd  = fiatUsd * (1 - 0.015);
-
-  // ── Branch by provider (set at quote time in stripeCheckout.ts) ──
-  const provider = (order.provider as string) || "letsexchange";
-
-  if (provider === "simpleswap") {
-    try {
-      logger.info({ orderId, coinSymbol, netUsd }, "Fulfillment: creating SimpleSwap exchange");
-      const result = await createSsExchange({
-        coinSymbol,
-        netUsdt:       netUsd,
-        walletAddress: walletAddress.trim(),
-      });
-      if (!result.ok) {
-        logger.error({ orderId, msg: result.error }, "Fulfillment: SimpleSwap creation failed");
-        await pool.query(
-          `UPDATE crypto_orders SET status = 'failed', error_message = $1, updated_at = NOW() WHERE id = $2`,
-          [result.error, orderId]
-        );
-        return;
+  const attempt = {
+    orderId,
+    paymentIntentId,
+    paidAmountCents,
+    eventId: options.eventId ?? null,
+    attemptId: randomUUID(),
+    source: options.source ?? "stripe_webhook",
+    retryRejected: options.retryRejected ?? false,
+  };
+  const result = await claimAndRunStripeFulfillment(attempt, {
+    store: stripeFulfillmentStore,
+    createExchange: async (order) => {
+      const coinSymbol = order.coin_symbol.trim().toUpperCase();
+      const walletAddress = order.wallet_address.trim();
+      const fiatUsd = Number(order.fiat_amount_cents) / 100;
+      if (!walletAddress || !coinSymbol || !Number.isFinite(fiatUsd) || fiatUsd <= 0) {
+        return { state: "rejected", error: "Order has invalid destination or payment details." };
       }
-      const ex = result.exchange;
-      await pool.query(
-        `UPDATE crypto_orders
-         SET ss_transaction_id   = $1,
-             ss_deposit_address  = $2,
-             ss_deposit_extra_id = $3,
-             ss_status           = 'waiting',
-             crypto_amount       = COALESCE($4, crypto_amount),
-             updated_at          = NOW()
-         WHERE id = $5`,
-        [ex.id, ex.depositAddress, ex.depositExtraId, ex.withdrawalAmount, orderId]
-      );
-      logger.info(
-        { orderId, ssId: ex.id, depositAddress: ex.depositAddress, coin: coinSymbol },
-        "Fulfillment: SimpleSwap exchange created — deposit USDT to trigger delivery"
-      );
-    } catch (err: any) {
-      logger.error({ err: err?.message, orderId }, "Fulfillment: SimpleSwap unexpected error");
-      await pool.query(
-        `UPDATE crypto_orders SET status = 'failed', error_message = $1, updated_at = NOW() WHERE id = $2`,
-        [err?.message ?? "SimpleSwap fulfillment failed", orderId]
-      );
-    }
-    return;
-  }
+      const netUsd = fiatUsd * (1 - 0.015);
+      const provider = (order.provider || "letsexchange").trim().toLowerCase();
 
-  // ── Default: LetsExchange (large orders ≥ $122) ──
-  try {
-    const leBody: Record<string, unknown> = {
-      float:               true,
-      coin_from:           "USDT",
-      coin_to:             leMeta.coin,
-      network_from:        "ERC20",
-      network_to:          leMeta.network,
-      deposit_amount:      parseFloat(netUsd.toFixed(4)),
-      withdrawal:          walletAddress.trim(),
-      withdrawal_extra_id: "",
-      affiliate_id:        AFFILIATE_ID,
-    };
+      if (provider === "simpleswap") {
+        const result = await createSsExchange({ coinSymbol, netUsdt: netUsd, walletAddress });
+        if (!result.ok) {
+          return {
+            state: classifyProviderFailure(result.status, result.requestMayHaveReachedProvider),
+            providerTransactionId: result.exchangeId ?? null,
+            depositAddress: result.depositAddress ?? null,
+            depositExtraId: result.depositExtraId ?? null,
+            cryptoAmount: result.withdrawalAmount ?? null,
+            error: result.error,
+          };
+        }
+        return {
+          state: "accepted",
+          providerTransactionId: result.exchange.id,
+          depositAddress: result.exchange.depositAddress,
+          depositExtraId: result.exchange.depositExtraId,
+          cryptoAmount: result.exchange.withdrawalAmount,
+        };
+      }
 
-    logger.info({ orderId, coinSymbol, netUsd, leMeta }, "Fulfillment: creating LE exchange");
+      if (provider !== "letsexchange") {
+        return { state: "rejected", error: `Unsupported fulfillment provider: ${provider}` };
+      }
 
-    const { ok, data, status: leHttpStatus } = await leRequest("/v1/transaction", "POST", leBody);
+      let leMeta: ReturnType<typeof getLeCoinNetwork>;
+      try {
+        leMeta = getLeCoinNetwork(coinSymbol);
+      } catch {
+        return { state: "rejected", error: `No LetsExchange network mapping for ${coinSymbol}.` };
+      }
 
-    if (!ok) {
-      const d   = data as Record<string, unknown> | null;
-      const msg = (d?.error as string) ?? (d?.message as string) ?? `LE returned HTTP ${leHttpStatus}`;
-      logger.error({ orderId, msg }, "Fulfillment: LE exchange creation failed");
-      await pool.query(
-        `UPDATE crypto_orders SET status = 'failed', error_message = $1, updated_at = NOW() WHERE id = $2`,
-        [msg, orderId]
-      );
-      return;
-    }
+      const leBody: Record<string, unknown> = {
+        float: true,
+        coin_from: "USDT",
+        coin_to: leMeta.coin,
+        network_from: "ERC20",
+        network_to: leMeta.network,
+        deposit_amount: parseFloat(netUsd.toFixed(4)),
+        withdrawal: walletAddress,
+        withdrawal_extra_id: "",
+        affiliate_id: AFFILIATE_ID,
+      };
+      logger.info({ orderId, coinSymbol, netUsd, provider }, "Fulfillment: creating provider exchange");
+      const response = await leRequest("/v1/transaction", "POST", leBody);
+      if (!response.ok) {
+        const data = response.data as Record<string, unknown> | null;
+        const message = (data?.error as string) ?? (data?.message as string) ?? `LetsExchange returned HTTP ${response.status}`;
+        return {
+          state: classifyProviderFailure(response.status, true),
+          error: message,
+        };
+      }
 
-    const leData        = data as Record<string, unknown>;
-    const leTxId        = String(leData.transaction_id ?? "");
-    const leDepositAddr = String(leData.deposit         ?? "");
-    const leExtraId     = leData.deposit_extra_id ? String(leData.deposit_extra_id) : null;
-    const leWithdrawal  = leData.withdrawal_amount ? String(leData.withdrawal_amount) : null;
-
-    await pool.query(
-      `UPDATE crypto_orders
-       SET le_transaction_id   = $1,
-           le_deposit_address  = $2,
-           le_deposit_extra_id = $3,
-           le_status           = 'waiting',
-           crypto_amount       = COALESCE($4, crypto_amount),
-           updated_at          = NOW()
-       WHERE id = $5`,
-      [leTxId, leDepositAddr, leExtraId, leWithdrawal, orderId]
-    );
-
-    logger.info(
-      { orderId, leTxId, leDepositAddr, coin: coinSymbol },
-      "Fulfillment: LE exchange created — deposit USDT to trigger delivery"
-    );
-  } catch (err: any) {
-    logger.error({ err: err?.message, orderId }, "Fulfillment: unexpected error");
-    await pool.query(
-      `UPDATE crypto_orders SET status = 'failed', error_message = $1, updated_at = NOW() WHERE id = $2`,
-      [err?.message ?? "Fulfillment failed", orderId]
-    );
-  }
+      const data = response.data as Record<string, unknown> | null;
+      const transactionId = String(data?.transaction_id ?? "").trim();
+      const depositAddress = String(data?.deposit ?? "").trim();
+      const depositExtraId = data?.deposit_extra_id ? String(data.deposit_extra_id) : null;
+      const cryptoAmount = data?.withdrawal_amount ? String(data.withdrawal_amount) : null;
+      if (!transactionId || !depositAddress) {
+        return {
+          state: "review",
+          providerTransactionId: transactionId || null,
+          depositAddress: depositAddress || null,
+          depositExtraId,
+          cryptoAmount,
+          error: "LetsExchange returned an incomplete success response; reconcile before retrying.",
+        };
+      }
+      return {
+        state: "accepted",
+        providerTransactionId: transactionId,
+        depositAddress,
+        depositExtraId,
+        cryptoAmount,
+      };
+    },
+  });
+  logger.info({ orderId, action: result.action, attemptId: result.attemptId }, "Stripe fulfillment attempt finished");
+  return result;
 }
 
 // ── Sync a single order's status from the active provider ─────────────────────
 export async function syncLeStatus(orderId: string): Promise<void> {
+  await ensureStripeOrdersSchema();
   const res = await pool.query(
     `SELECT provider, le_transaction_id, le_status,
             ss_transaction_id, ss_status, status
@@ -245,7 +181,13 @@ export async function syncLeStatus(orderId: string): Promise<void> {
         `UPDATE crypto_orders
          SET ss_status    = $1,
              status       = $2,
+             fulfillment_state = CASE
+               WHEN $1 = 'finished' THEN 'completed'
+               WHEN $1 IN ('failed', 'expired', 'refunded') THEN 'provider_failed'
+               ELSE fulfillment_state
+             END,
              fulfilled_at = COALESCE($3, fulfilled_at),
+             error_message = CASE WHEN $1 = 'finished' THEN NULL ELSE error_message END,
              updated_at   = NOW()
          WHERE id = $4`,
         [newSs, newStatus, fulfilledAt, orderId]
@@ -286,7 +228,13 @@ export async function syncLeStatus(orderId: string): Promise<void> {
       `UPDATE crypto_orders
        SET le_status    = $1,
            status       = $2,
+           fulfillment_state = CASE
+             WHEN $1 = 'finished' THEN 'completed'
+             WHEN $1 IN ('failed', 'refunded') THEN 'provider_failed'
+             ELSE fulfillment_state
+           END,
            fulfilled_at = COALESCE($3, fulfilled_at),
+           error_message = CASE WHEN $1 = 'finished' THEN NULL ELSE error_message END,
            updated_at   = NOW()
        WHERE id = $4`,
       [newLeStatus, newStatus, fulfilledAt, orderId]
@@ -315,6 +263,13 @@ function verifyStripeSignature(payload: Buffer, signature: string): Stripe.Event
   return stripe.webhooks.constructEvent(payload, signature, webhookSecret);
 }
 
+export class StripeSignatureVerificationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "StripeSignatureVerificationError";
+  }
+}
+
 // ── Exported webhook handler ───────────────────────────────────────────────────
 export class WebhookHandlers {
   static async processWebhook(payload: Buffer, signature: string): Promise<void> {
@@ -330,17 +285,19 @@ export class WebhookHandlers {
       event = verifyStripeSignature(payload, signature);
     } catch (err: any) {
       logger.error({ err: err?.message }, "Stripe webhook signature verification failed");
-      throw new Error(`Webhook signature error: ${err?.message}`);
+      throw new StripeSignatureVerificationError(`Webhook signature error: ${err?.message}`);
     }
 
     logger.info({ type: event.type }, "Stripe webhook received");
 
     if (event.type === "payment_intent.succeeded") {
       const pi       = event.data.object as Stripe.PaymentIntent;
-      const metadata = pi.metadata as Record<string, string>;
-      // Fire-and-forget — webhook must respond quickly.
-      // Pass pi.amount (authoritative cents from Stripe) for amount integrity check.
-      void fulfillOrder(pi.id, metadata, pi.amount);
+      const orderId = pi.metadata?.orderId ?? "";
+      if (!event.id) throw new Error("Stripe event id is required for fulfillment idempotency.");
+      await fulfillOrder(pi.id, orderId, pi.amount, {
+        eventId: event.id,
+        source: "stripe_webhook",
+      });
     }
   }
 }

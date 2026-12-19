@@ -32,7 +32,7 @@ import { seedCoinGeckoIds } from "./services/cgIdSeeder.js";
 import { seedGithubTokens } from "./services/githubTokenSeeder.js";
 import { startCopyOrchestrator } from "./lib/copyOrchestrator.js";
 import { apiKeyAuth, rejectQueryParamApiKey, requireApiKey, startApiKeyCounterFlusher } from "./middleware/apiKeyAuth.js";
-import { WebhookHandlers } from "./webhookHandlers.js";
+import { StripeSignatureVerificationError, WebhookHandlers } from "./webhookHandlers.js";
 import evmWebhookRouter from "./routes/evmWebhookRouter.js";
 import { getHealthReport, startOrderReconciler } from "./lib/selfHealing.js";
 import { startAllReconcilers } from "./lib/selfHealingReconcilers.js";
@@ -402,7 +402,8 @@ app.post(
       await WebhookHandlers.processWebhook(req.body as Buffer, sig);
       res.json({ received: true });
     } catch (err: any) {
-      res.status(400).json({ error: err?.message ?? "Webhook processing failed" });
+      const status = err instanceof StripeSignatureVerificationError ? 400 : 500;
+      res.status(status).json({ error: err?.message ?? "Webhook processing failed" });
     }
   }
 );
