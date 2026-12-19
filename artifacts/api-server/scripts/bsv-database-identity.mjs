@@ -53,3 +53,29 @@ export async function readBsvDatabaseIdentity(client, expectedIdentity) {
     metadata.databaseUser === expected.databaseUser;
   return { metadata, matches };
 }
+
+/** Positive sanity floor, mirroring the verifier's --minimum-wallet-rows. */
+export function requireMinimumWalletRows(value) {
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new Error("--minimum-wallet-rows must be a positive integer sanity floor.");
+  }
+  return value;
+}
+
+export function getOperatorArgumentValue(argv, name) {
+  const prefix = `${name}=`;
+  const inline = argv.find((argument) => argument.startsWith(prefix));
+  if (inline) return inline.slice(prefix.length);
+  const index = argv.indexOf(name);
+  return index >= 0 ? argv[index + 1] : undefined;
+}
+
+export function expectedIdentityFromArguments(argv) {
+  return requireExpectedBsvDatabaseIdentity({
+    databaseName: getOperatorArgumentValue(argv, "--expected-database-name"),
+    schemaName: getOperatorArgumentValue(argv, "--expected-schema-name"),
+    serverAddress: getOperatorArgumentValue(argv, "--expected-server-address"),
+    serverPort: Number(getOperatorArgumentValue(argv, "--expected-server-port")),
+    databaseUser: getOperatorArgumentValue(argv, "--expected-database-user"),
+  });
+}
