@@ -656,6 +656,10 @@ function AiGeneratePanel({ actorAddress, provider, onUse }: {
 }) {
   const [available, setAvailable] = useState<boolean | null>(null);
   const [unavailableReason, setUnavailableReason] = useState("");
+  const [providers, setProviders] = useState<Record<string, boolean>>({ termux: false, flux: false, openai: false, ideogram: false });
+  const [providerSel, setProviderSel] = useState<string>("termux");
+  const [quality, setQuality] = useState<string>("high");
+  const [size, setSize] = useState<string>("1024x1024");
   const [prompt, setPrompt] = useState("");
   const [style, setStyle] = useState<string>("digital-art");
   const [phase, setPhase] = useState<"idle" | "signing" | "queued" | "enhancing" | "generating" | "done" | "error">("idle");
@@ -672,6 +676,11 @@ function AiGeneratePanel({ actorAddress, provider, onUse }: {
         if (cancelled) return;
         setAvailable(!!d.available);
         setUnavailableReason(d.reason ?? "");
+        if (d.providers) {
+          setProviders(d.providers);
+          const def = d.defaultProvider ?? "termux";
+          setProviderSel(d.providers[def] ? def : (Object.keys(d.providers).find(k => d.providers[k]) ?? "termux"));
+        }
       })
       .catch(() => { if (!cancelled) { setAvailable(false); setUnavailableReason("AI generation is unavailable right now."); } });
     return () => {
@@ -694,7 +703,7 @@ function AiGeneratePanel({ actorAddress, provider, onUse }: {
     }
     setPhase("signing");
     try {
-      const context = { address: actorAddress.toLowerCase(), prompt: cleanPrompt, style };
+      const context = { address: actorAddress.toLowerCase(), prompt: cleanPrompt, style, provider: providerSel, quality, size };
       const challengeRes = await fetch(`${API}/social/challenge`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -708,14 +717,19 @@ function AiGeneratePanel({ actorAddress, provider, onUse }: {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          address: actorAddress, prompt: cleanPrompt, style,
+          address: actorAddress, prompt: cleanPrompt, style, provider: providerSel, quality, size,
           nonce: challenge.nonce, signature,
         }),
       });
       const job = await res.json().catch(() => ({}));
       if (res.status === 503) {
-        setAvailable(false);
-        setUnavailableReason(job.error ?? "AI generation is unavailable on this server.");
+        if (job.code === "CLOUD_PROVIDER_UNCONFIGURED") {
+          setProviders(prev => ({ ...prev, [providerSel]: false }));
+          setError(job.error ?? "That cloud provider is not configured yet.");
+        } else {
+          setAvailable(false);
+          setUnavailableReason(job.error ?? "AI generation is unavailable on this server.");
+        }
         setPhase("idle");
         return;
       }
@@ -767,7 +781,7 @@ function AiGeneratePanel({ actorAddress, provider, onUse }: {
       <div className="flex items-center gap-2">
         <Sparkles size={16} style={{ color: "#00ff88" }} />
         <h3 className="text-sm font-bold text-foreground">Generate with AI</h3>
-        <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-muted/40 text-muted-foreground">local engine</span>
+        <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-muted/40 text-muted-foreground">{providerSel === "termux" ? "local engine" : "cloud · best quality"}</span>
       </div>
 
       {available === false ? (
@@ -780,6 +794,33 @@ function AiGeneratePanel({ actorAddress, provider, onUse }: {
             placeholder="Describe your artwork… e.g. a golden fox keeper guarding a neon gate"
             disabled={busy || available === null}
             className="w-full px-3 py-2.5 rounded-xl text-sm bg-muted/30 border border-border text-foreground outline-none focus:border-primary resize-none disabled:opacity-50" />
+          <div className="flex gap-2">
+            <select value={providerSel} onChange={e => setProviderSel(e.target.value)} disabled={busy}
+              aria-label="Image provider"
+              className="flex-1 px-3 py-2.5 rounded-xl text-sm bg-muted/30 border border-border text-foreground outline-none disabled:opacity-50">
+              <option value="termux" disabled={!providers.termux}>Termux SDXL — free, ~3 min{providers.termux ? "" : " (unavailable)"}</option>
+              <option value="flux" disabled={!providers.flux}>FLUX cloud — best value ~$0.03, seconds{providers.flux ? "" : " (not configured)"}</option>
+              <option value="openai" disabled={!providers.openai}>OpenAI GPT Image — best prompt/text{providers.openai ? "" : " (not configured)"}</option>
+              <option value="ideogram" disabled={!providers.ideogram}>Ideogram — best text/logo{providers.ideogram ? "" : " (not configured)"}</option>
+            </select>
+            {providerSel !== "termux" && (
+              <>
+                <select value={quality} onChange={e => setQuality(e.target.value)} disabled={busy} aria-label="Quality"
+                  className="px-3 py-2.5 rounded-xl text-sm bg-muted/30 border border-border text-foreground outline-none disabled:opacity-50">
+                  <option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option>
+                </select>
+                <select value={size} onChange={e => setSize(e.target.value)} disabled={busy} aria-label="Size"
+                  className="px-3 py-2.5 rounded-xl text-sm bg-muted/30 border border-border text-foreground outline-none disabled:opacity-50">
+                  <option value="1024x1024">Square</option><option value="1024x1536">Portrait</option><option value="1536x1024">Landscape</option>
+                </select>
+              </>
+            )}
+          </div>
+          <p className="text-[11px] text-muted-foreground">
+            {providerSel === "termux"
+              ? "Free on-device SDXL Turbo. Lower quality, a few minutes per image."
+              : `Cloud generation in seconds at ${quality} quality. Estimated cost ${providerSel === "flux" ? "~$0.025–0.05" : providerSel === "ideogram" ? (quality === "high" ? "~$0.10" : quality === "medium" ? "~$0.06" : "~$0.03") : (quality === "high" ? "~$0.21–0.32" : quality === "medium" ? "~$0.05–0.08" : "~$0.01–0.02")} per image, charged to the server's provider account. Daily limit applies.`}
+          </p>
           <div className="flex gap-2">
             <select value={style} onChange={e => setStyle(e.target.value)} disabled={busy}
               aria-label="Art style"
@@ -800,7 +841,7 @@ function AiGeneratePanel({ actorAddress, provider, onUse }: {
           </div>
           {busy && phase !== "signing" && (
             <p className="text-[11px] text-muted-foreground">
-              Jobs run one at a time on a local device — this can take a few minutes
+              {providerSel === "termux" ? "Jobs run one at a time on a local device — this can take a few minutes" : "Cloud generation usually takes seconds"}
               {phase === "queued" && queuePosition > 0 ? ` (${queuePosition} ahead of you)` : ""}. Keep this tab open.
             </p>
           )}

@@ -24,6 +24,9 @@ import {
   nftAiConfigFromEnv,
   validateNftAiPrompt,
   validateNftAiStyle,
+  validateNftImageProvider,
+  validateNftImageQuality,
+  validateNftImageSize,
   NftAiError,
   type NftAiGenerator,
 } from "../lib/nftAiGenerator.js";
@@ -73,23 +76,34 @@ function sendError(res: any, err: unknown): void {
 /* GET /nft/ai/status — availability probe (no auth, no side effects) */
 router.get("/nft/ai/status", (_req, res) => {
   const avail = getGenerator().availability();
-  res.json({ available: avail.available, ...(avail.reason ? { reason: avail.reason } : {}) });
+  // Booleans only — never key material or model credentials.
+  res.json({
+    available: avail.available,
+    providers: avail.providers,
+    defaultProvider: avail.defaultProvider,
+    ...(avail.reason ? { reason: avail.reason } : {}),
+  });
 });
 
 /* POST /nft/ai/generate — create job */
 router.post("/nft/ai/generate", createLimiter, (req, res) => {
   try {
     const gen = getGenerator();
-    const avail = gen.availability();
-    if (!avail.available) {
-      res.status(503).json({ error: avail.reason, code: "AI_GENERATOR_UNAVAILABLE" });
-      return;
-    }
-
     const body = (req.body ?? {}) as Record<string, unknown>;
     const address = typeof body.address === "string" ? body.address : "";
     const prompt = validateNftAiPrompt(body.prompt);
     const style = validateNftAiStyle(body.style ?? "digital-art");
+    const provider = validateNftImageProvider(body.provider ?? gen.availability().defaultProvider ?? "termux");
+    const quality = validateNftImageQuality(body.quality ?? "high");
+    const size = validateNftImageSize(body.size ?? "1024x1024");
+    const avail = gen.availability(provider);
+    if (!avail.available) {
+      res.status(503).json({
+        error: avail.reason,
+        code: provider === "termux" ? "AI_GENERATOR_UNAVAILABLE" : "CLOUD_PROVIDER_UNCONFIGURED",
+      });
+      return;
+    }
 
     // Context recomputed server-side from the actual request fields.
     if (
@@ -97,12 +111,15 @@ router.post("/nft/ai/generate", createLimiter, (req, res) => {
         address: address.toLowerCase(),
         prompt,
         style,
+        provider,
+        quality,
+        size,
       })
     ) {
       return;
     }
 
-    const job = gen.submit({ address, ip: req.ip ?? "unknown", prompt, style });
+    const job = gen.submit({ address, ip: req.ip ?? "unknown", prompt, style, provider, quality, size });
     res.status(202).json(job);
   } catch (err) {
     sendError(res, err);
