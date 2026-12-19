@@ -19,6 +19,8 @@ import {
 
 export const API_KEYS_DB_KEY = "admin_api_keys_list";
 
+const ADVISORY_LOCK_KEY = 0x4f524148_4150494b;
+
 export interface StoredApiKey {
   id: string;
   name: string;
@@ -34,31 +36,45 @@ export interface StoredApiKey {
   rateWindowCount?: number;
 }
 
-export async function loadStoredApiKeys(): Promise<StoredApiKey[]> {
-  const rows = await db
-    .select()
-    .from(platformSettingsTable)
-    .where(eq(platformSettingsTable.key, API_KEYS_DB_KEY));
-  if (!rows.length) return [];
+interface ParsedStoredApiKeys {
+  valid: StoredApiKey[];
+  /** Every stored entry with any legacy plaintext `key` removed. Invalid
+   * entries are preserved verbatim (minus plaintext) so a strip can never
+   * silently delete records it does not understand. */
+  cleaned: unknown[];
+  legacyPlaintextCount: number;
+}
+
+function parseStoredApiKeys(raw: string): ParsedStoredApiKeys | null {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(rows[0].value);
+    parsed = JSON.parse(raw);
   } catch {
     logger.error("apiKeyAuth: stored API key data is malformed; ignoring it");
-    return [];
+    return null;
   }
   if (!Array.isArray(parsed)) {
     logger.error("apiKeyAuth: stored API key data is not a list; ignoring it");
-    return [];
+    return null;
   }
   const valid: StoredApiKey[] = [];
+  const cleaned: unknown[] = [];
   let legacyPlaintextCount = 0;
   for (const item of parsed) {
     if (!item || typeof item !== "object") {
       logger.warn("apiKeyAuth: skipping malformed API key entry");
+      cleaned.push(item);
       continue;
     }
-    const key = item as Partial<StoredApiKey>;
+    // Count/strip legacy plaintext BEFORE validation: a legacy row with a
+    // malformed hash must not keep its plaintext at rest forever.
+    const { key: legacyPlaintext, ...rest } = item as StoredApiKey & { key?: unknown };
+    if (typeof legacyPlaintext === "string" && legacyPlaintext) {
+      legacyPlaintextCount++;
+      if (!rest.keyPreview) rest.keyPreview = legacyPlaintext.slice(0, 8) + "\u2026";
+    }
+    cleaned.push(rest);
+    const key = rest as Partial<StoredApiKey>;
     if (typeof key.id !== "string" || !key.id ||
         typeof key.name !== "string" ||
         (key.type !== "public" && key.type !== "private") ||
@@ -76,20 +92,90 @@ export async function loadStoredApiKeys(): Promise<StoredApiKey[]> {
       logger.warn({ id: key.id }, "apiKeyAuth: skipping API key with malformed rate count");
       continue;
     }
-    // Legacy plaintext `key` must not persist at rest: derive preview, strip.
-    const { key: legacyPlaintext, ...rest } = key as StoredApiKey & { key?: string };
-    if (legacyPlaintext && !rest.keyPreview) {
-      rest.keyPreview = legacyPlaintext.slice(0, 8) + "…";
+    // Allowlist: unknown stored fields never reach callers or API responses.
+    valid.push({
+      id: key.id,
+      name: key.name,
+      type: key.type,
+      rateLimit: key.rateLimit as number,
+      status: key.status,
+      createdAt: typeof key.createdAt === "string" ? key.createdAt : "",
+      keyHash: key.keyHash,
+      ...(typeof key.keyPreview === "string" ? { keyPreview: key.keyPreview } : {}),
+      ...(Number.isSafeInteger(key.calls24h) ? { calls24h: key.calls24h } : {}),
+      ...(typeof key.lastUsedAt === "string" || key.lastUsedAt === null ? { lastUsedAt: key.lastUsedAt } : {}),
+      ...(key.rateWindowStart !== undefined ? { rateWindowStart: key.rateWindowStart } : {}),
+      ...(key.rateWindowCount !== undefined ? { rateWindowCount: key.rateWindowCount } : {}),
+      ...((key as { callsResetAt?: unknown }).callsResetAt !== undefined
+        ? { callsResetAt: (key as { callsResetAt?: number }).callsResetAt }
+        : {}),
+    } as StoredApiKey);
+  }
+  return { valid, cleaned, legacyPlaintextCount };
+}
+
+async function readStoredApiKeysRaw(): Promise<string | null> {
+  const rows = await db
+    .select()
+    .from(platformSettingsTable)
+    .where(eq(platformSettingsTable.key, API_KEYS_DB_KEY));
+  return rows.length ? rows[0].value : null;
+}
+
+/**
+ * Strip legacy plaintext under the same advisory lock as mint/revoke, with a
+ * re-read inside the lock. The previous unlocked read-modify-write could
+ * resurrect a just-revoked key (or drop a just-minted one) when a read raced
+ * a locked write. Returns the fresh valid list from inside the lock.
+ */
+async function stripLegacyPlaintextUnderLock(): Promise<StoredApiKey[] | null> {
+  const client = await pool.connect();
+  try {
+    await client.query("SELECT pg_advisory_lock($1::bigint)", [ADVISORY_LOCK_KEY]);
+    const raw = await readStoredApiKeysRaw();
+    if (raw === null) return [];
+    const parsed = parseStoredApiKeys(raw);
+    if (!parsed) return [];
+    if (parsed.legacyPlaintextCount > 0) {
+      logger.warn(
+        { count: parsed.legacyPlaintextCount },
+        "apiKeyAuth: stripping legacy plaintext API keys at rest",
+      );
+      await db
+        .insert(platformSettingsTable)
+        .values({ key: API_KEYS_DB_KEY, value: JSON.stringify(parsed.cleaned) })
+        .onConflictDoUpdate({
+          target: platformSettingsTable.key,
+          set: { value: JSON.stringify(parsed.cleaned), updatedAt: new Date() },
+        });
     }
-    if (legacyPlaintext) legacyPlaintextCount++;
-    valid.push(rest as StoredApiKey);
+    return parsed.valid;
+  } finally {
+    try {
+      await client.query("SELECT pg_advisory_unlock($1::bigint)", [ADVISORY_LOCK_KEY]);
+    } catch {}
+    client.release();
   }
-  if (legacyPlaintextCount > 0) {
-    // Persist cleaned list awaited so plaintext is actually removed.
-    logger.warn({ count: legacyPlaintextCount }, "apiKeyAuth: stripping legacy plaintext API keys at rest");
-    await saveStoredApiKeys(valid);
+}
+
+export async function loadStoredApiKeys(
+  options: { stripLegacyPlaintext?: boolean } = {},
+): Promise<StoredApiKey[]> {
+  const raw = await readStoredApiKeysRaw();
+  if (raw === null) return [];
+  const parsed = parseStoredApiKeys(raw);
+  if (!parsed) return [];
+  if (parsed.legacyPlaintextCount > 0 && options.stripLegacyPlaintext !== false) {
+    // Awaited so plaintext is actually removed; failure is logged loudly and
+    // retried on the next read rather than 500ing an ordinary read path.
+    try {
+      const fresh = await stripLegacyPlaintextUnderLock();
+      if (fresh) return fresh;
+    } catch (err) {
+      logger.error({ err }, "apiKeyAuth: failed to strip legacy plaintext API keys; will retry");
+    }
   }
-  return valid;
+  return parsed.valid;
 }
 
 export async function saveStoredApiKeys(keys: StoredApiKey[]): Promise<void> {
@@ -102,13 +188,12 @@ export async function saveStoredApiKeys(keys: StoredApiKey[]): Promise<void> {
     });
 }
 
-const ADVISORY_LOCK_KEY = 0x4f524148_4150494b;
 
 export async function withApiKeysLock<T>(fn: (keys: StoredApiKey[]) => Promise<{ keys: StoredApiKey[]; result: T }>): Promise<T> {
   const client = await pool.connect();
   try {
     await client.query("SELECT pg_advisory_lock($1::bigint)", [ADVISORY_LOCK_KEY]);
-    const keys = await loadStoredApiKeys();
+    const keys = await loadStoredApiKeys({ stripLegacyPlaintext: false });
     const original = JSON.stringify(keys);
     const { keys: newKeys, result } = await fn(keys);
     if (JSON.stringify(newKeys) !== original) await saveStoredApiKeys(newKeys);
