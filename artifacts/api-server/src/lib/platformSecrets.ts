@@ -29,7 +29,12 @@ export function decryptPlatformSecret(settingKey: string, value: string): string
         [encrypted, settingKey, value],
       ).catch(() => undefined);
     } catch {
-      // No encryption key configured: keep the row readable until keys are set.
+      // Fail closed (C-4): a legacy plaintext secret must not keep being used
+      // when it cannot be envelope-encrypted. Operator sets
+      // PLATFORM_SECRETS_ENCRYPTION_KEY and runs the re-encryption sweep.
+      throw new Error(
+        `Legacy plaintext platform secret ${settingKey} cannot be migrated: platform secret encryption is not configured.`,
+      );
     }
     return value;
   }

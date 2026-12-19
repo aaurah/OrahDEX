@@ -648,6 +648,9 @@ router.post("/passkey/backup", passkeyBackupLimiter, async (req, res) => {
           ? JSON.parse(locked.rows[0].value) as NonNullable<typeof existingBackup>
           : existingBackup;
         const alternates = Array.isArray(current.alternates) ? current.alternates : [];
+        // Cap alternates (C-5): uncapped appends let verified-key holders
+        // bloat a single backup row without bound.
+        const MAX_BACKUP_ALTERNATES = 8;
         const duplicate = alternates.some(item =>
           item.publicKeySpki === registeredKey.publicKeySpki &&
           item.algorithm === registeredKey.algorithm &&
@@ -655,6 +658,11 @@ router.post("/passkey/backup", passkeyBackupLimiter, async (req, res) => {
           item.iv === iv &&
           item.address === address
         );
+        if (!duplicate && alternates.length >= MAX_BACKUP_ALTERNATES) {
+          await client.query("ROLLBACK").catch(() => undefined);
+          res.status(409).json({ error: "This passkey backup already has the maximum number of alternate entries." });
+          return;
+        }
         if (!duplicate) {
           await client.query(
             "UPDATE platform_settings SET value = $1, updated_at = NOW() WHERE key = $2",

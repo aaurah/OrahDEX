@@ -231,7 +231,13 @@ export async function getOrCreateWallet(): Promise<WalletInfo> {
       try {
         encrypted = encryptSettlementWif(storedWif);
       } catch {
-        logger.warn("BSV settlement wallet legacy encryption was not updated; existing key was preserved");
+        // Fail closed (C-4): never keep using a plaintext hot-wallet WIF
+        // that cannot be envelope-encrypted. Operator sets
+        // BSV_SETTLEMENT_ENCRYPTION_KEY (and rotates the wallet, since the
+        // plaintext was exposed at rest) before settlement resumes.
+        throw new Error(
+          "BSV settlement wallet is stored as legacy plaintext and BSV_SETTLEMENT_ENCRYPTION_KEY is not configured; refusing to use it.",
+        );
       }
       if (encrypted) {
         let migrated = false;
@@ -242,7 +248,9 @@ export async function getOrCreateWallet(): Promise<WalletInfo> {
             encrypted,
           );
         } catch {
-          logger.warn("BSV settlement wallet legacy persistence was not updated; existing key was preserved");
+          throw new Error(
+            "BSV settlement wallet legacy plaintext migration failed to persist; refusing to use the plaintext key.",
+          );
         }
         if (!migrated) {
           const latest = await getSetting("bsv_settlement_wif");
