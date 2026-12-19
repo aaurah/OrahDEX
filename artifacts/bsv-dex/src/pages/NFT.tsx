@@ -17,8 +17,13 @@ import { resolveNftSpendBalance } from "@/lib/nftBalance";
 import { useLocation } from "wouter";
 import { deriveChannelKey, encryptMessage, decryptMessage } from "@/lib/chatCrypto";
 import { useHybridBalance } from "@/hooks/useHybridBalance";
-import { signTradeIfNeeded } from "@/lib/tradeSig";
+import { signCreatorTradeChallenge } from "@/lib/tradeSig";
 import { signWalletMessage } from "@/lib/tradeAuth";
+import {
+  buildPostContext, buildLikeContext, buildCommentContext,
+  signSocialMutation, signCreatorProfileAction,
+} from "@/lib/signedChallenge";
+import { useToast } from "@/hooks/use-toast";
 import { MediaCapture } from "@/components/MediaCapture";
 
 const API = (import.meta.env.BASE_URL?.replace(/\/$/, "") ?? "") + "/api";
@@ -277,8 +282,8 @@ function TradeSheet({ creator, onClose }: { creator: Creator; onClose: () => voi
       const amountStr = mode === "buy"
         ? String(parseFloat(bsvAmount))
         : String(parseFloat(tokenAmount));
-      const sig = await signTradeIfNeeded({
-        walletAddress: address, network, isOrahWallet,
+      const sig = await signCreatorTradeChallenge({
+        walletAddress: address, provider,
         creator: creator.address, side: mode, amount: amountStr, asset: nativeSymbol,
       });
       const res = await fetch(`${API}/social/creators/${creator.address}/trade`, {
@@ -289,7 +294,7 @@ function TradeSheet({ creator, onClose }: { creator: Creator; onClose: () => voi
           bsv_amount: mode === "buy" ? parseFloat(bsvAmount) : undefined,
           token_amount: mode === "sell" ? parseFloat(tokenAmount) : undefined,
           payment_asset: nativeSymbol,
-          ...(sig.nonce && sig.signature ? { nonce: sig.nonce, signature: sig.signature } : {}),
+          nonce: sig.nonce, signature: sig.signature,
         }),
       });
       const d = await res.json();
@@ -917,14 +922,19 @@ function CreateTab({ onSuccess }: { onSuccess: () => void }) {
     const creatorAddress = actorAddress ?? address;
     setLoading(true); setError("");
     try {
+      const fields = {
+        creator: creatorAddress, title, description: desc, image_url: imageUrl,
+        category: cat, chain, mint_price: mintPrice, mint_currency: "BSV",
+        max_supply: maxSupply ? parseInt(maxSupply) : null, tags: null,
+      };
+      const signed = await signSocialMutation(
+        { apiBase: API, sign: (a, m) => signWalletMessage(a, provider ?? undefined, m) },
+        { address: creatorAddress, action: "post", context: buildPostContext(fields), actionLabel: "Publishing a post" },
+      );
       const res = await fetch(`${API}/social/posts`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          creator: creatorAddress, title, description: desc, image_url: imageUrl,
-          category: cat, chain, mint_price: mintPrice, mint_currency: "BSV",
-          max_supply: maxSupply ? parseInt(maxSupply) : null, tags: "",
-        }),
+        body: JSON.stringify({ ...fields, nonce: signed.nonce, signature: signed.signature }),
       });
       const d = await res.json();
       if (!res.ok) throw new Error(d.error ?? "Failed");
@@ -1192,6 +1202,7 @@ function CreatorProfileSheet({ creatorAddress, currentUserAddress, onClose, onOp
   const [createError, setCreateError] = useState("");
   const [avatarCaptureOpen, setAvatarCaptureOpen] = useState(false);
   const isViewingOwnProfile = !!currentUserAddress && currentUserAddress === creatorAddress;
+  const { provider } = useWalletStore();
   const hybrid = useHybridBalance(60_000);
 
   const loadProfileData = useCallback(() => {
@@ -1214,6 +1225,10 @@ function CreatorProfileSheet({ creatorAddress, currentUserAddress, onClose, onOp
     setCreateLoading(true);
     setCreateError("");
     try {
+      const signed = await signCreatorProfileAction(
+        { apiBase: API, sign: (a, m) => signWalletMessage(a, provider ?? undefined, m) },
+        { address: creatorAddress, action: "update", actionLabel: "Updating your creator profile" },
+      );
       const res = await fetch(`${API}/social/creators/${creatorAddress}/update`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1222,6 +1237,7 @@ function CreatorProfileSheet({ creatorAddress, currentUserAddress, onClose, onOp
           bio: createForm.bio.trim(),
           avatar_url: createForm.avatar_url.trim(),
           website: createForm.website.trim(),
+          nonce: signed.nonce, signature: signed.signature,
         }),
       });
       const data = await res.json().catch(() => null);
@@ -1409,25 +1425,42 @@ function PostDetailSheet({ post, onClose, onMint, onSell, onLike, liked, onCreat
   const [commentText, setCommentText] = useState("");
   const { address, provider, network, internalEvmAddress } = useWalletStore();
   const actorAddress = getNftProfileAddress({ address, provider, network, internalEvmAddress });
+  const { toast } = useToast();
 
   useEffect(() => {
     fetch(`${API}/social/posts/${post.id}`).then(r => r.ok ? r.json() : null).then(d => setComments(d?.comments ?? [])).catch(() => {});
   }, [post.id]);
 
   async function submitComment() {
-    if (!commentText.trim() || !actorAddress) return;
+    if (!commentText.trim()) return;
+    if (!actorAddress) {
+      toast({ title: "Connect a wallet to comment", variant: "destructive" });
+      return;
+    }
     try {
+      const signed = await signSocialMutation(
+        { apiBase: API, sign: (a, m) => signWalletMessage(a, provider ?? undefined, m) },
+        {
+          address: actorAddress, action: "comment",
+          context: buildCommentContext({ postId: post.id, content: commentText }),
+          actionLabel: "Commenting",
+        },
+      );
       const r = await fetch(`${API}/social/posts/${post.id}/comment`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ wallet_address: actorAddress, content: commentText }),
+        body: JSON.stringify({
+          wallet_address: actorAddress, content: commentText,
+          nonce: signed.nonce, signature: signed.signature,
+        }),
       });
-      if (r.ok) {
-        const c = await r.json();
-        setComments(c?.comments ?? []);
-        setCommentText("");
-      }
-    } catch {}
+      const c = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(c?.error ?? "Comment failed");
+      setComments(c?.comments ?? []);
+      setCommentText("");
+    } catch (err: any) {
+      toast({ title: "Comment not posted", description: err?.message, variant: "destructive" });
+    }
   }
 
   return (
@@ -2129,10 +2162,32 @@ export function NFTPage() {
   const [detailPost, setDetailPost] = useState<Post | null>(null);
   const [creatorAddress, setCreatorAddress] = useState<string | null>(null);
 
-  const handleLike = useCallback((id: string) => {
+  const { toast } = useToast();
+  const handleLike = useCallback(async (id: string) => {
+    if (!profileAddress) {
+      toast({ title: "Connect a wallet to like posts", variant: "destructive" });
+      return;
+    }
     setLikedIds(prev => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
-    if (profileAddress) fetch(`${API}/social/posts/${id}/like`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ wallet_address: profileAddress }) }).catch(() => {});
-  }, [profileAddress]);
+    try {
+      const signed = await signSocialMutation(
+        { apiBase: API, sign: (a, m) => signWalletMessage(a, provider ?? undefined, m) },
+        { address: profileAddress, action: "like", context: buildLikeContext(id), actionLabel: "Liking a post" },
+      );
+      const r = await fetch(`${API}/social/posts/${id}/like`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ wallet_address: profileAddress, nonce: signed.nonce, signature: signed.signature }),
+      });
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({}));
+        throw new Error(d?.error ?? "Like failed");
+      }
+    } catch (err: any) {
+      // Revert the optimistic toggle — the server did not record it.
+      setLikedIds(prev => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+      toast({ title: "Like not recorded", description: err?.message, variant: "destructive" });
+    }
+  }, [profileAddress, provider, toast]);
 
   const openPost = useCallback((p: Post) => setDetailPost(p), []);
   const openCreator = useCallback((a: string) => setCreatorAddress(a), []);

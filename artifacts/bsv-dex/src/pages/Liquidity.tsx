@@ -22,6 +22,10 @@ import {
 } from "@/lib/onChainLiquidity";
 import { useLpBalance } from "@/hooks/useLpBalance";
 import { hasOrahAmm } from "@/lib/orahAmmAddresses";
+import { signWalletMessage } from "@/lib/tradeAuth";
+import {
+  buildLiquidityAddBody, signLiquidityAdd,
+} from "@/lib/signedChallenge";
 
 const LP_BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -499,10 +503,21 @@ function LiquidityModal({
     // ── Simulated fallback (non-EVM / unknown chain) ─────────────────────
     setTxStatus({ step: "depositing" });
     try {
+      // The ledger endpoint requires a signed challenge bound to the
+      // ordered assetA/assetB + amounts; non-EVM actors fail closed in
+      // signLiquidityAdd with an honest message instead of a dead request.
+      const addParams = {
+        walletAddress: address, assetA: pool.base, assetB: pool.quote,
+        amountA: amtA, amountB: amtB,
+      };
+      const signed = await signLiquidityAdd(
+        { apiBase: `${LP_BASE}/api`, sign: (a, m) => signWalletMessage(a, walletProvider ?? undefined, m) },
+        addParams,
+      );
       const lpRes = await fetch(`${LP_BASE}/api/liquidity`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ walletAddress: address, assetA: pool.base, assetB: pool.quote, amountA: amtA, amountB: amtB }),
+        body: JSON.stringify(buildLiquidityAddBody(addParams, signed)),
       });
       if (!lpRes.ok) {
         const err = await lpRes.json().catch(() => ({ error: "Server error" }));
