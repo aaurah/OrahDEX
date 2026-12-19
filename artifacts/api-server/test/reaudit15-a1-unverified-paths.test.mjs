@@ -58,17 +58,17 @@ test("A1 surfaces are hard-disabled under every flag/kill/cap combination", () =
       const d = unverifiedPathDecision(surface, env);
       assert.equal(d.allowed, false, `${surface} ${JSON.stringify(env)}`);
       assert.equal(d.hardDisabled, true, surface);
-      assert.equal(d.code, UNVERIFIED_MONEY_PATHS[surface].code, surface);
+      assert.equal(d.code, Object.entries(UNVERIFIED_MONEY_PATHS).find(([n]) => n === surface)[1].code, surface);
       assert.equal(d.killSwitch, env.TRADING_KILL_SWITCH === "true", surface);
     }
   }
   // Unknown surface fails closed, never open.
   assert.equal(unverifiedPathDecision("futures", ALL_FLAGS_ON).allowed, false);
   // Service-layer guard throws with the stable code.
-  for (const surface of SURFACES) {
+  for (const [surface, spec] of Object.entries(UNVERIFIED_MONEY_PATHS)) {
     assert.throws(
       () => assertUnverifiedMoneyPathDisabled(surface, ALL_FLAGS_ON),
-      new RegExp(UNVERIFIED_MONEY_PATHS[surface].code),
+      (err) => err.message.startsWith(`${spec.code}:`),
       surface,
     );
   }
@@ -374,9 +374,10 @@ test("financial-action challenges are not minted for disabled actions; cancel ex
     "./walletAuth.js": { verifyWalletMessageSignature() {} },
   });
   for (const [action, surface] of Object.entries(DISABLED_FINANCIAL_ACTIONS)) {
+    const spec = Object.entries(UNVERIFIED_MONEY_PATHS).find(([name]) => name === surface)[1];
     assert.throws(
       () => auth.financialActionRequestContext({ action, wallet: WALLET }),
-      new RegExp(UNVERIFIED_MONEY_PATHS[surface].code),
+      (err) => err.message.startsWith(`${spec.code}:`),
       action,
     );
   }

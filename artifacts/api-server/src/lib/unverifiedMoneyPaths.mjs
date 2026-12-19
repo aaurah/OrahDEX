@@ -126,9 +126,9 @@ export const DISABLED_FINANCIAL_ACTIONS = {
 export function unverifiedPathDecision(surface, env = {}) {
   const killSwitch = spotKillSwitchActive(env);
   const tradingEnabled = env?.TRADING_ENABLED === "true";
-  const known = Object.hasOwn(UNVERIFIED_MONEY_PATHS, surface);
-  const spec = known
-    ? UNVERIFIED_MONEY_PATHS[surface]
+  const entry = Object.entries(UNVERIFIED_MONEY_PATHS).find(([name]) => name === surface);
+  const spec = entry
+    ? entry[1]
     : {
         code: "UNVERIFIED_PATH_DISABLED",
         error: "This financial path is disabled pending funding verification.",
@@ -150,9 +150,9 @@ export function unverifiedMoneyPathStatus(env = {}) {
     hardDisabled: true,
     killSwitch: spotKillSwitchActive(env),
     tradingEnabled: env?.TRADING_ENABLED === "true",
-    surfaces: Object.keys(UNVERIFIED_MONEY_PATHS).map((surface) => ({
+    surfaces: Object.entries(UNVERIFIED_MONEY_PATHS).map(([surface, spec]) => ({
       surface,
-      code: UNVERIFIED_MONEY_PATHS[surface].code,
+      code: spec.code,
       allowed: false,
     })),
     preservedExits: ["liquidity-remove", "options-cancel"],
