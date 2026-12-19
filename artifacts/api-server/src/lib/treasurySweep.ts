@@ -1,61 +1,151 @@
 /**
- * treasurySweep.ts — Sweeps on-platform custody fees to the operator's private EVM wallet.
- * Only sweeps CONFIRMED, unswept, on-platform fee rows (spot/AMM/P2P/LP/copy/withdrawal/buy).
- * Bridge affiliate commissions are venue-owed and are NOT sweepable — collect those
- * from each venue's partner dashboard. v1 sweeps native BNB (gas-cheap); token sweeps later.
+ * BNB treasury sweeps are limited to unswept BNB-denominated platform fee rows.
+ * Every payout is claimed before broadcast and durably records its signed
+ * transaction so uncertain retries can only reconcile or rebroadcast that same
+ * hash. Other fee assets and venue affiliate commissions are not converted or
+ * swept by this native-BNB path.
  */
-import { createWalletClient, http } from "viem";
+import { pool } from "@workspace/db";
+import { randomUUID } from "node:crypto";
+import { createPublicClient, http, keccak256, type Address, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { bsc } from "viem/chains";
-import { db, pool } from "@workspace/db";
-import { keeperEarningsTable } from "@workspace/db/schema";
-import { and, eq, inArray } from "drizzle-orm";
 import { logger } from "./logger.js";
 import { getOrCreateEvmHotWallet } from "./exchangeHotWallet.js";
+import { PostgresTreasurySweepStore } from "./treasurySweepRepository.js";
+import {
+  runTreasurySweep,
+  type TreasuryChainClient,
+  type TreasuryHotWallet,
+} from "./treasurySweepCore.js";
 
-const PAYOUT   = (process.env.TREASURY_PAYOUT_ADDRESS ?? "").trim();
-const MIN_USD  = parseFloat(process.env.SWEEP_MIN_USD ?? "20");
-const AUTO     = process.env.TREASURY_AUTO_SWEEP === "1";
-const RPC      = process.env.TREASURY_SWEEP_RPC_URL ?? "https://bsc-dataseed.binance.org";
-const RESERVE  = 5_000_000_000_000_000n; // keep 0.005 BNB for gas
-const SOURCES  = ["orderbook", "swap", "p2p", "lp_spread", "withdrawal", "buy", "copy_trade"];
+const PAYOUT = (process.env.TREASURY_PAYOUT_ADDRESS ?? "").trim();
+const AUTO = process.env.TREASURY_AUTO_SWEEP === "1";
+const RPC = process.env.TREASURY_SWEEP_RPC_URL ??
+  process.env.BSC_RPC_URL ??
+  "https://bsc-dataseed.binance.org";
+const GAS_RESERVE_WEI = 5_000_000_000_000_000n;
+const REQUIRED_CONFIRMATIONS = 3n;
+const PREPARATION_LEASE_MS = 2 * 60 * 1000;
+const store = new PostgresTreasurySweepStore();
 
-export async function sweepTreasury(dryRun: boolean) {
-  if (!/^0x[0-9a-fA-F]{40}$/.test(PAYOUT)) {
-    return { configured: false, hint: "Set TREASURY_PAYOUT_ADDRESS in artifacts/api-server/.env" };
-  }
-  const rows = await db.select().from(keeperEarningsTable).where(and(
-    eq(keeperEarningsTable.walletAddress, "EXCHANGE_TREASURY"),
-    inArray(keeperEarningsTable.source, SOURCES),
-    eq(keeperEearningsFix(), ""),
-  ));
-  const dueUsd = rows.reduce((a, r) => a + parseFloat(r.amount), 0);
-  const hot = await getOrCreateEvmHotWallet();
-  const client = createWalletClient({ account: privateKeyToAccount(hot.privKeyHex), chain: bsc, transport: http(RPC) });
-  const bal = await (client as any).getBalance({ address: hot.address });
-  const sendable = bal > RESERVE ? bal - RESERVE : 0n;
-
-  const base = { configured: true, payout: PAYOUT, dueUsd: +dueUsd.toFixed(2), unsweptRows: rows.length, hotBalanceBnb: (Number(bal) / 1e18).toFixed(4), sendableBnb: (Number(sendable) / 1e18).toFixed(4), dryRun };
-  if (dryRun) return { ...base, action: "dry-run only" };
-  if (dueUsd < MIN_USD) return { ...base, action: "skipped", reason: `below $${MIN_USD} threshold` };
-  if (sendable <= 0n)   return { ...base, action: "skipped", reason: "no sweepable BNB above gas reserve" };
-
-  const hash = await client.sendTransaction({ to: PAYOUT as `0x${string}`, value: sendable });
-  await db.update(keeperEarningsTable).set({ sweptTx: hash }).where(and(
-    eq(keeperEarningsTable.walletAddress, "EXCHANGE_TREASURY"),
-    inArray(keeperEarningsTable.source, SOURCES),
-    eq(keeperEearningsFix(), ""),
-  ));
-  logger.info({ hash, dueUsd, sendableBnb: base.sendableBnb }, "treasury: swept to payout wallet");
-  return { ...base, action: "swept", sweptTx: hash };
+function validPrivateKey(value: string | undefined): value is string {
+  return typeof value === "string" &&
+    /^(?:0x)?[0-9a-fA-F]{64}$/.test(value);
 }
 
-// drizzle column accessor (sweptTx, empty = unswept)
-function keeperEearningsFix(): any { return (keeperEarningsTable as any).sweptTx; }
+async function getExistingWalletForDryRun(): Promise<TreasuryHotWallet | null> {
+  const configuredKey = process.env.EXCHANGE_HOT_WALLET_KEY;
+  const sharedKey = process.env.EXCHANGE_HOT_WALLET_KEY_ALLOW_EVM_SECRET === "1"
+    ? process.env.EVM_WALLET_SECRET
+    : undefined;
+  const privateKey = validPrivateKey(configuredKey)
+    ? configuredKey
+    : validPrivateKey(sharedKey)
+      ? sharedKey
+      : undefined;
+  if (privateKey) {
+    const normalizedKey = privateKey.startsWith("0x") ? privateKey : `0x${privateKey}`;
+    return { address: privateKeyToAccount(normalizedKey as Hex).address };
+  }
 
-// Periodic check: log when a sweep is due; auto-sweep only if TREASURY_AUTO_SWEEP=1
+  const result = await pool.query<{ value: string }>(
+    `SELECT value
+       FROM platform_settings
+      WHERE key = 'exchange_hot_wallet_address'
+      LIMIT 1`,
+  );
+  const address = result.rows[0]?.value;
+  if (!address || !/^0x[0-9a-fA-F]{40}$/.test(address)) return null;
+  return { address };
+}
+
+function createChainClient(_walletAddress: string, privateKey?: string): TreasuryChainClient {
+  const publicClient = createPublicClient({
+    chain: bsc,
+    transport: http(RPC, { timeout: 8_000, retryCount: 0 }),
+  });
+  const account = privateKey ? privateKeyToAccount(privateKey as Hex) : undefined;
+  return {
+    getChainId: () => publicClient.getChainId(),
+    getBalance: (address) => publicClient.getBalance({ address: address as Address }),
+    estimateGas: ({ account: from, to, value }) => publicClient.estimateGas({
+      account: from as Address,
+      to: to as Address,
+      value,
+    }),
+    getGasPrice: () => publicClient.getGasPrice(),
+    getPendingNonce: async (address) => BigInt(await publicClient.getTransactionCount({
+        address: address as Address,
+        blockTag: "pending",
+      })),
+    signTransaction: async ({ chainId, nonce, gas, gasPrice, to, value }) => {
+      if (!account) throw new Error("Treasury hot-wallet signing key is unavailable.");
+      if (nonce > BigInt(Number.MAX_SAFE_INTEGER)) {
+        throw new Error("Treasury hot-wallet nonce exceeds supported safe precision.");
+      }
+      return account.signTransaction({
+        chainId,
+        nonce: Number(nonce),
+        gas,
+        gasPrice,
+        to: to as Address,
+        value,
+        type: "legacy",
+      });
+    },
+    hashTransaction: (rawTransaction) => keccak256(rawTransaction as Hex),
+    sendRawTransaction: (rawTransaction) =>
+      publicClient.sendRawTransaction({ serializedTransaction: rawTransaction as Hex }),
+    getTransactionReceipt: async (hash) => {
+      const receipt = await publicClient.getTransactionReceipt({ hash: hash as Hex });
+      return { status: receipt.status, blockNumber: receipt.blockNumber };
+    },
+    getTransaction: async (hash) => {
+      const transaction = await publicClient.getTransaction({ hash: hash as Hex });
+      return transaction ? { hash: transaction.hash } : null;
+    },
+    getBlockNumber: () => publicClient.getBlockNumber(),
+  };
+}
+
+export async function sweepTreasury(dryRun: boolean) {
+  return runTreasurySweep(dryRun, {
+    store,
+    payoutAddress: PAYOUT,
+    gasReserveWei: GAS_RESERVE_WEI,
+    requiredConfirmations: REQUIRED_CONFIRMATIONS,
+    leaseDurationMs: PREPARATION_LEASE_MS,
+    now: () => Date.now(),
+    createAttemptId: () => randomUUID(),
+    getExistingWallet: getExistingWalletForDryRun,
+    getOrCreateWallet: async () => {
+      const hot = await getOrCreateEvmHotWallet();
+      return { address: hot.address, privateKey: hot.privKeyHex };
+    },
+    createChainClient,
+  });
+}
+
+// Automatic execution remains opt-in through TREASURY_AUTO_SWEEP=1. The default
+// interval is read-only and uses an existing wallet without creating one.
 setInterval(() => {
-  sweepTreasury(!AUTO).then(r => {
-    if (r.configured && (r as any).dueUsd >= MIN_USD) logger.info(r, "treasury: sweep due");
-  }).catch(() => {});
+  sweepTreasury(!AUTO)
+    .then((result) => {
+      if (result.configured && result.action !== "skipped") {
+        logger.info({
+          action: result.action,
+          feeLiabilityBnb: "feeLiabilityBnb" in result ? result.feeLiabilityBnb : undefined,
+          proposedAmountBnb: "proposedAmountBnb" in result ? result.proposedAmountBnb : undefined,
+          attemptId: "attemptId" in result ? result.attemptId : undefined,
+          txHash: "txHash" in result ? result.txHash : undefined,
+          dryRun: result.dryRun,
+        }, "treasury: sweep check");
+      }
+    })
+    .catch((error: unknown) => {
+      logger.warn({
+        errorName: error instanceof Error ? error.name : "unknown",
+      }, "treasury: scheduled sweep check failed");
+    });
 }, 6 * 60 * 60 * 1000).unref?.();

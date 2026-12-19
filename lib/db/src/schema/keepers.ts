@@ -1,4 +1,4 @@
-import { pgTable, text, timestamp, boolean, jsonb, index, uniqueIndex, bigserial, numeric } from "drizzle-orm/pg-core";
+import { pgTable, text, timestamp, boolean, jsonb, index, uniqueIndex, bigserial, numeric, uuid, integer } from "drizzle-orm/pg-core";
 
 /**
  * Keeper Registry — identity spine of OrahDEX.
@@ -26,6 +26,36 @@ export const keepersTable = pgTable("keepers", {
 ]);
 
 /**
+ * Durable BNB treasury sweep attempt. The signed transaction is kept only in
+ * this server-side table so an uncertain broadcast can resume with the exact
+ * same transaction hash rather than creating a second payout.
+ */
+export const treasurySweepAttemptsTable = pgTable("treasury_sweep_attempts", {
+  id:                 uuid("id").primaryKey().defaultRandom(),
+  activeScope:        text("active_scope"),
+  status:             text("status").notNull(),
+  chainId:            integer("chain_id").notNull(),
+  payoutAddress:      text("payout_address").notNull(),
+  hotWalletAddress:   text("hot_wallet_address").notNull(),
+  amountWei:          numeric("amount_wei", { precision: 78, scale: 0 }).notNull(),
+  gasLimit:           numeric("gas_limit", { precision: 78, scale: 0 }).notNull(),
+  gasPriceWei:        numeric("gas_price_wei", { precision: 78, scale: 0 }).notNull(),
+  nonce:              numeric("nonce", { precision: 78, scale: 0 }),
+  rawTransaction:     text("raw_transaction"),
+  txHash:             text("tx_hash"),
+  feeRowCount:        integer("fee_row_count").notNull(),
+  lastError:          text("last_error").notNull().default(""),
+  leaseUntil:         timestamp("lease_until").notNull(),
+  createdAt:          timestamp("created_at").notNull().defaultNow(),
+  updatedAt:          timestamp("updated_at").notNull().defaultNow(),
+  confirmedAt:        timestamp("confirmed_at"),
+}, (t) => [
+  uniqueIndex("treasury_sweep_active_scope_idx").on(t.activeScope),
+  uniqueIndex("treasury_sweep_tx_hash_idx").on(t.txHash),
+  index("treasury_sweep_status_created_idx").on(t.status, t.createdAt),
+]);
+
+/**
  * Keeper Fee Earnings — tracks cumulative fee revenue distributed to
  * LiquidityKeepers and RelayerKeepers.
  */
@@ -38,10 +68,12 @@ export const keeperEarningsTable = pgTable("keeper_earnings", {
   txRef:         text("tx_ref").default(""),  // order/swap/bridge id
   venue:         text("venue").notNull().default(""),   // exchange venue for bridge fees
   sweptTx:       text("swept_tx").notNull().default(""), // treasury sweep tx hash ("" = unswept)
+  sweepClaimId:  uuid("sweep_claim_id").references(() => treasurySweepAttemptsTable.id),
   earnedAt:      timestamp("earned_at").notNull().defaultNow(),
 }, (t) => [
   index("keeper_earnings_wallet_idx").on(t.walletAddress),
   index("keeper_earnings_source_idx").on(t.source),
+  index("keeper_earnings_sweep_claim_idx").on(t.sweepClaimId),
 ]);
 
 export type Keeper        = typeof keepersTable.$inferSelect;

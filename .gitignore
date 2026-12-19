@@ -85,6 +85,7 @@ secure-recovery/
 /artifacts/bsv-dex/src/generated-contract-artifacts/
 *.sql
 !lib/db/drizzle/0001_trade_execution_events.sql
+!lib/db/drizzle/0002_treasury_sweep_recovery.sql
 !artifacts/orahdex-cloud-api/migrations/*.sql
 *.sql.gz
 *.dump
