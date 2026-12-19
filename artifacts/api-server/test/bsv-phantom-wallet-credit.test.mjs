@@ -10,6 +10,7 @@ import {
   encryptBsvWalletKey,
 } from "../src/lib/bsvWalletCrypto.mjs";
 import * as reservedLedgerIdentity from "../src/lib/reservedLedgerIdentity.mjs";
+import * as moneyPathState from "../src/lib/moneyPathState.mjs";
 
 const nodeRequire = createRequire(import.meta.url);
 const compile = source => ts.transpileModule(source, {
@@ -37,6 +38,7 @@ async function load(relativePath, dependencies, globals = {}, transformSource) {
     setTimeout,
     clearTimeout,
     require(name) {
+      if (name === "./moneyPathState.mjs" && !(name in dependencies)) return moneyPathState;
       return name in dependencies ? dependencies[name] : nodeRequire(name);
     },
     ...globals,
@@ -347,7 +349,7 @@ async function makeWatcherHarness(db, overrides = {}, { active = true } = {}) {
     "./internalBsvWallet.js": internalWallet,
   }, {}, active
     ? source => {
-      const pausedFlag = "const BSV_MEMPOOL_WATCHER_ACTIVE = false;";
+      const pausedFlag = 'import { BSV_MEMPOOL_WATCHER_ACTIVE } from "./moneyPathState.mjs";';
       assert.ok(source.includes(pausedFlag), "test fixture must preserve the production pause gate");
       return source.replace(pausedFlag, "const BSV_MEMPOOL_WATCHER_ACTIVE = true;");
     }
@@ -372,6 +374,7 @@ async function loadDeposit(db, overrides = {}, { active = true } = {}) {
     "./money.js": await load("../src/lib/money.ts", {}),
     "./internalBsvWallet.js": internalWallet,
     "./reservedLedgerIdentity.mjs": reservedLedgerIdentity,
+    "./moneyPathState.mjs": moneyPathState,
     "./canonicalCredit.js": {
       creditBalanceCanonical: async (client, wallet, asset, amount) => {
         await client.query(
@@ -383,7 +386,7 @@ async function loadDeposit(db, overrides = {}, { active = true } = {}) {
     ...overrides,
   }, {}, active
     ? source => {
-      const pausedFlag = "const BSV_DEPOSIT_WATCHER_ACTIVE = false;";
+      const pausedFlag = 'import { BSV_DEPOSIT_WATCHER_ACTIVE } from "./moneyPathState.mjs";';
       assert.ok(source.includes(pausedFlag), "test fixture must preserve the production pause gate");
       return source.replace(pausedFlag, "const BSV_DEPOSIT_WATCHER_ACTIVE = true;");
     }

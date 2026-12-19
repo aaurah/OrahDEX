@@ -6,6 +6,8 @@
 // "unevidenced" until an operator records it. No secrets, no key material,
 // no decrypted values ever enter this payload.
 
+import { moneyPathStates } from "./moneyPathState.mjs";
+
 export const RESERVED_IDENTITIES = [
   "BOT_LIQUIDITY_ENGINE",
   "BOT_ARB_ENGINE",
@@ -26,6 +28,9 @@ export function buildOperatorGates(counts = {}) {
   };
   const dupKnown = Object.values(duplicates).filter((v) => v !== null);
   const dupTotal = dupKnown.length ? dupKnown.reduce((a, b) => a + b, 0) : null;
+  // F-8 false-clean: a partial read (some queries failed) must never
+  // report no-duplicates-observed.
+  const dupIncomplete = dupKnown.length < Object.values(duplicates).length;
 
   return {
     verdict: "not-safe-for-real-user-funds",
@@ -42,12 +47,16 @@ export function buildOperatorGates(counts = {}) {
       {
         id: "quarantine-baselines",
         label: "Quarantine duplicates/mismatches + seed BSV/EVM baselines",
-        status: dupTotal === null ? "unevidenced" : dupTotal > 0 ? "action-required" : "no-duplicates-observed",
+        status: dupTotal !== null && dupTotal > 0
+          ? "action-required"
+          : dupIncomplete
+            ? "unevidenced"
+            : "no-duplicates-observed",
         detail:
-          dupTotal === null
-            ? "Duplicate inventory could not be read from this database."
-            : dupTotal > 0
-              ? `${dupTotal} duplicate group(s) observed — quarantine before any watcher re-enable.`
+          dupTotal !== null && dupTotal > 0
+            ? `${dupTotal} duplicate group(s) observed — quarantine before any watcher re-enable.`
+            : dupIncomplete
+              ? "Duplicate inventory could not be fully read from this database; not evidence of no duplicates."
               : "No duplicate groups observed in this database. Baseline seeding still requires operator evidence.",
         duplicates,
       },
@@ -72,12 +81,8 @@ export function buildOperatorGates(counts = {}) {
         detail: "Run reencrypt-platform-secrets.mjs dry-run first during rotation; record counts only.",
       },
     ],
-    moneyPaths: [
-      { id: "bsv-watchers", label: "BSV deposit watchers", state: "paused" },
-      { id: "evm-watcher", label: "EVM deposit watcher", state: "paused" },
-      { id: "futures-staking-lp-p2p", label: "Futures / staking / LP / P2P gates", state: "hard-disabled" },
-      { id: "funding-profit-engines", label: "Funding / profit engines", state: "off" },
-    ],
+    // Read from the same constants the watchers/engines check (F-8).
+    moneyPaths: counts.moneyPaths ?? moneyPathStates(),
     findings: [
       { id: "C-1", severity: "critical", status: "open", label: "Production DB dump in public Git history" },
       { id: "C-4-C-7", severity: "partial", status: "partially-closed", label: "Legacy secret / HTLC / escrow tails behind hard stops" },

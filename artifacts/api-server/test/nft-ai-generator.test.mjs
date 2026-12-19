@@ -502,6 +502,7 @@ test("route: poll requires owner address and 404s unknown jobs", async () => {
       submit: () => ({}),
       getJob: (id, address) =>
         id === "job-1" && address === ADDR ? { jobId: id, status: "done" } : null,
+      verifyPollToken: (id, address, token) => id === "job-1" && address === ADDR && token === "poll-secret",
     },
     auth: { requireSocialMutationAuth: () => true },
   });
@@ -512,11 +513,16 @@ test("route: poll requires owner address and 404s unknown jobs", async () => {
   assert.equal(res.statusCode, 400);
 
   res = fakeRes();
-  get({ params: { jobId: "job-1" }, query: { address: ADDR2 } }, res);
+  get({ params: { jobId: "job-1" }, query: { address: ADDR2 }, header: () => "poll-secret" }, res);
+  assert.equal(res.statusCode, 404);
+
+  // Owner address alone no longer authorises polling (F-5).
+  res = fakeRes();
+  get({ params: { jobId: "job-1" }, query: { address: ADDR }, header: () => undefined }, res);
   assert.equal(res.statusCode, 404);
 
   res = fakeRes();
-  get({ params: { jobId: "job-1" }, query: { address: ADDR } }, res);
+  get({ params: { jobId: "job-1" }, query: { address: ADDR }, header: () => "poll-secret" }, res);
   assert.equal(res.statusCode, 200);
   assert.equal(res.body.status, "done");
 });

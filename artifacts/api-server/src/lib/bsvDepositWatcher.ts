@@ -31,7 +31,7 @@ import { formatUnits } from "./money.js";
 import { verifyInternalBsvWalletRecord } from "./internalBsvWallet.js";
 
 // Keep direct in-process calls paused as well as interval registration.
-const BSV_DEPOSIT_WATCHER_ACTIVE = false;
+import { BSV_DEPOSIT_WATCHER_ACTIVE } from "./moneyPathState.mjs";
 const POLL_INTERVAL_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 8_000;
 /** Max addresses to scan per tick — protects WoC rate limits. */

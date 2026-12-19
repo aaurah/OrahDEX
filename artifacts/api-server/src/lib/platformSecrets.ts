@@ -53,7 +53,12 @@ export function decryptPlatformSecret(settingKey: string, value: string): string
         `Legacy plaintext platform secret ${settingKey} cannot be migrated: platform secret encryption is not configured.`,
       );
     }
-    return value;
+    // F-12 fail closed: do not return/use legacy plaintext. The migration
+    // write above may land, after which the next read decrypts the
+    // envelope; until then the operator must run the re-encryption sweep.
+    throw new Error(
+      `Legacy plaintext platform secret ${settingKey} is not usable until migrated; run the re-encryption sweep.`,
+    );
   }
   return decryptServerSecret(
     value,

@@ -62,7 +62,7 @@ export const MAX_FUTURES_LEVERAGE = 100;
 // Hard stop (REAUDIT12): every money-moving futures mutator refuses direct
 // in-process calls while settlement is unverified, matching the route gate
 // and handler-level 503s. Read-only balance/price helpers stay available.
-const FUTURES_SETTLEMENT_ACTIVE = false;
+import { FUTURES_SETTLEMENT_ACTIVE } from "./moneyPathState.mjs";
 function assertFuturesSettlementActive(): void {
   if (!FUTURES_SETTLEMENT_ACTIVE) {
     throw new Error("Futures settlement is paused; direct futures mutator calls are refused.");

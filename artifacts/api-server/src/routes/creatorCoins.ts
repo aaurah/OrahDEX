@@ -8,6 +8,19 @@ import {
   issueCreatorProfileChallenge, verifyCreatorProfileSignature,
 } from "../lib/walletAuth.js";
 import { handleSocialChallenge, requireSocialMutationAuth } from "../lib/socialMutationAuth.js";
+import { calcBuy, calcSell, assertReserveInvariant, createKeyedMutex } from "../lib/creatorCoinReserve.mjs";
+import { validateImageUrl } from "../lib/socialPostValidation.mjs";
+import rateLimit from "express-rate-limit";
+
+// Challenge issuance is unauthenticated; throttle it (re-audit 14 F-6).
+const challengeLimiter = rateLimit({
+  windowMs: 60_000, max: 30, standardHeaders: true, legacyHeaders: false,
+  handler: (_req, res) => res.status(429).json({ error: "Too many challenge requests — please wait a minute." }),
+});
+
+// Per-coin trade serialisation (F-3 defence in depth; the DB row lock
+// below is the cross-instance guard).
+const coinTradeMutex = createKeyedMutex();
 
 function isEvmAddress(s: unknown): s is string {
   return typeof s === "string" && /^0x[0-9a-fA-F]{40}$/.test(s);
@@ -45,29 +58,6 @@ async function getAssetUsdPrice(symbol: string): Promise<number | null> {
   );
   const px = parseFloat(rows[0]?.last_price ?? "0");
   return Number.isFinite(px) && px > 0 ? px : null;
-}
-
-/* ── vAMM helpers ──────────────────────────────────────────────────────────── */
-function calcBuy(vBsv: number, vTok: number, bsvIn: number) {
-  const fee = bsvIn * 0.01;
-  const bsvAfterFee = bsvIn - fee;
-  const k = vBsv * vTok;
-  const newVBsv = vBsv + bsvAfterFee;
-  const newVTok = k / newVBsv;
-  const tokensOut = vTok - newVTok;
-  const pricePerToken = bsvIn / tokensOut;
-  return { tokensOut: Math.floor(tokensOut), newVBsv, newVTok, fee, pricePerToken };
-}
-
-function calcSell(vBsv: number, vTok: number, tokensIn: number) {
-  const k = vBsv * vTok;
-  const newVTok = vTok + tokensIn;
-  const newVBsv = k / newVTok;
-  const rawBsv = vBsv - newVBsv;
-  const fee = rawBsv * 0.01;
-  const bsvOut = rawBsv - fee;
-  const pricePerToken = rawBsv / tokensIn;
-  return { bsvOut, newVBsv, newVTok, fee, pricePerToken };
 }
 
 type SqlClient = {
@@ -218,7 +208,7 @@ router.get("/social/creators/:address", async (req, res) => {
 /* ── POST /social/creators/:address/challenge ─────────────────────────────── */
 // Signed challenge for profile update/delete. Non-EVM creator addresses have
 // no signed flow and fail closed until one exists.
-router.post("/social/creators/:address/challenge", (req, res) => {
+router.post("/social/creators/:address/challenge", challengeLimiter, (req, res) => {
   const address = req.params.address ?? "";
   const action = (req.body as any)?.action;
   if (!isEvmAddress(address)) {
@@ -267,6 +257,13 @@ router.post("/social/creators/:address/update", async (req, res) => {
     // Treat undefined as "leave alone"; treat empty string / null as "explicit clear".
     const norm = (v: string | null | undefined) =>
       v === undefined ? undefined : (v === null || v === "" ? null : v);
+    for (const key of ["avatar_url", "cover_url"] as const) {
+      const v = norm(body[key]);
+      if (v != null) {
+        const check = validateImageUrl(v);
+        if (!check.ok) { res.status(400).json({ error: `${key}: ${check.error}` }); return; }
+      }
+    }
     const fields = {
       username:  norm(body.username),
       bio:       norm(body.bio),
@@ -309,7 +306,7 @@ router.post("/social/creators/:address/update", async (req, res) => {
 /* ── POST /social/trade/challenge ─────────────────────────────────────────── */
 // Mint a single-use, 5-minute signing challenge for a creator-coin trade.
 // External EVM wallets must sign this and pass nonce+signature to /trade.
-router.post("/social/trade/challenge", (req, res) => {
+router.post("/social/trade/challenge", challengeLimiter, (req, res) => {
   try {
     const { walletAddress, creator, side, amount, asset } = req.body as Record<string, any>;
     if (!isEvmAddress(walletAddress)) { res.status(400).json({ error: "walletAddress must be a 0x… EVM address" }); return; }
@@ -327,6 +324,9 @@ router.post("/social/trade/challenge", (req, res) => {
 
 /* ── POST /social/creators/:address/trade ─────────────────────────────────── */
 router.post("/social/creators/:address/trade", async (req, res) => {
+  // Serialise per coin so concurrent trades cannot price off the same
+  // reserve snapshot (F-3); DB FOR UPDATE + CAS below guard cross-instance.
+  return coinTradeMutex.run((req.params.address ?? "").toLowerCase(), async () => {
   try {
     // ── Require a signed challenge for every trader ─────────────────────
     // Non-EVM identifiers (incl. reserved system rows) have no signed flow
@@ -391,10 +391,18 @@ router.post("/social/creators/:address/trade", async (req, res) => {
         return;
       }
 
-      const { rows: coins } = await client.query("SELECT * FROM creator_coins WHERE LOWER(creator_address) = $1", [address]);
+      // Lock the coin row FIRST (consistent order: coin → balance/holding)
+      // so reserve read-modify-write is atomic against concurrent trades.
+      const { rows: coins } = await client.query(
+        "SELECT * FROM creator_coins WHERE LOWER(creator_address) = $1 FOR UPDATE", [address]);
       if (!coins.length) {
         await client.query("ROLLBACK");
         res.status(404).json({ error: "Coin not found" });
+        return;
+      }
+      if (coins.length > 1) {
+        await client.query("ROLLBACK");
+        res.status(409).json({ error: "Duplicate coin rows for this creator; contact support.", code: "DUPLICATE_COIN_ROWS" });
         return;
       }
       const coin = coins[0];
@@ -443,6 +451,7 @@ router.post("/social/creators/:address/trade", async (req, res) => {
         }
 
         const calc = calcBuy(vBsv, vTok, bsvIn);
+        assertReserveInvariant({ vBsv, vTok, newVBsv: calc.newVBsv, newVTok: calc.newVTok });
         newVBsv = calc.newVBsv; newVTok = calc.newVTok;
         tokensExchanged = calc.tokensOut; bsvExchanged = bsvIn;
         pricePerToken = calc.pricePerToken;
@@ -497,6 +506,7 @@ router.post("/social/creators/:address/trade", async (req, res) => {
         }
 
         const calc = calcSell(vBsv, vTok, tokensIn);
+        assertReserveInvariant({ vBsv, vTok, newVBsv: calc.newVBsv, newVTok: calc.newVTok, bsvOut: calc.bsvOut });
         newVBsv = calc.newVBsv; newVTok = calc.newVTok;
         tokensExchanged = tokensIn; bsvExchanged = calc.bsvOut;
         pricePerToken = calc.pricePerToken;
@@ -522,15 +532,21 @@ router.post("/social/creators/:address/trade", async (req, res) => {
         "SELECT COUNT(*) as cnt FROM coin_holdings WHERE LOWER(coin_creator) = $1 AND amount > 0", [address],
       );
 
-      await client.query(
+      // Compare-and-swap on the reserve snapshot we priced from: if the
+      // row moved under us despite the lock, refuse rather than overwrite.
+      const reserveUpdate = await client.query(
         `UPDATE creator_coins SET virtual_bsv = $1, virtual_tokens = $2, price_bsv = $3, price_usd = $4,
          market_cap_usd = $5, ath_usd = $6, circulating_supply = $7,
          volume_24h_usd = volume_24h_usd + $8, trade_count = trade_count + 1,
-         holder_count = $9 WHERE LOWER(creator_address) = $10`,
+         holder_count = $9
+         WHERE LOWER(creator_address) = $10 AND virtual_bsv = $11 AND virtual_tokens = $12`,
         [newVBsv.toFixed(8), Math.floor(newVTok), newPrice.toFixed(12), newPriceUsd.toFixed(8),
          newMcap, newAth.toFixed(8), Math.max(0, newCirculating), (bsvExchanged * BSV_USD).toFixed(2),
-         holdersCount[0].cnt, address],
+         holdersCount[0].cnt, address, coin.virtual_bsv, coin.virtual_tokens],
       );
+      if (!reserveUpdate.rowCount) {
+        throw new Error("RESERVE_CAS_CONFLICT: coin reserve changed concurrently; trade refused");
+      }
 
       await client.query(
         `INSERT INTO coin_trades (id, coin_creator, trader, trade_type, bsv_amount, token_amount, price_bsv, price_usd)
@@ -557,6 +573,7 @@ router.post("/social/creators/:address/trade", async (req, res) => {
     logger.error({ err, address: req.params.address }, "Creator coin trade connection failed");
     res.status(500).json({ error: "Trade failed" });
   }
+  });
 });
 
 /* ── GET /social/quote/:address ───────────────────────────────────────────── */
@@ -597,7 +614,7 @@ router.get("/social/quote/:address", async (req, res) => {
 /* ── POST /social/challenge ───────────────────────────────────────────────── */
 // Signed single-use challenge for social mutations (follow/post/like/comment/
 // follow-official). Context binds target + payload essentials.
-router.post("/social/challenge", handleSocialChallenge);
+router.post("/social/challenge", challengeLimiter, handleSocialChallenge);
 
 /* ── POST /social/follow ──────────────────────────────────────────────────── */
 router.post("/social/follow", async (req, res) => {

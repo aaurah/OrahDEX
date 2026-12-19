@@ -93,6 +93,7 @@ test("cloud daily cap + stricter rate limit", async () => {
 
 test("env config: default provider + keys server-side only", () => {
   const c = lib.nftAiConfigFromEnv({NFT_AI_GENERATOR_ENABLED:"true",NFT_IMAGE_PROVIDER:"flux",NFT_CLOUD_API_KEY:"shared",NFT_OPENAI_API_KEY:"oa"});
-  assert.equal(c.defaultProvider,"flux"); assert.equal(c.falApiKey,"shared"); assert.equal(c.openaiApiKey,"oa"); assert.equal(c.ideogramApiKey,"shared");
+  // Shared NFT_CLOUD_API_KEY is NOT honoured (cross-provider key leakage).
+  assert.equal(c.defaultProvider,"flux"); assert.equal(c.falApiKey,undefined); assert.equal(c.openaiApiKey,"oa"); assert.equal(c.ideogramApiKey,undefined);
   assert.equal(lib.nftAiConfigFromEnv({}).defaultProvider,"termux");
 });

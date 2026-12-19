@@ -5,6 +5,9 @@ import { pushNotification, getNotifications, clearNotifications } from "../lib/n
 import { getCachedLEPrices, fetchLECoinPriceUSD } from "../lib/lePriceCache.js";
 import { verifyWalletRequestProof } from "../lib/walletRequestAuth.js";
 import { requireSocialMutationAuth } from "../lib/socialMutationAuth.js";
+import { validateImageUrl, socialPostContext, socialCommentContext } from "../lib/socialPostValidation.mjs";
+import { verifyNativeEvmPayment } from "../lib/evmPaymentVerify.js";
+import { claimPaymentTx, ensurePaymentTxClaimTable } from "../lib/paymentTxClaim.js";
 
 const router: IRouter = Router();
 const ADDRESS_LIKE_RE = /^0x[0-9a-f]+$/i;
@@ -134,7 +137,25 @@ router.post("/social/posts", async (req, res) => {
     if (!isValidAddress(creator)) {
       res.status(400).json({ error: "creator must be a valid EVM (0x…) or BSV address" }); return;
     }
-    if (title.length > 200) { res.status(400).json({ error: "title must be ≤ 200 characters" }); return; }
+    if (typeof title !== "string" || title.length > 200) { res.status(400).json({ error: "title must be ≤ 200 characters" }); return; }
+    if (description !== undefined && description !== null &&
+        (typeof description !== "string" || description.length > 5000)) {
+      res.status(400).json({ error: "description must be ≤ 5000 characters" }); return;
+    }
+    if (creator_name !== undefined && creator_name !== null &&
+        (typeof creator_name !== "string" || creator_name.length > 80)) {
+      res.status(400).json({ error: "creator_name must be ≤ 80 characters" }); return;
+    }
+    if (category !== undefined && (typeof category !== "string" || category.length > 40)) {
+      res.status(400).json({ error: "category must be ≤ 40 characters" }); return;
+    }
+    if (tags !== undefined && tags !== null &&
+        (!Array.isArray(tags) || tags.length > 10 ||
+         tags.some((t: unknown) => typeof t !== "string" || t.length > 40))) {
+      res.status(400).json({ error: "tags must be ≤ 10 strings of ≤ 40 characters" }); return;
+    }
+    const imageCheck = validateImageUrl(image_url);
+    if (!imageCheck.ok) { res.status(400).json({ error: imageCheck.error }); return; }
 
     const chain = (typeof reqChain === "string" && SUPPORTED_CHAINS.has(reqChain.toUpperCase()))
       ? reqChain.toUpperCase()
@@ -143,11 +164,14 @@ router.post("/social/posts", async (req, res) => {
     if (!Number.isFinite(mintPriceNum) || mintPriceNum < 0) {
       res.status(400).json({ error: "mint_price must be a finite non-negative number" }); return;
     }
-    if (!requireSocialMutationAuth(req, res, creator, "post", {
-      creator: String(creator).toLowerCase(), title,
-      mint_price: String(mint_price ?? "0"), mint_currency, chain,
-      max_supply: max_supply ?? null,
-    })) return;
+    // F-4: signature binds every stored field (image/description by hash),
+    // so a captured challenge cannot be replayed with swapped content.
+    if (!requireSocialMutationAuth(req, res, creator, "post", socialPostContext({
+      creator, creator_name: creator_name ?? null, title,
+      description: description ?? "", image_url: imageCheck.value ?? "",
+      mint_price: mint_price ?? "0", mint_currency, chain,
+      max_supply: max_supply ?? null, category, tags: tags ?? null,
+    }))) return;
 
     const currencyUsdPrice = await getCurrencyUsdPrice(mint_currency || chain);
     const priceUsd = (parseFloat(mint_price ?? "0") * currencyUsdPrice).toFixed(2);
@@ -157,7 +181,7 @@ router.post("/social/posts", async (req, res) => {
     await pool.query(
       `INSERT INTO social_posts (id, creator, creator_name, title, description, image_url, mint_price, mint_currency, mint_price_usd, max_supply, category, tags, inscription_id, chain)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-      [id, creator, creator_name ?? creator.slice(0, 8), title, description, image_url, mint_price ?? "0", mint_currency, priceUsd, max_supply ?? null, category, tags ? JSON.stringify(tags) : null, inscriptionId, chain],
+      [id, creator.toLowerCase(), creator_name ?? creator.slice(0, 8), title, description ?? null, imageCheck.value, mint_price ?? "0", mint_currency, priceUsd, max_supply ?? null, category, tags ? JSON.stringify(tags) : null, inscriptionId, chain],
     );
 
     const { rows } = await pool.query("SELECT * FROM social_posts WHERE id = $1", [id]);
@@ -167,141 +191,86 @@ router.post("/social/posts", async (req, res) => {
   }
 });
 
-/* ── On-chain EVM transaction verifier ────────────────────────────────────── */
-const CHAIN_RPC_URLS: Record<string, string> = {
-  ETH:   process.env["ETH_RPC_URL"]       ?? "https://ethereum-rpc.publicnode.com",
-  BNB:   process.env["BSC_RPC_URL"]       ?? "https://bsc-dataseed.binance.org",
-  BASE:  process.env["BASE_RPC_URL"]      ?? "https://mainnet.base.org",
-  MATIC: process.env["POLYGON_RPC_URL"]   ?? "https://polygon-bor-rpc.publicnode.com",
-  ARB:   process.env["ARBITRUM_RPC_URL"]  ?? "https://arb1.arbitrum.io/rpc",
-  OP:    process.env["OPTIMISM_RPC_URL"]  ?? "https://mainnet.optimism.io",
-  AVAX:  process.env["AVALANCHE_RPC_URL"] ?? "https://api.avax.network/ext/bc/C/rpc",
-};
-
-async function verifyEvmTx(
-  txHash: string,
-  chain: string,
-): Promise<{ ok: boolean; reason?: string }> {
-  const rpc = CHAIN_RPC_URLS[chain.toUpperCase()];
-  if (!rpc) {
-    return {
-      ok: false,
-      reason: `On-chain verification not available for chain "${chain}". ` +
-              `Supported: ETH, BNB, BASE, MATIC, ARB, OP, AVAX`,
-    };
-  }
-
-  let receipt: Record<string, string> | null = null;
-  try {
-    const resp = await fetch(rpc, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        jsonrpc: "2.0", id: 1,
-        method: "eth_getTransactionReceipt",
-        params: [txHash],
-      }),
-      signal: AbortSignal.timeout(10_000),
-    });
-    const json = await resp.json() as { result?: Record<string, string> | null };
-    receipt = json.result ?? null;
-  } catch (err: any) {
-    return { ok: false, reason: `Could not verify transaction on ${chain}: ${err?.message ?? "timeout"}` };
-  }
-
-  if (!receipt) {
-    return { ok: false, reason: "Transaction not found on-chain — wait for at least 1 confirmation before minting" };
-  }
-  if (receipt["status"] !== "0x1") {
-    return { ok: false, reason: "Transaction failed or was reverted — only successful payments can be used to mint" };
-  }
-
-  // Verify at least 1 confirmation
-  try {
-    const blkResp = await fetch(rpc, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "eth_blockNumber", params: [] }),
-      signal: AbortSignal.timeout(5_000),
-    });
-    const blkJson = await blkResp.json() as { result?: string };
-    if (blkJson.result && receipt["blockNumber"]) {
-      const txBlock = parseInt(receipt["blockNumber"], 16);
-      const current = parseInt(blkJson.result, 16);
-      if (current - txBlock < 1) {
-        return { ok: false, reason: "Transaction has 0 confirmations — please wait for at least 1 block" };
-      }
-    }
-  } catch { /* if we can't check block number, receipt being present is sufficient */ }
-
-  return { ok: true };
-}
-
 /* ── POST /social/posts/:id/mint ──────────────────────────────────────────── */
+// Re-audit 14 F-2: mint was unauthenticated and verifyEvmTx checked only
+// receipt success — any stranger's tx minted, non-EVM chains skipped
+// verification, and the duplicate-tx check raced case-sensitively. Now:
+// signed minter (context binds post/minter/tx), paid mints require a
+// verified native-currency payment minter→creator of >= mint_price on an
+// EVM chain (non-EVM / non-native fail closed), the tx is claimed
+// single-use, and claim + supply increment + mint row commit atomically.
+// Free posts (mint_price 0) need only the signed minter.
 router.post("/social/posts/:id/mint", async (req, res) => {
   try {
     const { minter, tx_hash } = req.body as Record<string, string>;
     if (!minter) { res.status(400).json({ error: "minter is required" }); return; }
-    if (!isValidAddress(minter)) {
-      res.status(400).json({ error: "minter must be a valid EVM (0x…) or BSV address" }); return;
-    }
-    if (!tx_hash || !VALID_TX_HASH.test(tx_hash)) {
-      res.status(400).json({ error: "tx_hash (payment transaction hash, 0x + 64 hex chars) is required" }); return;
-    }
-
-    // Prevent double-mint with the same tx
-    const { rows: dupTx } = await pool.query(
-      "SELECT id FROM post_mints WHERE tx_hash = $1 LIMIT 1", [tx_hash],
-    );
-    if (dupTx.length > 0) {
-      res.status(409).json({ error: "This transaction has already been used to mint" }); return;
-    }
 
     const { rows: posts } = await pool.query("SELECT * FROM social_posts WHERE id = $1", [req.params.id]);
     if (!posts.length) { res.status(404).json({ error: "Post not found" }); return; }
     const post = posts[0];
+    const mintPrice = String(post.mint_price ?? "0");
+    const isPaid = parseFloat(mintPrice) > 0;
+    if (isPaid && (!tx_hash || !VALID_TX_HASH.test(tx_hash))) {
+      res.status(400).json({ error: "tx_hash (payment transaction hash, 0x + 64 hex chars) is required for paid mints" }); return;
+    }
 
-    // Verify the payment transaction actually exists on-chain and succeeded.
-    // This prevents free mints from fabricated tx_hash values.
-    const chain = (post.chain as string | undefined)?.toUpperCase() ?? "";
-    if (CHAIN_RPC_URLS[chain]) {
-      const { ok, reason } = await verifyEvmTx(tx_hash, chain);
-      if (!ok) {
-        res.status(402).json({ error: reason ?? "Payment transaction could not be verified on-chain" });
-        return;
+    if (!requireSocialMutationAuth(req, res, minter, "social-mint", {
+      postId: req.params.id, minter: minter.toLowerCase(),
+      tx_hash: isPaid ? tx_hash.toLowerCase() : null,
+      mint_price: mintPrice, mint_currency: post.mint_currency, chain: post.chain,
+    })) return;
+
+    if (isPaid) {
+      const payment = await verifyNativeEvmPayment({
+        chain: String(post.chain ?? ""), currency: String(post.mint_currency ?? ""),
+        txHash: tx_hash, expectedFrom: minter, expectedTo: String(post.creator ?? ""),
+        minAmount: mintPrice,
+      });
+      if (!payment.ok) { res.status(402).json({ error: payment.reason }); return; }
+      await ensurePaymentTxClaimTable(pool as any);
+    }
+
+    const client = await pool.connect();
+    let newMintCount: number;
+    try {
+      await client.query("BEGIN");
+      if (isPaid && !(await claimPaymentTx(client as any, tx_hash, "social-mint"))) {
+        await client.query("ROLLBACK");
+        res.status(409).json({ error: "This transaction has already been used to mint" }); return;
       }
-    } else {
-      // Chain not verifiable (BSV, SOL, BTC, etc.) — log for manual audit.
-      logger.warn({ tx_hash, chain, postId: req.params.id, minter },
-        "socialNft mint: chain not auto-verifiable — recording for manual review");
+      const updateResult = await client.query(
+        `UPDATE social_posts
+            SET mint_count = mint_count + 1, updated_at = NOW()
+          WHERE id = $1
+            AND (max_supply IS NULL OR mint_count < max_supply)
+          RETURNING mint_count`,
+        [req.params.id],
+      );
+      if (updateResult.rows.length === 0) {
+        await client.query("ROLLBACK");
+        res.status(409).json({ error: "Sold out" }); return;
+      }
+      newMintCount = updateResult.rows[0].mint_count;
+      await client.query(
+        `INSERT INTO post_mints (id, post_id, minter, price, currency, tx_hash)
+         VALUES ($1,$2,$3,$4,$5,$6)`,
+        [uid(), req.params.id, minter.toLowerCase(), post.mint_price, post.mint_currency,
+         isPaid ? tx_hash.toLowerCase() : null],
+      );
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
     }
 
-    // Atomic sold-out check: increment only if under max_supply
-    const updateResult = await pool.query(
-      `UPDATE social_posts
-          SET mint_count = mint_count + 1, updated_at = NOW()
-        WHERE id = $1
-          AND (max_supply IS NULL OR mint_count < max_supply)
-        RETURNING mint_count`,
-      [req.params.id],
-    );
-    if (updateResult.rows.length === 0) {
-      res.status(409).json({ error: "Sold out" }); return;
-    }
-    const newMintCount = updateResult.rows[0].mint_count;
-
-    await pool.query(
-      `INSERT INTO post_mints (id, post_id, minter, price, currency, tx_hash)
-       VALUES ($1,$2,$3,$4,$5,$6)`,
-      [uid(), req.params.id, minter, post.mint_price, post.mint_currency, tx_hash],
-    );
-
-    if (post.creator && minter && post.creator.toLowerCase() !== minter.toLowerCase()) {
+    if (post.creator && post.creator.toLowerCase() !== minter.toLowerCase()) {
       pushNotification(post.creator, {
         type: "mint",
         title: "New Mint!",
         body: `${minter.slice(0, 6)}…${minter.slice(-4)} minted "${post.title}"`,
-        txid: tx_hash ?? undefined,
+        txid: isPaid ? tx_hash : undefined,
       });
     }
 
@@ -357,7 +326,8 @@ router.post("/social/posts/:id/comment", async (req, res) => {
       res.status(400).json({ error: "wallet_address must be a valid EVM (0x…) or BSV address" }); return;
     }
     if (content.length > 2000) { res.status(400).json({ error: "comment must be ≤ 2000 characters" }); return; }
-    if (!requireSocialMutationAuth(req, res, wallet_address, "comment", { postId: req.params.id, content })) return;
+    if (!requireSocialMutationAuth(req, res, wallet_address, "comment",
+      socialCommentContext({ postId: req.params.id, content, display_name }))) return;
 
     const { rows: creatorRows } = await pool.query(
       "SELECT username FROM creator_profiles WHERE LOWER(address) = LOWER($1) LIMIT 1",

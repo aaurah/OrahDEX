@@ -660,6 +660,17 @@ router.post("/passkey/backup", passkeyBackupLimiter, async (req, res) => {
           item.iv === iv &&
           item.address === address
         );
+        // One alternate per key (F-13): filling the cap now needs that
+        // many distinct verified keys, not repeated saves from one.
+        const sameKeyAlternate = alternates.some(item =>
+          item.publicKeySpki === registeredKey.publicKeySpki &&
+          item.algorithm === registeredKey.algorithm
+        );
+        if (!duplicate && sameKeyAlternate) {
+          await client.query("ROLLBACK").catch(() => undefined);
+          res.status(409).json({ error: "An alternate backup for this passkey already exists." });
+          return;
+        }
         if (!duplicate && alternates.length >= MAX_BACKUP_ALTERNATES) {
           await client.query("ROLLBACK").catch(() => undefined);
           res.status(409).json({ error: "This passkey backup already has the maximum number of alternate entries." });

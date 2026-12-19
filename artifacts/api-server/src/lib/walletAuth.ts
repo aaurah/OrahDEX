@@ -922,11 +922,52 @@ export function verifyP2PSignature(params: {
 }
 
 // ── Creator-coin trade nonce store ───────────────────────────────────────────
+
+// ── Nonce-keyed challenge stores (re-audit 14 F-6) ─────────────────────────
+// Challenge stores used to key one outstanding challenge per address(+action),
+// so unauthenticated issuance for a victim overwrote their pending challenge
+// (griefing) and flooding evicted others. Stores are now keyed by the
+// unguessable nonce itself: many challenges may be outstanding, issuance for
+// an address never invalidates another challenge, and a per-actor cap evicts
+// only that actor's oldest challenges. Verification additionally binds the
+// stored actor/action, so a nonce cannot be spent by/for someone else.
+const MAX_OUTSTANDING_CHALLENGES_PER_ACTOR = 20;
+
+function storeChallenge<T extends { wallet: string; bucket?: string; expiresAt: number }>(
+  store: BoundedMap<string, T>,
+  nonce: string,
+  entry: T,
+): void {
+  const now = Date.now();
+  const bucket = entry.bucket ?? entry.wallet;
+  const mine: string[] = [];
+  for (const [k, v] of store.entries()) {
+    if (v.expiresAt < now) store.delete(k);
+    else if ((v.bucket ?? v.wallet) === bucket) mine.push(k);
+  }
+  while (mine.length >= MAX_OUTSTANDING_CHALLENGES_PER_ACTOR) {
+    store.delete(mine.shift()!);
+  }
+  store.set(nonce, entry);
+}
+
+function takeChallenge<T extends { wallet: string; expiresAt: number }>(
+  store: BoundedMap<string, T>,
+  nonce: string,
+  walletAddress: string,
+): T | null {
+  const stored = store.get(nonce);
+  if (!stored || stored.expiresAt < Date.now()) return null;
+  if (stored.wallet !== walletAddress.toLowerCase()) return null;
+  return stored;
+}
+
 // Single-use, 5-minute nonces for POST /social/creators/:address/trade.
 // Bound to (action, creator, side, amount) so a captured challenge cannot be
 // replayed against a different trade.
 
 interface TradeNonce {
+  wallet:    string;   // trader address (lowercase)
   nonce:     string;
   message:   string;
   creator:   string;   // creator address (lowercase)
@@ -965,7 +1006,8 @@ export function issueTradeChallenge(params: {
     `Timestamp: ${ts}\n\n` +
     `This request will not trigger a blockchain transaction.`;
 
-  tradeNonces.set(params.walletAddress.toLowerCase(), {
+  storeChallenge(tradeNonces, nonce, {
+    wallet: params.walletAddress.toLowerCase(),
     nonce,
     message,
     creator:   params.creator.toLowerCase(),
@@ -987,18 +1029,16 @@ export function verifyTradeSignature(params: {
   amount:        string;
   asset:         string;
 }): void {
-  const addr   = params.walletAddress.toLowerCase();
-  const stored = tradeNonces.get(addr);
-  if (!stored || stored.expiresAt < Date.now()) {
+  const stored = takeChallenge(tradeNonces, params.nonce, params.walletAddress);
+  if (!stored) {
     throw new Error("Trade challenge expired or not found. Request a fresh challenge.");
   }
-  if (!timingSafeStringEqual(stored.nonce, params.nonce)) throw new Error("Trade nonce mismatch.");
   if (stored.creator !== params.creator.toLowerCase()) throw new Error("Trade challenge creator mismatch.");
   if (stored.side !== params.side)                 throw new Error("Trade challenge side mismatch.");
   if (stored.amount !== params.amount)             throw new Error("Trade challenge amount mismatch.");
   if (stored.asset !== params.asset.toUpperCase()) throw new Error("Trade challenge asset mismatch.");
   verifyEvmSignature(params.walletAddress, stored.message, params.signature);
-  tradeNonces.delete(addr);
+  tradeNonces.delete(params.nonce);
 }
 
 // ── Creator profile nonce store ──────────────────────────────────────────────
@@ -1006,6 +1046,7 @@ export function verifyTradeSignature(params: {
 // DELETE /social/creators/:address (previously unauthenticated: anyone could
 // impersonate or wipe a creator and all holders' coin_holdings).
 interface CreatorProfileNonce {
+  wallet: string;
   nonce: string;
   message: string;
   action: "update" | "delete";
@@ -1032,7 +1073,8 @@ export function issueCreatorProfileChallenge(params: {
     `Nonce: ${nonce}\n` +
     `Timestamp: ${ts}\n\n` +
     `This request will not trigger a blockchain transaction.`;
-  creatorProfileNonces.set(params.walletAddress.toLowerCase(), {
+  storeChallenge(creatorProfileNonces, nonce, {
+    wallet: params.walletAddress.toLowerCase(),
     nonce, message, action: params.action,
     expiresAt: Date.now() + CREATOR_PROFILE_NONCE_TTL_MS,
   });
@@ -1045,19 +1087,15 @@ export function verifyCreatorProfileSignature(params: {
   signature: string;
   action: "update" | "delete";
 }): void {
-  const addr = params.walletAddress.toLowerCase();
-  const stored = creatorProfileNonces.get(addr);
-  if (!stored || stored.expiresAt < Date.now()) {
+  const stored = takeChallenge(creatorProfileNonces, params.nonce, params.walletAddress);
+  if (!stored) {
     throw new Error("Creator profile challenge expired or not found. Request a fresh challenge.");
-  }
-  if (!timingSafeStringEqual(stored.nonce, params.nonce)) {
-    throw new Error("Creator profile nonce mismatch.");
   }
   if (stored.action !== params.action) {
     throw new Error(`Creator profile challenge was issued for '${stored.action}', not '${params.action}'.`);
   }
   verifyEvmSignature(params.walletAddress, stored.message, params.signature);
-  creatorProfileNonces.delete(addr);
+  creatorProfileNonces.delete(params.nonce);
 }
 
 
@@ -1067,8 +1105,12 @@ export function verifyCreatorProfileSignature(params: {
 // allowing creator impersonation and priced mint posts under a victim.
 // The challenge binds action + actor + a hash of the canonical context
 // (target and payload essentials) recomputed server-side at mutation time.
-export type SocialMutationAction = "follow" | "post" | "like" | "comment" | "follow-official" | "nft-ai-generate";
+export type SocialMutationAction =
+  | "follow" | "post" | "like" | "comment" | "follow-official" | "nft-ai-generate"
+  | "social-mint" | "nft-list" | "nft-cancel-listing" | "nft-bid" | "nft-buy" | "nft-accept-bid";
 interface SocialMutationNonce {
+  wallet: string;
+  bucket: string;
   nonce: string;
   message: string;
   action: SocialMutationAction;
@@ -1112,7 +1154,9 @@ export function issueSocialMutationChallenge(params: {
     `Nonce: ${nonce}\n` +
     `Timestamp: ${ts}\n\n` +
     `This request will not trigger a blockchain transaction.`;
-  socialMutationNonces.set(`${params.walletAddress.toLowerCase()}:${params.action}`, {
+  storeChallenge(socialMutationNonces, nonce, {
+    wallet: params.walletAddress.toLowerCase(),
+    bucket: `${params.walletAddress.toLowerCase()}:${params.action}`,
     nonce, message, action: params.action, contextHash,
     expiresAt: Date.now() + CREATOR_PROFILE_NONCE_TTL_MS,
   });
@@ -1126,19 +1170,15 @@ export function verifySocialMutationSignature(params: {
   action: SocialMutationAction;
   context: unknown;
 }): void {
-  const key = `${params.walletAddress.toLowerCase()}:${params.action}`;
-  const stored = socialMutationNonces.get(key);
-  if (!stored || stored.expiresAt < Date.now()) {
+  const stored = takeChallenge(socialMutationNonces, params.nonce, params.walletAddress);
+  if (!stored || stored.action !== params.action) {
     throw new Error("Social challenge expired or not found. Request a fresh challenge.");
-  }
-  if (!timingSafeStringEqual(stored.nonce, params.nonce)) {
-    throw new Error("Social nonce mismatch.");
   }
   if (!timingSafeStringEqual(stored.contextHash, socialContextHash(params.context))) {
     throw new Error("Social challenge context mismatch.");
   }
   verifyEvmSignature(params.walletAddress, stored.message, params.signature);
-  socialMutationNonces.delete(key);
+  socialMutationNonces.delete(params.nonce);
 }
 
 // ── Consumed order nonce store ────────────────────────────────────────────────

@@ -22,7 +22,7 @@ import { isDbConnError } from "./dbErrors.js";
 import { parseUnits, formatUnits, mulDiv, mulPriceQty, pow10 } from "./money.js";
 
 // Keep background mutations off; direct cycle calls refused too.
-const FUTURES_SETTLEMENT_ACTIVE = false;
+import { FUTURES_SETTLEMENT_ACTIVE } from "./moneyPathState.mjs";
 const PRICE_DECIMALS = 8;
 const QTY_DECIMALS = 8;
 const MONEY_DECIMALS = 18;

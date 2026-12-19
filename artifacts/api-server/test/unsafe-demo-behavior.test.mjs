@@ -152,7 +152,7 @@ test("futures funding and liquidation background workers stay stopped", async ()
   assert.notEqual(guard, -1);
   assert.notEqual(scheduler, -1);
   assert.ok(guard < scheduler, "the disabled guard must return before registering either worker");
-  assert.match(source, /FUTURES_SETTLEMENT_ACTIVE = false/);
+  assert.match(source, /import \{ FUTURES_SETTLEMENT_ACTIVE \} from ".\/moneyPathState\.mjs";/);
 });
 
 test("funding rate engine stays stopped until futures settlement is verified", async () => {
@@ -163,7 +163,7 @@ test("funding rate engine stays stopped until futures settlement is verified", a
   assert.notEqual(guard, -1);
   assert.notEqual(scheduler, -1);
   assert.ok(guard < scheduler, "the disabled guard must return before registering the funding worker");
-  assert.match(source, /FUTURES_SETTLEMENT_ACTIVE = false/);
+  assert.match(source, /import \{ FUTURES_SETTLEMENT_ACTIVE \} from ".\/moneyPathState\.mjs";/);
 });
 
 test("P2P posting and fill challenges are blocked while cancellation remains reachable", async () => {

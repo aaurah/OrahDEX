@@ -39,7 +39,7 @@ const MAX_ADDRESSES_PER_CHAIN_PER_TICK = 25;
 const CONFIRMATIONS = 6;
 const WEI_DECIMALS = 18;
 // Keep disabled until an independently approved production reconciliation.
-const EVM_DEPOSIT_WATCHER_ACTIVE = false;
+import { EVM_DEPOSIT_WATCHER_ACTIVE } from "./moneyPathState.mjs";
 
 /** Format a wei bigint as a fixed-point decimal string with 18 places (lossless). */
 function weiToDecimalString(wei: bigint): string {
