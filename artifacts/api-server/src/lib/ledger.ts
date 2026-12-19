@@ -15,6 +15,10 @@ import { pool } from "@workspace/db";
 import { logger } from "./logger.js";
 import { parseUnits, formatUnits, mulDiv, pow10 } from "./money.js";
 
+const LEDGER_DECIMALS = 18;
+const MAX_LEDGER_AMOUNT_RAW = pow10(36) - 1n;
+const MAX_LIQUIDITY_AMOUNT_RAW = parseUnits("1000000000000", LEDGER_DECIMALS);
+
 /** P1: seeded/demo balances are allowed only in explicit demo deployments. */
 export function assertSeedBalancesAllowed(context: string): void {
   if (process.env.DEMO_MODE !== "true") {
@@ -58,14 +62,60 @@ export interface LpPosition {
  *
  * FIXED: Type-safe — throws on non-string input instead of returning unknown type.
  */
-function normAddr(addr: unknown): string {
+export function normalizeLedgerAddress(addr: unknown): string {
   if (typeof addr !== "string") {
-    logger.error({ addr }, "normAddr received non-string address");
+    logger.error({ addr }, "normalizeLedgerAddress received non-string address");
     throw new Error(`Address must be a string, got ${typeof addr}`);
   }
+  if (!addr.trim()) throw new Error("Address must not be empty");
   return addr.startsWith("0x") || addr.startsWith("0X")
     ? addr.toLowerCase()
     : addr;
+}
+
+/**
+ * Validate and canonicalize a positive user-entered ledger amount.
+ * Monetary inputs stay decimal strings until converted to exact 18-decimal
+ * units; numeric JSON values are rejected because their original precision is
+ * already lost before this boundary receives them.
+ */
+export function normalizeLedgerAmount(value: unknown, label = "amount"): string {
+  if (typeof value !== "string") {
+    throw new Error(`${label} must be provided as a decimal string`);
+  }
+  const text = value.trim();
+  const match = /^(\d+)(?:\.(\d+))?$/.exec(text);
+  if (!match) throw new Error(`${label} must be a positive decimal amount`);
+  if ((match[2] ?? "").length > LEDGER_DECIMALS) {
+    throw new Error(`${label} supports at most ${LEDGER_DECIMALS} decimal places`);
+  }
+  const amountRaw = parseUnits(text, LEDGER_DECIMALS);
+  if (amountRaw <= 0n) throw new Error(`${label} must be greater than zero`);
+  if (amountRaw > MAX_LEDGER_AMOUNT_RAW) {
+    throw new Error(`${label} exceeds the ledger numeric limit`);
+  }
+  return formatUnits(amountRaw, LEDGER_DECIMALS);
+}
+
+/** The public LP route and ledger use the same exact deposit ceiling. */
+export function normalizeLiquidityAmount(value: unknown, label: string): string {
+  const amount = normalizeLedgerAmount(value, label);
+  if (parseUnits(amount, LEDGER_DECIMALS) > MAX_LIQUIDITY_AMOUNT_RAW) {
+    throw new Error(`${label} exceeds the maximum liquidity amount`);
+  }
+  return amount;
+}
+
+function integerSqrt(value: bigint): bigint {
+  if (value < 0n) throw new Error("Cannot calculate square root of a negative value");
+  if (value < 2n) return value;
+  let estimate = 1n << BigInt(Math.ceil(value.toString(2).length / 2));
+  let next = (estimate + value / estimate) >> 1n;
+  while (next < estimate) {
+    estimate = next;
+    next = (estimate + value / estimate) >> 1n;
+  }
+  return estimate;
 }
 
 /**
@@ -107,7 +157,7 @@ async function ensureBalance(
     `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, updated_at)
      VALUES ($1, $2, '0', '0', now())
      ON CONFLICT (wallet_address, asset_symbol) DO NOTHING`,
-    [normAddr(walletAddress), asset],
+    [normalizeLedgerAddress(walletAddress), asset],
   );
 }
 
@@ -121,7 +171,7 @@ export async function getBalances(walletAddress: string): Promise<Balance[]> {
      FROM user_balances
      WHERE wallet_address = $1
      ORDER BY asset_symbol`,
-    [normAddr(walletAddress)],
+    [normalizeLedgerAddress(walletAddress)],
   );
   return rows
     .map(r => ({ asset: r.asset_symbol, available: r.available, locked: r.locked }))
@@ -140,6 +190,7 @@ export async function getBalances(walletAddress: string): Promise<Balance[]> {
 
 export async function seedInitialBalances(walletAddress: string): Promise<void> {
   assertSeedBalancesAllowed("seedInitialBalances");
+  walletAddress = normalizeLedgerAddress(walletAddress);
   function seededRng(addr: string, slot: number): number {
     let h = 0xcafe1234 ^ slot;
     for (let i = 0; i < addr.length; i++) {
@@ -341,7 +392,7 @@ export async function ensureSeedForAsset(
   neededAmount:  string,
 ): Promise<void> {
   assertSeedBalancesAllowed("ensureSeedForAsset");
-  walletAddress = normAddr(walletAddress);
+  walletAddress = normalizeLedgerAddress(walletAddress);
   let neededRaw: bigint;
   try {
     neededRaw = parseUnits(neededAmount, 18);
@@ -413,13 +464,14 @@ export async function creditAvailable(
   asset:         string,
   amount:        string,
 ): Promise<void> {
-  parseUnits(amount, 18);
+  const canonicalAddress = normalizeLedgerAddress(walletAddress);
+  const exactAmount = normalizeLedgerAmount(amount);
   await pool.query(
     `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, updated_at)
      VALUES ($1, $2, $3, '0', now())
      ON CONFLICT (wallet_address, asset_symbol)
      DO UPDATE SET available = user_balances.available + $3, updated_at = now()`,
-    [normAddr(walletAddress), asset, amount],
+    [canonicalAddress, asset, exactAmount],
   );
 }
 
@@ -430,8 +482,8 @@ export async function debitAvailable(
   asset:         string,
   amount:        string,
 ): Promise<void> {
-  parseUnits(amount, 18);
-  walletAddress = normAddr(walletAddress);
+  amount = normalizeLedgerAmount(amount);
+  walletAddress = normalizeLedgerAddress(walletAddress);
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -469,7 +521,7 @@ export async function lockForOrder(params: {
   asset:         string;
   amount:        string;
 }): Promise<void> {
-  params = { ...params, walletAddress: normAddr(params.walletAddress) };
+  params = { ...params, walletAddress: normalizeLedgerAddress(params.walletAddress) };
   parseUnits(params.amount, 18);
   const client = await pool.connect();
   try {
@@ -515,7 +567,7 @@ export async function unlockFunds(params: {
   asset:         string;
   amount:        string;
 }): Promise<void> {
-  params = { ...params, walletAddress: normAddr(params.walletAddress) };
+  params = { ...params, walletAddress: normalizeLedgerAddress(params.walletAddress) };
   return _unlockFundsImpl(params);
 }
 
@@ -587,8 +639,8 @@ export async function settleTrade(params: {
    *  no pre-locked quote in user_balances, so skip the buyer assertion and debit. */
   isBotBuyer?:   boolean;
 }): Promise<void> {
-  const buyerAddress  = normAddr(params.buyerAddress);
-  const sellerAddress = normAddr(params.sellerAddress);
+  const buyerAddress  = normalizeLedgerAddress(params.buyerAddress);
+  const sellerAddress = normalizeLedgerAddress(params.sellerAddress);
   const { baseAsset, quoteAsset, amount, price, feePct = 0.001, isBotSeller = false, isBotBuyer = false } = params;
   
   // Validate and calculate in exact 18-decimal smallest units.
@@ -792,7 +844,7 @@ export async function settleSwap(params: {
     }
   }
 
-  const walletAddress = normAddr(params.walletAddress);
+  const walletAddress = normalizeLedgerAddress(params.walletAddress);
   const { assetIn, assetOut } = params;
   // Canonical 18-decimal strings for the SQL writes.
   const amountIn  = formatUnits(amtInRaw, 18);
@@ -852,13 +904,18 @@ export async function addLiquidity(params: {
   amountA:       string;
   amountB:       string;
 }): Promise<{ lpTokens: string; positionId: number }> {
-  const amtA = parseFloat(params.amountA);
-  const amtB = parseFloat(params.amountB);
-  if (isNaN(amtA) || isNaN(amtB) || amtA <= 0 || amtB <= 0) {
-    throw new Error(`Invalid liquidity amounts: A=${params.amountA}, B=${params.amountB}`);
-  }
+  const walletAddress = normalizeLedgerAddress(params.walletAddress);
+  const poolId = typeof params.poolId === "string" ? params.poolId.trim() : "";
+  const assetA = typeof params.assetA === "string" ? params.assetA.trim().toUpperCase() : "";
+  const assetB = typeof params.assetB === "string" ? params.assetB.trim().toUpperCase() : "";
+  const amountA = normalizeLiquidityAmount(params.amountA, "amountA");
+  const amountB = normalizeLiquidityAmount(params.amountB, "amountB");
+  if (!poolId) throw new Error("poolId is required");
+  if (!assetA || !assetB) throw new Error("Both liquidity assets are required");
+  if (assetA === assetB) throw new Error("Liquidity assets must differ");
 
-  const { walletAddress, poolId, assetA, assetB, amountA, amountB } = params;
+  const amountARaw = parseUnits(amountA, LEDGER_DECIMALS);
+  const amountBRaw = parseUnits(amountB, LEDGER_DECIMALS);
 
   const client = await pool.connect();
   try {
@@ -868,8 +925,6 @@ export async function addLiquidity(params: {
     await ensureBalance(client, walletAddress, assetB);
 
     // Lock both rows in a single query ordered by asset_symbol to prevent deadlocks.
-    // Two concurrent transactions locking the same two rows always acquire them in
-    // the same order, so no circular wait can form.
     await client.query(
       `SELECT asset_symbol FROM user_balances
        WHERE wallet_address = $1 AND asset_symbol = ANY(ARRAY[$2, $3]::text[])
@@ -905,8 +960,8 @@ export async function addLiquidity(params: {
       [amountB, walletAddress, assetB],
     );
 
-    // LP tokens = geometric mean of amounts (simplified)
-    const lpTokens = Math.sqrt(amtA * amtB).toFixed(18);
+    // LP tokens use the geometric mean in exact 18-decimal integer units.
+    const lpTokens = formatUnits(integerSqrt(amountARaw * amountBRaw), LEDGER_DECIMALS);
 
     const { rows: posRows } = await client.query<{ id: number }>(
       `INSERT INTO liquidity_positions
@@ -933,7 +988,11 @@ export async function removeLiquidity(params: {
   walletAddress: string;
   positionId:    number;
 }): Promise<{ assetA: string; assetB: string; amountA: string; amountB: string }> {
-  const { walletAddress, positionId } = params;
+  const walletAddress = normalizeLedgerAddress(params.walletAddress);
+  const { positionId } = params;
+  if (!Number.isSafeInteger(positionId) || positionId <= 0) {
+    throw new Error("positionId must be a positive safe integer");
+  }
 
   const client = await pool.connect();
   try {
@@ -951,6 +1010,8 @@ export async function removeLiquidity(params: {
 
     const pos = rows[0];
     if (!pos) throw new Error("POSITION_NOT_FOUND");
+    const amountA = normalizeLedgerAmount(pos.amount_a, "stored amountA");
+    const amountB = normalizeLedgerAmount(pos.amount_b, "stored amountB");
 
     await client.query(
       `UPDATE liquidity_positions SET status = 'removed', updated_at = now() WHERE id = $1`,
@@ -963,18 +1024,18 @@ export async function removeLiquidity(params: {
        VALUES ($1, $2, $3, '0', now())
        ON CONFLICT (wallet_address, asset_symbol)
        DO UPDATE SET available = user_balances.available + $3, updated_at = now()`,
-      [walletAddress, pos.asset_a, pos.amount_a],
+      [walletAddress, pos.asset_a, amountA],
     );
     await client.query(
       `INSERT INTO user_balances (wallet_address, asset_symbol, available, locked, updated_at)
        VALUES ($1, $2, $3, '0', now())
        ON CONFLICT (wallet_address, asset_symbol)
        DO UPDATE SET available = user_balances.available + $3, updated_at = now()`,
-      [walletAddress, pos.asset_b, pos.amount_b],
+      [walletAddress, pos.asset_b, amountB],
     );
 
     await client.query("COMMIT");
-    return { assetA: pos.asset_a, assetB: pos.asset_b, amountA: pos.amount_a, amountB: pos.amount_b };
+    return { assetA: pos.asset_a, assetB: pos.asset_b, amountA, amountB };
   } catch (err) {
     await client.query("ROLLBACK");
     logger.error({ err, params }, "removeLiquidity failed");
@@ -995,7 +1056,7 @@ export async function getLpPositions(walletAddress: string): Promise<LpPosition[
      FROM liquidity_positions
      WHERE wallet_address = $1
      ORDER BY created_at DESC`,
-    [walletAddress],
+    [normalizeLedgerAddress(walletAddress)],
   );
   return rows.map(r => ({
     id:        r.id,

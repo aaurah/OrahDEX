@@ -17,6 +17,8 @@ import {
   addLiquidity,
   removeLiquidity,
   getLpPositions,
+  normalizeLedgerAddress,
+  normalizeLiquidityAmount,
 } from "../lib/ledger.js";
 import {
   issueLiquidityChallenge,
@@ -39,21 +41,6 @@ const MAX_PCT    = 100;
 
 function isEvmAddress(s: unknown): s is string {
   return typeof s === "string" && /^0x[0-9a-fA-F]{40}$/.test(s);
-}
-
-function isFiniteNumber(s: unknown): s is number | string {
-  if (typeof s === "number") return Number.isFinite(s);
-  if (typeof s !== "string" || s.trim() === "") return false;
-  const n = Number(s);
-  return Number.isFinite(n);
-}
-
-function asAmount(v: unknown, label: string): number {
-  if (!isFiniteNumber(v)) throw new Error(`${label} must be a finite number`);
-  const n = typeof v === "number" ? v : Number(v);
-  if (n <= 0)            throw new Error(`${label} must be > 0`);
-  if (n > MAX_AMOUNT)    throw new Error(`${label} exceeds max ${MAX_AMOUNT}`);
-  return n;
 }
 
 function asAsset(v: unknown, label: string): string {
@@ -87,8 +74,8 @@ router.post("/liquidity/challenge", (req, res) => {
   let positionId: number | undefined;
   try {
     if (action === "add") {
-      amountA = String(asAmount(req.body?.amountA, "amountA"));
-      amountB = String(asAmount(req.body?.amountB, "amountB"));
+      amountA = normalizeLiquidityAmount(req.body?.amountA, "amountA");
+      amountB = normalizeLiquidityAmount(req.body?.amountB, "amountB");
     } else {
       positionId = Number(req.body?.positionId);
       if (!Number.isSafeInteger(positionId) || positionId <= 0) {
@@ -126,17 +113,17 @@ router.post("/liquidity", async (req, res) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
   const walletAddress = body.walletAddress;
 
-  if (typeof walletAddress !== "string" || !walletAddress) {
+  if (typeof walletAddress !== "string" || !walletAddress || walletAddress.trim() !== walletAddress) {
     res.status(400).json({ error: "walletAddress is required" });
     return;
   }
 
-  let assetA: string, assetB: string, amountA: number, amountB: number;
+  let assetA: string, assetB: string, amountA: string, amountB: string;
   try {
     assetA  = asAsset(body.assetA, "assetA");
     assetB  = asAsset(body.assetB, "assetB");
-    amountA = asAmount(body.amountA, "amountA");
-    amountB = asAmount(body.amountB, "amountB");
+    amountA = normalizeLiquidityAmount(body.amountA, "amountA");
+    amountB = normalizeLiquidityAmount(body.amountB, "amountB");
   } catch (err: any) {
     res.status(400).json({ error: "Invalid input" });
     return;
@@ -225,7 +212,7 @@ router.delete("/liquidity/:positionId", async (req, res) => {
     try {
       const { rows } = await pool.query<{ pool_id: string }>(
         "SELECT pool_id FROM liquidity_positions WHERE id = $1 AND wallet_address = $2",
-        [positionId, walletAddress],
+        [positionId, normalizeLedgerAddress(walletAddress)],
       );
       resolvedPool = rows[0]?.pool_id ?? "";
     } catch (err) {

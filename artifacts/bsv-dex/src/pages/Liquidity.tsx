@@ -502,7 +502,7 @@ function LiquidityModal({
       const lpRes = await fetch(`${LP_BASE}/api/liquidity`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ walletAddress: address, assetA: pool.base, assetB: pool.quote, amountA: nA, amountB: nB }),
+        body: JSON.stringify({ walletAddress: address, assetA: pool.base, assetB: pool.quote, amountA: amtA, amountB: amtB }),
       });
       if (!lpRes.ok) {
         const err = await lpRes.json().catch(() => ({ error: "Server error" }));

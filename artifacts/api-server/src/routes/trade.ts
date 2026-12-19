@@ -16,7 +16,14 @@ import { createPublicClient, http } from "viem";
 import { db } from "@workspace/db";
 import { marketsTable, tradesTable } from "@workspace/db/schema";
 import { or, eq, desc, ne, and as andOp } from "drizzle-orm";
-import { settleSwap, getBalances, creditAvailable, debitAvailable } from "../lib/ledger.js";
+import {
+  settleSwap,
+  getBalances,
+  creditAvailable,
+  debitAvailable,
+  normalizeLedgerAddress,
+  normalizeLedgerAmount,
+} from "../lib/ledger.js";
 import { recordPlatformFee } from "../lib/feeCollector.js";
 import { isVaultConfigured, getVaultAddress, getVaultChainId } from "../lib/orahVault.js";
 import { db as _db, pool } from "@workspace/db";
@@ -249,6 +256,7 @@ router.post("/trade/wallet/settle", async (req, res) => {
     res.status(400).json({ error: "walletAddress must be an EVM address (0x...) for /trade/wallet/settle." });
     return;
   }
+  const ledgerWalletAddress = normalizeLedgerAddress(walletAddress);
 
   if (!walletSignature) {
     res.status(401).json({
@@ -363,7 +371,7 @@ router.post("/trade/wallet/settle", async (req, res) => {
         [
           tradeId, symbol, price.toFixed(18), amtIn.toFixed(18),
           amtOut.toFixed(18), fee.toFixed(18), assetIn.toUpperCase(),
-          walletAddress, txHash,
+          ledgerWalletAddress, txHash,
         ],
       );
 
@@ -372,7 +380,7 @@ router.post("/trade/wallet/settle", async (req, res) => {
          VALUES ($1, $2, $3, '0', now())
          ON CONFLICT (wallet_address, asset_symbol)
          DO UPDATE SET available = user_balances.available + $3, updated_at = now()`,
-        [walletAddress, assetOutUpper, amtOut.toFixed(8)],
+        [ledgerWalletAddress, assetOutUpper, amtOut.toFixed(8)],
       );
 
       await dbClient.query("COMMIT");
@@ -722,24 +730,31 @@ router.post("/trade/exchange/advanced", async (req, res) => {
 
 // ── POST /trade/exchange/mint ───────────────────────────────────────────────────
 router.post("/trade/exchange/mint", requireAdminToken, async (req, res) => {
-  const walletAddress = req.body?.walletAddress;
+  const rawWalletAddress = req.body?.walletAddress;
   const asset = normalizeAssetSymbol(req.body?.asset) ?? "USDC";
-  const amount = parseFloat(String(req.body?.amount ?? "NaN"));
+  let walletAddress: string;
+  let amount: string;
 
-  if (!walletAddress || !Number.isFinite(amount) || amount <= 0) {
-    res.status(400).json({ error: "walletAddress and positive amount are required" });
+  try {
+    if (typeof rawWalletAddress !== "string" || !rawWalletAddress.trim()) {
+      throw new Error("walletAddress is required");
+    }
+    walletAddress = normalizeLedgerAddress(rawWalletAddress.trim());
+    amount = normalizeLedgerAmount(req.body?.amount, "amount");
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message ?? "walletAddress and a valid positive amount are required" });
     return;
   }
 
   try {
-    await creditAvailable(walletAddress, asset, amount.toFixed(8));
+    await creditAvailable(walletAddress, asset, amount);
     const balances = await getBalances(walletAddress);
     res.status(201).json({
       success: true,
       action: "mint",
       walletAddress,
       asset,
-      amount: amount.toFixed(8),
+      amount,
       balances,
     });
   } catch (err: any) {
@@ -750,24 +765,31 @@ router.post("/trade/exchange/mint", requireAdminToken, async (req, res) => {
 
 // ── POST /trade/exchange/burn ───────────────────────────────────────────────────
 router.post("/trade/exchange/burn", requireAdminToken, async (req, res) => {
-  const walletAddress = req.body?.walletAddress;
+  const rawWalletAddress = req.body?.walletAddress;
   const asset = normalizeAssetSymbol(req.body?.asset) ?? "USDC";
-  const amount = parseFloat(String(req.body?.amount ?? "NaN"));
+  let walletAddress: string;
+  let amount: string;
 
-  if (!walletAddress || !Number.isFinite(amount) || amount <= 0) {
-    res.status(400).json({ error: "walletAddress and positive amount are required" });
+  try {
+    if (typeof rawWalletAddress !== "string" || !rawWalletAddress.trim()) {
+      throw new Error("walletAddress is required");
+    }
+    walletAddress = normalizeLedgerAddress(rawWalletAddress.trim());
+    amount = normalizeLedgerAmount(req.body?.amount, "amount");
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message ?? "walletAddress and a valid positive amount are required" });
     return;
   }
 
   try {
-    await debitAvailable(walletAddress, asset, amount.toFixed(8));
+    await debitAvailable(walletAddress, asset, amount);
     const balances = await getBalances(walletAddress);
     res.json({
       success: true,
       action: "burn",
       walletAddress,
       asset,
-      amount: amount.toFixed(8),
+      amount,
       balances,
     });
   } catch (err: any) {

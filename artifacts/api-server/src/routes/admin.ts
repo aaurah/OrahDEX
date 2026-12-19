@@ -48,6 +48,7 @@ import { keccak_256 } from "@noble/hashes/sha3.js";
 import { sendMail, testSmtpConnection, getSmtpStatus, autoSetupTestEmail } from "../lib/mailer.js";
 import { updateMarketPrices, syncAllLEPairs } from "../lib/priceUpdater.js";
 import { processWithdrawal } from "../lib/withdrawalProcessor.js";
+import { normalizeLedgerAddress, normalizeLedgerAmount } from "../lib/ledger.js";
 import { logger } from "../lib/logger.js";
 import { parseUnits, mulDiv, pow10 } from "../lib/money.js";
 import {
@@ -3352,12 +3353,13 @@ router.get("/mint-burn-log", requireAdminToken, async (_req, res) => {
  */
 router.get("/user-exchange-balance/:address", requireAdminToken, async (req, res) => {
   try {
+    const walletAddress = normalizeLedgerAddress(req.params.address.trim());
     const { rows } = await pool.query(
       `SELECT asset_symbol AS asset, available::text, locked::text
        FROM user_balances
        WHERE wallet_address = $1
        ORDER BY asset_symbol`,
-      [req.params.address]
+      [walletAddress]
     );
     res.json(rows);
   } catch (err: any) {
@@ -3378,35 +3380,43 @@ router.post("/mint-burn", requireAdminToken, async (req, res) => {
     { res.status(400).json({ error: "action must be 'mint' or 'burn'" }); return; }
   if (!SUPPORTED_STABLES.includes(asset))
     { res.status(400).json({ error: `Unsupported asset. Allowed: ${SUPPORTED_STABLES.join(", ")}` }); return; }
-  if (!amount || isNaN(Number(amount)) || Number(amount) <= 0)
-    { res.status(400).json({ error: "amount must be a positive number" }); return; }
-  if (!walletAddress)
-    { res.status(400).json({ error: "walletAddress is required" }); return; }
+  let exactAmount: string;
+  let canonicalWalletAddress: string;
+  try {
+    if (typeof walletAddress !== "string" || !walletAddress.trim()) {
+      throw new Error("walletAddress is required");
+    }
+    exactAmount = normalizeLedgerAmount(amount, "amount");
+    canonicalWalletAddress = normalizeLedgerAddress(walletAddress.trim());
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message ?? "Invalid wallet address or amount" });
+    return;
+  }
 
   try {
     const { creditAvailable, debitAvailable } = await import("../lib/ledger.js");
 
     if (action === "mint") {
-      await creditAvailable(walletAddress, asset, amount);
+      await creditAvailable(canonicalWalletAddress, asset, exactAmount);
     } else {
-      await debitAvailable(walletAddress, asset, amount);
+      await debitAvailable(canonicalWalletAddress, asset, exactAmount);
     }
 
     await pool.query(
       `INSERT INTO mint_burn_log (action, asset, amount, wallet_address, note)
        VALUES ($1, $2, $3, $4, $5)`,
-      [action, asset, amount, walletAddress, note ?? null]
+      [action, asset, exactAmount, canonicalWalletAddress, note ?? null]
     );
 
     res.json({
       success: true,
       action,
       asset,
-      amount,
-      walletAddress,
+      amount: exactAmount,
+      walletAddress: canonicalWalletAddress,
       message: action === "mint"
-        ? `Minted ${amount} ${asset} to ${walletAddress}`
-        : `Burned ${amount} ${asset} from ${walletAddress}`,
+        ? `Minted ${exactAmount} ${asset} to ${canonicalWalletAddress}`
+        : `Burned ${exactAmount} ${asset} from ${canonicalWalletAddress}`,
     });
   } catch (err: any) {
     const isInsufficient = err.message?.startsWith("INSUFFICIENT_FUNDS");
@@ -3429,39 +3439,46 @@ router.post("/ledger-adjust", requireAdminToken, async (req, res) => {
 
   if (!action || !["deposit","withdraw"].includes(action))
     { res.status(400).json({ error: "action must be 'deposit' or 'withdraw'" }); return; }
-  if (!walletAddress?.trim())
+  if (typeof walletAddress !== "string" || !walletAddress.trim())
     { res.status(400).json({ error: "walletAddress is required" }); return; }
-  if (!asset?.trim())
+  if (typeof asset !== "string" || !asset.trim())
     { res.status(400).json({ error: "asset is required" }); return; }
-  const numAmount = Number(amount);
-  if (!amount || isNaN(numAmount) || numAmount <= 0)
-    { res.status(400).json({ error: "amount must be a positive number" }); return; }
+  let exactAmount: string;
+  let canonicalWalletAddress: string;
+  try {
+    exactAmount = normalizeLedgerAmount(amount, "amount");
+    canonicalWalletAddress = normalizeLedgerAddress(walletAddress.trim());
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message ?? "Invalid wallet address or amount" });
+    return;
+  }
+  const normalizedAsset = asset.trim().toUpperCase();
 
   try {
     const { creditAvailable, debitAvailable } = await import("../lib/ledger.js");
 
     if (action === "deposit") {
-      await creditAvailable(walletAddress.trim(), asset.trim().toUpperCase(), String(numAmount));
+      await creditAvailable(canonicalWalletAddress, normalizedAsset, exactAmount);
     } else {
-      await debitAvailable(walletAddress.trim(), asset.trim().toUpperCase(), String(numAmount));
+      await debitAvailable(canonicalWalletAddress, normalizedAsset, exactAmount);
     }
 
     // Audit log — reuse mint_burn_log table, mapping deposit→mint, withdraw→burn
     await pool.query(
       `INSERT INTO mint_burn_log (action, asset, amount, wallet_address, note)
        VALUES ($1, $2, $3, $4, $5)`,
-      [action === "deposit" ? "mint" : "burn", asset.trim().toUpperCase(), String(numAmount), walletAddress.trim(), note ?? null]
+      [action === "deposit" ? "mint" : "burn", normalizedAsset, exactAmount, canonicalWalletAddress, note ?? null]
     );
 
     res.json({
       success: true,
       action,
-      asset: asset.trim().toUpperCase(),
-      amount: numAmount,
-      walletAddress: walletAddress.trim(),
+      asset: normalizedAsset,
+      amount: exactAmount,
+      walletAddress: canonicalWalletAddress,
       message: action === "deposit"
-        ? `Deposited ${numAmount} ${asset.toUpperCase()} to ${walletAddress}`
-        : `Withdrew ${numAmount} ${asset.toUpperCase()} from ${walletAddress}`,
+        ? `Deposited ${exactAmount} ${normalizedAsset} to ${canonicalWalletAddress}`
+        : `Withdrew ${exactAmount} ${normalizedAsset} from ${canonicalWalletAddress}`,
     });
   } catch (err: any) {
     const isInsufficient = err.message?.startsWith("INSUFFICIENT_FUNDS");
