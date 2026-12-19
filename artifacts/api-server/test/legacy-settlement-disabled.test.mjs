@@ -1,11 +1,94 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import vm from "node:vm";
+import ts from "typescript";
 
 const apiRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const readSource = (relativePath) => readFileSync(path.join(apiRoot, relativePath), "utf8");
+const nodeRequire = createRequire(import.meta.url);
+
+function loadTsModule(relativePath, dependencies) {
+  const compiled = ts.transpileModule(readSource(relativePath), {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      esModuleInterop: true,
+    },
+  }).outputText;
+  const exports = {};
+  vm.runInNewContext(compiled, {
+    exports,
+    process: { env: {} },
+    BigInt,
+    Date,
+    require(name) {
+      return name in dependencies ? dependencies[name] : nodeRequire(name);
+    },
+  });
+  return exports;
+}
+
+function loadSettlementModules() {
+  const counters = { dbReads: 0, dbWrites: 0, sqlQueries: 0, connects: 0, intervals: 0 };
+  const db = {
+    select() {
+      counters.dbReads++;
+      throw new Error("DB_READ_REACHED");
+    },
+    insert() {
+      counters.dbWrites++;
+      throw new Error("DB_WRITE_REACHED");
+    },
+    update() {
+      counters.dbWrites++;
+      throw new Error("DB_WRITE_REACHED");
+    },
+  };
+  const pool = {
+    async query() {
+      counters.sqlQueries++;
+      throw new Error("SQL_QUERY_REACHED");
+    },
+    async connect() {
+      counters.connects++;
+      throw new Error("DB_CONNECT_REACHED");
+    },
+  };
+  const dependencies = {
+    "@workspace/db": { db, pool, withDbRetry: async (fn) => fn() },
+    "@workspace/db/schema": new Proxy({}, { get: (_target, key) => ({ name: String(key) }) }),
+    "drizzle-orm": {
+      eq: (...args) => args,
+      and: (...args) => args,
+      desc: (...args) => args,
+      inArray: (...args) => args,
+    },
+    "./logger.js": { logger: { info() {}, warn() {}, error() {} } },
+    "./selfHealing.js": {
+      guardedInterval() { counters.intervals++; },
+      withRetry: async (fn) => fn(),
+    },
+    "./futuresSettlement.js": {
+      async liquidateFuturesPosition() {
+        counters.sqlQueries++;
+        throw new Error("LIQUIDATION_REACHED");
+      },
+    },
+    "./dbErrors.js": { isDbConnError: () => false },
+    "./money.js": loadTsModule("src/lib/money.ts", {}),
+    "./reservedLedgerIdentity.mjs": { assertLedgerIdentityAllowed() {} },
+  };
+  return {
+    counters,
+    funding: loadTsModule("src/lib/fundingRateEngine.ts", dependencies),
+    profits: loadTsModule("src/lib/futuresProfitEngine.ts", dependencies),
+    futures: loadTsModule("src/lib/futuresSettlement.ts", dependencies),
+  };
+}
 
 test("legacy bridge status reads cannot change lock records or credit balances", () => {
   const source = readSource("src/routes/bridge.ts");
@@ -82,4 +165,78 @@ test("cross-chain spot fills fail before any ledger mutation or BSV broadcast", 
   assert.ok(rejectAt >= 0 && ledgerAt > rejectAt && broadcastAt > rejectAt);
   assert.match(source.slice(rejectAt, ledgerAt), /CROSS_CHAIN_HTLC_ERROR/);
   assert.doesNotMatch(source, /buildHtlc|registerHtlc|registerHtlcWatcher/);
+});
+
+test("disabled funding and futures settlement exports refuse direct calls before database access", async () => {
+  const { counters, funding, profits, futures } = loadSettlementModules();
+  const calls = [
+    () => funding.updateFundingRate("BSV/USDT", 14, 14),
+    () => funding.settleFundingPayments("BSV/USDT"),
+    () => funding.settleFundingPayments("BSV/USDT"),
+    () => futures.lockFuturesMargin("0x1111111111111111111111111111111111111111", "1"),
+    () => futures.releaseFuturesMargin("0x1111111111111111111111111111111111111111", "1"),
+    () => futures.depositToFuturesMargin("0x1111111111111111111111111111111111111111", "1"),
+    () => futures.openFuturesPosition({
+      walletAddress: "0x1111111111111111111111111111111111111111",
+      symbol: "BSV/USDT-PERP",
+      side: "long",
+      leverage: 2,
+      margin: "1",
+      quantity: "1",
+      entryPrice: "14",
+      fundingRef: "test-funding-reference",
+    }),
+    () => futures.closeFuturesPosition({ positionId: "position-1", markPrice: "14" }),
+    () => futures.liquidateFuturesPosition("position-1", "14"),
+  ];
+
+  for (const call of calls) {
+    await assert.rejects(call(), /paused|disabled/i);
+  }
+
+  funding.startFundingRateEngine();
+  profits.startFuturesProfitEngine();
+  assert.deepEqual(counters, { dbReads: 0, dbWrites: 0, sqlQueries: 0, connects: 0, intervals: 0 });
+});
+
+test("funding periods have persisted claim keys and the duplicate profit cycle stays inert", () => {
+  const { funding } = loadSettlementModules();
+  const windowMs = 8 * 60 * 60 * 1000;
+  const windowStart = 1_800_000_000_000 - (1_800_000_000_000 % windowMs);
+
+  assert.equal(
+    funding.fundingSettlementKey("BSV/USDT", "position-1", windowStart + 10),
+    funding.fundingSettlementKey("BSV/USDT", "position-1", windowStart + windowMs - 1),
+  );
+  assert.notEqual(
+    funding.fundingSettlementKey("BSV/USDT", "position-1", windowStart + 10),
+    funding.fundingSettlementKey("BSV/USDT", "position-1", windowStart + windowMs),
+  );
+
+  const fundingSource = readSource("src/lib/fundingRateEngine.ts");
+  assert.match(fundingSource, /ON CONFLICT \(id\) DO NOTHING/);
+  assert.match(fundingSource, /if \(claim\.rows\.length === 0\) continue/);
+  const schemaSource = readFileSync(
+    path.resolve(apiRoot, "../../lib/db/src/schema/fundingRates.ts"),
+    "utf8",
+  );
+  const paymentSchemaStart = schemaSource.indexOf("export const fundingPaymentsTable");
+  assert.ok(paymentSchemaStart >= 0);
+  assert.match(schemaSource.slice(paymentSchemaStart), /id: text\("id"\)\.primaryKey\(\)/);
+  const transactionStart = fundingSource.indexOf('await client.query("BEGIN")');
+  const claimInsert = fundingSource.indexOf("INSERT INTO funding_payments");
+  const marginUpdate = fundingSource.indexOf("UPDATE futures_positions");
+  const transactionCommit = fundingSource.indexOf('await client.query("COMMIT")', marginUpdate);
+  assert.ok(transactionStart >= 0 && claimInsert > transactionStart);
+  assert.ok(marginUpdate > claimInsert && transactionCommit > marginUpdate);
+
+  const profitSource = readSource("src/lib/futuresProfitEngine.ts");
+  const fundingCycleStart = profitSource.indexOf("async function runFundingCycle");
+  const fundingCycleEnd = profitSource.indexOf("\n}", fundingCycleStart);
+  assert.ok(fundingCycleStart >= 0 && fundingCycleEnd > fundingCycleStart);
+  const fundingCycle = profitSource.slice(fundingCycleStart, fundingCycleEnd);
+  assert.match(fundingCycle, /permanently disabled/);
+  assert.match(fundingCycle, /return;/);
+  assert.doesNotMatch(fundingCycle, /pool\.query|setSetting|liquidateFuturesPosition/);
+  assert.match(profitSource, /async function runLiquidationCycle\(\): Promise<void> \{\s*if \(!FUTURES_SETTLEMENT_ACTIVE\) return;/);
 });
