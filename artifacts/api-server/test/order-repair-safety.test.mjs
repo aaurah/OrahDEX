@@ -68,12 +68,45 @@ test("admin bulk repair endpoints reject without touching funds or database", as
 
 test("Ethereum cancellation verifies proof even for a previously cancelled database row", async () => {
   const source = await readFile(new URL("../src/routes/orders.ts", import.meta.url), "utf8");
-  const start = source.indexOf('if (existingOrder.fundingRef?.startsWith("evm-order:"))');
+  // Both verified-cancellation paths (DELETE /orders/:orderId and
+  // POST /orders/:orderId/reconcile-evm-cancellation) must accept the same
+  // cancellable statuses, including recovery_quarantined rows restored by
+  // recovery: a quarantined order whose escrow cancellation is proven
+  // on-chain must be reconcilable to cancelled, never stranded.
+  const cancellable = "status IN ('open', 'pending', 'processing', 'partial', 'cancelled', 'filled', 'recovery_quarantined')";
+  assert.equal(source.split(cancellable).length - 1, 2);
+
+  // DELETE path: ownership is checked before the evm-order branch, and the
+  // on-chain cancellation proof is verified before the status CAS. The CAS
+  // itself stays scoped to the owner wallet and the exact funding ref, so
+  // widening the status list grants no credit and activates nothing.
+  const deleteStart = source.indexOf('router.delete("/orders/:orderId"');
+  const start = source.indexOf('if (existingOrder.fundingRef?.startsWith("evm-order:"))', deleteStart);
   const end = source.indexOf('\n    if (existingOrder.status === "cancelled")', start);
+  assert.ok(deleteStart >= 0 && start > deleteStart && end > start);
+  const ownership = source.slice(deleteStart, start);
+  assert.ok(ownership.includes("sameWalletAddress(existingOrder.walletAddress, String(body.walletAddress))"));
   const handler = source.slice(start, end);
   assert.ok(handler.includes("await verifyEvmOrderbookCancelTx("));
   assert.ok(!handler.slice(0, handler.indexOf("await verifyEvmOrderbookCancelTx(")).includes('existingOrder.status === "cancelled"'));
-  assert.match(handler, /status IN \('open', 'pending', 'processing', 'partial', 'cancelled', 'filled'\)/);
+  assert.ok(handler.indexOf("await verifyEvmOrderbookCancelTx(") < handler.indexOf(cancellable));
+  assert.ok(handler.includes("AND LOWER(wallet_address) = LOWER($2)"));
+  assert.ok(handler.includes("AND funding_ref = $4"));
+  assert.match(handler, /status IN \('open', 'pending', 'processing', 'partial', 'cancelled', 'filled', 'recovery_quarantined'\)/);
+
+  // Reconcile path: same ownership + confirmed-cancellation proof before the
+  // same CAS, and it still never credits an internal balance.
+  const reconcileStart = source.indexOf('router.post("/orders/:orderId/reconcile-evm-cancellation"');
+  const reconcileEnd = source.indexOf('router.delete("/orders/:orderId"', reconcileStart);
+  assert.ok(reconcileStart >= 0 && reconcileEnd > reconcileStart);
+  const reconcile = source.slice(reconcileStart, reconcileEnd);
+  assert.ok(reconcile.includes("sameWalletAddress(order.walletAddress, walletAddress)"));
+  assert.ok(reconcile.includes("await findConfirmedEvmOrderbookCancellation("));
+  assert.ok(reconcile.indexOf("sameWalletAddress(order.walletAddress, walletAddress)") < reconcile.indexOf("await findConfirmedEvmOrderbookCancellation("));
+  assert.ok(reconcile.indexOf("await findConfirmedEvmOrderbookCancellation(") < reconcile.indexOf(cancellable));
+  assert.ok(reconcile.includes("AND LOWER(wallet_address) = LOWER($2)"));
+  assert.ok(reconcile.includes("AND funding_ref = $4"));
+  assert.ok(reconcile.includes("balanceCredited: false"));
 });
 
 for (const file of ["Spot.tsx", "mobile/MobileTrade.tsx", "mobile/MobilePortfolio.tsx"]) {
