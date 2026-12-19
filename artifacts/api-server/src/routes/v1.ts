@@ -59,6 +59,28 @@ const WRAPPED_NATIVE: Record<number, string> = {
   534352: "0x5300000000000000000000000000000000000004",
 };
 
+function requireSupportedChainId(
+  res: import("express").Response,
+  value: unknown,
+  defaultChainId = 1,
+): number | null {
+  if (value === undefined || value === null) return defaultChainId;
+  const text = typeof value === "number" ? String(value) : typeof value === "string" ? value.trim() : "";
+  if (!/^(0|[1-9]\d*)$/.test(text)) {
+    res.status(400).json({ error: "chainId must be a supported integer." });
+    return null;
+  }
+  const chainId = Number(text);
+  if (!Number.isSafeInteger(chainId) || !Object.hasOwn(CHAIN_ROUTERS, chainId)) {
+    res.status(400).json({
+      error: `Unsupported chainId: ${text}.`,
+      supportedChainIds: Object.keys(CHAIN_ROUTERS).map(Number).sort((a, b) => a - b),
+    });
+    return null;
+  }
+  return chainId;
+}
+
 // ── Keeper Tier System ─────────────────────────────────────────────────────────
 //
 // Identity-aware routing: higher-tier Keepers get fee discounts, priority routes,
@@ -240,12 +262,9 @@ router.get("/tokens", async (req, res) => {
 
 // ── GET /v1/tokens/:chainId ────────────────────────────────────────────────────
 router.get("/tokens/:chainId", async (req, res) => {
-  const chainId = parseInt(req.params.chainId ?? "1");
+  const chainId = requireSupportedChainId(res, req.params.chainId);
+  if (chainId === null) return;
   const router = CHAIN_ROUTERS[chainId];
-  if (!router) {
-    res.status(404).json({ error: `Chain ${chainId} not supported` });
-    return;
-  }
 
   // For now, return all tokens (all tokens are accessible on all chains via BSV settlement)
   try {
@@ -313,14 +332,15 @@ router.get("/token/:address", async (req, res) => {
 router.get("/quote", async (req, res) => {
   try {
     const {
-      chainId: chainIdStr = "1",
+      chainId: chainIdValue,
       tokenIn = "",
       tokenOut = "",
       amount: amountStr = "0",
       keeperAddress,
     } = req.query as Record<string, string | undefined>;
 
-    const chainId = parseInt(chainIdStr);
+    const chainId = requireSupportedChainId(res, chainIdValue);
+    if (chainId === null) return;
     const amountIn = parseFloat(amountStr);
 
     if (!tokenIn || !tokenOut || isNaN(amountIn) || amountIn <= 0) {
@@ -411,7 +431,7 @@ router.get("/quote", async (req, res) => {
         pools:       keeper.pools,
       },
       chainId,
-      routerAddress:  CHAIN_ROUTERS[chainId] ?? CHAIN_ROUTERS[1],
+      routerAddress:  CHAIN_ROUTERS[chainId],
       timestamp:      new Date().toISOString(),
     });
   } catch (err: any) {
@@ -423,8 +443,9 @@ router.get("/quote", async (req, res) => {
 // ── GET /v1/allowance/target ──────────────────────────────────────────────────
 // Returns the contract address that needs ERC-20 approval before a swap.
 router.get("/allowance/target", (req, res) => {
-  const chainId = parseInt((req.query.chainId as string) ?? "1");
-  const routerAddress = CHAIN_ROUTERS[chainId] ?? CHAIN_ROUTERS[1];
+  const chainId = requireSupportedChainId(res, req.query.chainId);
+  if (chainId === null) return;
+  const routerAddress = CHAIN_ROUTERS[chainId];
   res.json({
     chainId,
     routerAddress,
@@ -439,14 +460,14 @@ router.get("/allowance/target", (req, res) => {
 router.post("/swap/build", async (req, res) => {
   try {
     const {
-      chainId = 1,
+      chainId: chainIdValue,
       tokenIn = "",
       tokenOut = "",
       amount = 0,
       slippage = 0.5,    // percent, e.g. 0.5 = 0.5%
       keeperAddress,
     } = req.body as {
-      chainId?: number;
+      chainId?: number | string | null;
       tokenIn?: string;
       tokenOut?: string;
       amount?: number;
@@ -454,14 +475,17 @@ router.post("/swap/build", async (req, res) => {
       keeperAddress?: string;
     };
 
+    const chainId = requireSupportedChainId(res, chainIdValue);
+    if (chainId === null) return;
+
     if (!tokenIn || !tokenOut || !amount || amount <= 0) {
       res.status(400).json({ error: "chainId, tokenIn, tokenOut, and amount are required" });
       return;
     }
 
     const keeper = await resolveKeeperTier(keeperAddress);
-    const routerAddress = CHAIN_ROUTERS[chainId] ?? CHAIN_ROUTERS[1];
-    const wNative = WRAPPED_NATIVE[chainId] ?? WRAPPED_NATIVE[1];
+    const routerAddress = CHAIN_ROUTERS[chainId];
+    const wNative = WRAPPED_NATIVE[chainId];
 
     const symIn  = tokenIn.startsWith("0x")  ? tokenIn  : tokenIn.toUpperCase();
     const symOut = tokenOut.startsWith("0x") ? tokenOut : tokenOut.toUpperCase();
@@ -529,13 +553,16 @@ router.post("/swap/build", async (req, res) => {
 // Simulate a swap before execution — returns MEV risk, gas, revert reasons.
 router.post("/swap/simulate", async (req, res) => {
   try {
-    const { chainId = 1, tokenIn, tokenOut, amount = 0, keeperAddress } = req.body as {
-      chainId?: number;
+    const { chainId: chainIdValue, tokenIn, tokenOut, amount = 0, keeperAddress } = req.body as {
+      chainId?: number | string | null;
       tokenIn?: string;
       tokenOut?: string;
       amount?: number;
       keeperAddress?: string;
     };
+
+    const chainId = requireSupportedChainId(res, chainIdValue);
+    if (chainId === null) return;
 
     if (!tokenIn || !tokenOut || !amount) {
       res.status(400).json({ error: "tokenIn, tokenOut, amount required" });
@@ -565,6 +592,7 @@ router.post("/swap/simulate", async (req, res) => {
 
     res.json({
       success:        !revertReason,
+      chainId,
       revertReason,
       slippageActual: amountUsd < 1000 ? 0.05 : amountUsd < 10_000 ? 0.12 : 0.30,
       mevRisk,

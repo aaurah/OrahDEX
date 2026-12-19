@@ -863,10 +863,9 @@ router.post("/admin/balance-adjust", requireAdminToken, async (req, res) => {
 // Requires an admin session or a single-use signature bound to this exact GET.
 router.get("/withdrawals/:walletAddress", async (req, res) => {
   const cookieToken = (req.cookies as Record<string, string> | undefined)?.admin_session;
-  const headerToken = req.headers["x-admin-token"] as string | undefined;
   const rawWallet = req.params.walletAddress?.trim() ?? "";
   const paramWallet = /^0x[0-9a-fA-F]{40}$/.test(rawWallet) ? rawWallet.toLowerCase() : rawWallet;
-  const adminSession = await getAdminSessionFromToken(cookieToken || headerToken);
+  const adminSession = await getAdminSessionFromToken(cookieToken);
   const isAdmin = adminSession
     ? canAdminSessionAccess(adminSession, requiredAdminPermission("GET", `/withdrawals/${paramWallet}`))
     : false;

@@ -14,13 +14,17 @@ import {
   requireAdminToken,
 } from "../middleware/adminAuth.js";
 import {
+  adminCookieSecure,
   canAdminSessionAccess,
+  isPublicAdminAuthRoute,
   isAdminRole,
   permissionsForAdminRecord,
   requiredAdminPermission,
   type AdminRole,
   type AdminSessionClaims,
 } from "../middleware/adminPolicy.mjs";
+import { adminAuthRateLimiter } from "../middleware/adminAuthRateLimit.mjs";
+import { consumeAdminTotpCode } from "../lib/adminTotp.js";
 import { invalidateHandCashCredentialCache } from "../lib/handcashCredentials.js";
 import { marketsTable, platformSettingsTable, adminEmailsTable, ordersTable, tradesTable, walletsTable, leSwapsTable, routingProfilesTable, keeperEarningsTable } from "@workspace/db/schema";
 import { invalidatePairConfigCache } from "../lib/hybridRouter.js";
@@ -76,18 +80,11 @@ export function recordServiceEvent(service: string, level: "info"|"warn"|"error"
 
 const router = Router();
 
-const PUBLIC_ADMIN_AUTH_ROUTES = new Set([
-  "POST /auth",
-  "POST /auth/totp",
-  "POST /auth/wallet-challenge",
-  "POST /auth/wallet",
-]);
-
 // Treat the admin API as private by default. Keep only the login and
 // authentication-challenge endpoints public; route-level checks below remain
 // useful defense in depth for especially sensitive operations.
 router.use((req, res, next) => {
-  if (PUBLIC_ADMIN_AUTH_ROUTES.has(`${req.method.toUpperCase()} ${req.path}`)) {
+  if (isPublicAdminAuthRoute(req.method, req.path)) {
     next();
     return;
   }
@@ -161,23 +158,6 @@ setInterval(() => {
 // attacks. Up to AUTH_MAX_FAILURES failures per AUTH_WINDOW_MS per IP are
 // allowed; exceeding that blocks the IP for AUTH_COOLDOWN_MS.
 
-const AUTH_MAX_FAILURES  = 5;
-const AUTH_ACCOUNT_MAX_FAILURES = 20;
-const AUTH_WINDOW_MS     = 60 * 1_000;       // 1-minute sliding window
-const AUTH_COOLDOWN_MS   = 15 * 60 * 1_000;  // 15-minute block on excessive failures
-const ADMIN_ACCOUNT_BUCKET = "__admin_account__";
-
-interface AuthBucket { count: number; windowStart: number; blockedUntil: number; }
-const authBuckets = new BoundedMap<string, AuthBucket>(10_000);
-
-setInterval(() => {
-  const now = Date.now();
-  // Remove buckets that are neither currently blocked nor within an active window
-  for (const [k, v] of authBuckets.entries()) {
-    if (v.blockedUntil < now && v.windowStart + AUTH_WINDOW_MS < now) authBuckets.delete(k);
-  }
-}, 5 * 60 * 1_000);
-
 function getClientIp(req: import("express").Request): string {
   // Express has already applied the configured single trusted-proxy hop.
   // Never select the leftmost client-supplied X-Forwarded-For value.
@@ -186,111 +166,31 @@ function getClientIp(req: import("express").Request): string {
 
 /** Returns true if the request should proceed; sends 429 and returns false if blocked. */
 function checkAuthRateLimit(req: import("express").Request, res: import("express").Response): boolean {
-  const ip  = getClientIp(req);
-  const now = Date.now();
-  let accountBucket = authBuckets.get(ADMIN_ACCOUNT_BUCKET);
-  if (!accountBucket || now - accountBucket.windowStart > AUTH_WINDOW_MS) {
-    accountBucket = { count: 0, windowStart: now, blockedUntil: 0 };
-  }
-  authBuckets.set(ADMIN_ACCOUNT_BUCKET, accountBucket);
-  if (accountBucket.blockedUntil > now) {
-    const secs = Math.ceil((accountBucket.blockedUntil - now) / 1000);
-    res.status(429).json({ error: `Admin sign-in is temporarily rate limited. Try again in ${secs} seconds.` });
-    return false;
-  }
-
-  let   bkt = authBuckets.get(ip);
-
-  if (bkt?.blockedUntil && bkt.blockedUntil > now) {
-    const secs = Math.ceil((bkt.blockedUntil - now) / 1000);
+  const decision = adminAuthRateLimiter.check(getClientIp(req));
+  if (!decision.allowed) {
+    const secs = decision.retryAfterSeconds ?? 1;
     res.status(429).json({ error: `Too many failed attempts. Try again in ${secs} seconds.` });
     return false;
-  }
-
-  // Reset window if expired
-  if (!bkt || now - bkt.windowStart > AUTH_WINDOW_MS) {
-    bkt = { count: 0, windowStart: now, blockedUntil: 0 };
-    if (authBuckets.size >= 10_000 && !authBuckets.has(ip)) {
-      res.status(429).json({ error: "Admin sign-in is temporarily rate limited. Try again shortly." });
-      return false;
-    }
-    authBuckets.set(ip, bkt);
   }
   return true;
 }
 
 /** Call on every failed auth attempt (wrong password, wrong TOTP, bad sig). */
 function recordAuthFailure(req: import("express").Request): void {
-  const ip  = getClientIp(req);
-  const now = Date.now();
-  let   bkt = authBuckets.get(ip) ?? { count: 0, windowStart: now, blockedUntil: 0 };
-
-  if (now - bkt.windowStart > AUTH_WINDOW_MS) {
-    bkt = { count: 0, windowStart: now, blockedUntil: 0 };
-  }
-  bkt.count++;
-  if (bkt.count >= AUTH_MAX_FAILURES) {
-    bkt.blockedUntil = now + AUTH_COOLDOWN_MS;
-  }
-  authBuckets.set(ip, bkt);
-
-  let accountBucket = authBuckets.get(ADMIN_ACCOUNT_BUCKET) ?? { count: 0, windowStart: now, blockedUntil: 0 };
-  if (now - accountBucket.windowStart > AUTH_WINDOW_MS) {
-    accountBucket = { count: 0, windowStart: now, blockedUntil: 0 };
-  }
-  accountBucket.count++;
-  if (accountBucket.count >= AUTH_ACCOUNT_MAX_FAILURES) {
-    accountBucket.blockedUntil = now + AUTH_COOLDOWN_MS;
-  }
-  authBuckets.set(ADMIN_ACCOUNT_BUCKET, accountBucket);
+  adminAuthRateLimiter.recordFailure(getClientIp(req));
 }
 
 /* ─── SERVER-SIDE TOTP (RFC 6238) ─────────────────────────────────────────── */
-function base32Decode(input: string): Buffer {
-  const alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-  const cleaned = input.toUpperCase().replace(/=+$/, "");
-  let bits = 0, value = 0;
-  const out: number[] = [];
-  for (const ch of cleaned) {
-    const idx = alpha.indexOf(ch);
-    if (idx === -1) continue;
-    value = (value << 5) | idx;
-    bits += 5;
-    if (bits >= 8) { out.push((value >>> (bits - 8)) & 0xff); bits -= 8; }
-  }
-  return Buffer.from(out);
-}
-
-async function verifyTOTPServer(code: string, secret: string): Promise<boolean> {
-  const key = base32Decode(secret);
-  const now = Math.floor(Date.now() / 1000);
-  for (const delta of [-1, 0, 1]) {
-    const counter = Math.floor((now + delta * 30) / 30);
-    const buf = Buffer.alloc(8);
-    buf.writeUInt32BE(Math.floor(counter / 0x100000000), 0);
-    buf.writeUInt32BE(counter >>> 0, 4);
-    const sig = crypto.createHmac("sha1", key).update(buf).digest();
-    const offset = sig[sig.length - 1] & 0xf;
-    const otp = (
-      ((sig[offset] & 0x7f) << 24) |
-      ((sig[offset + 1] & 0xff) << 16) |
-      ((sig[offset + 2] & 0xff) << 8) |
-      (sig[offset + 3] & 0xff)
-    ) % 1_000_000;
-    if (code === otp.toString().padStart(6, "0")) return true;
-  }
-  return false;
-}
 
 /**
  * Admin session cookie options.
  * HttpOnly — JS cannot read the token.
  * SameSite=Strict — no cross-site request inclusion.
- * Secure in production — only sent over HTTPS.
+ * Secure by default; only local development and tests may use HTTP.
  */
 const ADMIN_COOKIE_OPTS = {
   httpOnly:  true,
-  secure:    process.env.NODE_ENV === "production",
+  secure:    adminCookieSecure(process.env),
   sameSite:  "strict" as const,
   maxAge:    ADMIN_COOKIE_TTL_MS,
   path:      "/",
@@ -410,7 +310,7 @@ router.post("/auth/totp", async (req, res) => {
     res.status(503).json({ error: "ADMIN_TOTP_SECRET is not configured on this server." });
     return;
   }
-  const ok = await verifyTOTPServer(code, secret);
+  const ok = await consumeAdminTotpCode(code, secret);
   if (ok) {
     pendingTotpChallenges.delete(challengeId!);
     const token = await tryGenerateAdminToken(res, challenge.session);
@@ -432,7 +332,7 @@ router.post("/auth/totp/enable", requireAdminToken, async (req, res) => {
     res.status(503).json({ error: "ADMIN_TOTP_SECRET is not configured on this server." });
     return;
   }
-  if (typeof code !== "string" || !/^\d{6}$/.test(code) || !await verifyTOTPServer(code, secret)) {
+  if (typeof code !== "string" || !/^\d{6}$/.test(code) || !await consumeAdminTotpCode(code, secret)) {
     recordAuthFailure(req);
     res.status(401).json({ error: "Enter the current code from your authenticator app." });
     return;
@@ -453,7 +353,7 @@ router.post("/auth/totp/disable", requireAdminToken, async (req, res) => {
     res.status(503).json({ error: "ADMIN_TOTP_SECRET is not configured on this server." });
     return;
   }
-  if (typeof code !== "string" || !/^\d{6}$/.test(code) || !await verifyTOTPServer(code, secret)) {
+  if (typeof code !== "string" || !/^\d{6}$/.test(code) || !await consumeAdminTotpCode(code, secret)) {
     recordAuthFailure(req);
     res.status(401).json({ error: "Enter the current code from your authenticator app." });
     return;
@@ -646,7 +546,7 @@ router.post("/auth/revoke-all", requireAdminToken, async (req, res) => {
       res.status(503).json({ error: "Two-factor authentication is enabled but not configured on this server." });
       return;
     }
-    if (!/^\d{6}$/.test(totpCode) || !await verifyTOTPServer(totpCode, totpSecret)) {
+    if (!/^\d{6}$/.test(totpCode) || !await consumeAdminTotpCode(totpCode, totpSecret)) {
       res.status(401).json({ error: "Enter the current authenticator code to revoke sessions." });
       return;
     }
@@ -695,7 +595,7 @@ router.put("/wallet-whitelist", requireAdminToken, async (req, res) => {
     if (await isAdminTotpEnabled()) {
       const totpSecret = process.env.ADMIN_TOTP_SECRET;
       if (!totpSecret || typeof totpCode !== "string" || !/^\d{6}$/.test(totpCode) ||
-          !await verifyTOTPServer(totpCode, totpSecret)) {
+          !await consumeAdminTotpCode(totpCode, totpSecret)) {
         res.status(401).json({ error: "A current authenticator code is required to change wallet sign-in access." });
         return;
       }

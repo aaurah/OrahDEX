@@ -13,6 +13,7 @@ const tradePath = path.join(__dirname, "..", "src", "routes", "trade.ts");
 const fundingVerifierPath = path.join(__dirname, "..", "src", "lib", "fundingVerifier.ts");
 const routesIndexPath = path.join(__dirname, "..", "src", "routes", "index.ts");
 const adminAuthPath = path.join(__dirname, "..", "src", "middleware", "adminAuth.ts");
+const adminAuthRateLimitPath = path.join(__dirname, "..", "src", "middleware", "adminAuthRateLimit.mjs");
 const adminRoutesPath = path.join(__dirname, "..", "src", "routes", "admin.ts");
 const adminLoginPath = path.join(__dirname, "..", "..", "bsv-dex", "src", "pages", "admin", "Login.tsx");
 const adminIntegrationsPath = path.join(__dirname, "..", "..", "bsv-dex", "src", "pages", "admin", "Integrations.tsx");
@@ -203,7 +204,10 @@ test("admin auth uses timing-safe token checks", async () => {
 });
 
 test("admin API is private by default except for login and challenge routes", async () => {
-  const src = await read(adminRoutesPath);
+  const [src, policySrc] = await Promise.all([
+    read(adminRoutesPath),
+    read(path.join(__dirname, "..", "src", "middleware", "adminPolicy.mjs")),
+  ]);
   const guardIndex = src.indexOf("router.use((req, res, next) => {");
   const firstAdminRouteIndex = src.indexOf('router.get("/security-vault"');
 
@@ -214,12 +218,13 @@ test("admin API is private by default except for login and challenge routes", as
   assert.match(guard, /requireAdminToken\(req, res, \(\) => \{/, "guard requires an admin token");
   assert.match(guard, /if \(!session\)[\s\S]*?res\.status\(401\)/, "guard refuses requests without a session");
   assert.match(guard, /canAdminSessionAccess\(session, requiredPermission\)[\s\S]*?res\.status\(403\)/, "guard refuses sessions without the required permission");
-  assert.match(src, /"POST \/auth"/);
-  assert.match(src, /"POST \/auth\/totp"/);
-  assert.match(src, /"POST \/auth\/wallet-challenge"/);
-  assert.match(src, /"POST \/auth\/wallet"/);
-  assert.doesNotMatch(src, /"GET \/security-vault"/);
-  assert.doesNotMatch(src, /"POST \/security-vault\/regenerate-bsv"/);
+  assert.match(src, /isPublicAdminAuthRoute\(req\.method, req\.path\)/);
+  assert.match(policySrc, /"POST \/auth"/);
+  assert.match(policySrc, /"POST \/auth\/totp"/);
+  assert.match(policySrc, /"POST \/auth\/wallet-challenge"/);
+  assert.match(policySrc, /"POST \/auth\/wallet"/);
+  assert.doesNotMatch(policySrc, /"GET \/security-vault"/);
+  assert.doesNotMatch(policySrc, /"POST \/security-vault\/regenerate-bsv"/);
 });
 
 test("admin session revocation requires re-authentication and clears persisted tokens", async () => {
@@ -233,7 +238,7 @@ test("admin session revocation requires re-authentication and clears persisted t
   assert.ok(route, "bulk admin session revocation route exists");
   assert.match(route, /REVOKE_ALL_ADMIN_SESSIONS/);
   assert.match(route, /crypto\.timingSafeEqual/);
-  assert.match(route, /verifyTOTPServer/);
+  assert.match(route, /consumeAdminTotpCode/);
   assert.match(route, /await revokeAllAdminTokens\(\)/);
   assert.match(authSrc, /export async function revokeAllAdminTokens/);
   assert.match(authSrc, /\.delete\(platformSettingsTable\)[\s\S]*?TOKEN_PREFIX/);
@@ -661,6 +666,8 @@ test("admin sessions are hashed, capped, and fail closed if persistence fails", 
   assert.match(src, /TOKEN_PREFIX = "admin_session_hash:"/);
   assert.match(src, /hashToken\(token\)/);
   assert.match(src, /MAX_ADMIN_SESSIONS/);
+  assert.match(src, /sessionVersion:\s*ADMIN_SESSION_VERSION/);
+  assert.match(src, /row\.key\.startsWith\(LEGACY_TOKEN_PREFIX\)[\s\S]*?db\.delete/);
   assert.match(src, /Unable to persist the admin session/);
   assert.doesNotMatch(src, /values\(\{ key: `\$\{LEGACY_TOKEN_PREFIX\}\$\{token\}`/);
 });
@@ -728,13 +735,17 @@ test("Git automation requires an interactive explicit push confirmation", async 
 });
 
 test("internal admin metadata and authentication state have bounded capacity", async () => {
-  const [adminSrc, walletAuthSrc, boundedMapSrc] = await Promise.all([
+  const [adminSrc, rateLimitSrc, walletAuthSrc, boundedMapSrc] = await Promise.all([
     read(adminRoutesPath),
+    read(adminAuthRateLimitPath),
     read(path.join(__dirname, "..", "src", "lib", "walletAuth.ts")),
     read(path.join(__dirname, "..", "src", "lib", "boundedMap.ts")),
   ]);
   assert.match(adminSrc, /new BoundedMap<string, \{ nonce: string; message: string; expiresAt: number \}>\(10_000\)/);
-  assert.match(adminSrc, /AUTH_ACCOUNT_MAX_FAILURES/);
+  assert.match(adminSrc, /adminAuthRateLimiter\.check/);
+  assert.doesNotMatch(adminSrc, /AUTH_ACCOUNT_MAX_FAILURES|ADMIN_ACCOUNT_BUCKET/);
+  assert.match(rateLimitSrc, /MAX_AUTH_BUCKETS/);
+  assert.match(rateLimitSrc, /this\.buckets\.get\(ip\)/);
   assert.match(walletAuthSrc, /new BoundedMap<string, WithdrawNonce>\(10_000\)/);
   assert.match(walletAuthSrc, /new BoundedMap<string, TradeNonce>\(10_000\)/);
   assert.match(boundedMapSrc, /this\.size >= this\.maxEntries/);

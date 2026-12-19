@@ -8,6 +8,8 @@ export interface AdminSessionClaims {
 
 export const ADMIN_SESSION_TTL_MS: number;
 export const ADMIN_RECORD_PERMISSIONS: readonly ["users", "pairs", "orders", "api", "contracts", "reports"];
+export function isPublicAdminAuthRoute(method: string, path: string): boolean;
+export function adminCookieSecure(env?: Record<string, string | undefined>): boolean;
 export function isAdminSessionUnexpired(expiresAt: unknown, now?: number): expiresAt is number;
 export function isAdminRole(value: unknown): value is AdminRole;
 export function isAdminSessionClaims(value: unknown): value is AdminSessionClaims;

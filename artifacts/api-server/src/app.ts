@@ -360,7 +360,6 @@ const standardCors = cors({
     "Content-Type",
     "Authorization",
     "X-API-Key",
-    "x-admin-token",
     "x-wallet-auth-challenge",
     "x-wallet-auth-signature",
     "x-orahdex-webhook-secret",

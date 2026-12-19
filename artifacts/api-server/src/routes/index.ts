@@ -67,6 +67,7 @@ import quicknodeRouter from "./quicknode.js";
 import awsRouter from "./aws.js";
 import { db, pool } from "@workspace/db";
 import { requireAdminToken } from "../middleware/adminAuth.js";
+import { isPublicAdminAuthRoute } from "../middleware/adminPolicy.mjs";
 import { platformSettingsTable, adminEmailsTable, walletsTable } from "@workspace/db/schema";
 import { sql as drizzleSql } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
@@ -149,14 +150,8 @@ router.use(tokensRouter);
 router.use(externalSwapRouter);
 router.use(lifiRouter);
 // Protect all /admin routes — allow only the public auth endpoints through without a token.
-const ADMIN_OPEN_METHODS_PATHS = new Set([
-  "POST:/auth",
-  "POST:/auth/totp",
-  "POST:/auth/wallet-challenge",
-  "POST:/auth/wallet",
-]);
 router.use("/admin", (req, res, next) => {
-  if (ADMIN_OPEN_METHODS_PATHS.has(`${req.method}:${req.path}`)) return next();
+  if (isPublicAdminAuthRoute(req.method, req.path)) return next();
   return requireAdminToken(req, res, next);
 });
 router.use("/admin", adminRouter);

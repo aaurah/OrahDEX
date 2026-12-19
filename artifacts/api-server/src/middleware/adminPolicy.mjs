@@ -2,6 +2,25 @@ export const ADMIN_SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 
 export const ADMIN_RECORD_PERMISSIONS = ["users", "pairs", "orders", "api", "contracts", "reports"];
 
+const PUBLIC_ADMIN_AUTH_ROUTES = new Set([
+  "POST /auth",
+  "POST /auth/totp",
+  "POST /auth/wallet-challenge",
+  "POST /auth/wallet",
+]);
+
+export function isPublicAdminAuthRoute(method, path) {
+  const normalizedMethod = String(method ?? "").toUpperCase();
+  const normalizedPath = String(path ?? "/").toLowerCase().replace(/\/+$/, "") || "/";
+  return PUBLIC_ADMIN_AUTH_ROUTES.has(`${normalizedMethod} ${normalizedPath}`);
+}
+
+export function adminCookieSecure(env = process.env) {
+  const localDevelopment = env.NODE_ENV === "development" &&
+    env.REPLIT_DEPLOYMENT !== "1" && env.REPLIT_DEPLOYMENT !== "true";
+  return env.NODE_ENV !== "test" && !localDevelopment;
+}
+
 const ROLE_CAPABILITIES = {
   admin: ADMIN_RECORD_PERMISSIONS,
   developer: ["api", "contracts", "reports"],

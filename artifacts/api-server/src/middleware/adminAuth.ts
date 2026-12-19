@@ -16,6 +16,7 @@ import {
 const TOKEN_PREFIX = "admin_session_hash:";
 const LEGACY_TOKEN_PREFIX = "admin_session:";
 const TOKEN_TTL_MS = ADMIN_SESSION_TTL_MS;
+const ADMIN_SESSION_VERSION = 2;
 const MAX_ADMIN_SESSIONS = 1_000;
 
 const adminTokens = new Set<string>();
@@ -58,16 +59,23 @@ export async function hydrateAdminTokens(): Promise<void> {
     let overLimit = 0;
     for (const row of rows) {
       try {
+        if (row.key.startsWith(LEGACY_TOKEN_PREFIX)) {
+          await db.delete(platformSettingsTable).where(eq(platformSettingsTable.key, row.key));
+          expired++;
+          continue;
+        }
         const parsed = JSON.parse(row.value) as {
-          token?: string;
           tokenHash?: string;
           expiresAt?: unknown;
           session?: unknown;
+          sessionVersion?: unknown;
         };
-        const tokenHash = parsed.tokenHash ?? (parsed.token ? hashToken(parsed.token) : "");
+        const tokenHash = parsed.tokenHash;
         const expiresAt = parsed.expiresAt;
-        if (!tokenHash) {
+        if (parsed.sessionVersion !== ADMIN_SESSION_VERSION ||
+            typeof tokenHash !== "string" || !/^[a-f0-9]{64}$/i.test(tokenHash)) {
           await db.delete(platformSettingsTable).where(eq(platformSettingsTable.key, row.key));
+          expired++;
           continue;
         }
         if (!isAdminSessionUnexpired(expiresAt, now) || !isAdminSessionClaims(parsed.session)) {
@@ -81,19 +89,6 @@ export async function hydrateAdminTokens(): Promise<void> {
           adminTokens.add(tokenHash);
           if (typeof expiresAt === "number" && Number.isFinite(expiresAt)) {
             adminTokenExpirations.set(tokenHash, expiresAt);
-          }
-          // Upgrade old plaintext sessions in place without invalidating them.
-          if (row.key.startsWith(LEGACY_TOKEN_PREFIX)) {
-            await db.insert(platformSettingsTable)
-              .values({
-                key: `${TOKEN_PREFIX}${tokenHash}`,
-                value: JSON.stringify({ tokenHash, expiresAt, session: parsed.session }),
-              })
-              .onConflictDoUpdate({
-                target: platformSettingsTable.key,
-                set: { value: JSON.stringify({ tokenHash, expiresAt, session: parsed.session }), updatedAt: new Date() },
-              });
-            await db.delete(platformSettingsTable).where(eq(platformSettingsTable.key, row.key));
           }
         }
       } catch (parseErr: any) {
@@ -125,7 +120,13 @@ export async function generateAdminToken(session: AdminSessionClaims): Promise<s
   const tokenHash = hashToken(token);
   const expiresAt = now + TOKEN_TTL_MS;
   const key = `${TOKEN_PREFIX}${tokenHash}`;
-  const value = JSON.stringify({ tokenHash, createdAt: now, expiresAt, session });
+  const value = JSON.stringify({
+    tokenHash,
+    createdAt: now,
+    expiresAt,
+    session,
+    sessionVersion: ADMIN_SESSION_VERSION,
+  });
   try {
     await db
       .insert(platformSettingsTable)
@@ -198,16 +199,27 @@ async function verifyPersistedAdminToken(
     const row = rows[0];
     if (!row) return { status: "missing" };
 
-    let parsed: { tokenHash?: unknown; expiresAt?: unknown; session?: unknown };
+    let parsed: {
+      tokenHash?: unknown;
+      expiresAt?: unknown;
+      session?: unknown;
+      sessionVersion?: unknown;
+    };
     try {
-      parsed = JSON.parse(row.value) as { tokenHash?: unknown; expiresAt?: unknown; session?: unknown };
+      parsed = JSON.parse(row.value) as {
+        tokenHash?: unknown;
+        expiresAt?: unknown;
+        session?: unknown;
+        sessionVersion?: unknown;
+      };
     } catch {
       await db.delete(platformSettingsTable).where(eq(platformSettingsTable.key, key));
       return { status: "invalid" };
     }
 
     const expiresAt = parsed.expiresAt;
-    if (parsed.tokenHash !== tokenHash || !isAdminSessionUnexpired(expiresAt) ||
+    if (parsed.sessionVersion !== ADMIN_SESSION_VERSION ||
+        parsed.tokenHash !== tokenHash || !isAdminSessionUnexpired(expiresAt) ||
         !isAdminSessionClaims(parsed.session)) {
       await db.delete(platformSettingsTable).where(eq(platformSettingsTable.key, key));
       adminTokens.delete(tokenHash);
