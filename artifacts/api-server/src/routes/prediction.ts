@@ -393,18 +393,22 @@ router.post("/prediction/bet", async (req, res) => {
     try {
       await client.query("BEGIN");
 
-      const balRes = await client.query<{ available: string }>(
-        `SELECT available FROM user_balances WHERE LOWER(wallet_address) = $1 AND asset_symbol = 'USDT' FOR UPDATE`,
+      const balRes = await client.query<{ wallet_address: string; available: string }>(
+        `SELECT wallet_address, available FROM user_balances WHERE LOWER(wallet_address) = $1 AND asset_symbol = 'USDT' FOR UPDATE`,
         [wAddr],
       );
+      if (balRes.rows.length > 1) {
+        await client.query("ROLLBACK");
+        res.status(409).json({ error: "Duplicate balance rows for this wallet; contact support.", code: "DUPLICATE_BALANCE_ROWS" }); return;
+      }
       const available = parseFloat(balRes.rows[0]?.available ?? "0");
       if (available < amountNumber) {
         await client.query("ROLLBACK");
         res.status(400).json({ error: `Insufficient USDT balance. Available: ${available.toFixed(2)}` }); return;
       }
       await client.query(
-        `UPDATE user_balances SET available = available - $1 WHERE LOWER(wallet_address) = $2 AND asset_symbol = 'USDT'`,
-        [amountNumber.toString(), wAddr],
+        `UPDATE user_balances SET available = available - $1 WHERE wallet_address = $2 AND asset_symbol = 'USDT'`,
+        [amountNumber.toString(), balRes.rows[0]?.wallet_address ?? wAddr],
       );
       await client.query(
         `INSERT INTO prediction_bets (round_id, symbol, wallet, position, amount, leverage)

@@ -71,11 +71,19 @@ router.post("/liquidity/challenge", (req, res) => {
   }
   let amountA: string | undefined;
   let amountB: string | undefined;
+  let assetA: string | undefined;
+  let assetB: string | undefined;
   let positionId: number | undefined;
   try {
     if (action === "add") {
       amountA = normalizeLiquidityAmount(req.body?.amountA, "amountA");
       amountB = normalizeLiquidityAmount(req.body?.amountB, "amountB");
+      assetA = asAsset(req.body?.assetA, "assetA");
+      assetB = asAsset(req.body?.assetB, "assetB");
+      if (assetA === assetB) throw new Error("assetA and assetB must differ");
+      if ([assetA, assetB].sort().join("-") !== poolId) {
+        throw new Error("poolId does not match assetA/assetB");
+      }
     } else {
       positionId = Number(req.body?.positionId);
       if (!Number.isSafeInteger(positionId) || positionId <= 0) {
@@ -86,7 +94,7 @@ router.post("/liquidity/challenge", (req, res) => {
     res.status(400).json({ error: err.message });
     return;
   }
-  const challenge = issueLiquidityChallenge({ walletAddress, action, poolId, amountA, amountB, positionId });
+  const challenge = issueLiquidityChallenge({ walletAddress, action, poolId, amountA, amountB, assetA, assetB, positionId });
   res.json(challenge);
 });
 
@@ -152,7 +160,7 @@ router.post("/liquidity", async (req, res) => {
     try {
       verifyLiquiditySignature({
         walletAddress, nonce, signature, action: "add", poolId,
-        amountA: amountA.toString(), amountB: amountB.toString(),
+        amountA: amountA.toString(), amountB: amountB.toString(), assetA, assetB,
       });
     } catch (err: any) {
       res.status(401).json({ error: "Invalid signature or liquidity intent" });

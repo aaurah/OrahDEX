@@ -37,6 +37,7 @@ import {
   issueP2PChallenge,
   verifyP2PSignature,
   hashP2PPostTarget,
+  hashP2PFillTarget,
 } from "../lib/walletAuth.js";
 
 const router = Router();
@@ -275,7 +276,23 @@ router.post("/p2p/challenge", (req, res) => {
       if (tokenIn === tokenOut) throw new Error("tokenIn and tokenOut must differ");
       const amountIn     = normaliseAmount(body.amountIn,     "amountIn");
       const minAmountOut = normaliseAmount(body.minAmountOut, "minAmountOut");
-      target = hashP2PPostTarget({ tokenIn, tokenOut, amountIn, minAmountOut });
+      target = hashP2PPostTarget({
+        tokenIn, tokenOut, amountIn, minAmountOut,
+        price: normalisePrice(body.price, "price"),
+        fiat: normaliseFiat(body.fiat),
+        paymentMethods: normaliseString(body.paymentMethods, "paymentMethods", MAX_PAYMENTS_LEN),
+        terms: normaliseString(body.terms, "terms", MAX_TERMS_LEN),
+        ttlMs: normaliseTtlMs(body.expiresInMs),
+      });
+    } else if (action === "fill") {
+      const intentId = body.intentId;
+      if (typeof intentId !== "string" || !UUID_RE.test(intentId)) {
+        throw new Error("intentId is required and must be a UUID");
+      }
+      target = hashP2PFillTarget({
+        intentId,
+        amountOut: normaliseAmount(body.amountOut, "amountOut"),
+      });
     } else {
       const intentId = body.intentId;
       if (typeof intentId !== "string" || !UUID_RE.test(intentId)) {
@@ -329,7 +346,10 @@ router.post("/p2p/intents", async (req, res) => {
     }
 
     // Auth — bound to the canonical (tokens, amounts) target.
-    const target = hashP2PPostTarget({ tokenIn, tokenOut, amountIn, minAmountOut });
+    const target = hashP2PPostTarget({
+      tokenIn, tokenOut, amountIn, minAmountOut,
+      price: priceStr, fiat, paymentMethods, terms, ttlMs,
+    });
     try {
       await requireP2PAuth({
         walletAddress: makerAddress,
@@ -480,7 +500,7 @@ router.post("/p2p/intents/:id/fill", async (req, res) => {
         nonce:     body.nonce,
         signature: body.signature,
         action:    "fill",
-        target:    id,
+        target:    hashP2PFillTarget({ intentId: id, amountOut }),
       });
     } catch (e: any) {
       res.status(e?.status ?? 401).json({ error: e?.message ?? "Unauthorised" });

@@ -22,6 +22,8 @@ async function loadLib(relPath, stubs) {
     Buffer,
     console,
     process: { env: {} },
+    setInterval,
+    clearInterval,
     require(name) {
       if (name in stubs) return stubs[name];
       throw new Error(`unexpected require ${name}`);
@@ -117,4 +119,64 @@ test("gated money handlers are hard-disabled at handler level, not only by route
       assert.match(after, /if \(HANDLER_HARD_DISABLED\) return res\.status\(503\)/, `${file} ${route}`);
     }
   }
+});
+
+test("liquidity/creator/P2P signature binding (behavioural, real EVM signatures)", async () => {
+  const { createRequire } = await import("node:module");
+  const nodeRequire = createRequire(import.meta.url);
+  const boundedMapSource = await readFile(new URL("../src/lib/boundedMap.ts", import.meta.url), "utf8");
+  const boundedExports = {};
+  vm.runInNewContext(compile(boundedMapSource), { exports: boundedExports, console });
+  const walletAuth = await loadLib("../src/lib/walletAuth.ts", {
+    "node:crypto": nodeRequire("node:crypto"),
+    "@noble/secp256k1": nodeRequire("@noble/secp256k1"),
+    "@noble/hashes/sha3.js": nodeRequire("@noble/hashes/sha3.js"),
+    "@noble/ed25519": nodeRequire("@noble/ed25519"),
+    "@noble/hashes/sha2.js": nodeRequire("@noble/hashes/sha2.js"),
+    "./bsvNetworkConfig.js": { BSV_NET: { p2pkhVersion: 0, wifVersion: 128 } },
+    "./boundedMap.js": boundedExports,
+  });
+  const { generatePrivateKey, privateKeyToAccount } = nodeRequire("viem/accounts");
+  const account = privateKeyToAccount(generatePrivateKey());
+
+  // Liquidity asset-order replay must fail.
+  const add = {
+    walletAddress: account.address, action: "add", poolId: "ETH-USDT",
+    amountA: "2", amountB: "5000", assetA: "ETH", assetB: "USDT",
+  };
+  const liqChallenge = walletAuth.issueLiquidityChallenge(add);
+  const liqSig = await account.signMessage({ message: liqChallenge.message });
+  assert.throws(() => walletAuth.verifyLiquiditySignature({
+    ...add, nonce: liqChallenge.nonce, signature: liqSig, assetA: "USDT", assetB: "ETH",
+  }), /assets do not match/);
+  walletAuth.verifyLiquiditySignature({ ...add, nonce: liqChallenge.nonce, signature: liqSig });
+
+  // Creator delete challenge cannot authorise update, and is single-use.
+  const delChallenge = walletAuth.issueCreatorProfileChallenge({
+    walletAddress: account.address, action: "delete",
+  });
+  const delSig = await account.signMessage({ message: delChallenge.message });
+  assert.throws(() => walletAuth.verifyCreatorProfileSignature({
+    walletAddress: account.address, nonce: delChallenge.nonce, signature: delSig, action: "update",
+  }), /issued for 'delete'/);
+  walletAuth.verifyCreatorProfileSignature({
+    walletAddress: account.address, nonce: delChallenge.nonce, signature: delSig, action: "delete",
+  });
+  assert.throws(() => walletAuth.verifyCreatorProfileSignature({
+    walletAddress: account.address, nonce: delChallenge.nonce, signature: delSig, action: "delete",
+  }), /expired or not found/);
+
+  // P2P targets bind full terms / fill amount.
+  const base = {
+    tokenIn: "USDT", tokenOut: "BSV", amountIn: "100", minAmountOut: "5",
+    price: "20", fiat: "USD", paymentMethods: "bank", terms: "private:0xabc", ttlMs: 3600000,
+  };
+  const target = walletAuth.hashP2PPostTarget(base);
+  for (const change of [{ price: "21" }, { fiat: "EUR" }, { terms: "" }, { ttlMs: 7200000 }]) {
+    assert.notEqual(walletAuth.hashP2PPostTarget({ ...base, ...change }), target);
+  }
+  assert.notEqual(
+    walletAuth.hashP2PFillTarget({ intentId: "id-1", amountOut: "5" }),
+    walletAuth.hashP2PFillTarget({ intentId: "id-1", amountOut: "6" }),
+  );
 });

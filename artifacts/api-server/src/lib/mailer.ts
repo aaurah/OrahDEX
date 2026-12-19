@@ -65,7 +65,7 @@ async function getSmtpConfig(): Promise<SmtpConfig | null> {
   const get = (key: string) => rows.find(r => r.key === key)?.value ?? "";
 
   const host    = get("smtp_host");
-  const user    = get("smtp_user");
+  const user    = decryptPlatformSecret("smtp_user", get("smtp_user"));
   const pass    = decryptPlatformSecret("smtp_pass", get("smtp_pass"));
   const from    = get("smtp_from") || user;
   const portStr = get("smtp_port");
