@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
+import * as reservedLedgerIdentity from "../src/lib/reservedLedgerIdentity.mjs";
 
 const nodeRequire = createRequire(import.meta.url);
 const compile = (source) => ts.transpileModule(source, {
@@ -44,6 +45,7 @@ async function loadWatcher({ pool, guardedInterval = () => {}, logs = [] }, acti
         ])) };
       }
       if (name === "./selfHealing.js") return { guardedInterval };
+      if (name === "./reservedLedgerIdentity.mjs") return reservedLedgerIdentity;
       if (name === "./depositAddresses.js") {
         return {
           // Fixture keys encode the address they control; a planted row
@@ -71,6 +73,7 @@ async function loadDepositAddressHelpers() {
       if (name === "@noble/secp256k1") return {};
       if (name === "@noble/hashes/sha3.js") return { keccak_256() { throw new Error("unused in this test"); } };
       if (name === "@workspace/db") return { pool: {} };
+      if (name === "./reservedLedgerIdentity.mjs") return reservedLedgerIdentity;
       return nodeRequire(name);
     },
   });

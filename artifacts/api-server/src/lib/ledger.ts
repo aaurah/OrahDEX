@@ -14,7 +14,9 @@
 import { pool } from "@workspace/db";
 import { logger } from "./logger.js";
 import { parseUnits, formatUnits, mulDiv, pow10 } from "./money.js";
-import { assertNotReservedLedgerIdentity } from "./reservedLedgerIdentity.mjs";
+import { assertLedgerIdentityAllowed } from "./reservedLedgerIdentity.mjs";
+
+export interface LedgerSystemOpts { allowReservedSystemIdentity?: boolean }
 
 const LEDGER_DECIMALS = 18;
 const MAX_LEDGER_AMOUNT_RAW = pow10(36) - 1n;
@@ -191,6 +193,7 @@ export async function getBalances(walletAddress: string): Promise<Balance[]> {
 
 export async function seedInitialBalances(walletAddress: string): Promise<void> {
   assertSeedBalancesAllowed("seedInitialBalances");
+  assertLedgerIdentityAllowed(walletAddress);
   walletAddress = normalizeLedgerAddress(walletAddress);
   function seededRng(addr: string, slot: number): number {
     let h = 0xcafe1234 ^ slot;
@@ -393,6 +396,7 @@ export async function ensureSeedForAsset(
   neededAmount:  string,
 ): Promise<void> {
   assertSeedBalancesAllowed("ensureSeedForAsset");
+  assertLedgerIdentityAllowed(walletAddress);
   walletAddress = normalizeLedgerAddress(walletAddress);
   let neededRaw: bigint;
   try {
@@ -464,7 +468,9 @@ export async function creditAvailable(
   walletAddress: string,
   asset:         string,
   amount:        string,
+  opts:          LedgerSystemOpts = {},
 ): Promise<void> {
+  assertLedgerIdentityAllowed(walletAddress, opts);
   const canonicalAddress = normalizeLedgerAddress(walletAddress);
   const exactAmount = normalizeLedgerAmount(amount);
   await pool.query(
@@ -482,7 +488,9 @@ export async function debitAvailable(
   walletAddress: string,
   asset:         string,
   amount:        string,
+  opts:          LedgerSystemOpts = {},
 ): Promise<void> {
+  assertLedgerIdentityAllowed(walletAddress, opts);
   amount = normalizeLedgerAmount(amount);
   walletAddress = normalizeLedgerAddress(walletAddress);
   const client = await pool.connect();
@@ -522,7 +530,7 @@ export async function lockForOrder(params: {
   asset:         string;
   amount:        string;
 }): Promise<void> {
-  assertNotReservedLedgerIdentity(params.walletAddress);
+  assertLedgerIdentityAllowed(params.walletAddress);
   params = { ...params, walletAddress: normalizeLedgerAddress(params.walletAddress) };
   parseUnits(params.amount, 18);
   const client = await pool.connect();
@@ -569,6 +577,7 @@ export async function unlockFunds(params: {
   asset:         string;
   amount:        string;
 }): Promise<void> {
+  assertLedgerIdentityAllowed(params.walletAddress);
   params = { ...params, walletAddress: normalizeLedgerAddress(params.walletAddress) };
   return _unlockFundsImpl(params);
 }
@@ -643,6 +652,15 @@ export async function settleTrade(params: {
 }): Promise<void> {
   const buyerAddress  = normalizeLedgerAddress(params.buyerAddress);
   const sellerAddress = normalizeLedgerAddress(params.sellerAddress);
+  // Reserved rows may settle only as the synthetic liquidity bot (seeded
+  // credit, no locked debit). Any other reserved/format-invalid party —
+  // including a caller merely claiming isBot* for treasury/arb — refuses.
+  const BOT = "BOT_LIQUIDITY_ENGINE";
+  assertLedgerIdentityAllowed(buyerAddress, { allowReservedSystemIdentity: params.isBotBuyer === true && buyerAddress === BOT });
+  assertLedgerIdentityAllowed(sellerAddress, { allowReservedSystemIdentity: params.isBotSeller === true && sellerAddress === BOT });
+  if ((params.isBotBuyer && buyerAddress !== BOT) || (params.isBotSeller && sellerAddress !== BOT)) {
+    throw new Error("RESERVED_LEDGER_IDENTITY: bot settlement flag does not match bot identity");
+  }
   const { baseAsset, quoteAsset, amount, price, feePct = 0.001, isBotSeller = false, isBotBuyer = false } = params;
   
   // Validate and calculate in exact 18-decimal smallest units.
@@ -846,6 +864,7 @@ export async function settleSwap(params: {
     }
   }
 
+  assertLedgerIdentityAllowed(params.walletAddress);
   const walletAddress = normalizeLedgerAddress(params.walletAddress);
   const { assetIn, assetOut } = params;
   // Canonical 18-decimal strings for the SQL writes.
@@ -906,6 +925,7 @@ export async function addLiquidity(params: {
   amountA:       string;
   amountB:       string;
 }): Promise<{ lpTokens: string; positionId: number }> {
+  assertLedgerIdentityAllowed(params.walletAddress);
   const walletAddress = normalizeLedgerAddress(params.walletAddress);
   const poolId = typeof params.poolId === "string" ? params.poolId.trim() : "";
   const assetA = typeof params.assetA === "string" ? params.assetA.trim().toUpperCase() : "";
@@ -990,6 +1010,7 @@ export async function removeLiquidity(params: {
   walletAddress: string;
   positionId:    number;
 }): Promise<{ assetA: string; assetB: string; amountA: string; amountB: string }> {
+  assertLedgerIdentityAllowed(params.walletAddress);
   const walletAddress = normalizeLedgerAddress(params.walletAddress);
   const { positionId } = params;
   if (!Number.isSafeInteger(positionId) || positionId <= 0) {

@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
+import * as reservedLedgerIdentity from "../src/lib/reservedLedgerIdentity.mjs";
 
 const nodeRequire = createRequire(import.meta.url);
 const compile = source => ts.transpileModule(source, {
@@ -29,6 +30,7 @@ async function load(relativePath, dependencies, globals = {}) {
     crypto,
     process: { env: {} },
     require(name) {
+      if (name.endsWith("reservedLedgerIdentity.mjs")) return reservedLedgerIdentity;
       return name in dependencies ? dependencies[name] : nodeRequire(name);
     },
     ...globals,

@@ -20,6 +20,7 @@ import {
   scryptSync,
 } from "node:crypto";
 import { pool } from "@workspace/db";
+import { assertLedgerIdentityAllowed } from "./reservedLedgerIdentity.mjs";
 
 const EVM_SECRET = process.env.EVM_WALLET_SECRET ?? "";
 
@@ -237,6 +238,7 @@ export async function recordAndCreditDeposit(params: {
   asset:      string;
   amount:     string;
 }): Promise<boolean> {
+  assertLedgerIdentityAllowed(params.userWallet);
   await ensureTable();
   const client = await pool.connect();
   try {

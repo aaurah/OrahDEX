@@ -22,12 +22,15 @@
  */
 
 import { pool } from "@workspace/db";
+import { assertLedgerIdentityAllowed } from "./reservedLedgerIdentity.mjs";
 import { logger } from "./logger.js";
 import { BSV_NET } from "./bsvNetworkConfig.js";
 import { guardedInterval } from "./selfHealing.js";
 import { formatUnits } from "./money.js";
 import { verifyInternalBsvWalletRecord } from "./internalBsvWallet.js";
 
+// Keep direct in-process calls paused as well as interval registration.
+const BSV_DEPOSIT_WATCHER_ACTIVE = false;
 const POLL_INTERVAL_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 8_000;
 /** Max addresses to scan per tick — protects WoC rate limits. */
@@ -84,6 +87,9 @@ export async function applyDeltaCredit(params: {
   bsvAddress:   string;
   confirmedSat: number;
 }): Promise<DeltaCreditResult> {
+  if (!BSV_DEPOSIT_WATCHER_ACTIVE) {
+    throw new Error("BSV deposit watcher is paused; direct applyDeltaCredit calls are refused.");
+  }
   if (!Number.isSafeInteger(params.confirmedSat) || params.confirmedSat < 0) {
     return { status: "refused", deltaSat: 0 };
   }
@@ -121,6 +127,7 @@ export async function applyDeltaCredit(params: {
       return { status: "refused", deltaSat: 0 };
     }
     const ownerWallet = boundWallet.evm_address.toLowerCase();
+    assertLedgerIdentityAllowed(ownerWallet);
 
     // Insert a zero row first if absent so the subsequent SELECT FOR UPDATE
     // actually has something to lock. Without this, two concurrent ticks could
@@ -203,9 +210,6 @@ export async function applyDeltaCredit(params: {
 
 // _busy lock managed by guardedInterval (selfHealing.ts)
 let _cursor = 0;
-
-// Keep direct in-process calls paused as well as interval registration.
-const BSV_DEPOSIT_WATCHER_ACTIVE = false;
 
 export async function scanTick(dependencies: {
   db?: Pick<typeof pool, "query">;

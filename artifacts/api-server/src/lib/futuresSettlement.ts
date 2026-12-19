@@ -50,6 +50,7 @@ import { futuresPositionsTable, marketsTable } from "@workspace/db/schema";
 import { eq } from "drizzle-orm";
 import crypto from "node:crypto";
 import { parseUnits, formatUnits, mulDiv, mulPriceQty, pow10 } from "./money.js";
+import { assertLedgerIdentityAllowed } from "./reservedLedgerIdentity.mjs";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -170,6 +171,7 @@ export async function lockFuturesMargin(
   amount:        string | number,
   asset:         string = "USDT",
 ): Promise<void> {
+  assertLedgerIdentityAllowed(walletAddress);
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -225,6 +227,7 @@ export async function releaseFuturesMargin(
   amount:        string | number,
   asset:         string = "USDT",
 ): Promise<void> {
+  assertLedgerIdentityAllowed(walletAddress);
   const amountRaw = moneyRaw(amount);
   if (amountRaw <= 0n) {
     throw new Error(`releaseFuturesMargin: invalid amount ${amount}`);
@@ -276,6 +279,7 @@ export async function depositToFuturesMargin(
   amount:        string | number,
   asset:         string = "USDT",
 ): Promise<void> {
+  assertLedgerIdentityAllowed(walletAddress);
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -358,6 +362,7 @@ export async function openFuturesPosition(
     walletAddress, symbol, side, leverage,
     margin, quantity, entryPrice, fundingRef,
   } = params;
+  assertLedgerIdentityAllowed(walletAddress);
 
   if (side !== "long" && side !== "short") {
     throw new Error(`INVALID_SIDE: side must be long or short, got ${String(side)}`);
@@ -491,6 +496,7 @@ export async function closeFuturesPosition(
 
     const pos = posRows[0];
     if (!pos) throw new Error(`POSITION_NOT_FOUND:${positionId}`);
+    assertLedgerIdentityAllowed(pos.wallet_address);
     if (pos.status !== "open") throw new Error(`POSITION_NOT_OPEN:${positionId}:${pos.status}`);
 
     const entryRaw = parseUnits(pos.entry_price, PRICE_DECIMALS);
@@ -588,6 +594,7 @@ export async function liquidateFuturesPosition(
     );
 
     const pos = posRows[0];
+    if (pos) assertLedgerIdentityAllowed(pos.wallet_address);
     if (!pos || pos.status !== "open") {
       await client.query("ROLLBACK");
       return { loss: 0 };

@@ -63,6 +63,10 @@ let addressCursor = 0;
 
 // ── DB helpers ────────────────────────────────────────────────────────────────
 
+// Paused until the production phantom-row audit is complete and the BSV
+// deposit credit path is independently verified. Direct calls refused too.
+const BSV_MEMPOOL_WATCHER_ACTIVE = false;
+
 export async function ensurePendingDepositsTable_inner(): Promise<void> {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS bsv_pending_deposits (
@@ -87,6 +91,9 @@ export async function ensurePendingDepositsTable_inner(): Promise<void> {
 // ── Main tick ─────────────────────────────────────────────────────────────────
 
 export async function mempoolTick(): Promise<void> {
+  if (!BSV_MEMPOOL_WATCHER_ACTIVE) {
+    throw new Error("BSV mempool watcher is paused; direct mempoolTick calls are refused.");
+  }
   // Ensure tables exist (idempotent — cheap after first run)
   await ensureHeaderTable();
   await ensurePendingDepositsTable_inner();
@@ -321,10 +328,6 @@ export async function mempoolTick(): Promise<void> {
 }
 
 // ── Entry point ───────────────────────────────────────────────────────────────
-
-// Paused until the production phantom-row audit is complete and the BSV
-// deposit credit path is independently verified.
-const BSV_MEMPOOL_WATCHER_ACTIVE = false;
 
 export function startBsvMempoolWatcher(): void {
   if (!BSV_MEMPOOL_WATCHER_ACTIVE) {

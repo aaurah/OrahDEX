@@ -9,6 +9,7 @@ import {
   bsvAddressFromPrivateKey,
   encryptBsvWalletKey,
 } from "../src/lib/bsvWalletCrypto.mjs";
+import * as reservedLedgerIdentity from "../src/lib/reservedLedgerIdentity.mjs";
 
 const nodeRequire = createRequire(import.meta.url);
 const compile = source => ts.transpileModule(source, {
@@ -312,7 +313,7 @@ function createDb(seed = {}) {
   return { pool, state };
 }
 
-async function makeWatcherHarness(db, overrides = {}) {
+async function makeWatcherHarness(db, overrides = {}, { active = true } = {}) {
   const logger = { info() {}, warn() {}, error() {}, debug() {} };
   const intervalCalls = [];
   const internalWallet = await loadInternalWallet(db);
@@ -344,7 +345,13 @@ async function makeWatcherHarness(db, overrides = {}) {
       ...overrides.deposit,
     },
     "./internalBsvWallet.js": internalWallet,
-  });
+  }, {}, active
+    ? source => {
+      const pausedFlag = "const BSV_MEMPOOL_WATCHER_ACTIVE = false;";
+      assert.ok(source.includes(pausedFlag), "test fixture must preserve the production pause gate");
+      return source.replace(pausedFlag, "const BSV_MEMPOOL_WATCHER_ACTIVE = true;");
+    }
+    : undefined);
   return { mod, logger, intervalCalls };
 }
 
@@ -355,7 +362,7 @@ async function loadInternalWallet(db) {
   }, { process: { env: { BSV_WALLET_SECRET: TEST_SECRET } } });
 }
 
-async function loadDeposit(db, overrides = {}, { active = false } = {}) {
+async function loadDeposit(db, overrides = {}, { active = true } = {}) {
   const internalWallet = await loadInternalWallet(db);
   return load("../src/lib/bsvDepositWatcher.ts", {
     "@workspace/db": { pool: db.pool },
@@ -364,6 +371,7 @@ async function loadDeposit(db, overrides = {}, { active = false } = {}) {
     "./selfHealing.js": { guardedInterval() {} },
     "./money.js": await load("../src/lib/money.ts", {}),
     "./internalBsvWallet.js": internalWallet,
+    "./reservedLedgerIdentity.mjs": reservedLedgerIdentity,
     ...overrides,
   }, {}, active
     ? source => {
@@ -700,7 +708,11 @@ test("the balance scanTick fetches and submits a valid wallet for credit", async
 
 test("the balance scanTick refuses direct calls while its pause gate is active", async () => {
   const db = createDb({ wallets: [walletRow()] });
-  const deposit = await loadDeposit(db);
+  const deposit = await loadDeposit(db, {}, { active: false });
+  await assert.rejects(
+    deposit.applyDeltaCredit({ userWallet: USER, bsvAddress: REAL_ADDRESS, confirmedSat: 1 }),
+    /paused/i,
+  );
   let dependencyCalls = 0;
 
   await assert.rejects(
@@ -811,10 +823,11 @@ test("applyDeltaCredit credits a legitimate server-generated wallet directly", a
 
 test("mempool watcher stays paused by default and does not register its interval", async () => {
   const db = createDb();
-  const deposit = await loadDeposit(db);
-  const { mod, intervalCalls } = await makeWatcherHarness(db, { applyDeltaCredit: deposit.applyDeltaCredit });
+  const deposit = await loadDeposit(db, {}, { active: false });
+  const { mod, intervalCalls } = await makeWatcherHarness(db, { applyDeltaCredit: deposit.applyDeltaCredit }, { active: false });
 
   mod.startBsvMempoolWatcher();
+  await assert.rejects(mod.mempoolTick(), /paused/i);
 
   assert.equal(intervalCalls.length, 0, "paused watcher must not schedule mempoolTick");
 });
@@ -826,7 +839,7 @@ test("balance deposit watcher stays paused by default and does not register its 
     "./selfHealing.js": {
       guardedInterval(...args) { intervalCalls.push(args); },
     },
-  });
+  }, { active: false });
 
   deposit.startBsvDepositWatcher();
 

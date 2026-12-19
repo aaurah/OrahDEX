@@ -21,6 +21,8 @@ import { liquidateFuturesPosition } from "./futuresSettlement.js";
 import { isDbConnError } from "./dbErrors.js";
 import { parseUnits, formatUnits, mulDiv, mulPriceQty, pow10 } from "./money.js";
 
+// Keep background mutations off; direct cycle calls refused too.
+const FUTURES_SETTLEMENT_ACTIVE = false;
 const PRICE_DECIMALS = 8;
 const QTY_DECIMALS = 8;
 const MONEY_DECIMALS = 18;
@@ -87,6 +89,7 @@ const OI_TO_VOL_RATIO = 0.15;   // estimated open-interest / 24h-volume ratio
    ══════════════════════════════════════════════════════════════════════════ */
 
 async function runFundingCycle(): Promise<void> {
+  if (!FUTURES_SETTLEMENT_ACTIVE) return;
   try {
     const positions = await withDbRetry(() =>
       db.select().from(futuresPositionsTable)
@@ -228,6 +231,7 @@ async function runFundingCycle(): Promise<void> {
    ══════════════════════════════════════════════════════════════════════════ */
 
 async function runLiquidationCycle(): Promise<void> {
+  if (!FUTURES_SETTLEMENT_ACTIVE) return;
   try {
     // Exclude LE markets (36K rows) — only spot/perp prices needed for position mark-to-market.
     const markets   = await withDbRetry(() =>
@@ -345,9 +349,6 @@ async function runLiquidationCycle(): Promise<void> {
 /* ── Public start function ──────────────────────────────────────────────── */
 const EIGHT_HOURS    = 8 * 60 * 60 * 1000;
 const NINETY_SECONDS = 90 * 1000;
-// Keep these background mutations off while futures funding and settlement
-// are unavailable. This is an explicit code gate, not a client/env switch.
-const FUTURES_SETTLEMENT_ACTIVE = false;
 
 export function startFuturesProfitEngine(): void {
   if (!FUTURES_SETTLEMENT_ACTIVE) {

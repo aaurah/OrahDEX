@@ -9,7 +9,7 @@ import { getBsvChainStatus, queryHtlcStatus } from "../lib/bsvChainMonitor.js";
 import { pushNotification } from "../lib/notifQueue.js";
 import { recordTradeMetric, getMetricsSummary } from "../lib/tradeMetrics.js";
 import { unlockFunds, getBalances } from "../lib/ledger.js";
-import { isReservedLedgerIdentity } from "../lib/reservedLedgerIdentity.mjs";
+import { isReservedLedgerIdentity, assertLedgerIdentityAllowed } from "../lib/reservedLedgerIdentity.mjs";
 import { verifyAndLockFunding }  from "../lib/fundingVerifier.js";
 import { settleSpotFill }        from "../lib/spotSettlement.js";
 import { parseUnits, formatUnits, mulPriceQty, mulDiv, pow10 } from "../lib/money.js";
@@ -175,6 +175,7 @@ async function finalizeIocRemainder(params: {
   try {
     await client.query("BEGIN");
     const unlockAmount = parseUnits(params.unlockAmount, 18);
+    assertLedgerIdentityAllowed(params.walletAddress, { allowReservedSystemIdentity: params.walletAddress === BOT_ADDRESS });
     if (unlockAmount > 0n) {
       const walletAddress = /^0x/i.test(params.walletAddress)
         ? params.walletAddress.toLowerCase()
@@ -458,10 +459,14 @@ router.post("/orders", async (req, res) => {
       return;
     }
 
+    // Hyphen is a pair separator only when no slash is present, so
+    // BTC-USDT and BTC/USDT-PERP both normalise correctly.
     const symbol = typeof body.symbol === "string" && body.symbol.length > 0
-      ? body.symbol.replace(/-/g, "/").toUpperCase()
+      ? (body.symbol.includes("/")
+          ? body.symbol.toUpperCase()
+          : body.symbol.replace("-", "/").toUpperCase())
       : null;
-    if (!symbol || !/^[A-Z0-9]{1,20}\/[A-Z0-9]{1,20}$/.test(symbol)) {
+    if (!symbol || !/^[A-Z0-9][A-Z0-9._-]{0,23}\/[A-Z0-9][A-Z0-9._-]{0,23}$/.test(symbol)) {
       res.status(400).json({ error: "Invalid symbol" });
       return;
     }
@@ -2758,6 +2763,7 @@ router.delete("/orders/:orderId", async (req, res) => {
       // Step 3: Unlock reserved balance in the same transaction
       if (lockAmount > 0 && lockAsset) {
         const wallet     = String(orderRow.wallet_address ?? "");
+        assertLedgerIdentityAllowed(wallet, { allowReservedSystemIdentity: wallet === BOT_ADDRESS });
         const normWallet = /^0x/i.test(wallet) ? wallet.toLowerCase() : wallet;
         await client.query(
           `UPDATE user_balances

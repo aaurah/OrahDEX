@@ -135,9 +135,14 @@ router.post("/liquidity", async (req, res) => {
 
   const poolId = [assetA, assetB].sort().join("-");
 
-  // Every EVM wallet must authorize the exact amounts being removed from its
-  // internal balance. Wallet registry membership is not proof of user intent.
-  if (isEvmAddress(walletAddress)) {
+  // Non-EVM identifiers have no signed flow here: reject outright rather
+  // than debit an unsigned (possibly reserved/victim) ledger row.
+  if (!isEvmAddress(walletAddress)) {
+    res.status(400).json({ error: "walletAddress must be an EVM (0x…) address", code: "UNSUPPORTED_WALLET_FORMAT" });
+    return;
+  }
+  {
+    // Every EVM wallet must authorize the exact amounts being removed.
     const nonce     = typeof body.nonce     === "string" ? body.nonce     : "";
     const signature = typeof body.signature === "string" ? body.signature : "";
     if (!nonce || !signature) {
@@ -199,7 +204,11 @@ router.delete("/liquidity/:positionId", async (req, res) => {
     return;
   }
 
-  if (isEvmAddress(walletAddress)) {
+  if (!isEvmAddress(walletAddress)) {
+    res.status(400).json({ error: "walletAddress must be an EVM (0x…) address", code: "UNSUPPORTED_WALLET_FORMAT" });
+    return;
+  }
+  {
     const nonce     = typeof body.nonce     === "string" ? body.nonce     : "";
     const signature = typeof body.signature === "string" ? body.signature : "";
     if (!nonce || !signature) {
