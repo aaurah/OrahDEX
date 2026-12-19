@@ -151,6 +151,7 @@ const DEPOSIT_CREDITING_ROUTES = [
   // Lightning router is mounted under /lightning and also declares
   // /lightning/* paths, so both spellings reach the handler.
   /^\/(lightning\/)?lightning\/invoice$/,
+  /^\/(lightning\/)?lightning\/invoice\/[0-9a-f]{64}\/claim$/,
 ];
 const WITHDRAWAL_ROUTES = [
   /^\/withdrawals$/,
@@ -181,6 +182,7 @@ export function classifySpotRoute(method, path, body) {
   const m = String(method ?? "").toUpperCase();
   const p = normalizeSpotPath(path);
   if (m === "POST") {
+    if (p === "/orders/recover-evm" && body?.activateOrderKey !== undefined) return "trading";
     if (TRADING_ROUTES.some((re) => re.test(p))) return "trading";
     if (DEPOSIT_CREDITING_ROUTES.some((re) => re.test(p))) return "depositCrediting";
     if (WITHDRAWAL_ROUTES.some((re) => re.test(p))) return "withdrawals";
