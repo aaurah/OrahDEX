@@ -220,6 +220,7 @@ function getCatRows(
 export function MobileMarkets({ active = true }: { active?: boolean }) {
   const [, navigate] = useLocation();
   const [search, setSearch]       = useState("");
+  const [visibleCount, setVisibleCount] = useState(100);
   const {
     results: serverSearchResults,
     loading: serverSearchLoading,
@@ -277,7 +278,7 @@ export function MobileMarkets({ active = true }: { active?: boolean }) {
   const { data: apiData, isLoading: marketsLoading } = useQuery({
     queryKey: ["markets"],
     queryFn: async () => {
-      const r = await fetch(`${API_BASE}/markets?pricedOnly=true`);
+      const r = await fetch(`${API_BASE}/markets?pricedOnly=true&compact=1`);
       if (!r.ok) throw new Error("Failed");
       return r.json();
     },
@@ -487,7 +488,7 @@ export function MobileMarkets({ active = true }: { active?: boolean }) {
             return (
               <button
                 key={c.id}
-                onClick={() => { setCat(c.id); setSearch(""); }}
+                onClick={() => { setCat(c.id); setSearch(""); setVisibleCount(100); }}
                 className={cn(
                   "shrink-0 px-3.5 py-2.5 text-[13px] font-medium whitespace-nowrap relative transition-colors",
                   isActive && isBsv ? "text-green-400 font-bold"
@@ -612,7 +613,7 @@ export function MobileMarkets({ active = true }: { active?: boolean }) {
             </div>
           ) : (
             <div>
-              {rows.map((m) => (
+              {rows.slice(0, visibleCount).map((m) => (
                 <MexcRow
                   key={m.symbol}
                   m={m}
@@ -626,6 +627,14 @@ export function MobileMarkets({ active = true }: { active?: boolean }) {
                   onBuy={() => goTrade(m)}
                 />
               ))}
+              {rows.length > visibleCount && (
+                <button
+                  onClick={() => setVisibleCount(v => v + 200)}
+                  className="w-full py-3 text-center text-xs font-bold text-primary"
+                >
+                  Show more ({visibleCount} of {rows.length.toLocaleString()} pairs)
+                </button>
+              )}
               {searchHasMore && (
                 <div className="py-3 text-center text-xs text-muted-foreground">
                   Showing 50 matches. Add more letters to narrow your search.

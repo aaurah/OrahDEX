@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useGetMarkets } from "@workspace/api-client-react";
+import { useQuery } from "@tanstack/react-query";
 import { API_BASE } from "@/lib/api";
 
 const PRIORITY_LIMIT = 1000;
@@ -7,17 +7,20 @@ const PRIORITY_LIMIT = 1000;
 let priorityCache: any[] | null = null;
 let priorityPromise: Promise<any[]> | null = null;
 
+async function fetchMarkets(query: string): Promise<any[]> {
+  const r = await fetch(`${API_BASE}/markets?${query}`, {
+    headers: { Accept: "application/json" },
+  });
+  if (!r.ok) throw new Error(`markets ${r.status}`);
+  return (await r.json()) as any[];
+}
+
 async function fetchPriority(): Promise<any[]> {
   if (priorityCache) return priorityCache;
   if (priorityPromise) return priorityPromise;
   priorityPromise = (async () => {
     try {
-      const r = await fetch(`${API_BASE}/markets?limit=${PRIORITY_LIMIT}`, {
-        cache: "no-store",
-        headers: { Accept: "application/json" },
-      });
-      if (!r.ok) throw new Error(`priority markets ${r.status}`);
-      const data = (await r.json()) as any[];
+      const data = await fetchMarkets(`pricedOnly=true&compact=1&limit=${PRIORITY_LIMIT}`);
       priorityCache = data;
       return data;
     } finally {
@@ -28,22 +31,25 @@ async function fetchPriority(): Promise<any[]> {
 }
 
 /**
- * Staged markets loader.
+ * Staged markets loader — lightning edition.
  *
- * Stage 1 — fire a tiny `/api/markets?limit=1000` request immediately and
- *           render with whatever comes back (≈30 KB, ~80 ms).
- * Stage 2 — let the existing react-query `useGetMarkets()` continue fetching
- *           the full ~36 000-row catalogue (~12 MB) in the background; when
- *           it lands, swap to it transparently.
+ * Stage 1 — `/api/markets?pricedOnly&compact&limit=1000` for first paint.
+ * Stage 2 — every *priced* pair, compact fields only (~22k rows, ~2.9 MB raw
+ *           / ~250 KB brotli), swapped in transparently. All tabs keep their
+ *           full priced lists (A8/ETH stays on the ETH tab); unpriced rows
+ *           were filtered out by every consumer anyway.
  *
- * The 950 curated/tradeable pairs the user actually sees are sorted to the
- * top of the server response (pinned + has price + volume24h), so the priority
- * batch is exactly the set the UI needs to be useful on first paint.
+ * Previously stage 2 downloaded the full 67,715-row catalogue (22 MB JSON)
+ * every 30 s and re-parsed it on the phone — that hung /markets. Responses
+ * are now browser/CDN-cacheable (max-age=15 + ETag), so refetches are
+ * mostly 304s. Search/catalog still reach unpriced pairs server-side.
  */
-export function useStagedMarkets(opts?: Parameters<typeof useGetMarkets>[0]) {
-  const full = useGetMarkets({
-    ...opts,
-    request: { ...(opts?.request ?? {}), cache: opts?.request?.cache ?? "no-store" },
+export function useStagedMarkets(opts?: { query?: { refetchInterval?: number; staleTime?: number } }) {
+  const full = useQuery({
+    queryKey: ["markets", "priced-compact"],
+    queryFn: () => fetchMarkets("pricedOnly=true&compact=1"),
+    refetchInterval: opts?.query?.refetchInterval ?? 60_000,
+    staleTime: opts?.query?.staleTime ?? 25_000,
   });
   const [priority, setPriority] = useState<any[] | null>(priorityCache);
 
@@ -54,9 +60,8 @@ export function useStagedMarkets(opts?: Parameters<typeof useGetMarkets>[0]) {
     return () => { alive = false; };
   }, []);
 
-  // Prefer the full result once it's available; otherwise show the priority slice.
-  const data = (full.data && (full.data as any[]).length > 0) ? full.data : (priority ?? undefined);
-  return { ...full, data } as typeof full;
+  const data = (full.data && full.data.length > 0) ? full.data : (priority ?? undefined);
+  return { ...full, data, isLoading: !data && full.isLoading };
 }
 
 /**

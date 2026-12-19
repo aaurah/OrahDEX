@@ -131,6 +131,9 @@ export function Markets() {
   const [search, setSearch] = useState("");
   const [catalogScope, setCatalogScope] = useState<"default" | "all">("default");
   const [catalogOffset, setCatalogOffset] = useState(0);
+  // Render cap — a tab can hold ~1,020 priced pairs; mounting all of them
+  // (logo, badges, buttons per row) hung phones. Show 100, grow on demand.
+  const [visibleCount, setVisibleCount] = useState(100);
   const [stars, setStars] = useState<Set<string>>(() => {
     try {
       const raw = localStorage.getItem("market_favorites");
@@ -209,6 +212,7 @@ export function Markets() {
 
   useEffect(() => {
     setCatalogOffset(0);
+    setVisibleCount(100);
   }, [catalogScope, search, tab, usdSub]);
 
   // Search uses the paginated server catalog; avoid loading every provider
@@ -426,7 +430,18 @@ export function Markets() {
     }
   }
 
+  // Tab counts scan the full priced list per tab; memoise per data identity
+  // so re-renders (search typing, stars, price ticks) don't rescan ~22k rows
+  // for every tab on every render.
+  const tabCountsCache = useMemo(() => new Map<Tab, number>(), [raw, leBsvPairs, leBtcPairs, leAllPairs, stars, usdSub, geckoRows, baseTokenList, basePrices]);
   function tabCount(t: Tab): number {
+    const hit = tabCountsCache.get(t);
+    if (hit !== undefined) return hit;
+    const value = computeTabCount(t);
+    tabCountsCache.set(t, value);
+    return value;
+  }
+  function computeTabCount(t: Tab): number {
     const dbQ  = (q: string) => tradeable(raw.filter(m => m.quoteAsset === q && m.type !== "futures")).length;
     const dbS  = (list: any[]) => dbBySymbols(list.map(normalise)).length;
     switch (t) {
@@ -485,7 +500,10 @@ export function Markets() {
   const markets  = getMarkets();
   const searchReady = search.trim().length >= 2;
   const searchPool = searchReady
-    ? [...tradeable(raw), ...leAllPairs.filter(m => !raw.some((r: any) => r.symbol === m.symbol))]
+    ? (() => {
+        const rawSymbols = new Set(raw.map((r: any) => r.symbol));
+        return [...tradeable(raw), ...leAllPairs.filter(m => !rawSymbols.has(m.symbol))];
+      })()
     : markets;
   const _localFiltered = search
     ? searchReady
@@ -516,6 +534,7 @@ export function Markets() {
       ),
     };
   });
+  const visibleRows = filtered.slice(0, visibleCount);
   const toggleStar = (symbol: string) =>
     setStars(prev => {
       const n = new Set(prev);
@@ -715,7 +734,20 @@ export function Markets() {
 
           {/* Sub-rows: USD sub-tabs and mobile search */}
           <div className="flex items-center gap-2 mt-2 flex-wrap">
-            {catalogScope === "all" && (
+            {catalogScope !== "all" && filtered.length > visibleRows.length && (
+            <div className="mt-3 flex items-center justify-center gap-3">
+              <span className="text-xs text-muted-foreground">
+                Showing {visibleRows.length.toLocaleString()} of {filtered.length.toLocaleString()} pairs
+              </span>
+              <button
+                onClick={() => setVisibleCount(v => v + 200)}
+                className="px-4 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-bold hover:brightness-110 active:scale-95 transition-all"
+              >
+                Show more
+              </button>
+            </div>
+          )}
+          {catalogScope === "all" && (
               <span className="text-xs text-green-400 font-semibold">
                 Searchable combinations · swap support checked after selection · page {Math.floor(catalogOffset / 100) + 1}
               </span>
@@ -817,7 +849,7 @@ export function Markets() {
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((m, idx) => {
+                {visibleRows.map((m, idx) => {
                   const base  = m.baseAsset ?? m.symbol.split(/[-/]/)[0];
                   const quote = m.quoteAsset ?? m.symbol.split(/[-/]/)[1];
                   const price = parseFloat(m.lastPrice) || 0;
@@ -858,7 +890,20 @@ export function Markets() {
                               {tab === "new" && (
                                 <span className="text-[10px] font-bold bg-green-500/15 text-green-400 px-1.5 py-0.5 rounded border border-green-500/30">NEW</span>
                               )}
-                              {catalogScope === "all" && (
+                              {catalogScope !== "all" && filtered.length > visibleRows.length && (
+            <div className="mt-3 flex items-center justify-center gap-3">
+              <span className="text-xs text-muted-foreground">
+                Showing {visibleRows.length.toLocaleString()} of {filtered.length.toLocaleString()} pairs
+              </span>
+              <button
+                onClick={() => setVisibleCount(v => v + 200)}
+                className="px-4 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-bold hover:brightness-110 active:scale-95 transition-all"
+              >
+                Show more
+              </button>
+            </div>
+          )}
+          {catalogScope === "all" && (
                                 <span className={cn(
                                   "text-[9px] font-bold uppercase px-1.5 py-0.5 rounded border",
                                   isExternalOnly
@@ -973,6 +1018,19 @@ export function Markets() {
               </tbody>
             </table>
           </div>
+          {catalogScope !== "all" && filtered.length > visibleRows.length && (
+            <div className="mt-3 flex items-center justify-center gap-3">
+              <span className="text-xs text-muted-foreground">
+                Showing {visibleRows.length.toLocaleString()} of {filtered.length.toLocaleString()} pairs
+              </span>
+              <button
+                onClick={() => setVisibleCount(v => v + 200)}
+                className="px-4 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-bold hover:brightness-110 active:scale-95 transition-all"
+              >
+                Show more
+              </button>
+            </div>
+          )}
           {catalogScope === "all" && (
             <div className="mt-3 flex items-center justify-between gap-3">
               <span className="text-xs text-muted-foreground">
