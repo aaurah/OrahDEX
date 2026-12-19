@@ -16,6 +16,7 @@ import { logger } from "./logger.js";
 import { parseUnits, formatUnits, mulDiv, pow10 } from "./money.js";
 import { assertLedgerIdentityAllowed } from "./reservedLedgerIdentity.mjs";
 import { creditBalanceCanonical, creditSeededCanonical, ensureBalanceCanonical } from "./canonicalCredit.js";
+import { assertUnverifiedMoneyPathDisabled } from "./unverifiedMoneyPaths.mjs";
 
 export interface LedgerSystemOpts { allowReservedSystemIdentity?: boolean }
 
@@ -903,6 +904,10 @@ export async function addLiquidity(params: {
   amountB:       string;
 }): Promise<{ lpTokens: string; positionId: number }> {
   assertLedgerIdentityAllowed(params.walletAddress);
+  // Re-audit 15 A1 service layer: liquidity adds are hard-disabled in code
+  // (pool backing unreconciled) for every caller, before any DB access.
+  // removeLiquidity below stays reachable as the reconciled exit.
+  assertUnverifiedMoneyPathDisabled("liquidity-add");
   const walletAddress = normalizeLedgerAddress(params.walletAddress);
   const poolId = typeof params.poolId === "string" ? params.poolId.trim() : "";
   const assetA = typeof params.assetA === "string" ? params.assetA.trim().toUpperCase() : "";
