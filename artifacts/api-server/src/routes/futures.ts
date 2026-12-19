@@ -16,6 +16,14 @@ import { fetchHlMarkets } from "../lib/hyperliquid.js";
 
 const router: IRouter = Router();
 
+// Handler-level hard disable (REAUDIT12): even if the route gate above is
+// removed, money handlers stay closed until auth/server-pricing/margin
+// enforcement is implemented and independently re-audited.
+const FUTURES_DISABLED_BODY = { error: "Futures trading is unavailable until wallet funding, settlement, and recovery are verified.", code: "FUTURES_SETTLEMENT_UNAVAILABLE" };
+// Typed boolean (not literal) so the preserved handler bodies below
+// still typecheck while unreachable.
+const HANDLER_HARD_DISABLED: boolean = true;
+
 // Futures execution is disabled until wallet funding, settlement, and recovery
 // are independently verified. A read-only external reference feed is separate.
 function normalizedGatePath(path: string): string {
@@ -236,6 +244,7 @@ router.get("/futures/positions", async (req, res) => {
 });
 
 router.post("/futures/positions", async (req, res) => {
+  if (HANDLER_HARD_DISABLED) return res.status(503).json(FUTURES_DISABLED_BODY);
   try {
     const body = req.body;
     if (!body.walletAddress || !body.symbol || !body.side || !body.leverage || !body.quantity) {
@@ -337,6 +346,7 @@ router.post("/futures/positions", async (req, res) => {
 });
 
 router.delete("/futures/positions/:positionId", async (req, res) => {
+  if (HANDLER_HARD_DISABLED) return res.status(503).json(FUTURES_DISABLED_BODY);
   try {
     const body = req.body;
     if (!body.walletAddress) {
@@ -417,6 +427,7 @@ router.delete("/futures/positions/:positionId", async (req, res) => {
 // Transfer USDT from the spot wallet into the futures margin account.
 // This is the ONLY authorised cross-bucket pathway.
 router.post("/futures/margin/deposit", async (req, res) => {
+  if (HANDLER_HARD_DISABLED) return res.status(503).json(FUTURES_DISABLED_BODY);
   try {
     const { walletAddress, amount } = req.body;
     if (!walletAddress || !amount) {

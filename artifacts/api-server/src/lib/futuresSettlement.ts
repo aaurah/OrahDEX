@@ -59,6 +59,16 @@ const DEFAULT_TAKER_FEE_RATE    = 0.0005;  // 0.05% — fallback when market row
 /** Maximum allowed leverage to prevent instant-liquidation abuse. */
 export const MAX_FUTURES_LEVERAGE = 100;
 
+// Hard stop (REAUDIT12): every money-moving futures mutator refuses direct
+// in-process calls while settlement is unverified, matching the route gate
+// and handler-level 503s. Read-only balance/price helpers stay available.
+const FUTURES_SETTLEMENT_ACTIVE = false;
+function assertFuturesSettlementActive(): void {
+  if (!FUTURES_SETTLEMENT_ACTIVE) {
+    throw new Error("Futures settlement is paused; direct futures mutator calls are refused.");
+  }
+}
+
 const PRICE_DECIMALS = 8;
 const QTY_DECIMALS = 8;
 const MONEY_DECIMALS = 18;
@@ -171,6 +181,7 @@ export async function lockFuturesMargin(
   amount:        string | number,
   asset:         string = "USDT",
 ): Promise<void> {
+  assertFuturesSettlementActive();
   assertLedgerIdentityAllowed(walletAddress);
   const client = await pool.connect();
   try {
@@ -227,6 +238,7 @@ export async function releaseFuturesMargin(
   amount:        string | number,
   asset:         string = "USDT",
 ): Promise<void> {
+  assertFuturesSettlementActive();
   assertLedgerIdentityAllowed(walletAddress);
   const amountRaw = moneyRaw(amount);
   if (amountRaw <= 0n) {
@@ -279,6 +291,7 @@ export async function depositToFuturesMargin(
   amount:        string | number,
   asset:         string = "USDT",
 ): Promise<void> {
+  assertFuturesSettlementActive();
   assertLedgerIdentityAllowed(walletAddress);
   const client = await pool.connect();
   try {
@@ -358,6 +371,7 @@ export async function getFuturesMarginBalance(
 export async function openFuturesPosition(
   params: FuturesOpenParams,
 ): Promise<FuturesOpenResult> {
+  assertFuturesSettlementActive();
   const {
     walletAddress, symbol, side, leverage,
     margin, quantity, entryPrice, fundingRef,
@@ -479,6 +493,7 @@ export async function openFuturesPosition(
 export async function closeFuturesPosition(
   params: FuturesCloseParams,
 ): Promise<FuturesCloseResult> {
+  assertFuturesSettlementActive();
   const { positionId, markPrice } = params;
 
   const client = await pool.connect();
@@ -580,6 +595,7 @@ export async function liquidateFuturesPosition(
   positionId: string,
   markPrice:  string | number,
 ): Promise<FuturesLiquidateResult> {
+  assertFuturesSettlementActive();
   const client = await pool.connect();
   try {
     await client.query("BEGIN");

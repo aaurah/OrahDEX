@@ -44,6 +44,9 @@ const P2P_SETTLEMENT_DISABLED = {
   error: "P2P offer posting and fills are unavailable until wallet-funded settlement and recovery are verified.",
   code: "P2P_SETTLEMENT_UNAVAILABLE",
 };
+// Typed boolean (not literal) so the preserved handler bodies below
+// still typecheck while unreachable.
+const HANDLER_HARD_DISABLED: boolean = true;
 
 router.use((req, res, next) => {
   // Express routes case-insensitively and tolerates trailing slashes, so the
@@ -291,6 +294,7 @@ router.post("/p2p/challenge", (req, res) => {
 
 // ── POST /api/p2p/intents ────────────────────────────────────────────────────
 router.post("/p2p/intents", async (req, res) => {
+  if (HANDLER_HARD_DISABLED) return res.status(503).json(P2P_SETTLEMENT_DISABLED);
   try {
     const body = (req.body ?? {}) as Record<string, unknown>;
 
@@ -446,6 +450,7 @@ router.get("/p2p/intents/:id", async (req, res) => {
 
 // ── POST /api/p2p/intents/:id/fill ───────────────────────────────────────────
 router.post("/p2p/intents/:id/fill", async (req, res) => {
+  if (HANDLER_HARD_DISABLED) return res.status(503).json(P2P_SETTLEMENT_DISABLED);
   try {
     const id = req.params.id;
     if (!UUID_RE.test(id)) { res.status(400).json({ error: "Invalid intent id" }); return; }
