@@ -52,27 +52,14 @@ test("legacy BSV cancellation fails before any database read or status change", 
   assert.match(route.slice(guardAt, queryAt), /no intent status changed/i);
 });
 
-test("legacy v1 BSV claim, refund, relay, and status paths stay paused before database access", () => {
+test("legacy v1 bridge handlers are deleted and routes fail closed with 503", () => {
   const source = readSource("src/routes/v1.ts");
-  assert.match(source, /function legacyBridgeUnavailable\(\): boolean\s*\{\s*return true;\s*\}/);
-
-  for (const marker of [
-    'router.post("/bridge/reveal"',
-    'router.post("/bridge/redeem"',
-    'router.post("/bridge/refund"',
-    'router.post("/bridge/relay"',
-    'router.get("/bridge/:lockId"',
-  ]) {
-    const start = source.indexOf(marker);
-    const end = source.indexOf("\nrouter.", start + marker.length);
-    assert.ok(start >= 0, `missing legacy route ${marker}`);
-    const route = source.slice(start, end >= 0 ? end : source.indexOf("export default router", start));
-    const guardAt = route.indexOf("if (legacyBridgeUnavailable())");
-    const queryAt = route.indexOf("db.select()");
-    assert.ok(guardAt >= 0, `${marker} must retain its disabled gate`);
-    assert.match(route.slice(guardAt, guardAt + 350), /status\(503\)/);
-    assert.ok(queryAt < 0 || queryAt > guardAt, `${marker} must stop before reading legacy lock data`);
+  assert.doesNotMatch(source, /legacyBridgeUnavailable|redeemScript|verifySecret/);
+  for (const marker of ["/bridge/reveal", "/bridge/redeem", "/bridge/refund", "/bridge/relay"]) {
+    assert.ok(source.includes(`"${marker}"`), `missing fail-closed route ${marker}`);
   }
+  assert.match(source, /router\.get\("\/bridge\/:lockId"/);
+  assert.match(source, /status\(503\)/);
 });
 
 test("paused cross-chain UI cannot send or present legacy statuses as completed", () => {

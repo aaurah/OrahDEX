@@ -1749,7 +1749,14 @@ router.get("/api-config", async (_req, res) => {
     const rows = await db.select().from(platformSettingsTable)
       .where(sql`${platformSettingsTable.key} like ${"api_config::%"}`);
     const stored: Record<string, string> = {};
-    for (const r of rows) stored[r.key.replace("api_config::", "")] = r.value;
+    for (const r of rows) {
+      const name = r.key.replace("api_config::", "");
+      // webhookSecret is envelope-encrypted at rest; decryptPlatformSecret
+      // also migrates any legacy plaintext row on first read.
+      stored[name] = name === "webhookSecret" && r.value
+        ? decryptPlatformSecret(r.key, r.value)
+        : r.value;
+    }
     res.json({ ...API_CONFIG_DEFAULTS, ...stored });
   } catch { res.json(API_CONFIG_DEFAULTS); }
 });
@@ -1760,9 +1767,12 @@ router.put("/api-config", async (req, res) => {
     for (const [key, value] of Object.entries(body)) {
       if (!(key in API_CONFIG_DEFAULTS)) continue;
       const dbKey = `api_config::${key}`;
+      const storedValue = key === "webhookSecret" && String(value).length > 0
+        ? encryptPlatformSecret(dbKey, String(value))
+        : String(value);
       await db.insert(platformSettingsTable)
-        .values({ key: dbKey, value: String(value) })
-        .onConflictDoUpdate({ target: platformSettingsTable.key, set: { value: String(value), updatedAt: new Date() } });
+        .values({ key: dbKey, value: storedValue })
+        .onConflictDoUpdate({ target: platformSettingsTable.key, set: { value: storedValue, updatedAt: new Date() } });
     }
     res.json({ success: true });
   } catch (e: any) { res.status(500).json({ error: "Failed to save" }); }

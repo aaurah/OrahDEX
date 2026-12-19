@@ -68,6 +68,7 @@ async function loadRouter(relativePath, rows = []) {
       computeLiquidationPrice() {},
     },
     "../lib/fundingVerifier.js": { verifyAndLockFunding() {} },
+    "../lib/reservedLedgerIdentity.mjs": { isReservedLedgerIdentity: () => false },
     "../lib/hyperliquid.js": { fetchHlMarkets: async () => [] },
     "../lib/internalEvmWallet.js": { isInternalEvmWallet: () => false },
   };

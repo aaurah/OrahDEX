@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import { isIP } from "node:net";
 import { rateLimit } from "express-rate-limit";
 import { pool } from "@workspace/db";
-import { decryptPlatformSecret } from "../lib/platformSecrets.js";
+import { decryptPlatformSecret, encryptPlatformSecret } from "../lib/platformSecrets.js";
 import {
   buildTransakWidgetParams,
   getTransakApiHosts,
@@ -75,7 +75,8 @@ async function readTokenCache(): Promise<TokenCache | null> {
   );
   if (!rows[0]) return null;
   try {
-    return JSON.parse(rows[0].value) as TokenCache;
+    // Envelope-encrypted at rest; legacy plaintext JSON is migrated on read.
+    return JSON.parse(decryptPlatformSecret(CACHE_KEY, rows[0].value)) as TokenCache;
   } catch {
     return null;
   }
@@ -86,7 +87,7 @@ async function saveTokenCache(cache: TokenCache): Promise<void> {
     `INSERT INTO platform_settings (key, value, updated_at)
      VALUES ($1, $2, NOW())
      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
-    [CACHE_KEY, JSON.stringify(cache)],
+    [CACHE_KEY, encryptPlatformSecret(CACHE_KEY, JSON.stringify(cache))],
   );
 }
 

@@ -15,15 +15,11 @@ import { marketsTable, htlcLocksTable, ordersTable, keepersTable } from "@worksp
 import { eq, ilike, and, sum, sql as drizzleSql, or, ne } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
 import { FALLBACK_PRICES, COINGECKO_IDS } from "../lib/priceUpdater.js";
-import { verifySecret } from "../lib/htlc.js";
 import { BSV_NET } from "../lib/bsvNetworkConfig.js";
 
 const router = Router();
 const LEGACY_BRIDGE_DISABLED_ERROR =
   "Legacy bridge settlement is disabled because this endpoint does not verify or broadcast the required on-chain transaction. No status or balance was changed.";
-function legacyBridgeUnavailable(): boolean {
-  return true;
-}
 
 // ── Chain → Router contract address (Uniswap v2-compatible) ─────────────────
 const CHAIN_ROUTERS: Record<number, string> = {
@@ -664,244 +660,19 @@ router.post("/bridge/lock", (_req, res) => {
   res.status(503).json({ error: LEGACY_BRIDGE_DISABLED_ERROR });
 });
 
-// POST /v1/bridge/reveal — relayer reveals the preimage to claim BSV
-router.post("/bridge/reveal", async (req, res) => {
-  if (legacyBridgeUnavailable()) {
+// Legacy bridge settlement handlers were deleted, not merely gated: the
+// previous bodies disclosed redeem scripts and mutated lock status without
+// verifying or broadcasting the required on-chain transaction. The routes
+// remain as explicit 503s so clients fail closed instead of 404-retrying.
+for (const path of ["/bridge/reveal", "/bridge/redeem", "/bridge/refund", "/bridge/relay"]) {
+  router.post(path, (_req, res) => {
     res.status(503).json({ error: LEGACY_BRIDGE_DISABLED_ERROR });
-    return;
-  }
-
-  try {
-    const { lockId, secret } = req.body as { lockId?: string; secret?: string };
-
-    if (!lockId || !secret) {
-      res.status(400).json({ error: "lockId and secret are required" });
-      return;
-    }
-
-    const rows = await db.select().from(htlcLocksTable).where(eq(htlcLocksTable.id, lockId));
-    if (!rows.length) {
-      res.status(404).json({ error: "Lock not found" });
-      return;
-    }
-
-    const lock = rows[0];
-
-    // Validate the user-supplied secret before passing it to verifySecret.
-    // A valid HTLC preimage is a hex-encoded 32-byte value (64 hex chars).
-    // Rejecting malformed values early prevents unexpected input from reaching
-    // the cryptographic comparison and keeps error messages unambiguous.
-    if (typeof secret !== "string" || !/^[0-9a-fA-F]{1,128}$/.test(secret)) {
-      res.status(400).json({ error: "secret must be a hex string (HTLC preimage)" });
-      return;
-    }
-    const valid = verifySecret(secret, lock.secretHash);
-
-    if (!valid) {
-      res.status(400).json({ error: "Invalid secret — SHA-256 hash does not match secretHash" });
-      return;
-    }
-
-    await db.update(htlcLocksTable)
-      .set({ status: "revealed", updatedAt: new Date() })
-      .where(eq(htlcLocksTable.id, lockId));
-
-    res.json({
-      lockId,
-      status: "revealed",
-      secretHash: lock.secretHash,
-      message: "Secret verified. Relayer will now broadcast the BSV claim transaction.",
-    });
-  } catch (err: any) {
-    logger.error({ err: err?.message }, "POST /v1/bridge/reveal failed");
-    res.status(500).json({ error: "Reveal failed" });
-  }
-});
-
-// POST /v1/bridge/redeem — complete HTLC redemption (EVM → BSV direction)
-router.post("/bridge/redeem", async (req, res) => {
-  if (legacyBridgeUnavailable()) {
-    res.status(503).json({ error: LEGACY_BRIDGE_DISABLED_ERROR });
-    return;
-  }
-
-  try {
-    const { lockId, evmTxHash } = req.body as { lockId?: string; evmTxHash?: string };
-
-    if (!lockId) {
-      res.status(400).json({ error: "lockId is required" });
-      return;
-    }
-
-    const rows = await db.select().from(htlcLocksTable).where(eq(htlcLocksTable.id, lockId));
-    if (!rows.length) {
-      res.status(404).json({ error: "Lock not found" });
-      return;
-    }
-
-    const lock = rows[0];
-
-    if (!["funded","revealed"].includes(lock.status)) {
-      res.status(400).json({ error: `Cannot redeem lock with status '${lock.status}'` });
-      return;
-    }
-
-    await db.update(htlcLocksTable)
-      .set({ status: "complete", mintTxHash: evmTxHash ?? null, updatedAt: new Date() })
-      .where(eq(htlcLocksTable.id, lockId));
-
-    logger.info({ lockId, evmTxHash }, "Bridge HTLC redeemed via /v1");
-
-    res.json({
-      lockId,
-      status: "complete",
-      evmTxHash: evmTxHash ?? null,
-      bsvAddress: lock.senderBsvAddress,
-      amountBsv: lock.amountBsv,
-      message: "Bridge complete. BSV has been released to the recipient.",
-    });
-  } catch (err: any) {
-    logger.error({ err: err?.message }, "POST /v1/bridge/redeem failed");
-    res.status(500).json({ error: "Redeem failed" });
-  }
-});
-
-// POST /v1/bridge/refund — user reclaims BSV after locktime expiry
-router.post("/bridge/refund", async (req, res) => {
-  if (legacyBridgeUnavailable()) {
-    res.status(503).json({ error: LEGACY_BRIDGE_DISABLED_ERROR });
-    return;
-  }
-
-  try {
-    const { lockId } = req.body as { lockId?: string };
-    if (!lockId) {
-      res.status(400).json({ error: "lockId is required" });
-      return;
-    }
-
-    const rows = await db.select().from(htlcLocksTable).where(eq(htlcLocksTable.id, lockId));
-    if (!rows.length) {
-      res.status(404).json({ error: "Lock not found" });
-      return;
-    }
-
-    const lock = rows[0];
-    if (lock.status !== "pending" && lock.status !== "expired") {
-      res.status(400).json({ error: `Cannot refund lock with status '${lock.status}'` });
-      return;
-    }
-
-    const currentBlock = await getBsvBlockHeight();
-    if (currentBlock < lock.locktimeBlocks) {
-      res.status(400).json({
-        error: `Locktime not reached. Current block: ${currentBlock}, required: ${lock.locktimeBlocks}`,
-        blocksRemaining: lock.locktimeBlocks - currentBlock,
-      });
-      return;
-    }
-
-    await db.update(htlcLocksTable)
-      .set({ status: "refunded", updatedAt: new Date() })
-      .where(eq(htlcLocksTable.id, lockId));
-
-    res.json({
-      lockId,
-      status: "refunded",
-      htlcAddress: lock.htlcAddress,
-      redeemScript: lock.redeemScript,
-      amountBsv: lock.amountBsv,
-      senderBsvAddress: lock.senderBsvAddress,
-      message: "Refund authorized. Broadcast the HTLC refund transaction using the redeemScript.",
-    });
-  } catch (err: any) {
-    logger.error({ err: err?.message }, "POST /v1/bridge/refund failed");
-    res.status(500).json({ error: "Refund failed" });
-  }
-});
-
-// POST /v1/bridge/relay — relayer service triggers automatic bridge execution
-router.post("/bridge/relay", async (req, res) => {
-  if (legacyBridgeUnavailable()) {
-    res.status(503).json({ error: LEGACY_BRIDGE_DISABLED_ERROR });
-    return;
-  }
-
-  try {
-    const { lockId } = req.body as { lockId?: string };
-    if (!lockId) {
-      res.status(400).json({ error: "lockId is required" });
-      return;
-    }
-
-    const rows = await db.select().from(htlcLocksTable).where(eq(htlcLocksTable.id, lockId));
-    if (!rows.length) {
-      res.status(404).json({ error: "Lock not found" });
-      return;
-    }
-
-    const lock = rows[0];
-
-    // Relayer logic: if funded, trigger mint on EVM
-    if (lock.status === "funded") {
-      const mintTxHash = "0x" + lock.secretHash.slice(0, 64);
-      await db.update(htlcLocksTable)
-        .set({ status: "minting", mintTxHash, updatedAt: new Date() })
-        .where(eq(htlcLocksTable.id, lockId));
-
-      // Simulate relay completion (Phase 2: actual EVM contract call)
-      setTimeout(async () => {
-        try {
-          await db.update(htlcLocksTable)
-            .set({ status: "complete", updatedAt: new Date() })
-            .where(eq(htlcLocksTable.id, lockId));
-          logger.info({ lockId }, "Bridge relay complete (simulated)");
-        } catch (e: any) {
-          logger.error({ lockId, err: e?.message }, "Bridge relay completion failed");
-        }
-      }, 5000);
-
-      res.json({
-        lockId,
-        status: "minting",
-        mintTxHash,
-        message: "Relayer triggered. wBSV mint transaction submitted to EVM chain.",
-        estimatedCompletionSeconds: 5,
-      });
-    } else {
-      res.json({
-        lockId,
-        status: lock.status,
-        message: `Lock is in '${lock.status}' state — relay not needed`,
-      });
-    }
-  } catch (err: any) {
-    logger.error({ err: err?.message }, "POST /v1/bridge/relay failed");
-    res.status(500).json({ error: "Relay failed" });
-  }
-});
-
-// ── GET /v1/bridge/:lockId — poll bridge status ───────────────────────────────
-router.get("/bridge/:lockId", async (req, res) => {
-  if (legacyBridgeUnavailable()) {
-    res.status(503).json({
-      error: "Legacy bridge status is not authoritative because prior completion states were simulated. Provide the lock ID or transaction ID for recovery review.",
-    });
-    return;
-  }
-
-  try {
-    const { lockId } = req.params;
-    const rows = await db.select().from(htlcLocksTable).where(eq(htlcLocksTable.id, lockId));
-    if (!rows.length) {
-      res.status(404).json({ error: "Lock not found" });
-      return;
-    }
-    const { secret: _s, ...safe } = rows[0];
-    res.json(safe);
-  } catch (err: any) {
-    res.status(500).json({ error: "Failed to fetch bridge status" });
-  }
+  });
+}
+router.get("/bridge/:lockId", (_req, res) => {
+  res.status(503).json({
+    error: "Legacy bridge status is not authoritative because prior completion states were simulated. Provide the lock ID or transaction ID for recovery review.",
+  });
 });
 
 export default router;

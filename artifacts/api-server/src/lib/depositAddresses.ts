@@ -82,6 +82,29 @@ function toChecksumAddress(hexAddr: string): string {
   return out;
 }
 
+/**
+ * Positive proof that the stored encrypted key controls `address`:
+ * decrypt it and require the derived address to match exactly
+ * (case-insensitive). Any malformed key/ciphertext fails closed.
+ */
+export function verifyDepositKeyMatchesAddress(
+  encryptedKey: string,
+  address: string,
+): boolean {
+  try {
+    if (!/^0x[0-9a-fA-F]{40}$/.test(address)) return false;
+    const privateKey = decryptDepositKey(encryptedKey).trim();
+    const hex = privateKey.startsWith("0x") ? privateKey.slice(2) : privateKey;
+    if (!/^[0-9a-fA-F]{64}$/.test(hex)) return false;
+    const pubBytes = secp.getPublicKey(Buffer.from(hex, "hex"), false);
+    const hash = keccak_256(pubBytes.slice(1));
+    const derived = "0x" + Buffer.from(hash.slice(-20)).toString("hex");
+    return derived.toLowerCase() === address.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
 function generateEvmKeypair(): { privateKey: string; address: string } {
   const privBytes = randomBytes(32);
   const pubBytes  = secp.getPublicKey(privBytes, false);

@@ -11,6 +11,7 @@ import {
   computeLiquidationPrice,
 } from "../lib/futuresSettlement.js";
 import { verifyAndLockFunding } from "../lib/fundingVerifier.js";
+import { isReservedLedgerIdentity } from "../lib/reservedLedgerIdentity.mjs";
 import { fetchHlMarkets } from "../lib/hyperliquid.js";
 
 const router: IRouter = Router();
@@ -269,8 +270,15 @@ router.post("/futures/positions", async (req, res) => {
     }
     const margin    = (entryPrice * quantity) / leverage;
 
-    const walletSource = body.walletSource === "external" ? "external"
-      : body.walletSource === "orah" ? "orah" : "orah";
+    if (isReservedLedgerIdentity(body.walletAddress)) {
+      res.status(403).json({ error: "This ledger identity is reserved for system use.", code: "RESERVED_LEDGER_IDENTITY" });
+      return;
+    }
+    if (body.walletSource !== "external" && body.walletSource !== "orah") {
+      res.status(400).json({ error: "walletSource must be 'external' or 'orah'.", code: "UNSUPPORTED_WALLET_FORMAT" });
+      return;
+    }
+    const walletSource = body.walletSource;
 
     const fundingVerif = await verifyAndLockFunding({
       walletAddress: body.walletAddress,

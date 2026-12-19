@@ -24,6 +24,7 @@ import { createPublicClient, http, type Address } from "viem";
 import { pool } from "@workspace/db";
 import { logger } from "./logger.js";
 import { guardedInterval } from "./selfHealing.js";
+import { verifyDepositKeyMatchesAddress } from "./depositAddresses.js";
 
 const POLL_INTERVAL_MS = 90_000;
 const MAX_ADDRESSES_PER_CHAIN_PER_TICK = 25;
@@ -85,8 +86,8 @@ export async function applyEvmDeltaCredit(
     // concurrent assignment insert until this credit commits, without adding
     // a uniqueness constraint before legacy rows are reconciled.
     await client.query("LOCK TABLE evm_deposit_addresses IN SHARE MODE");
-    const { rows: owners } = await client.query<{ user_wallet: string }>(
-      `SELECT user_wallet
+    const { rows: owners } = await client.query<{ user_wallet: string; encrypted_key: string }>(
+      `SELECT user_wallet, encrypted_key
        FROM evm_deposit_addresses
        WHERE lower(deposit_address) = lower($1)
        FOR SHARE`,
@@ -97,6 +98,12 @@ export async function applyEvmDeltaCredit(
       owners[0]?.user_wallet?.toLowerCase() !== params.userWallet.toLowerCase()
     ) {
       throw new Error("EVM deposit credit refused: address assignment is missing, duplicated, or belongs to another wallet.");
+    }
+    // Positive key↔address proof inside the credit function (last line):
+    // a planted/legacy-misbound row must not credit a funded third-party
+    // address to the row's claimed owner.
+    if (!verifyDepositKeyMatchesAddress(owners[0].encrypted_key, params.address)) {
+      throw new Error("EVM deposit credit refused: stored key does not control the deposit address.");
     }
     const ownerWallet = owners[0].user_wallet;
 
