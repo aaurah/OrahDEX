@@ -140,6 +140,14 @@ export interface NftAiGeneratorConfig {
   cloudRateLimitPerAddress?: number;
   cloudDailyCapPerAddress?: number;
   cloudDailyCapPerIp?: number;
+  /** Global persisted daily cloud spend cap, USD (C2). 0/unset in a
+   *  manually built config = cloud fails closed unless set. */
+  cloudGlobalDailyCapUsd?: number;
+}
+
+/** Persisted global spend reservation (see aiCloudSpendCap.ts). */
+export interface CloudSpendStore {
+  reserve: (input: { day: string; costUsd: number; capUsd: number }) => Promise<boolean>;
 }
 
 export interface NftAiGeneratorDeps {
@@ -157,6 +165,8 @@ export interface NftAiGeneratorDeps {
   randomUUID?: () => string;
   randomSeed?: () => number;
   log?: (msg: string, meta?: Record<string, unknown>) => void;
+  /** Required for cloud providers; without it cloud fails closed (C2). */
+  cloudSpendStore?: CloudSpendStore;
 }
 
 export class NftAiError extends Error {
@@ -302,6 +312,18 @@ function safeModelSlug(raw: string | undefined, fallback: string): string {
     : fallback;
 }
 
+/**
+ * Global cloud spend cap (USD/day, all users/instances). Default $5/day.
+ * An explicit value that is unparsable or negative fails closed (0 =
+ * cloud disabled) rather than silently reverting to the default.
+ */
+export function globalDailyCapUsd(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === "") return 5;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.min(n, 10_000);
+}
+
 export function nftAiConfigFromEnv(env: NodeJS.ProcessEnv = process.env): NftAiGeneratorConfig {
   const int = (value: string | undefined, fallback: number) => {
     const n = Number.parseInt(value ?? "", 10);
@@ -340,6 +362,7 @@ export function nftAiConfigFromEnv(env: NodeJS.ProcessEnv = process.env): NftAiG
     cloudRateLimitPerAddress: int(env.NFT_CLOUD_RATE_PER_ADDRESS, 2),
     cloudDailyCapPerAddress: int(env.NFT_CLOUD_DAILY_CAP_PER_ADDRESS, 5),
     cloudDailyCapPerIp: int(env.NFT_CLOUD_DAILY_CAP_PER_IP, 10),
+    cloudGlobalDailyCapUsd: globalDailyCapUsd(env.NFT_CLOUD_GLOBAL_DAILY_CAP_USD),
   };
 }
 
@@ -768,87 +791,178 @@ export function createNftAiGenerator(
     };
   }
 
-  return {
-    availability,
+  type SubmitParams = {
+    address: string; ip: string; prompt: string; style: NftAiStyle;
+    provider?: NftImageProvider; quality?: NftImageQuality; size?: NftImageSize;
+  };
+  interface PreparedSubmit {
+    provider: NftImageProvider; quality: NftImageQuality; size: NftImageSize;
+    day: string; capKey: string; ipCapKey: string; estimatedCostUsd: number;
+  }
 
-    submit(params: {
-      address: string; ip: string; prompt: string; style: NftAiStyle;
-      provider?: NftImageProvider; quality?: NftImageQuality; size?: NftImageSize;
-    }): NftAiJobView {
-      const provider = params.provider ?? defaultProvider;
-      const quality = params.quality ?? "high";
-      const size = params.size ?? "1024x1024";
-      const avail = availability(provider);
-      if (!avail.available) {
-        throw new NftAiError(
-          503,
-          provider === "termux" ? "AI_GENERATOR_UNAVAILABLE" : "CLOUD_PROVIDER_UNCONFIGURED",
-          avail.reason ?? "AI generation unavailable.",
-        );
+  // Availability + queue + every in-memory limit, checked before any hit
+  // is recorded or any global spend is reserved, so a refused submit
+  // burns neither the per-address cap nor the global cap.
+  function prepareSubmit(params: SubmitParams): PreparedSubmit {
+    const provider = params.provider ?? defaultProvider;
+    const quality = params.quality ?? "high";
+    const size = params.size ?? "1024x1024";
+    const avail = availability(provider);
+    if (!avail.available) {
+      throw new NftAiError(
+        503,
+        provider === "termux" ? "AI_GENERATOR_UNAVAILABLE" : "CLOUD_PROVIDER_UNCONFIGURED",
+        avail.reason ?? "AI generation unavailable.",
+      );
+    }
+    pruneExpired();
+    if (queue.length >= config.maxQueue) {
+      throw new NftAiError(
+        503,
+        "AI_QUEUE_FULL",
+        "AI generation queue is full — please try again in a few minutes.",
+      );
+    }
+    const day = new Date(now()).toISOString().slice(0, 10);
+    const capKey = `cloud-day:${day}:${params.address.toLowerCase()}`;
+    const ipCapKey = `cloud-day-ip:${day}:${params.ip}`;
+    if (provider !== "termux") {
+      // Cloud jobs cost real money: stricter window limit + daily caps
+      // per address AND per IP (addresses are free to mint — Sybil).
+      // These are retained alongside the persisted global cap (C2).
+      const cap = config.cloudDailyCapPerAddress ?? 5;
+      if ((rateHits.get(capKey) ?? []).length >= cap) {
+        throw new NftAiError(429, "CLOUD_DAILY_CAP", `Daily cloud generation limit reached (${cap}/day). Use the free local engine or try tomorrow.`);
       }
-      pruneExpired();
-      if (queue.length >= config.maxQueue) {
-        throw new NftAiError(
-          503,
-          "AI_QUEUE_FULL",
-          "AI generation queue is full — please try again in a few minutes.",
-        );
+      const ipCap = config.cloudDailyCapPerIp ?? 10;
+      if ((rateHits.get(ipCapKey) ?? []).length >= ipCap) {
+        throw new NftAiError(429, "CLOUD_DAILY_CAP", "Daily cloud generation limit reached for this network. Use the free local engine or try tomorrow.");
       }
-      // Check every limit before recording any hit, so a refused submit
-      // does not burn the daily cloud cap (and vice versa).
-      const day = new Date(now()).toISOString().slice(0, 10);
-      const capKey = `cloud-day:${day}:${params.address.toLowerCase()}`;
-      const ipCapKey = `cloud-day-ip:${day}:${params.ip}`;
-      if (provider !== "termux") {
-        // Cloud jobs cost real money: stricter window limit + daily caps
-        // per address AND per IP (addresses are free to mint — Sybil).
-        const cap = config.cloudDailyCapPerAddress ?? 5;
-        if ((rateHits.get(capKey) ?? []).length >= cap) {
-          throw new NftAiError(429, "CLOUD_DAILY_CAP", `Daily cloud generation limit reached (${cap}/day). Use the free local engine or try tomorrow.`);
-        }
-        const ipCap = config.cloudDailyCapPerIp ?? 10;
-        if ((rateHits.get(ipCapKey) ?? []).length >= ipCap) {
-          throw new NftAiError(429, "CLOUD_DAILY_CAP", "Daily cloud generation limit reached for this network. Use the free local engine or try tomorrow.");
-        }
-        if (rateLimitExceeded(`cloud-addr:${params.address.toLowerCase()}`, config.cloudRateLimitPerAddress ?? 2)) {
-          throw new NftAiError(429, "RATE_LIMITED", "Too many AI generation requests — please wait a few minutes and try again.");
-        }
-      }
-      if (rateLimitExceeded(`addr:${params.address.toLowerCase()}`, config.rateLimitPerAddress) ||
-          rateLimitExceeded(`ip:${params.ip}`, config.rateLimitPerIp)) {
+      if (rateLimitExceeded(`cloud-addr:${params.address.toLowerCase()}`, config.cloudRateLimitPerAddress ?? 2)) {
         throw new NftAiError(429, "RATE_LIMITED", "Too many AI generation requests — please wait a few minutes and try again.");
       }
-      if (provider !== "termux") {
-        recordRateHit(`cloud-addr:${params.address.toLowerCase()}`);
-        rateHits.set(capKey, [...(rateHits.get(capKey) ?? []), now()]);
-        rateHits.set(ipCapKey, [...(rateHits.get(ipCapKey) ?? []), now()]);
-      }
-      recordRateHit(`addr:${params.address.toLowerCase()}`);
-      recordRateHit(`ip:${params.ip}`);
+    }
+    if (rateLimitExceeded(`addr:${params.address.toLowerCase()}`, config.rateLimitPerAddress) ||
+        rateLimitExceeded(`ip:${params.ip}`, config.rateLimitPerIp)) {
+      throw new NftAiError(429, "RATE_LIMITED", "Too many AI generation requests — please wait a few minutes and try again.");
+    }
+    return {
+      provider, quality, size, day, capKey, ipCapKey,
+      estimatedCostUsd: estimateNftImageCostUsd(provider, quality, size),
+    };
+  }
 
-      const t = now();
-      const pollToken = crypto.randomBytes(24).toString("hex");
-      const job: InternalJob = {
-        pollTokenHash: crypto.createHash("sha256").update(pollToken).digest("hex"),
-        id: randomUUID(),
-        owner: params.address.toLowerCase(),
-        prompt: params.prompt,
-        style: params.style,
-        provider,
-        quality,
-        size,
-        estimatedCostUsd: estimateNftImageCostUsd(provider, quality, size),
-        seed: randomSeed(),
-        status: "queued",
-        createdAtMs: t,
-        expiresAtMs: t + config.jobTtlMs,
-      };
-      jobs.set(job.id, job);
-      queue.push(job.id);
-      const result = { ...view(job), pollToken };
-      pump();
-      return result;
-    },
+  function enqueueSubmit(params: SubmitParams, prep: PreparedSubmit): NftAiJobView {
+    if (prep.provider !== "termux") {
+      recordRateHit(`cloud-addr:${params.address.toLowerCase()}`);
+      rateHits.set(prep.capKey, [...(rateHits.get(prep.capKey) ?? []), now()]);
+      rateHits.set(prep.ipCapKey, [...(rateHits.get(prep.ipCapKey) ?? []), now()]);
+    }
+    recordRateHit(`addr:${params.address.toLowerCase()}`);
+    recordRateHit(`ip:${params.ip}`);
+
+    const t = now();
+    const pollToken = crypto.randomBytes(24).toString("hex");
+    const job: InternalJob = {
+      pollTokenHash: crypto.createHash("sha256").update(pollToken).digest("hex"),
+      id: randomUUID(),
+      owner: params.address.toLowerCase(),
+      prompt: params.prompt,
+      style: params.style,
+      provider: prep.provider,
+      quality: prep.quality,
+      size: prep.size,
+      estimatedCostUsd: prep.estimatedCostUsd,
+      seed: randomSeed(),
+      status: "queued",
+      createdAtMs: t,
+      expiresAtMs: t + config.jobTtlMs,
+    };
+    jobs.set(job.id, job);
+    queue.push(job.id);
+    const result = { ...view(job), pollToken };
+    pump();
+    return result;
+  }
+
+  function submit(params: SubmitParams): NftAiJobView {
+    const prep = prepareSubmit(params);
+    if (prep.provider !== "termux") {
+      // Cloud spend must be reserved against the persisted global cap
+      // first (C2); the sync path cannot do that, so it fails closed
+      // instead of bypassing the cap.
+      throw new NftAiError(
+        503,
+        "CLOUD_SPEND_CAP_UNAVAILABLE",
+        "Cloud generation is unavailable right now. Use the free local engine or try again later.",
+      );
+    }
+    return enqueueSubmit(params, prep);
+  }
+
+  // Serialise async submits within this instance so check -> reserve ->
+  // record cannot interleave; across instances the DB reservation is
+  // the atomic guard for the global cap.
+  let submitChain: Promise<unknown> = Promise.resolve();
+  function submitAsync(params: SubmitParams): Promise<NftAiJobView> {
+    const run = async (): Promise<NftAiJobView> => {
+      const prep = prepareSubmit(params);
+      if (prep.provider === "termux") return enqueueSubmit(params, prep);
+      const capUsd = config.cloudGlobalDailyCapUsd ?? 0;
+      if (!(capUsd > 0)) {
+        throw new NftAiError(
+          429,
+          "CLOUD_GLOBAL_DAILY_CAP",
+          "Daily cloud generation budget reached. Use the free local engine or try tomorrow.",
+        );
+      }
+      if (!deps.cloudSpendStore) {
+        throw new NftAiError(
+          503,
+          "CLOUD_SPEND_CAP_UNAVAILABLE",
+          "Cloud generation is unavailable right now. Use the free local engine or try again later.",
+        );
+      }
+      let reserved: boolean;
+      try {
+        reserved = await deps.cloudSpendStore.reserve({
+          day: prep.day,
+          costUsd: prep.estimatedCostUsd,
+          capUsd,
+        });
+      } catch (err: any) {
+        // Fail closed: cap state unknown => no paid generation. Counts
+        // only in the log — no address/prompt/key material.
+        log("nft-ai: global spend cap check failed, refusing cloud job", { err: err?.message });
+        throw new NftAiError(
+          503,
+          "CLOUD_SPEND_CAP_UNAVAILABLE",
+          "Cloud generation is unavailable right now. Use the free local engine or try again later.",
+        );
+      }
+      if (!reserved) {
+        throw new NftAiError(
+          429,
+          "CLOUD_GLOBAL_DAILY_CAP",
+          "Daily cloud generation budget reached. Use the free local engine or try tomorrow.",
+        );
+      }
+      // A concurrent local submit may have filled the queue / limits
+      // while the reservation was in flight. Re-checking here can only
+      // refuse (the reservation stays counted — conservative, never
+      // under-counts spend).
+      prepareSubmit(params);
+      return enqueueSubmit(params, prep);
+    };
+    const result = submitChain.then(run, run);
+    submitChain = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  return {
+    availability,
+    submit,
+    submitAsync,
 
     /** Owner-scoped lookup. Job ids are unguessable UUIDs (capability
      *  token) and the caller must also present the owning address. */

@@ -368,6 +368,10 @@ async function loadRoute({ generator, auth }) {
       default: () => (_req, _res, next) => next?.(),
     }),
     "../lib/logger.js": { logger: { info() {}, error() {} } },
+    "@workspace/db": { pool: { query: async () => ({ rows: [] }) } },
+    "../lib/aiCloudSpendCap.js": {
+      createDbCloudSpendStore: () => ({ reserve: async () => true }),
+    },
     "../lib/socialMutationAuth.js": auth,
     "../lib/nftAiGenerator.js": {
       ...lib,
@@ -397,8 +401,13 @@ test("route: unavailable generator returns 503 before auth", async () => {
   let authCalled = false;
   const routes = await loadRoute({
     generator: {
-      availability: () => ({ available: false, reason: "AI generation is not enabled on this server." }),
-      submit: () => {
+      availability: () => ({
+        available: false,
+        reason: "AI generation is not enabled on this server.",
+        providers: { termux: false, flux: false, openai: false, ideogram: false },
+        defaultProvider: "termux",
+      }),
+      submitAsync: async () => {
         throw new Error("must not submit");
       },
       getJob: () => null,
@@ -411,7 +420,7 @@ test("route: unavailable generator returns 503 before auth", async () => {
     },
   });
   const res = fakeRes();
-  routes.get("POST /nft/ai/generate")(
+  await routes.get("POST /nft/ai/generate")(
     { body: { address: ADDR, prompt: "a fox", style: "anime" }, ip: "1.1.1.1" },
     res,
   );
@@ -422,16 +431,24 @@ test("route: unavailable generator returns 503 before auth", async () => {
   const statusRes = fakeRes();
   routes.get("GET /nft/ai/status")({}, statusRes);
   assert.equal(statusRes.body.available, false);
+  // C1 contract: providers booleans + defaultProvider always present.
+  assert.equal(JSON.stringify(statusRes.body.providers), JSON.stringify({ termux: false, flux: false, openai: false, ideogram: false }));
+  assert.equal(statusRes.body.defaultProvider, "termux");
+  assert.match(statusRes.body.reason, /not enabled/);
 });
 
 test("route: auth failure blocks job creation; success binds prompt+style context", async () => {
   const submitted = [];
   let seenContext = null;
   const generator = {
-    availability: () => ({ available: true }),
-    submit: (params) => {
+    availability: () => ({
+      available: true,
+      providers: { termux: true, flux: true, openai: false, ideogram: false },
+      defaultProvider: "termux",
+    }),
+    submitAsync: async (params) => {
       submitted.push(params);
-      return { jobId: "job-1", status: "queued", queuePosition: 1 };
+      return { jobId: "job-1", status: "queued", queuePosition: 1, pollToken: "poll-secret" };
     },
     getJob: () => null,
   };
@@ -457,7 +474,7 @@ test("route: auth failure blocks job creation; success binds prompt+style contex
   assert.equal(submitted.length, 0);
 
   res = fakeRes();
-  post(
+  await post(
     { body: { address: ADDR, prompt: "a fox", style: "anime", nonce: "x", signature: "0xbad" }, ip: "1.1.1.1" },
     res,
   );
@@ -465,7 +482,7 @@ test("route: auth failure blocks job creation; success binds prompt+style contex
   assert.equal(submitted.length, 0);
 
   res = fakeRes();
-  post(
+  await post(
     { body: { address: "1BoatSLRHtKNngkdXEeobR76b53LETtpyT", prompt: "a fox", style: "anime", nonce: "x", signature: "y" }, ip: "1.1.1.1" },
     res,
   );
@@ -484,12 +501,13 @@ test("route: auth failure blocks job creation; success binds prompt+style contex
     },
   });
   res = fakeRes();
-  okRoutes.get("POST /nft/ai/generate")(
+  await okRoutes.get("POST /nft/ai/generate")(
     { body: { address: ADDR, prompt: "  a   fox ", style: "anime", nonce: "n", signature: "s" }, ip: "1.1.1.1" },
     res,
   );
   assert.equal(res.statusCode, 202);
   assert.equal(res.body.jobId, "job-1");
+  assert.equal(res.body.pollToken, "poll-secret");
   assert.equal(seenContext.action, "nft-ai-generate");
   assert.equal(JSON.stringify(seenContext.context), JSON.stringify({ address: ADDR, prompt: "a fox", style: "anime", provider: "termux", quality: "high", size: "1024x1024" }));
   assert.equal(submitted.length, 1);
@@ -498,8 +516,8 @@ test("route: auth failure blocks job creation; success binds prompt+style contex
 test("route: poll requires owner address and 404s unknown jobs", async () => {
   const routes = await loadRoute({
     generator: {
-      availability: () => ({ available: true }),
-      submit: () => ({}),
+      availability: () => ({ available: true, providers: { termux: true, flux: false, openai: false, ideogram: false }, defaultProvider: "termux" }),
+      submitAsync: async () => ({}),
       getJob: (id, address) =>
         id === "job-1" && address === ADDR ? { jobId: id, status: "done" } : null,
       verifyPollToken: (id, address, token) => id === "job-1" && address === ADDR && token === "poll-secret",
@@ -525,4 +543,76 @@ test("route: poll requires owner address and 404s unknown jobs", async () => {
   get({ params: { jobId: "job-1" }, query: { address: ADDR }, header: () => "poll-secret" }, res);
   assert.equal(res.statusCode, 200);
   assert.equal(res.body.status, "done");
+});
+
+test("route C1 e2e: status providers, submit pollToken, poll header, mocked cloud result", async () => {
+  // Real generator + mocked FLUX provider + fake persisted spend store:
+  // the exact contract both Create Post and NFT panels drive.
+  const gen = lib.createNftAiGenerator(
+    baseConfig({
+      falApiKey: "test-key",
+      defaultProvider: "flux",
+      cloudGlobalDailyCapUsd: 5,
+      cloudDailyCapPerAddress: 5,
+      cloudRateLimitPerAddress: 99,
+      rateLimitPerAddress: 99,
+      rateLimitPerIp: 99,
+    }),
+    {
+      accessFn: () => false, // no local engine: flux is the only provider
+      fetchFn: async () => ({
+        ok: true,
+        json: async () => ({ images: [{ url: `data:image/png;base64,${PNG.toString("base64")}` }] }),
+      }),
+      execFileFn: async () => {},
+      readFileFn: () => PNG,
+      unlinkFn: () => {},
+      tmpDir: "/tmp",
+      randomSeed: () => 7,
+      cloudSpendStore: { reserve: async () => true },
+    },
+  );
+  const routes = await loadRoute({
+    generator: gen,
+    auth: { requireSocialMutationAuth: () => true },
+  });
+
+  const statusRes = fakeRes();
+  routes.get("GET /nft/ai/status")({}, statusRes);
+  assert.equal(statusRes.body.available, true);
+  assert.equal(JSON.stringify(statusRes.body.providers), JSON.stringify({ termux: false, flux: true, openai: false, ideogram: false }));
+  assert.equal(statusRes.body.defaultProvider, "flux");
+
+  const postRes = fakeRes();
+  await routes.get("POST /nft/ai/generate")(
+    { body: { address: ADDR, prompt: "a fox", style: "anime", provider: "flux", quality: "high", size: "1024x1024", nonce: "n", signature: "s" }, ip: "1.1.1.1" },
+    postRes,
+  );
+  assert.equal(postRes.statusCode, 202);
+  assert.ok(postRes.body.jobId);
+  assert.ok(typeof postRes.body.pollToken === "string" && postRes.body.pollToken.length >= 32);
+
+  const get = routes.get("GET /nft/ai/generate/:jobId");
+  // Without the header the backend must refuse (frontend now sends it).
+  let res = fakeRes();
+  get({ params: { jobId: postRes.body.jobId }, query: { address: ADDR }, header: () => undefined }, res);
+  assert.equal(res.statusCode, 404);
+
+  for (let i = 0; i < 200; i++) {
+    res = fakeRes();
+    get(
+      {
+        params: { jobId: postRes.body.jobId },
+        query: { address: ADDR },
+        header: (name) => (name === "x-nft-ai-poll-token" ? postRes.body.pollToken : undefined),
+      },
+      res,
+    );
+    assert.equal(res.statusCode, 200);
+    if (res.body.status === "done" || res.body.status === "error") break;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  assert.equal(res.body.status, "done");
+  assert.match(res.body.result.imageDataUri, /^data:image\/png;base64,/);
+  assert.ok(res.body.result.metadata.title.length > 0);
 });

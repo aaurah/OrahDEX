@@ -224,7 +224,7 @@ function genCfg(over = {}) {
     enabled: true, ollamaUrl: "http://127.0.0.1:11434", ollamaModel: "x", ollamaTimeoutMs: 100,
     imageCmd: "/fake/generate.sh", imageTimeoutMs: 1000, jobTtlMs: 60000, maxQueue: 8,
     rateLimitWindowMs: 600000, rateLimitPerAddress: 99, rateLimitPerIp: 99,
-    cloudDailyCapPerAddress: 5, cloudDailyCapPerIp: 10, cloudRateLimitPerAddress: 99, ...over,
+    cloudDailyCapPerAddress: 5, cloudDailyCapPerIp: 10, cloudRateLimitPerAddress: 99, cloudGlobalDailyCapUsd: 5, ...over,
   };
 }
 async function waitJob(g, id) {
@@ -259,8 +259,9 @@ test("PR#85: cloud POST is never retried (double-charge), keys not shared", asyn
     accessFn: () => true,
     fetchFn: async () => { calls++; return { ok: false, status: 500, headers: { get: () => null }, json: async () => ({ error: { message: "boom" } }) }; },
     execFileFn: async () => {}, readFileFn: () => PNG, unlinkFn: () => {}, tmpDir: "/tmp", randomSeed: () => 7,
+    cloudSpendStore: { reserve: async () => true },
   });
-  const job = await waitJob(g, g.submit({ address: BUYER, ip: "1.1.1.1", prompt: "a fox", style: "anime", provider: "openai" }).jobId);
+  const job = await waitJob(g, (await g.submitAsync({ address: BUYER, ip: "1.1.1.1", prompt: "a fox", style: "anime", provider: "openai" })).jobId);
   assert.equal(job.status, "error");
   assert.equal(calls, 1, "paid generation POST must not retry");
   const cfg = lib.nftAiConfigFromEnv({ NFT_CLOUD_API_KEY: "shared", NFT_FLUX_MODEL: "../../etc/passwd" });
@@ -274,19 +275,20 @@ test("PR#85/F-5: ideogram SSRF guard, oversized b64, enhancedPrompt denylist", a
   const mk = (fetchFn, over) => lib.createNftAiGenerator(genCfg(over), {
     accessFn: () => true, fetchFn, execFileFn: async () => {},
     readFileFn: () => PNG, unlinkFn: () => {}, tmpDir: "/tmp", randomSeed: () => 7,
+    cloudSpendStore: { reserve: async () => true },
   });
   for (const evil of ["https://127.0.0.1/x.png", "https://[::1]/x.png", "http://cdn.example.com/x.png", "https://user:pass@cdn.example.com/x.png"]) {
     const g = mk(async (url) => String(url).includes("ideogram")
       ? { ok: true, headers: { get: () => null }, json: async () => ({ data: [{ url: evil, is_image_safe: true }] }) }
       : { ok: true, headers: { get: () => null }, arrayBuffer: async () => PNG },
       { ideogramApiKey: "k" });
-    const job = await waitJob(g, g.submit({ address: BUYER, ip: "1.1.1.1", prompt: "a fox", style: "anime", provider: "ideogram" }).jobId);
+    const job = await waitJob(g, (await g.submitAsync({ address: BUYER, ip: "1.1.1.1", prompt: "a fox", style: "anime", provider: "ideogram" })).jobId);
     assert.equal(job.status, "error", evil);
   }
   const big = "A".repeat(12 * 1024 * 1024);
   const g2 = mk(async () => ({ ok: true, headers: { get: () => null }, json: async () => ({ data: [{ b64_json: big }] }) }),
     { openaiApiKey: "k" });
-  const job2 = await waitJob(g2, g2.submit({ address: BUYER, ip: "1.1.1.1", prompt: "a fox", style: "anime", provider: "openai" }).jobId);
+  const job2 = await waitJob(g2, (await g2.submitAsync({ address: BUYER, ip: "1.1.1.1", prompt: "a fox", style: "anime", provider: "openai" })).jobId);
   assert.equal(job2.status, "error");
   assert.equal(lib.parseNftAiMetadata({
     title: "t", description: "d", enhancedPrompt: "-rf csam", traits: [],
@@ -302,12 +304,13 @@ test("PR#85: cloud daily cap applies per IP across Sybil addresses", async () =>
     accessFn: () => true,
     fetchFn: async () => ({ ok: true, headers: { get: () => null }, json: async () => ({ images: [{ url: `data:image/png;base64,${PNG.toString("base64")}` }], has_nsfw_concepts: [false] }) }),
     execFileFn: async () => {}, readFileFn: () => PNG, unlinkFn: () => {}, tmpDir: "/tmp", randomSeed: () => 7,
+    cloudSpendStore: { reserve: async () => true },
   });
   const addr = (n) => "0x" + String(n).padStart(40, "0");
-  g.submit({ address: addr(1), ip: "9.9.9.9", prompt: "a fox", style: "anime", provider: "flux" });
-  g.submit({ address: addr(2), ip: "9.9.9.9", prompt: "a fox", style: "anime", provider: "flux" });
-  assert.throws(
-    () => g.submit({ address: addr(3), ip: "9.9.9.9", prompt: "a fox", style: "anime", provider: "flux" }),
+  await g.submitAsync({ address: addr(1), ip: "9.9.9.9", prompt: "a fox", style: "anime", provider: "flux" });
+  await g.submitAsync({ address: addr(2), ip: "9.9.9.9", prompt: "a fox", style: "anime", provider: "flux" });
+  await assert.rejects(
+    () => g.submitAsync({ address: addr(3), ip: "9.9.9.9", prompt: "a fox", style: "anime", provider: "flux" }),
     (e) => e.code === "CLOUD_DAILY_CAP",
   );
 });

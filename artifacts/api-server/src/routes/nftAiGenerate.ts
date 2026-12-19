@@ -2,7 +2,8 @@
  * nftAiGenerate.ts — NFT "Generate with AI" endpoints (local engine).
  *
  * POST /nft/ai/generate        create a generation job (signed challenge)
- * GET  /nft/ai/generate/:jobId poll job status/result (owner address)
+ * GET  /nft/ai/generate/:jobId poll job status/result (owner address +
+ *      x-nft-ai-poll-token header from the submit response)
  * GET  /nft/ai/status          availability probe for the frontend panel
  *
  * Auth reuses the social signed-challenge flow: the wallet signs a
@@ -17,7 +18,9 @@
  */
 import { Router, type IRouter } from "express";
 import rateLimit from "express-rate-limit";
+import { pool } from "@workspace/db";
 import { logger } from "../lib/logger.js";
+import { createDbCloudSpendStore } from "../lib/aiCloudSpendCap.js";
 import { requireSocialMutationAuth } from "../lib/socialMutationAuth.js";
 import {
   createNftAiGenerator,
@@ -38,6 +41,9 @@ function getGenerator(): NftAiGenerator {
   if (!generator) {
     generator = createNftAiGenerator(nftAiConfigFromEnv(), {
       log: (msg, meta) => logger.info(meta ?? {}, msg),
+      // Persisted global daily cloud spend cap (C2): survives restarts
+      // and is shared across instances; cloud fails closed without it.
+      cloudSpendStore: createDbCloudSpendStore(pool),
     });
   }
   return generator;
@@ -74,15 +80,28 @@ function sendError(res: any, err: unknown): void {
 }
 
 /* GET /nft/ai/status — availability probe (no auth, no side effects).
-   Minimal disclosure (F-5): only whether generation is available, not
-   which providers/engines are configured. */
+   Contract (C1): the Create Post + NFT panels enable provider options
+   from `providers` booleans and preselect `defaultProvider`; returning
+   only `available` left every option disabled (dead UI). Booleans only
+   — no keys, endpoints, spend counts or engine paths are disclosed. */
 router.get("/nft/ai/status", (_req, res) => {
   const avail = getGenerator().availability();
-  res.json({ available: avail.available });
+  const providers = {
+    termux: avail.providers?.termux === true,
+    flux: avail.providers?.flux === true,
+    openai: avail.providers?.openai === true,
+    ideogram: avail.providers?.ideogram === true,
+  };
+  res.json({
+    available: avail.available === true && Object.values(providers).some(Boolean),
+    providers,
+    defaultProvider: avail.defaultProvider ?? "termux",
+    ...(avail.available ? {} : { reason: avail.reason ?? "AI generation is unavailable on this server." }),
+  });
 });
 
 /* POST /nft/ai/generate — create job */
-router.post("/nft/ai/generate", createLimiter, (req, res) => {
+router.post("/nft/ai/generate", createLimiter, async (req, res) => {
   try {
     const gen = getGenerator();
     const body = (req.body ?? {}) as Record<string, unknown>;
@@ -115,7 +134,7 @@ router.post("/nft/ai/generate", createLimiter, (req, res) => {
       return;
     }
 
-    const job = gen.submit({ address, ip: req.ip ?? "unknown", prompt, style, provider, quality, size });
+    const job = await gen.submitAsync({ address, ip: req.ip ?? "unknown", prompt, style, provider, quality, size });
     res.status(202).json(job);
   } catch (err) {
     sendError(res, err);

@@ -23,6 +23,7 @@ import {
   buildPostContext, buildLikeContext, buildCommentContext,
   signSocialMutation, signCreatorProfileAction,
 } from "@/lib/signedChallenge";
+import { aiPollHeaders, extractPollToken, parseAiStatus } from "@/lib/aiImageGenerate";
 import { useToast } from "@/hooks/use-toast";
 import { MediaCapture } from "@/components/MediaCapture";
 
@@ -679,13 +680,11 @@ function AiGeneratePanel({ actorAddress, provider, onUse }: {
       .then(r => (r.ok ? r.json() : Promise.reject(new Error("status"))))
       .then(d => {
         if (cancelled) return;
-        setAvailable(!!d.available);
-        setUnavailableReason(d.reason ?? "");
-        if (d.providers) {
-          setProviders(d.providers);
-          const def = d.defaultProvider ?? "termux";
-          setProviderSel(d.providers[def] ? def : (Object.keys(d.providers).find(k => d.providers[k]) ?? "termux"));
-        }
+        const status = parseAiStatus(d);
+        setAvailable(status.available);
+        setUnavailableReason(status.reason);
+        setProviders(status.providers);
+        setProviderSel(status.defaultProvider);
       })
       .catch(() => { if (!cancelled) { setAvailable(false); setUnavailableReason("AI generation is unavailable right now."); } });
     return () => {
@@ -739,21 +738,25 @@ function AiGeneratePanel({ actorAddress, provider, onUse }: {
         return;
       }
       if (!res.ok) throw new Error(job.error ?? "Failed to start generation");
+      const pollToken = extractPollToken(job);
+      if (!job.jobId || !pollToken) throw new Error("Generation started without a poll token — please try again.");
       setPhase(job.status ?? "queued");
       setQueuePosition(job.queuePosition ?? 0);
-      poll(job.jobId, actorAddress);
+      poll(job.jobId, actorAddress, pollToken);
     } catch (err: any) {
       setPhase("error");
       setError(err?.message ?? "Generation failed");
     }
   }
 
-  function poll(jobId: string, address: string) {
+  function poll(jobId: string, address: string, pollToken: string) {
     if (pollRef.current) clearInterval(pollRef.current);
     const startedAt = Date.now();
     pollRef.current = setInterval(async () => {
       try {
-        const r = await fetch(`${API}/nft/ai/generate/${encodeURIComponent(jobId)}?address=${encodeURIComponent(address)}`);
+        const r = await fetch(`${API}/nft/ai/generate/${encodeURIComponent(jobId)}?address=${encodeURIComponent(address)}`, {
+          headers: aiPollHeaders(pollToken),
+        });
         const job = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(job.error ?? "Lost track of this generation job");
         setQueuePosition(job.queuePosition ?? 0);

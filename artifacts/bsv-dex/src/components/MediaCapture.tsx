@@ -18,8 +18,8 @@ import { useWalletStore } from "@/store/useWalletStore";
 import { signWalletMessage } from "@/lib/tradeAuth";
 import {
   AI_ASPECT_OPTIONS, AI_PROVIDER_OPTIONS, aiPhaseLabel, aiWaitHint,
-  buildAiGenerateBody, buildAiGenerateContext, effectiveSize, isEvmAddress,
-  pickDefaultProvider, providerOption, validateAiPrompt,
+  aiPollHeaders, buildAiGenerateBody, buildAiGenerateContext, effectiveSize,
+  extractPollToken, isEvmAddress, parseAiStatus, providerOption, validateAiPrompt,
   type AiAspect, type AiGenerateResult, type AiImageProvider, type AiJobPhase,
 } from "@/lib/aiImageGenerate";
 
@@ -370,12 +370,11 @@ function AIPanel({ preview, setPreview }: { preview: string; setPreview: (s: str
       .then(r => (r.ok ? r.json() : Promise.reject(new Error("status"))))
       .then(d => {
         if (cancelled) return;
-        setAvailable(!!d.available);
-        setUnavailableReason(d.reason ?? "");
-        if (d.providers) {
-          setProviders(d.providers);
-          setProviderSel(pickDefaultProvider(d.providers, d.defaultProvider));
-        }
+        const status = parseAiStatus(d);
+        setAvailable(status.available);
+        setUnavailableReason(status.reason);
+        setProviders(status.providers);
+        setProviderSel(status.defaultProvider);
       })
       .catch(() => {
         if (!cancelled) {
@@ -393,12 +392,14 @@ function AIPanel({ preview, setPreview }: { preview: string; setPreview: (s: str
   const selected = providerOption(providerSel);
   const size = effectiveSize(providerSel, aspect);
 
-  function poll(jobId: string, owner: string) {
+  function poll(jobId: string, owner: string, pollToken: string) {
     if (pollRef.current) clearInterval(pollRef.current);
     const startedAt = Date.now();
     pollRef.current = setInterval(async () => {
       try {
-        const r = await fetch(`${API}/nft/ai/generate/${encodeURIComponent(jobId)}?address=${encodeURIComponent(owner)}`);
+        const r = await fetch(`${API}/nft/ai/generate/${encodeURIComponent(jobId)}?address=${encodeURIComponent(owner)}`, {
+          headers: aiPollHeaders(pollToken),
+        });
         const job = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(job.error ?? "Lost track of this generation job");
         setQueuePosition(job.queuePosition ?? 0);
@@ -474,9 +475,11 @@ function AIPanel({ preview, setPreview }: { preview: string; setPreview: (s: str
         return;
       }
       if (!res.ok) throw new Error(job.error ?? "Failed to start generation");
+      const pollToken = extractPollToken(job);
+      if (!job.jobId || !pollToken) throw new Error("Generation started without a poll token — please try again.");
       setPhase(job.status ?? "queued");
       setQueuePosition(job.queuePosition ?? 0);
-      poll(job.jobId, actorAddress);
+      poll(job.jobId, actorAddress, pollToken);
     } catch (err: any) {
       setPhase("error");
       setError(err?.message ?? "Generation failed");
