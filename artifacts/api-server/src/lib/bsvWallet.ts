@@ -16,7 +16,7 @@ import * as secp from "@noble/secp256k1";
 import crypto from "node:crypto";
 import { db } from "@workspace/db";
 import { platformSettingsTable } from "@workspace/db/schema";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { logger } from "./logger.js";
 import { BSV_NET, getBsvNetworkConfig, type BsvNetwork } from "./bsvNetworkConfig.js";
 import { arcBroadcast } from "./arcBroadcaster.js";
@@ -103,6 +103,16 @@ export function wifToPrivKey(wif: string): Buffer {
   return buf.slice(1, 33);
 }
 
+function isValidCompressedWif(wif: string): boolean {
+  try {
+    const decoded = base58Decode(wif);
+    if (decoded.length !== 38 || decoded[33] !== 0x01) return false;
+    return dsha256(decoded.subarray(0, 34)).subarray(0, 4).equals(decoded.subarray(34));
+  } catch {
+    return false;
+  }
+}
+
 /** Derive P2PKH address from 32-byte private key */
 export function privKeyToAddress(privKey: Buffer): string {
   const pubKey = secp.getPublicKey(privKey, true); // compressed 33 bytes
@@ -141,16 +151,38 @@ export function isPaymail(addr: string): boolean {
 /* ── Persistent key storage ─────────────────────────────────────────────── */
 
 async function getSetting(key: string): Promise<string | null> {
-  try {
-    const rows = await db.select().from(platformSettingsTable).where(eq(platformSettingsTable.key, key));
-    return rows[0]?.value ?? null;
-  } catch { return null; }
+  const rows = await db.select().from(platformSettingsTable).where(eq(platformSettingsTable.key, key));
+  return rows[0]?.value ?? null;
 }
 
-async function setSetting(key: string, value: string) {
-  await db.insert(platformSettingsTable)
+async function insertSettingIfAbsent(key: string, value: string): Promise<boolean> {
+  const rows = await db.insert(platformSettingsTable)
     .values({ key, value })
-    .onConflictDoUpdate({ target: platformSettingsTable.key, set: { value, updatedAt: new Date() } });
+    .onConflictDoNothing({ target: platformSettingsTable.key })
+    .returning({ key: platformSettingsTable.key });
+  return rows.length > 0;
+}
+
+async function replaceSettingIfUnchanged(key: string, expected: string, value: string): Promise<boolean> {
+  const rows = await db.update(platformSettingsTable)
+    .set({ value, updatedAt: new Date() })
+    .where(and(
+      eq(platformSettingsTable.key, key),
+      eq(platformSettingsTable.value, expected),
+    ))
+    .returning({ key: platformSettingsTable.key });
+  return rows.length > 0;
+}
+
+async function ensureAddressSetting(address: string): Promise<void> {
+  await insertSettingIfAbsent("bsv_settlement_address", address);
+  const storedAddress = await getSetting("bsv_settlement_address");
+  if (!storedAddress) {
+    throw new Error("BSV settlement address metadata could not be persisted.");
+  }
+  if (storedAddress !== address) {
+    throw new Error("BSV settlement address metadata does not match its stored key; refusing to replace either value.");
+  }
 }
 
 export interface WalletInfo {
@@ -174,43 +206,93 @@ export async function getOrCreateWallet(): Promise<WalletInfo> {
     };
   }
 
-  // 2. Try DB
-  const storedValue = await getSetting("bsv_settlement_wif");
-  if (storedValue && storedValue.length > 50) {
-    const storedWif = decryptSettlementWif(storedValue);
-    if (!isServerSecretEnvelope(storedValue)) {
-      try {
-        await setSetting("bsv_settlement_wif", encryptSettlementWif(storedWif));
-      } catch {
-        logger.warn("BSV settlement wallet encryption key is not configured; plaintext row kept for now");
-      }
+  const walletFromWif = (wif: string): WalletInfo => {
+    if (!isValidCompressedWif(wif)) {
+      throw new Error("Stored BSV settlement wallet is invalid; refusing to replace it.");
     }
-    const privKey = wifToPrivKey(storedWif);
+    const privKey = wifToPrivKey(wif);
     return {
       address:    privKeyToAddress(privKey),
-      wif:        storedWif,
+      wif,
       pubKeyHex:  privKeyToPubKey(privKey).toString("hex"),
       privKeyHex: privKey.toString("hex"),
     };
+  };
+
+  const walletFromStoredValue = async (storedValue: string): Promise<WalletInfo> => {
+    const storedWif = decryptSettlementWif(storedValue);
+    const wallet = walletFromWif(storedWif);
+
+    // Legacy plaintext rows are migrated only if the value is still unchanged.
+    // A concurrent reader must never replace ciphertext that another process
+    // has already written.
+    if (!isServerSecretEnvelope(storedValue)) {
+      let encrypted: string | null = null;
+      try {
+        encrypted = encryptSettlementWif(storedWif);
+      } catch {
+        logger.warn("BSV settlement wallet legacy encryption was not updated; existing key was preserved");
+      }
+      if (encrypted) {
+        let migrated = false;
+        try {
+          migrated = await replaceSettingIfUnchanged(
+            "bsv_settlement_wif",
+            storedValue,
+            encrypted,
+          );
+        } catch {
+          logger.warn("BSV settlement wallet legacy persistence was not updated; existing key was preserved");
+        }
+        if (!migrated) {
+          const latest = await getSetting("bsv_settlement_wif");
+          if (latest === null) {
+            throw new Error("BSV settlement wallet disappeared during legacy-key migration.");
+          }
+          const latestWallet = walletFromWif(decryptSettlementWif(latest));
+          if (latestWallet.address !== wallet.address) {
+            throw new Error("BSV settlement wallet changed during legacy-key migration.");
+          }
+        }
+      }
+    }
+
+    await ensureAddressSetting(wallet.address);
+    return wallet;
+  };
+
+  // 2. Try DB
+  const storedValue = await getSetting("bsv_settlement_wif");
+  if (storedValue !== null) {
+    return walletFromStoredValue(storedValue);
   }
 
   // 3. Generate fresh key and persist it
   if (!loadCurrentServerEncryptionKey(BSV_SETTLEMENT_ENCRYPTION_KEY, BSV_SETTLEMENT_ENCRYPTION_KEY_NEXT).length) {
     throw new Error("BSV settlement encryption keys are not configured; refusing to store a new wallet key.");
   }
-  const privKey = crypto.randomBytes(32);
-  const wif     = privKeyToWif(privKey);
-  const address = privKeyToAddress(privKey);
-  await setSetting("bsv_settlement_wif",     encryptSettlementWif(wif));
-  await setSetting("bsv_settlement_address", address);
+  const candidateWif = privKeyToWif(crypto.randomBytes(32));
+  const encrypted = encryptSettlementWif(candidateWif);
+  let inserted: boolean;
+  try {
+    inserted = await insertSettingIfAbsent("bsv_settlement_wif", encrypted);
+  } catch (writeError) {
+    // The database may have committed before the connection failed. Read the
+    // persisted winner; never retry with an upsert or return an unpersisted key.
+    const persistedAfterWrite = await getSetting("bsv_settlement_wif");
+    if (persistedAfterWrite === null) throw writeError;
+    return walletFromStoredValue(persistedAfterWrite);
+  }
 
-  logger.info({ address }, "BSV settlement wallet generated — fund this address to enable on-chain broadcasting");
-  return {
-    address,
-    wif,
-    pubKeyHex:  privKeyToPubKey(privKey).toString("hex"),
-    privKeyHex: privKey.toString("hex"),
-  };
+  const persisted = await getSetting("bsv_settlement_wif");
+  if (persisted === null) {
+    throw new Error("BSV settlement key was not available after its insert; refusing to return an unpersisted wallet.");
+  }
+  const wallet = await walletFromStoredValue(persisted);
+  if (inserted) {
+    logger.info({ address: wallet.address }, "BSV settlement wallet generated — fund this address to enable on-chain broadcasting");
+  }
+  return wallet;
 }
 
 /* ── UTXO & balance from WhatsOnChain ───────────────────────────────────── */

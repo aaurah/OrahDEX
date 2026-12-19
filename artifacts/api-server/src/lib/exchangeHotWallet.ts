@@ -107,10 +107,23 @@ async function getSetting(key: string): Promise<string | null> {
   return rows[0]?.value ?? null;
 }
 
-async function setSetting(key: string, value: string) {
-  await db.insert(platformSettingsTable)
+async function insertSettingIfAbsent(key: string, value: string): Promise<boolean> {
+  const rows = await db.insert(platformSettingsTable)
     .values({ key, value })
-    .onConflictDoUpdate({ target: platformSettingsTable.key, set: { value, updatedAt: new Date() } });
+    .onConflictDoNothing({ target: platformSettingsTable.key })
+    .returning({ key: platformSettingsTable.key });
+  return rows.length > 0;
+}
+
+async function ensureAddressSetting(address: string): Promise<void> {
+  await insertSettingIfAbsent("exchange_hot_wallet_address", address);
+  const storedAddress = await getSetting("exchange_hot_wallet_address");
+  if (!storedAddress) {
+    throw new Error("Exchange hot wallet address metadata could not be persisted.");
+  }
+  if (storedAddress.toLowerCase() !== address.toLowerCase()) {
+    throw new Error("Exchange hot wallet address metadata does not match its stored key; refusing to replace either value.");
+  }
 }
 
 // ── Public API ─────────────────────────────────────────────────────────────────
@@ -133,12 +146,19 @@ export async function getOrCreateEvmHotWallet(): Promise<HotWalletInfo> {
     const stripped = s.startsWith("0x") ? s.slice(2) : s;
     return stripped.length === 64 && /^[0-9a-fA-F]+$/.test(stripped);
   };
-  const toAccount = (s: string): HotWalletInfo => {
+  const toAccount = (s: string, source: HotWalletInfo["source"] = "env"): HotWalletInfo => {
     const raw  = (s.startsWith("0x") ? s : `0x${s}`) as `0x${string}`;
     const pub  = secp.getPublicKey(Buffer.from(raw.slice(2), "hex"), false);
     const hash = keccak_256(pub.slice(1));
     const addr = checksumAddress(Buffer.from(hash.slice(-20)).toString("hex"));
-    return { privKeyHex: raw, address: addr, source: "env" };
+    return { privKeyHex: raw, address: addr, source };
+  };
+  const accountFromStored = (stored: string, source: HotWalletInfo["source"]): HotWalletInfo => {
+    try {
+      return toAccount(decrypt(stored), source);
+    } catch (error) {
+      throw new Error("Stored exchange hot wallet could not be decrypted; refusing to replace it.", { cause: error });
+    }
   };
 
   // 1a. Standard env var
@@ -170,25 +190,39 @@ export async function getOrCreateEvmHotWallet(): Promise<HotWalletInfo> {
   }
 
   // 2. DB (encrypted)
-  const stored = await getSetting("exchange_hot_wallet_key").catch(() => null);
-  if (stored) {
-    try {
-      const raw  = decrypt(stored) as `0x${string}`;
-      const pub  = secp.getPublicKey(Buffer.from(raw.slice(2), "hex"), false);
-      const hash = keccak_256(pub.slice(1));
-      const addr = checksumAddress(Buffer.from(hash.slice(-20)).toString("hex"));
-      return { privKeyHex: raw, address: addr, source: "db" };
-    } catch (error) {
-      throw new Error("Stored exchange hot wallet could not be decrypted; refusing to replace it.", { cause: error });
-    }
+  const stored = await getSetting("exchange_hot_wallet_key");
+  if (stored !== null) {
+    const wallet = accountFromStored(stored, "db");
+    await ensureAddressSetting(wallet.address);
+    return wallet;
   }
 
   // 3. Generate fresh keypair and persist (encrypted)
-  const { privKeyHex, address } = generateEvmKeypair();
-  await setSetting("exchange_hot_wallet_key",     encrypt(privKeyHex));
-  await setSetting("exchange_hot_wallet_address", address);
-  logger.info({ address }, "Exchange EVM hot wallet generated — fund this address to enable auto-withdrawals");
-  return { privKeyHex, address, source: "generated" };
+  const candidate = generateEvmKeypair();
+  const encrypted = encrypt(candidate.privKeyHex);
+  let inserted: boolean;
+  try {
+    inserted = await insertSettingIfAbsent("exchange_hot_wallet_key", encrypted);
+  } catch (writeError) {
+    // An insert can commit even if its connection fails before acknowledging.
+    // Read the winner instead of risking an upsert with a second key.
+    const persistedAfterWrite = await getSetting("exchange_hot_wallet_key");
+    if (persistedAfterWrite === null) throw writeError;
+    const wallet = accountFromStored(persistedAfterWrite, "db");
+    await ensureAddressSetting(wallet.address);
+    return wallet;
+  }
+  const persisted = await getSetting("exchange_hot_wallet_key");
+  if (persisted === null) {
+    throw new Error("Exchange hot wallet key was not available after its insert; refusing to return an unpersisted wallet.");
+  }
+  const wallet = accountFromStored(persisted, inserted && persisted === encrypted ? "generated" : "db");
+  await ensureAddressSetting(wallet.address);
+  const { privKeyHex, address } = wallet;
+  if (wallet.source === "generated") {
+    logger.info({ address }, "Exchange EVM hot wallet generated — fund this address to enable auto-withdrawals");
+  }
+  return { privKeyHex, address, source: wallet.source };
 }
 
 /** Returns just the address (no key) — safe to expose to admin UI */
