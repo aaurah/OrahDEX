@@ -201,10 +201,6 @@ export async function getOrderbookConfig(env: OrderbookEnv): Promise<OrderbookCo
     blockers,
   });
   const blockers: OrderbookConfig["blockers"] = [];
-  // Separate D1 matcher has not implemented the API pilot caps or allowlists.
-  if (env.EVM_ORDERBOOK_ESCROW_ENABLED === "true" && env.EVM_ORDERBOOK_MATCHING_ENABLED === "true" && env.EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED === "true") {
-    return unavailable([{ code: "matching_disabled", message: "Cloudflare matching is disabled for the API-only spot pilot." }]);
-  }
   if (env.EVM_ORDERBOOK_ESCROW_ENABLED !== "true") {
     blockers.push({ code: "escrow_disabled", message: "Wallet escrow is not enabled on this backend." });
   }
@@ -262,15 +258,9 @@ export async function getOrderbookConfig(env: OrderbookEnv): Promise<OrderbookCo
     if ((unresolved?.count ?? 0) > 0) {
       return unavailable([{ code: "settlements_need_review", message: "An unresolved settlement requires operator review." }]);
     }
-    return {
-      chainId: CHAIN_ID,
-      address: escrow,
-      feeBps: Number(feeBps),
-      available: true,
-      supportedPairs: [SYMBOL],
-      backend: "cloudflare-orderbook",
-      blockers: [],
-    };
+    // Read-only diagnostics may run, but the separate D1 matcher must never
+    // activate until it independently implements the API pilot safety policy.
+    return unavailable([{ code: "matching_disabled", message: "Cloudflare matching is disabled for the API-only spot pilot." }]);
   } catch {
     return unavailable([{ code: "verification_failed", message: "RPC, escrow or database verification could not be completed. Trading remains disabled." }]);
   }
