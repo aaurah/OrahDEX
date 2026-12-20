@@ -42,10 +42,13 @@ describe("wallet-owned EVM deployment manifest", function () {
     }
   });
 
-  it("does not give a privileged server owner control over escrowed funds", function () {
-    assert.doesNotMatch(contractSource, /function\s+(setFeeRecipient|setFeeBps|transferOwnership|setOwner)\s*\(/);
+  it("does not give a privileged owner control over escrowed funds", function () {
+    // Owner may rotate relayers and pause opening/settlement, but cannot
+    // change the fee recipient or redirect escrow; maker cancel is unpaused.
+    assert.doesNotMatch(contractSource, /function\s+(setFeeRecipient|setFeeBps|setOwner)\s*\(/);
     assert.match(contractSource, /address public immutable feeRecipient/);
     assert.match(contractSource, /msg\.sender != order\.maker/);
+    assert.match(contractSource, /if \(!isRelayer\[msg\.sender\]\) revert Unauthorized/);
   });
 
   it("requires the specified wallet for future deployment and an explicit broadcast opt-in", function () {
@@ -56,12 +59,17 @@ describe("wallet-owned EVM deployment manifest", function () {
 
   it("accepts the requested fee wallet as immutable deployment configuration in local tests", async function () {
     const escrowFactory = await ethers.getContractFactory("OrahDEXOrderbookEscrow");
-    const escrow = await escrowFactory.deploy(manifest.intendedFeeRecipientAndDeployer, 10);
+    const [, relayer] = await ethers.getSigners();
+    const escrow = await escrowFactory.deploy(
+      manifest.intendedFeeRecipientAndDeployer, 10, relayer.address,
+    );
     await escrow.waitForDeployment();
     assert.equal(
       (await escrow.feeRecipient()).toLowerCase(),
       manifest.intendedFeeRecipientAndDeployer.toLowerCase(),
     );
     assert.equal(await escrow.feeBps(), 10n);
+    assert.equal(await escrow.isRelayer(relayer.address), true);
+    assert.equal(await escrow.paused(), true); // E07: deploys paused
   });
 });

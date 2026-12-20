@@ -38,18 +38,47 @@ export const EVM_ORDERBOOK_RECOVERY_CURSOR_RETENTION_MS = 90 * 24 * 60 * 60 * 10
 
 export const ORDERBOOK_ESCROW_ABI = parseAbi([
   "function feeBps() view returns (uint16)",
+  "function feeRecipient() view returns (address)",
+  "function owner() view returns (address)",
+  "function pendingOwner() view returns (address)",
+  "function paused() view returns (bool)",
+  "function isRelayer(address) view returns (bool)",
   "function orders(bytes32) view returns (address maker,address baseToken,address quoteToken,uint256 originalBaseAmount,uint256 remainingBaseAmount,uint256 remainingEscrowAmount,uint256 limitPriceX18,uint64 expiresAt,uint8 side,bool active)",
   "function settledFills(bytes32) view returns (bool)",
-  "function openOrder(bytes32 orderId,uint8 side,address baseToken,address quoteToken,uint256 baseAmount,uint256 quoteAmount,uint256 limitPriceX18,uint64 expiresAt) payable",
+  "function settledFillHashes(bytes32) view returns (bytes32)",
+  "function deriveOrderId(address maker,bytes32 nonce) view returns (bytes32)",
+  "function openOrder(bytes32 nonce,uint8 side,address baseToken,address quoteToken,uint256 baseAmount,uint256 quoteAmount,uint256 limitPriceX18,uint64 expiresAt) payable",
   "function settle(bytes32 settlementId,bytes32 buyOrderId,bytes32 sellOrderId,uint256 baseAmount,uint256 grossQuoteAmount)",
+  "function cancel(bytes32 orderId)",
+  "function setRelayer(address relayer,bool authorised)",
+  "function pause()",
+  "function unpause()",
+  "function transferOwnership(address newOwner)",
+  "function acceptOwnership()",
   "event OrderOpened(bytes32 indexed orderId,address indexed maker,uint8 side,address baseToken,address quoteToken,uint256 baseAmount,uint256 escrowAmount,uint256 limitPriceX18,uint64 expiresAt)",
   "event OrderSettled(bytes32 indexed settlementId,bytes32 indexed buyOrderId,bytes32 indexed sellOrderId,address buyer,address seller,uint256 baseAmount,uint256 grossQuoteAmount,uint256 feeAmount)",
   "event OrderCancelled(bytes32 indexed orderId,address indexed maker,uint256 refundAmount)",
+  "event RelayerUpdated(address indexed relayer,bool authorised)",
+  "event Paused(address indexed account)",
+  "event Unpaused(address indexed account)",
+  "event OwnershipTransferStarted(address indexed currentOwner,address indexed pendingOwner)",
+  "event OwnershipTransferred(address indexed previousOwner,address indexed newOwner)",
 ]);
+// The relayer/pause/derived-ID selectors distinguish the authorised-settle
+// escrow from the legacy anyone-can-settle deployment, whose openOrder and
+// settle selectors are otherwise identical. A legacy contract must never be
+// reported as a verified settlement route.
 const REQUIRED_ORDERBOOK_WRITE_FUNCTIONS = [
   "openOrder(bytes32,uint8,address,address,uint256,uint256,uint256,uint64)",
   "settle(bytes32,bytes32,bytes32,uint256,uint256)",
   "cancel(bytes32)",
+  "isRelayer(address)",
+  "paused()",
+  "settledFillHashes(bytes32)",
+  "deriveOrderId(address,bytes32)",
+  "setRelayer(address,bool)",
+  "pause()",
+  "unpause()",
 ] as const;
 
 function hasRequiredOrderbookWriteFunctions(bytecode: Hex): boolean {
@@ -293,7 +322,7 @@ export async function getDeployedOrderbookEscrowConfig() {
     // Read-only probes require the deployed contract to expose the same order
     // state interface used for reconciliation. A generic escrow with feeBps()
     // alone must never appear as an orderbook settlement route.
-    await Promise.all([
+    const [, , paused, owner] = await Promise.all([
       client.readContract({
         address,
         abi: ORDERBOOK_ESCROW_ABI,
@@ -306,9 +335,40 @@ export async function getDeployedOrderbookEscrowConfig() {
         functionName: "settledFills",
         args: [ZERO_BYTES32],
       }),
+      client.readContract({
+        address,
+        abi: ORDERBOOK_ESCROW_ABI,
+        functionName: "paused",
+      }),
+      client.readContract({
+        address,
+        abi: ORDERBOOK_ESCROW_ABI,
+        functionName: "owner",
+      }),
     ]);
-    if (feeBps > 200n) return { chainId: CHAIN_ID, available: false as const };
-    return { chainId: CHAIN_ID, address, feeBps: Number(feeBps), available: true as const };
+    // E06: pin exact runtime bytecode + fee recipient/rate when configured;
+    // selector probes alone never prove the reviewed logic is deployed.
+    const pinnedHash = process.env.EVM_ORDERBOOK_ESCROW_RUNTIME_CODE_HASH?.trim().toLowerCase();
+    if (pinnedHash && keccak256(bytecode).toLowerCase() !== pinnedHash) {
+      return { chainId: CHAIN_ID, available: false as const };
+    }
+    const feeRecipient = await client.readContract({
+      address, abi: ORDERBOOK_ESCROW_ABI, functionName: "feeRecipient",
+    }).catch(() => ZERO_ADDRESS);
+    const expectedRecipient = process.env.EVM_ORDERBOOK_FEE_RECIPIENT?.trim();
+    if (expectedRecipient && (!isAddress(expectedRecipient) ||
+        feeRecipient.toLowerCase() !== expectedRecipient.toLowerCase())) {
+      return { chainId: CHAIN_ID, available: false as const };
+    }
+    if (BigInt(feeBps) !== 10n || owner === ZERO_ADDRESS) {
+      return { chainId: CHAIN_ID, available: false as const };
+    }
+    // A paused escrow stays readable for recovery/cancellation reconciliation;
+    // matching and new locks check `paused` separately below.
+    return {
+      chainId: CHAIN_ID, address, feeBps: Number(feeBps), owner, paused,
+      available: true as const,
+    };
   } catch {
     return { chainId: CHAIN_ID, available: false as const };
   }
@@ -322,6 +382,9 @@ export async function getEvmOrderbookEscrowConfig() {
   if (!deployed.available) {
     return { chainId: CHAIN_ID, available: false as const, relayerStatus: "not_checked" as const, reason: "escrow_not_verified" as const };
   }
+  if (deployed.paused) {
+    return { chainId: CHAIN_ID, available: false as const, relayerStatus: "not_checked" as const, reason: "escrow_paused" as const };
+  }
   let account: ReturnType<typeof getRelayerAccount>;
   try {
     account = getRelayerAccount();
@@ -331,6 +394,15 @@ export async function getEvmOrderbookEscrowConfig() {
   }
   try {
     const client = publicClient();
+    const authorised = await client.readContract({
+      address: deployed.address,
+      abi: ORDERBOOK_ESCROW_ABI,
+      functionName: "isRelayer",
+      args: [account.address],
+    });
+    if (!authorised) {
+      return { chainId: CHAIN_ID, available: false as const, relayerStatus: "relayer_unavailable" as const, reason: "relayer_not_authorised" as const };
+    }
     const relayerStatus = await checkOrderbookRelayerGasReserve(
       () => client.getBalance({ address: account.address }),
       () => client.getGasPrice(),
@@ -341,7 +413,7 @@ export async function getEvmOrderbookEscrowConfig() {
     if (relayerStatus !== "ready") {
       return { chainId: CHAIN_ID, available: false as const, relayerStatus, reason: "relayer_check_failed" as const };
     }
-    return { ...deployed, relayerStatus };
+    return { ...deployed, relayerStatus, relayerAddress: account.address };
   } catch {
     return { chainId: CHAIN_ID, available: false as const, relayerStatus: "relayer_unavailable" as const, reason: "relayer_check_failed" as const };
   }
@@ -361,7 +433,7 @@ export async function verifyEvmOrderLock(params: OnchainOrderLockParams): Promis
 
   const config = await getEvmOrderbookEscrowConfig();
   if (!config.available) throw new Error("Ethereum order escrow is not deployed and verified in app configuration");
-  const orderKey = keccak256(toBytes(params.nonce));
+  const orderKey = orderKeyFromNonce(params.nonce, params.walletAddress, config.address);
   const terms = orderTerms(params);
   const client = publicClient();
   const receipt = await client.getTransactionReceipt({ hash: params.txHash as Hex });
@@ -436,8 +508,15 @@ export async function verifyEvmOrderbookCancelTx(params: {
       !/^0x[0-9a-fA-F]{64}$/.test(params.txHash)) {
     throw new Error("Invalid Ethereum order cancellation proof");
   }
+  // E08: historical escrows are cancellation-only. They may prove a maker
+  // refund here but can never enter matching (config resolves only the
+  // current escrow). List them in EVM_ORDERBOOK_LEGACY_ESCROW_ADDRESSES.
   const configuredEscrow = getEscrowAddress();
-  if (!configuredEscrow || configuredEscrow.toLowerCase() !== params.escrowAddress.toLowerCase()) {
+  const legacyEscrows = (process.env.EVM_ORDERBOOK_LEGACY_ESCROW_ADDRESSES ?? "")
+    .split(",").map(v => v.trim()).filter(v => isAddress(v));
+  const approved = [configuredEscrow, ...legacyEscrows]
+    .filter(Boolean).map(v => String(v).toLowerCase());
+  if (!approved.includes(params.escrowAddress.toLowerCase())) {
     throw new Error("Cancellation contract does not match the configured Ethereum order escrow");
   }
   const client = publicClient();
@@ -919,21 +998,6 @@ export async function settleEvmOrderFill(params: {
   if (!pilot.allowed) throw new Error(pilot.code ?? "Spot pilot is disabled");
   const config = await getEvmOrderbookEscrowConfig();
   if (!config.available) throw new Error("Ethereum order escrow is not available");
-  const client = publicClient();
-  const wasSettled = await client.readContract({
-    address: config.address,
-    abi: ORDERBOOK_ESCROW_ABI,
-    functionName: "settledFills",
-    args: [params.settlementId],
-  });
-
-  if (wasSettled) {
-    const existing = await getConfirmedEvmOrderSettlement(params.settlementId);
-    if (!existing) throw new Error("Settlement is awaiting Ethereum confirmations");
-    await retainProof(existing.txHash);
-    return { txHash: existing.txHash, alreadySettled: true, feeAmount: existing.feeAmount };
-  }
-
   const baseAsset = assetDetails(params.base);
   const quoteAsset = assetDetails(params.quote);
   if (baseAsset.decimals !== 18 || quoteAsset.decimals !== 18) {
@@ -941,6 +1005,33 @@ export async function settleEvmOrderFill(params: {
   }
   const baseAmount = toUnits(params.baseAmount, baseAsset.decimals);
   const grossQuoteAmount = toUnits(params.grossQuoteAmount, quoteAsset.decimals, true);
+  const client = publicClient();
+  // E03: a used settlement ID is proof only for the exact fill parameters.
+  const expectedFillHash = keccak256(encodeAbiParameters(
+    parseAbiParameters("bytes32, bytes32, bytes32, uint256, uint256"),
+    [params.settlementId, params.buyOrderKey, params.sellOrderKey, baseAmount, grossQuoteAmount],
+  ));
+  const existingFillHash = await client.readContract({
+    address: config.address,
+    abi: ORDERBOOK_ESCROW_ABI,
+    functionName: "settledFillHashes",
+    args: [params.settlementId],
+  });
+  if (existingFillHash !== ZERO_BYTES32) {
+    if (existingFillHash.toLowerCase() !== expectedFillHash.toLowerCase()) {
+      throw new Error("Settlement ID conflict: existing fill parameters differ");
+    }
+    const existing = await getConfirmedEvmOrderSettlement(params.settlementId);
+    if (!existing ||
+        existing.buyOrderKey.toLowerCase() !== params.buyOrderKey.toLowerCase() ||
+        existing.sellOrderKey.toLowerCase() !== params.sellOrderKey.toLowerCase() ||
+        existing.baseAmount !== formatUnits(baseAmount, 18) ||
+        existing.grossQuoteAmount !== formatUnits(grossQuoteAmount, 18)) {
+      throw new Error("Settlement is awaiting Ethereum confirmations");
+    }
+    await retainProof(existing.txHash);
+    return { txHash: existing.txHash, alreadySettled: true, feeAmount: existing.feeAmount };
+  }
   const account = getRelayerAccount();
   const wallet = createWalletClient({ account, chain: mainnet, transport: http(getEthRpcUrl(), { timeout: 8_000, retryCount: 0 }) });
   const txHash = await serializedSettlementSubmission(async () => {
@@ -1039,7 +1130,17 @@ export async function getEvmSettlementTxStatus(txHash: Hex): Promise<"pending" |
   return receipt.status === "success" ? "confirmed" : "reverted";
 }
 
-export function orderKeyFromNonce(nonce: string): Hex {
-  return keccak256(toBytes(nonce));
+/**
+ * Maker-bound on-chain order ID, mirroring
+ * OrahDEXOrderbookEscrow.deriveOrderId(maker, keccak256(nonce)).
+ */
+export function orderKeyFromNonce(nonce: string, maker: string, escrowAddress: string): Hex {
+  return keccak256(encodeAbiParameters(
+    [
+      { type: "uint256" }, { type: "address" },
+      { type: "address" }, { type: "bytes32" },
+    ],
+    [BigInt(CHAIN_ID), escrowAddress as Address, maker as Address, keccak256(toBytes(nonce))],
+  ));
 }
 

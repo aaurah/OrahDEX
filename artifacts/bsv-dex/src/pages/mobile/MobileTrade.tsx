@@ -4,7 +4,7 @@ import { useLocation } from "wouter";
 import { CoinLogo } from "@/components/CoinLogo";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useSignMessage, useAccount, useBalance, useReadContract } from "wagmi";
-import { erc20Abi, formatUnits, keccak256, toBytes } from "viem";
+import { erc20Abi, formatUnits } from "viem";
 import { Bell, Star, Share2, AlignJustify, X, TrendingUp, CheckCircle2, AlertCircle, Info, Zap, Check, Wallet, Clock, ListOrdered, ChevronDown, ChevronRight, Plus, Minus, ShoppingCart, Link2, XCircle, ShieldCheck } from "lucide-react";
 import { Chart } from "@/components/trading/Chart";
 import { ChartTimeControls } from "@/components/trading/ChartTimeControls";
@@ -31,7 +31,7 @@ import { MIN_QUICK_FILL_QTY } from "@/lib/tradeConstants";
 import { useEscrow } from "@/hooks/useEscrow";
 import { LockFundsDialog } from "@/components/trading/LockFundsDialog";
 import { HtlcLockRecovery } from "@/components/trading/HtlcLockRecovery";
-import { hasEscrow, chainLabel, checkEscrowDeposit, readEscrowDeposit, resolveEscrowAsset, lockOrderbookOrder, cancelOrderbookOrder } from "@/lib/escrow";
+import { hasEscrow, chainLabel, checkEscrowDeposit, readEscrowDeposit, resolveEscrowAsset, lockOrderbookOrder, cancelOrderbookOrder, orderbookOrderKey } from "@/lib/escrow";
 import { cancelEvmOrderbookOrder, hasPendingEvmOrderbookCancellation, reconcileEvmOrderbookCancellation, retryPendingEvmOrderbookCancellations } from "@/lib/orderbookCancellation";
 import { OrderRetryButton } from "@/components/OrderRetryButton";
 import { SettlementPendingNotice, isPendingEvmOrder } from "@/components/SettlementPendingNotice";
@@ -2040,7 +2040,10 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
         }
         if (!serverHasOrder) {
           try {
-            const orderKey = keccak256(toBytes(orderNonce!));
+            const orderKey = orderbookOrderKey({
+              nonce: orderNonce!, maker: address,
+              escrowAddress: evmOrderbookConfig.address,
+            });
             await cancelOrderbookOrder({
               escrowAddress: evmOrderbookConfig.address,
               orderKey,

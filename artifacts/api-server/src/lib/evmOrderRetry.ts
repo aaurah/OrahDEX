@@ -1,6 +1,7 @@
 import { encodeFunctionData, encodeAbiParameters, keccak256, stringToHex, type Hex } from "viem";
 import {
-  getDeployedOrderbookEscrowConfig, ORDERBOOK_ESCROW_ABI, publicClient,
+  getDeployedOrderbookEscrowConfig, getEvmOrderbookEscrowConfig,
+  ORDERBOOK_ESCROW_ABI, publicClient,
 } from "./evmOrderbookEscrow.js";
 import { planEvmOrderbookFill } from "./orderMatchingAmounts.js";
 import { formatUnits } from "./money.js";
@@ -22,7 +23,12 @@ export async function retryPreparationContext() {
   if (process.env.EVM_ORDERBOOK_MATCHING_ENABLED !== "true") {
     throw new Error("Ethereum matching is paused. No transaction was prepared.");
   }
-  const config = await retryConfig();
+  // Settlement is relayer-only on-chain; preparation simulates as the
+  // authorised relayer and never prepares a user-submitted settle.
+  const config = await getEvmOrderbookEscrowConfig();
+  if (!config.available) {
+    throw new Error("Ethereum orderbook escrow is unavailable. No funds were moved.");
+  }
   return { config, block: await publicClient().getBlock() };
 }
 
@@ -105,10 +111,11 @@ export async function prepareRetry(
     buy.remaining, sell.remaining, fill.baseAmount, fill.quoteAmount,
   ]));
   const args = [settlementId, buyKey, sellKey, fill.baseAmount, fill.quoteAmount] as const;
-  // Read-only simulation. Never use the server's relayer to send this retry.
+  // Read-only simulation as the authorised relayer. The returned plan is
+  // informational; only the relayer can submit settle() on-chain.
   await client.simulateContract({
     address: config.address, abi: ORDERBOOK_ESCROW_ABI, functionName: "settle",
-    args, account: walletAddress as Hex,
+    args, account: config.relayerAddress,
   });
   const fee = fill.quoteAmount * BigInt(config.feeBps) / 10_000n;
   return {

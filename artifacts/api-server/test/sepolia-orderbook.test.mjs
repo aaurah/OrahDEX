@@ -57,10 +57,20 @@ function createScannerHarness({ failAtRequest, logChunks = new Map() } = {}) {
         "openOrder(bytes32,uint8,address,address,uint256,uint256,uint256,uint64)",
         "settle(bytes32,bytes32,bytes32,uint256,uint256)",
         "cancel(bytes32)",
+        "isRelayer(address)",
+        "paused()",
+        "settledFillHashes(bytes32)",
+        "deriveOrderId(address,bytes32)",
+        "setRelayer(address,bool)",
+        "pause()",
+        "unpause()",
       ].map(signature => toFunctionSelector(signature).slice(2)).join("")}`;
     },
     async readContract({ functionName }) {
-      if (functionName === "feeBps") return 25n;
+      if (functionName === "feeBps") return 10n;
+      if (functionName === "paused") return false;
+      if (functionName === "owner") return walletAddress;
+      if (functionName === "settledFills") return false;
       return [
         walletAddress,
         orderEvent.baseToken,

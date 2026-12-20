@@ -97,9 +97,13 @@ router.post("/orders/:id/retry-sync", async (req, res) => {
     if (events.length !== 1) throw new Error("Expected one verified orderbook settlement event.");
     const event = events[0]!;
     const transaction = await client.getTransaction({ hash: txHash as Hex });
-    if (transaction.to?.toLowerCase() !== config.address.toLowerCase() ||
-        ![event.buyer, event.seller].some(owner => owner.toLowerCase() === transaction.from.toLowerCase())) {
-      throw new Error("This proof must be a settlement sent by one of the order's wallets.");
+    const senderIsMaker = [event.buyer, event.seller]
+      .some(owner => owner.toLowerCase() === transaction.from.toLowerCase());
+    // E05: historical proof must survive relayer revocation. Authority is the
+    // confirmed OrderSettled event from the configured escrow plus the exact
+    // DB order/state checks below — not current relayer authorisation.
+    if (transaction.to?.toLowerCase() !== config.address.toLowerCase()) {
+      throw new Error("This proof must be a settlement sent to the configured escrow.");
     }
     if (![event.buyer, event.seller].some(owner => owner.toLowerCase() === walletAddress.toLowerCase())) {
       throw new Error("Settlement does not belong to the connected wallet.");

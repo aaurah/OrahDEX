@@ -1,5 +1,3 @@
-import { submitOrderbookRetry } from "./escrow";
-
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 const active = new Set<string>();
 export type RetryPlan = {
@@ -70,23 +68,12 @@ export async function confirmOrderRetry(params: {
     const saved = pendingRetry(plan.orderId, walletAddress);
     if (saved?.txHash) return await syncOrderRetry(plan.orderId, walletAddress, saved.txHash);
     if (saved) throw new Error("Check your wallet for the earlier request. Paste its transaction hash to sync; do not send another.");
-    // Fail before contacting the wallet if durable browser storage is unavailable.
-    localStorage.setItem(storageKey, JSON.stringify({ settlementId: plan.settlementId }));
-    try {
-      const hash = await submitOrderbookRetry({
-        ...plan, from: walletAddress, isOrahWallet: params.isOrahWallet,
-        onSubmitted: txHash => {
-          localStorage.setItem(storageKey, JSON.stringify({ settlementId: plan.settlementId, txHash }));
-          params.onSubmitted?.(txHash);
-        },
-      });
-      return await syncOrderRetry(plan.orderId, walletAddress, hash);
-    } catch (error: any) {
-      // Only an explicit wallet rejection proves there was no submission.
-      if (!pendingRetry(plan.orderId, walletAddress)?.txHash &&
-          (error?.code === 4001 || error?.code === "ACTION_REJECTED")) localStorage.removeItem(storageKey);
-      throw error;
-    }
+    // Relayer-only settlement: never open the wallet or write a submission
+    // marker for a settle the user cannot execute on-chain.
+    throw new Error(
+      "Ethereum escrow settlement is relayer-only. No wallet transaction was sent; " +
+      "the authorised relayer settles matched orders, and cancellation remains available.",
+    );
   } finally { active.delete(storageKey); }
 }
 export function clearUnsentRetry(orderId: string, walletAddress: string) {

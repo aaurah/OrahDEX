@@ -20,10 +20,20 @@ function fixture(overrides: Record<string, string> = {}, unresolved = 0) {
   globalThis.fetch = async (input, init) => {
     const incoming = input instanceof Request ? input : new Request(input, init);
     assert.equal(incoming.url, "https://rpc.fixture.invalid/");
-    const request = await incoming.json() as { id: number; method: string };
+    const request = await incoming.json() as { id: number; method: string; params?: Array<{ data?: string }> };
     calls.push(request.method);
     assert.ok(Object.hasOwn(results, request.method), `Only fixture read methods allowed: ${request.method}`);
-    return Response.json({ jsonrpc: "2.0", id: request.id, result: results[request.method] });
+    // eth_call answers depend on the selector: feeBps=10, paused=false,
+    // owner=non-zero, isRelayer=true. A single word is not a valid bool.
+    let result = results[request.method];
+    if (request.method === "eth_call") {
+      const selector = String(request.params?.[0]?.data ?? "").slice(0, 10);
+      result = selector === "0x5c975abb" ? word(0n)
+        : selector === "0x8da5cb5b" ? word(BigInt(`0x${"3".repeat(40)}`))
+        : selector === "0x541d5548" ? word(1n)
+        : (overrides.eth_call ?? word(10n));
+    }
+    return Response.json({ jsonrpc: "2.0", id: request.id, result });
   };
   const env = {
     // Deterministic test-only key, never used against any real network.

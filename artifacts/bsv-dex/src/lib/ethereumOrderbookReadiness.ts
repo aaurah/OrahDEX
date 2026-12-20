@@ -14,6 +14,8 @@ export interface TradingReadinessResponse {
       | "matching_disabled"
       | "escrow_not_verified"
       | "relayer_not_configured"
+      | "relayer_not_authorised"
+      | "escrow_paused"
       | "relayer_gas_low"
       | "relayer_check_failed"
       | null;
@@ -67,6 +69,8 @@ const ORDERBOOK_REASON_LABELS: Record<string, string> = {
   matching_disabled: "Ethereum wallet order matching is disabled or paused by admin.",
   escrow_not_verified: "The Ethereum escrow contract could not be verified on Mainnet.",
   relayer_not_configured: "The Ethereum settlement relayer signing key is not configured on the server.",
+  relayer_not_authorised: "The Ethereum settlement relayer is not authorised on the escrow contract.",
+  escrow_paused: "Ethereum escrow settlement is paused by the contract owner. Cancellation remains available.",
   relayer_gas_low: "The Ethereum settlement relayer wallet has too little ETH for gas.",
   relayer_check_failed: "Ethereum relayer readiness could not be checked.",
 };
@@ -167,6 +171,12 @@ export function getEthereumOrderbookBlockerMessage(
     return "Ethereum Mainnet RPC or escrow contract interface verification failed.";
   }
   if (!activation.relayerGasReady) {
+    if (activation.relayerReason === "escrow_paused") {
+      return "Ethereum escrow settlement is paused by the contract owner. New orders are disabled; cancellation remains available.";
+    }
+    if (activation.relayerReason === "relayer_not_authorised") {
+      return "The Ethereum settlement relayer is not authorised on the escrow contract. Wallet trading stays disabled until the contract owner authorises it.";
+    }
     if (activation.relayerReason === "relayer_not_configured") {
       return "The Ethereum settlement relayer signing key is not configured on the server. Wallet trading stays disabled until an operator sets it.";
     }
