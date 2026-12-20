@@ -226,8 +226,26 @@ export interface PersistedAiJob {
 }
 
 export interface AiJobStore {
-  create: (job: PersistedAiJob) => Promise<void>;
-  update: (job: PersistedAiJob) => Promise<void>;
+  /** Insert only; false = a row with this id already exists. */
+  create: (job: PersistedAiJob) => Promise<boolean | void>;
+  /**
+   * Conditional transition (AI04): apply only when the stored status is
+   * in expectedStatuses (when given) and never overwrite a terminal
+   * state with a different state. False = a newer/terminal writer won;
+   * the stale update was discarded, not applied.
+   */
+  update: (job: PersistedAiJob, expectedStatuses?: readonly NftAiJobStatus[]) => Promise<boolean | void>;
+  /**
+   * Atomically reserve global cloud spend AND insert the job in one
+   * DB transaction (AI04): either both commit or neither does, so a
+   * failed job insert cannot leave an orphaned reservation and a
+   * refused reservation cannot leave an unreserved paid job.
+   * False = cap reached (nothing written).
+   */
+  createWithReservation?: (
+    job: PersistedAiJob,
+    reservation: { day: string; costUsd: number; capUsd: number },
+  ) => Promise<boolean>;
   get: (jobId: string) => Promise<PersistedAiJob | null>;
   /** Atomically claim a queued job for execution (queued -> generating).
    *  False = another instance already owns it; never run it twice. */
@@ -394,6 +412,11 @@ interface InternalJob {
   result?: { imageDataUri: string; metadata: NftAiMetadata };
   error?: string;
   pollTokenHash: string;
+  /** AI04: terminal state is durably stored (or no store is wired).
+   *  Until true the job is retained in memory and persistence is
+   *  retried — a paid result must not be pruned while its only copy
+   *  is in this process. */
+  terminalPersisted?: boolean;
 }
 
 function expandHome(p: string): string {
@@ -587,7 +610,8 @@ export function createNftAiGenerator(
     for (const [id, job] of jobs) {
       // Only finished jobs expire: a queued job behind slow local jobs
       // must not be pruned before it ever runs.
-      if (job.expiresAtMs <= t && (job.status === "done" || job.status === "error")) {
+      if (job.expiresAtMs <= t && (job.status === "done" || job.status === "error") &&
+          job.terminalPersisted !== false) {
         jobs.delete(id);
         const idx = queue.indexOf(id);
         if (idx >= 0) queue.splice(idx, 1);
@@ -606,7 +630,7 @@ export function createNftAiGenerator(
     if (retainedBytes > MAX_RETAINED_RESULT_BYTES || jobs.size > MAX_RETAINED_JOBS) {
       for (const [id, job] of jobs) {
         if (retainedBytes <= MAX_RETAINED_RESULT_BYTES && jobs.size <= MAX_RETAINED_JOBS) break;
-        if (job.status === "done" || job.status === "error") {
+        if ((job.status === "done" || job.status === "error") && job.terminalPersisted !== false) {
           retainedBytes -= job.result?.imageDataUri.length ?? 0;
           jobs.delete(id);
         }
@@ -816,16 +840,73 @@ export function createNftAiGenerator(
   function fromPersisted(job: PersistedAiJob): InternalJob {
     return { ...job };
   }
-  /** Best-effort status/result persistence (AI04). Create + claim are
-   *  the fail-closed gates; a failed transition update is logged and
-   *  the final update in pump() retries with the terminal state. */
-  async function persistJob(job: InternalJob): Promise<void> {
-    if (!deps.jobStore) return;
-    try {
-      await deps.jobStore.update(toPersisted(job));
-    } catch (err: any) {
-      log("nft-ai: job persistence update failed", { jobId: job.id, err: err?.message });
+  const TERMINAL: readonly NftAiJobStatus[] = ["done", "error"];
+  const NON_TERMINAL: readonly NftAiJobStatus[] = ["queued", "enhancing", "generating"];
+  // Jobs whose terminal state is not yet durably stored; retried in
+  // the background and on recovery until the store accepts them.
+  const pendingTerminalPersist = new Map<string, ReturnType<typeof setTimeout>>();
+
+  function scheduleTerminalPersistRetry(job: InternalJob): void {
+    if (pendingTerminalPersist.has(job.id)) return;
+    const timer = setTimeout(() => {
+      pendingTerminalPersist.delete(job.id);
+      void persistJob(job);
+    }, 5_000);
+    // Never keep the process alive just to retry persistence.
+    (timer as any)?.unref?.();
+    pendingTerminalPersist.set(job.id, timer);
+  }
+
+  /**
+   * Conditional status/result persistence (AI04). Returns true when
+   * the stored row now reflects this state (or a terminal writer
+   * already won — the stale write is discarded by the store).
+   * Terminal states are retried with backoff and then in the
+   * background; until one succeeds the job stays in memory
+   * (terminalPersisted=false) so polls on this instance still serve
+   * the result and pruneExpired cannot evict the only copy.
+   * Residual risk, documented: if this process dies while the DB is
+   * unreachable after a paid provider call succeeded, that result
+   * cannot be recovered — providers here offer no result retrieval
+   * by job id, and re-running could double-charge.
+   */
+  async function persistJob(job: InternalJob): Promise<boolean> {
+    if (!deps.jobStore) {
+      if (TERMINAL.includes(job.status)) job.terminalPersisted = true;
+      return true;
     }
+    const terminal = TERMINAL.includes(job.status);
+    // A writer may only move a job forward: non-terminal writes apply
+    // over non-terminal rows; terminal writes apply over non-terminal
+    // rows or the same terminal state (expiry extension).
+    const expected: readonly NftAiJobStatus[] = terminal
+      ? [...NON_TERMINAL, job.status]
+      : NON_TERMINAL;
+    const attempts = terminal ? 4 : 1;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      try {
+        const applied = await deps.jobStore.update(toPersisted(job), expected);
+        if (applied === false) {
+          log("nft-ai: job persistence superseded by newer state", { jobId: job.id, status: job.status });
+        }
+        if (terminal) {
+          job.terminalPersisted = true;
+          const timer = pendingTerminalPersist.get(job.id);
+          if (timer) { clearTimeout(timer); pendingTerminalPersist.delete(job.id); }
+        }
+        return true;
+      } catch (err: any) {
+        log("nft-ai: job persistence update failed", { jobId: job.id, attempt, err: err?.message });
+        if (attempt + 1 < attempts) {
+          await new Promise((r) => setTimeout(r, 100 * 3 ** attempt));
+        }
+      }
+    }
+    if (terminal) {
+      job.terminalPersisted = false;
+      scheduleTerminalPersistRetry(job);
+    }
+    return false;
   }
 
   async function runJob(job: InternalJob): Promise<void> {
@@ -875,7 +956,14 @@ export function createNftAiGenerator(
           }
           job.reservedDay = executionDay;
         }
-        await persistJob(job);
+        // AI04: the pre-provider state (generating + reservation day)
+        // must be durable before any paid call. If the store is
+        // unreachable, abort now — paying first and persisting later
+        // is exactly how a result becomes irrecoverable.
+        if (deps.jobStore && !(await persistJob(job))) {
+          throw new NftAiError(503, "JOB_PERSISTENCE_UNAVAILABLE",
+            "AI generation is unavailable right now. Please try again later.");
+        }
         const imageDataUri = await generateCloudImage(job, metadata.enhancedPrompt);
         job.result = { imageDataUri, metadata };
         job.status = "done";
@@ -999,6 +1087,11 @@ export function createNftAiGenerator(
    *  two instances executing the same (possibly paid) job. */
   async function recoverPersistedJobs(): Promise<number> {
     if (!deps.jobStore) return 0;
+    // Flush any terminal states this instance could not persist
+    // earlier (DB outage) before recovering queued work.
+    for (const job of jobs.values()) {
+      if (job.terminalPersisted === false) await persistJob(job);
+    }
     await deps.jobStore.pruneExpired(now()).catch(() => 0);
     // Jobs stale beyond a full TTL past expiry belong to a crashed
     // instance; terminal-error them instead of polling forever.
@@ -1179,6 +1272,35 @@ export function createNftAiGenerator(
   function submitAsync(params: SubmitParams): Promise<NftAiJobView> {
     const run = async (): Promise<NftAiJobView> => {
       const prep = prepareSubmit(params);
+      // AI04: when the store can do it, reserve spend and insert the
+      // job in ONE transaction — no orphaned reservation if the
+      // insert fails, no unreserved job if the cap refuses.
+      if (prep.provider !== "termux" && deps.jobStore?.createWithReservation) {
+        const { job, pollToken } = buildJob(params, prep, prep.day);
+        let created: boolean;
+        try {
+          created = await deps.jobStore.createWithReservation(toPersisted(job), {
+            day: prep.day,
+            costUsd: prep.reservedCostUsd,
+            capUsd: config.cloudGlobalDailyCapUsd ?? 0,
+          });
+        } catch (err: any) {
+          log("nft-ai: transactional reserve+create failed, refusing cloud job", { err: err?.message });
+          throw new NftAiError(
+            503,
+            "JOB_PERSISTENCE_UNAVAILABLE",
+            "AI generation is unavailable right now. Please try again later.",
+          );
+        }
+        if (!created) {
+          throw new NftAiError(
+            429,
+            "CLOUD_GLOBAL_DAILY_CAP",
+            "Daily cloud generation budget reached. Use the free local engine or try tomorrow.",
+          );
+        }
+        return activateJob(params, prep, job, pollToken);
+      }
       let reservedDay: string | null = null;
       if (prep.provider !== "termux") {
         // availability() in prepareSubmit already refused unpriced
@@ -1225,7 +1347,8 @@ export function createNftAiGenerator(
         // to another instance can still find the job and its result.
         // Failure fails closed: no instance-local paid job.
         try {
-          await deps.jobStore.create(toPersisted(job));
+          const inserted = await deps.jobStore.create(toPersisted(job));
+          if (inserted === false) throw new Error("job id already exists");
         } catch (err: any) {
           log("nft-ai: job persistence failed, refusing job", { err: err?.message });
           throw new NftAiError(

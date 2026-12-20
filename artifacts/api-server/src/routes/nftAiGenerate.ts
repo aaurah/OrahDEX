@@ -51,9 +51,19 @@ function getGenerator(): NftAiGenerator {
       jobStore: createDbAiJobStore(pool),
     });
     if (typeof generator.recoverPersistedJobs === "function") {
-      void generator.recoverPersistedJobs().catch((err) =>
-        logger.warn({ err: err?.message }, "NFT AI persisted job recovery failed"),
-      );
+      // AI04: retry recovery with backoff — a DB outage at startup
+      // must not strand queued persisted jobs until the next restart.
+      const gen = generator;
+      const attemptRecovery = (attempt: number): void => {
+        void gen.recoverPersistedJobs().catch((err) => {
+          logger.warn({ err: err?.message, attempt }, "NFT AI persisted job recovery failed");
+          if (attempt < 6) {
+            const timer = setTimeout(() => attemptRecovery(attempt + 1), 5_000 * 2 ** attempt);
+            timer.unref?.();
+          }
+        });
+      };
+      attemptRecovery(0);
     }
   }
   return generator;

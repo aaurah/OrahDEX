@@ -20,6 +20,7 @@ async function loadModule(relPath) {
       require(name) {
         if (name.startsWith("node:")) return nodeRequire(name);
         if (name === "cors") return cors;
+        if (name === "./aiCloudSpendCap.js") return spendCapLib;
         throw new Error(`unexpected require ${name}`);
       },
     },
@@ -27,6 +28,7 @@ async function loadModule(relPath) {
   return exports;
 }
 
+const spendCapLib = await loadModule("../src/lib/aiCloudSpendCap.ts");
 const lib = await loadModule("../src/lib/nftAiGenerator.ts");
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("ai01-05")]);
 const ADDR = "0x1111111111111111111111111111111111111111";
@@ -63,8 +65,19 @@ function fakeJobStore() {
   const rows = new Map();
   return {
     rows,
-    async create(job) { if (!rows.has(job.id)) rows.set(job.id, structuredClone(job)); },
-    async update(job) { rows.set(job.id, structuredClone(job)); },
+    async create(job) {
+      if (rows.has(job.id)) return false;
+      rows.set(job.id, structuredClone(job));
+      return true;
+    },
+    async update(job, expectedStatuses) {
+      const existing = rows.get(job.id);
+      if (!existing) return false;
+      if (["done", "error"].includes(existing.status) && existing.status !== job.status) return false;
+      if (expectedStatuses && !expectedStatuses.includes(existing.status)) return false;
+      rows.set(job.id, structuredClone(job));
+      return true;
+    },
     async get(id) { const j = rows.get(id); return j ? structuredClone(j) : null; },
     async claim(id) {
       const j = rows.get(id);
@@ -370,6 +383,142 @@ test("AI04: DB job store SQL — hash-only, atomic claim, queued recovery, prune
   assert.equal(loaded.reservedDay, "2026-12-20");
   assert.equal(loaded.result.metadata.title, "Fox");
   assert.equal(await store.pruneExpired(Date.UTC(2026, 11, 21)), 3);
+});
+
+test("AI04: terminal persistence is retried, result retained locally, stale writers cannot overwrite done", async () => {
+  const jobStore = fakeJobStore();
+  const realUpdate = jobStore.update.bind(jobStore);
+  let terminalFailures = 2;
+  jobStore.update = async (job, expected) => {
+    if (job.status === "done" && terminalFailures > 0) {
+      terminalFailures--;
+      throw new Error("db down");
+    }
+    return realUpdate(job, expected);
+  };
+  const g = gen({ falApiKey: "k" }, okFlux, { jobStore });
+  const sub = await g.submitAsync({ address: ADDR, ip: "1.1.1.1", prompt: "a fox", style: "anime", provider: "flux" });
+  const done = await waitJob(g, sub.jobId);
+  assert.equal(done.status, "done");
+  assert.match(done.result.imageDataUri, /^data:image\/png;base64,/);
+  // Retries eventually landed the terminal state in shared storage:
+  // a fresh instance (restart) serves the paid result.
+  for (let i = 0; i < 100 && jobStore.rows.get(sub.jobId)?.status !== "done"; i++) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.equal(jobStore.rows.get(sub.jobId).status, "done");
+  const g2 = gen({ falApiKey: "k" }, okFlux, { jobStore });
+  assert.equal((await g2.getJobAsync(sub.jobId, ADDR)).status, "done");
+  // Stale writer: an old generating/error snapshot cannot clobber done.
+  const stale = { ...jobStore.rows.get(sub.jobId), status: "error", error: "stale", result: undefined };
+  assert.equal(await jobStore.update(stale, ["queued", "enhancing", "generating", "error"]), false);
+  assert.equal(jobStore.rows.get(sub.jobId).status, "done");
+  assert.ok(jobStore.rows.get(sub.jobId).result);
+});
+
+test("AI04: pre-provider persistence failure aborts before the paid call", async () => {
+  const jobStore = fakeJobStore();
+  const realUpdate = jobStore.update.bind(jobStore);
+  jobStore.update = async (job, expected) => {
+    if (job.status === "generating") throw new Error("db down");
+    return realUpdate(job, expected);
+  };
+  let fetches = 0;
+  const counting = async () => { fetches++; return okFlux(); };
+  const g = gen({ falApiKey: "k" }, counting, { jobStore });
+  const sub = await g.submitAsync({ address: ADDR, ip: "1.1.1.1", prompt: "a fox", style: "anime", provider: "flux" });
+  const job = await waitJob(g, sub.jobId);
+  assert.equal(job.status, "error");
+  assert.equal(fetches, 0, "provider must not be paid when durable state cannot be written");
+});
+
+test("AI04: reservation + job creation are transactional; cap refusal writes nothing", async () => {
+  const jobStore = fakeJobStore();
+  const spend = fakeSpendStore();
+  let txCalls = 0;
+  jobStore.createWithReservation = async (job, reservation) => {
+    txCalls++;
+    if (reservation.costUsd > reservation.capUsd) return false;
+    if (jobStore.rows.has(job.id)) throw new Error("job id already exists");
+    jobStore.rows.set(job.id, structuredClone(job));
+    return true;
+  };
+  const g = gen({ falApiKey: "k" }, okFlux, { jobStore, cloudSpendStore: spend });
+  const sub = await g.submitAsync({ address: ADDR, ip: "1.1.1.1", prompt: "a fox", style: "anime", provider: "flux" });
+  assert.equal(txCalls, 1);
+  assert.equal(spend.calls.length, 0, "separate reserve must not run alongside the transaction");
+  assert.equal((await waitJob(g, sub.jobId)).status, "done");
+
+  const capped = gen({ falApiKey: "k", cloudGlobalDailyCapUsd: 0.01 }, okFlux, { jobStore, cloudSpendStore: spend });
+  await assert.rejects(
+    () => capped.submitAsync({ address: ADDR2, ip: "2.2.2.2", prompt: "a fox", style: "anime", provider: "flux" }),
+    (e) => e.status === 429 && e.code === "CLOUD_GLOBAL_DAILY_CAP",
+  );
+  assert.equal(jobStore.rows.size, 1, "cap refusal must not leave an unreserved job row");
+});
+
+test("AI04: DB store conditional update + transactional reserve/create SQL", async () => {
+  const storeLib = await loadModule("../src/lib/aiJobStore.ts");
+  const queries = [];
+  let insertRows = [{ id: "job-1" }];
+  const txClient = {
+    async query(text, params) {
+      queries.push({ text, params, tx: true });
+      if (/CREATE TABLE|CREATE INDEX/.test(text)) return { rows: [] };
+      if (/ai_cloud_spend_daily/.test(text)) return { rows: [{ day: "2026-12-20" }] };
+      if (/INSERT INTO ai_generation_jobs/.test(text)) return { rows: insertRows };
+      return { rows: [] };
+    },
+    release() { queries.push({ text: "RELEASE", tx: true }); },
+  };
+  const client = {
+    async query(text, params) {
+      queries.push({ text, params });
+      if (/CREATE TABLE|CREATE INDEX/.test(text)) return { rows: [] };
+      if (/UPDATE ai_generation_jobs/.test(text)) return { rows: [{ id: "job-1" }] };
+      return { rows: [] };
+    },
+    async connect() { return txClient; },
+  };
+  const store = storeLib.createDbAiJobStore(client);
+  const job = {
+    id: "job-1", owner: ADDR, prompt: "a fox", style: "anime", provider: "flux",
+    quality: "high", size: "1024x1024", seed: 7, status: "done",
+    pollTokenHash: "b".repeat(64), estimatedCostUsd: 0.05, reservedCostUsd: 0.1,
+    reservedDay: "2026-12-20", createdAtMs: Date.UTC(2026, 11, 20), expiresAtMs: Date.UTC(2026, 11, 20, 1),
+    result: { imageDataUri: "data:image/png;base64,AA==", metadata: { title: "Fox" } },
+  };
+  assert.equal(await store.update(job, ["queued", "enhancing", "generating", "done"]), true);
+  const upd = queries.find((q) => /UPDATE ai_generation_jobs SET/.test(q.text));
+  assert.match(upd.text, /status NOT IN \('done', 'error'\) OR status = \$9/);
+  assert.match(upd.text, /status = ANY\(\$20::text\[\]\)/);
+  assert.ok(!/INSERT INTO ai_generation_jobs/.test(upd.text), "update must never upsert");
+
+  queries.length = 0;
+  assert.equal(await store.createWithReservation(
+    { ...job, status: "queued", result: undefined },
+    { day: "2026-12-20", costUsd: 0.1, capUsd: 5 },
+  ), true);
+  const txTexts = queries.filter((q) => q.tx).map((q) => q.text);
+  assert.equal(txTexts[0], "BEGIN");
+  assert.ok(txTexts.some((t) => /ai_cloud_spend_daily/.test(t)), "reservation inside transaction");
+  assert.ok(txTexts.some((t) => /INSERT INTO ai_generation_jobs/.test(t)), "job insert inside transaction");
+  assert.ok(txTexts.includes("COMMIT"));
+  assert.equal(txTexts.at(-1), "RELEASE");
+
+  // Insert conflict rolls the reservation back with the job.
+  insertRows = [];
+  queries.length = 0;
+  await assert.rejects(
+    () => store.createWithReservation(
+      { ...job, status: "queued", result: undefined },
+      { day: "2026-12-20", costUsd: 0.1, capUsd: 5 },
+    ),
+    /already exists/,
+  );
+  const rollbackTexts = queries.filter((q) => q.tx).map((q) => q.text);
+  assert.ok(rollbackTexts.includes("ROLLBACK"));
+  assert.ok(!rollbackTexts.includes("COMMIT"));
 });
 
 /* AI05 — budget-disabled availability */
