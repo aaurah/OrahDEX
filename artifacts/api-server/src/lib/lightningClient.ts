@@ -220,7 +220,13 @@ export async function sendPayment(params: {
   };
 
   if (data.payment_error) {
-    throw new Error(`Lightning payment error: ${data.payment_error}`);
+    // LND returned a terminal payment_error: the payment definitively
+    // did not succeed, so the caller may refund. Every other failure
+    // (timeout, transport, HTTP error) is ambiguous — the payment may
+    // have succeeded — and must go to reconciliation, never refund.
+    const err = new Error(`Lightning payment error: ${data.payment_error}`) as Error & { code?: string };
+    err.code = "LND_PAYMENT_DEFINITELY_FAILED";
+    throw err;
   }
 
   const feeSat = parseInt(data.payment_route?.total_fees ?? "0", 10) || 0;

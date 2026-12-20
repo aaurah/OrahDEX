@@ -150,6 +150,8 @@ export function spotReadinessStatus(env = {}) {
           perUserOverrides: Object.keys(limits.perUser).length,
           pairAllowlistSize: limits.pairAllowlist.length,
           userAllowlistSize: limits.userAllowlist.length,
+          maxWalletAggregateNotional: limits.maxWalletAggregateNotional,
+          maxSystemAggregateNotional: limits.maxSystemAggregateNotional,
         },
     note: "Flags default off and never resurrect hard-disabled paths (CR-1 futures/staking/LP/P2P, removed deposit endpoints, paused watchers).",
   };
@@ -372,6 +374,21 @@ export function parseSpotLimitConfig(env = {}) {
     "SPOT_TRADING_USER_ALLOWLIST",
   );
   if (userAllowlist.error) return { error: userAllowlist.error };
+  // R10 aggregate exposure caps: cumulative executed notional per wallet
+  // and system-wide. Unset = not configured (pilot refuses); "0" is never
+  // unlimited here — an aggregate cap of zero would be a silent no-trade
+  // or, misread, an unlimited pilot, so it fails closed as malformed.
+  const parseAggregate = (name) => {
+    const text = env[name];
+    if (text == null || String(text).trim() === "") return { raw: null };
+    const raw = parseCapValue(String(text).trim());
+    if (raw === null || raw === 0n) return { error: `${name} must be an explicit finite nonzero decimal.` };
+    return { raw };
+  };
+  const walletAggregate = parseAggregate("SPOT_MAX_WALLET_AGGREGATE_NOTIONAL");
+  if (walletAggregate.error) return { error: walletAggregate.error };
+  const systemAggregate = parseAggregate("SPOT_MAX_SYSTEM_AGGREGATE_NOTIONAL");
+  if (systemAggregate.error) return { error: systemAggregate.error };
   return {
     error: null,
     maxOrderNotionalRaw,
@@ -380,6 +397,10 @@ export function parseSpotLimitConfig(env = {}) {
     perUser: perUser.map,
     pairAllowlist: pairAllowlist.list,
     userAllowlist: userAllowlist.list,
+    maxWalletAggregateNotionalRaw: walletAggregate.raw,
+    maxWalletAggregateNotional: walletAggregate.raw === null ? null : formatRawDecimal(walletAggregate.raw),
+    maxSystemAggregateNotionalRaw: systemAggregate.raw,
+    maxSystemAggregateNotional: systemAggregate.raw === null ? null : formatRawDecimal(systemAggregate.raw),
   };
 }
 
@@ -453,7 +474,7 @@ export function evaluateOrderLimits({ symbol, walletAddress, quantity, price } =
 // unlisted pair/user, or a missing party all yield maxFillQuantity "0".
 
 export function planExecutionCappedFill(
-  { symbol, parties, fillQuantity, fillPrice } = {},
+  { symbol, parties, fillQuantity, fillPrice, systemAggregatePriorNotional } = {},
   env = {},
 ) {
   const refuse = (code, error) => ({
@@ -494,6 +515,18 @@ export function planExecutionCappedFill(
   let maxFillQuantityRaw = fillQuantityRaw;
   let tightestLimitRaw = null;
   let tightestHeadroomRaw = null;
+  // R10: when aggregate caps are configured, aggregate priors are
+  // mandatory evidence — missing/malformed prior state fails closed
+  // rather than assuming zero cumulative exposure.
+  const aggregateHeadrooms = [];
+  if (config.maxSystemAggregateNotionalRaw !== null) {
+    const priorRaw = parseDecimalToRaw(systemAggregatePriorNotional);
+    if (priorRaw === null) {
+      return refuse("SPOT_AGGREGATE_PRIOR_UNKNOWN", "System aggregate executed notional is unknown; refusing fill.");
+    }
+    aggregateHeadrooms.push(config.maxSystemAggregateNotionalRaw > priorRaw
+      ? config.maxSystemAggregateNotionalRaw - priorRaw : 0n);
+  }
   for (const party of parties) {
     const user = String(party?.walletAddress ?? "").trim().toLowerCase();
     if (!user) return refuse("SPOT_USER_REQUIRED", "A wallet address is required for every party.");
@@ -509,6 +542,14 @@ export function planExecutionCappedFill(
         "Prior executed notional for a party is not a valid decimal.",
       );
     }
+    if (config.maxWalletAggregateNotionalRaw !== null) {
+      const aggregatePriorRaw = parseDecimalToRaw(party?.aggregatePriorNotional);
+      if (aggregatePriorRaw === null) {
+        return refuse("SPOT_AGGREGATE_PRIOR_UNKNOWN", "Wallet aggregate executed notional is unknown; refusing fill.");
+      }
+      aggregateHeadrooms.push(config.maxWalletAggregateNotionalRaw > aggregatePriorRaw
+        ? config.maxWalletAggregateNotionalRaw - aggregatePriorRaw : 0n);
+    }
     const capRaw = effectiveCapRawFor(config, normalized, user);
     if (capRaw === null) continue; // explicitly unlimited for this party
     if (tightestLimitRaw === null || capRaw < tightestLimitRaw) tightestLimitRaw = capRaw;
@@ -520,6 +561,13 @@ export function planExecutionCappedFill(
     // does) still fits the remaining headroom.
     const partyMaxRaw = (headroomRaw * 10n ** 18n) / fillPriceRaw;
     if (partyMaxRaw < maxFillQuantityRaw) maxFillQuantityRaw = partyMaxRaw;
+  }
+  for (const headroomRaw of aggregateHeadrooms) {
+    if (tightestHeadroomRaw === null || headroomRaw < tightestHeadroomRaw) {
+      tightestHeadroomRaw = headroomRaw;
+    }
+    const aggregateMaxRaw = (headroomRaw * 10n ** 18n) / fillPriceRaw;
+    if (aggregateMaxRaw < maxFillQuantityRaw) maxFillQuantityRaw = aggregateMaxRaw;
   }
   return {
     allowed: maxFillQuantityRaw > 0n,
@@ -547,8 +595,9 @@ export function spotPilotDecision(env = {}) {
     return { allowed: false, code: "SPOT_PILOT_LEDGER_ENABLED", error: "Ledger deposits and withdrawals must remain disabled for this wallet-only pilot." };
   }
   const config = parseSpotLimitConfig(env);
-  if (config.error || !String(env.SPOT_MAX_ORDER_NOTIONAL ?? "").trim() || !config.maxOrderNotionalRaw || !config.pairAllowlist?.length || !config.userAllowlist?.length) {
-    return { allowed: false, code: "SPOT_PILOT_LIMITS_REQUIRED", error: "Explicit finite nonzero notional cap and nonempty wallet/pair allowlists are required." };
+  if (config.error || !String(env.SPOT_MAX_ORDER_NOTIONAL ?? "").trim() || !config.maxOrderNotionalRaw || !config.pairAllowlist?.length || !config.userAllowlist?.length ||
+      !config.maxWalletAggregateNotionalRaw || !config.maxSystemAggregateNotionalRaw) {
+    return { allowed: false, code: "SPOT_PILOT_LIMITS_REQUIRED", error: "Explicit finite nonzero per-order, per-wallet aggregate and system aggregate notional caps and nonempty wallet/pair allowlists are required." };
   }
   return { allowed: true, code: null, error: null };
 }

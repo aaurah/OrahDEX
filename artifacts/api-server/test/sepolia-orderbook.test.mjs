@@ -638,7 +638,7 @@ test("discovery quarantines even under kill switch; activation is independently 
 
 test("activation requires existing quarantine, exact lock, proof, active priced pair and cap", async () => {
   const request = { activateOrderKey: orderKey, lockTxHash };
-  const pilotEnv = { TRADING_ENABLED: "true", TRADING_KILL_SWITCH: "false", EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED: "true", SPOT_MAX_ORDER_NOTIONAL: "1000000", SPOT_TRADING_PAIR_ALLOWLIST: "ETH/USDT", SPOT_TRADING_USER_ALLOWLIST: walletAddress };
+  const pilotEnv = { TRADING_ENABLED: "true", TRADING_KILL_SWITCH: "false", EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED: "true", SPOT_MAX_ORDER_NOTIONAL: "1000000", SPOT_MAX_WALLET_AGGREGATE_NOTIONAL: "100000000", SPOT_MAX_SYSTEM_AGGREGATE_NOTIONAL: "1000000000", SPOT_TRADING_PAIR_ALLOWLIST: "ETH/USDT", SPOT_TRADING_USER_ALLOWLIST: walletAddress };
   for (const change of [
     { env: {} },
     { env: { ...pilotEnv, SPOT_MAX_ORDER_NOTIONAL: "1" } },

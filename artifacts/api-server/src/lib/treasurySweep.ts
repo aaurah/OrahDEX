@@ -11,6 +11,7 @@ import { createPublicClient, http, keccak256, type Address, type Hex } from "vie
 import { privateKeyToAccount } from "viem/accounts";
 import { bsc } from "viem/chains";
 import { logger } from "./logger.js";
+import { spotKillSwitchActive } from "./spotTradingFlags.mjs";
 import { getOrCreateEvmHotWallet } from "./exchangeHotWallet.js";
 import { PostgresTreasurySweepStore } from "./treasurySweepRepository.js";
 import {
@@ -110,6 +111,15 @@ function createChainClient(_walletAddress: string, privateKey?: string): Treasur
 }
 
 export async function sweepTreasury(dryRun: boolean) {
+  // R08: treasury execution obeys the global kill switch. Dry-run /
+  // reconciliation reads stay available during a halt; no new payout
+  // may be prepared or broadcast while killed (ambiguous = killed).
+  if (!dryRun && spotKillSwitchActive(process.env)) {
+    throw Object.assign(
+      new Error("Treasury sweep execution is halted by the trading kill switch."),
+      { code: "SPOT_KILL_SWITCH_ACTIVE" },
+    );
+  }
   return runTreasurySweep(dryRun, {
     store,
     payoutAddress: PAYOUT,
@@ -130,7 +140,7 @@ export async function sweepTreasury(dryRun: boolean) {
 // Automatic execution remains opt-in through TREASURY_AUTO_SWEEP=1. The default
 // interval is read-only and uses an existing wallet without creating one.
 setInterval(() => {
-  sweepTreasury(!AUTO)
+  sweepTreasury(!AUTO || spotKillSwitchActive(process.env))
     .then((result) => {
       if (result.configured && result.action !== "skipped") {
         logger.info({

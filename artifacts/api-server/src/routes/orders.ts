@@ -1212,6 +1212,11 @@ router.post("/orders", async (req, res) => {
           eq(ordersTable.symbol, symbol),
           eq(ordersTable.side, counterSide),
           eq(ordersTable.status, "open"),
+          // R04: legacy recovered orders that never completed signed
+          // activation are quarantined from matching even if a legacy row
+          // still says "open" — only evm-recovered-activated:<key> rows
+          // (signed ownership + fresh checks) may match.
+          sql`NOT (${ordersTable.id} LIKE 'evm-recovered:%' AND COALESCE(${ordersTable.nonce}, '') NOT LIKE 'evm-recovered-activated:%')`,
           // P1: expired orders must never be matchable before/without the expiry worker
           sql`${ordersTable.expiry} > ${String(Math.floor(Date.now() / 1000))}`,
           ne(ordersTable.walletAddress, body.walletAddress),
@@ -1348,13 +1353,36 @@ router.post("/orders", async (req, res) => {
             makerPriorKnown = false;
           }
         }
+        // R10 aggregate priors: cumulative executed notional per wallet
+        // and system-wide from orders with fills. total may hold entry
+        // valuation on partial rows, which over-counts — fail-closed.
+        // A query failure yields "unknown", which the planner refuses
+        // whenever aggregate caps are configured (pilot requires them).
+        let aggregatePriors: { incoming: string; maker: string; system: string } =
+          { incoming: "unknown", maker: "unknown", system: "unknown" };
+        try {
+          const { rows: aggRows } = await pool.query<{ incoming: string; maker: string; system: string }>(
+            `SELECT
+               COALESCE(SUM(total) FILTER (WHERE LOWER(wallet_address) = LOWER($1)), 0)::text AS incoming,
+               COALESCE(SUM(total) FILTER (WHERE LOWER(wallet_address) = LOWER($2)), 0)::text AS maker,
+               COALESCE(SUM(total), 0)::text AS system
+             FROM orders
+             WHERE filled_quantity > 0 AND total IS NOT NULL`,
+            [body.walletAddress, match.walletAddress],
+          );
+          if (aggRows[0]) aggregatePriors = aggRows[0];
+        } catch (aggErr: any) {
+          req.log.warn({ err: aggErr?.message }, "orders: aggregate exposure lookup failed — failing closed");
+        }
         const executionCap = planExecutionCappedFill(
           {
             symbol,
+            systemAggregatePriorNotional: aggregatePriors.system,
             parties: [
               {
                 walletAddress: body.walletAddress,
                 priorExecutedNotional: formatUnits(totalFillValueRaw, LEDGER_DECIMALS),
+                aggregatePriorNotional: aggregatePriors.incoming,
               },
               ...(match.walletAddress === BOT_ADDRESS
                 ? []
@@ -1364,6 +1392,7 @@ router.post("/orders", async (req, res) => {
                     priorExecutedNotional: makerPriorKnown
                       ? formatUnits(makerPriorExecutedRaw, LEDGER_DECIMALS)
                       : "unknown",
+                    aggregatePriorNotional: aggregatePriors.maker,
                   }]),
             ],
             fillQuantity: formatUnits(fillQtyRaw, LEDGER_DECIMALS),
@@ -1614,6 +1643,7 @@ router.post("/orders", async (req, res) => {
           .where(and(
             eq(ordersTable.id, match.id),
             eq(ordersTable.status, "open"),
+            sql`NOT (${ordersTable.id} LIKE 'evm-recovered:%' AND COALESCE(${ordersTable.nonce}, '') NOT LIKE 'evm-recovered-activated:%')`,
             sql`${ordersTable.expiry} > ${String(Math.floor(Date.now() / 1000))}`,
             eq(ordersTable.remainingQuantity, match.remainingQuantity),
           ))
@@ -1654,6 +1684,21 @@ router.post("/orders", async (req, res) => {
               quote: quoteAsset,
               baseAmount: fillQtyStr,
               grossQuoteAmount: fillValueStr,
+              // E01: signer revalidates both counterparties, pair and
+              // cumulative/aggregate caps at the signing boundary.
+              context: {
+                symbol,
+                buyerAddress,
+                sellerAddress,
+                fillPrice: fillPriceStr,
+                buyerPriorExecutedNotional: formatUnits(
+                  side === "buy" ? totalFillValueRaw : makerPriorExecutedRaw, LEDGER_DECIMALS),
+                sellerPriorExecutedNotional: formatUnits(
+                  side === "sell" ? totalFillValueRaw : makerPriorExecutedRaw, LEDGER_DECIMALS),
+                buyerAggregatePriorNotional: side === "buy" ? aggregatePriors.incoming : aggregatePriors.maker,
+                sellerAggregatePriorNotional: side === "sell" ? aggregatePriors.incoming : aggregatePriors.maker,
+                systemAggregatePriorNotional: aggregatePriors.system,
+              },
             }, async txHash => {
               await retainSettlementProof(id, match.id, txHash);
               retainedSettlementHash = txHash;

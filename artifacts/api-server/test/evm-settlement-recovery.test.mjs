@@ -1,4 +1,4 @@
-import { spotPilotDecision } from "../src/lib/spotTradingFlags.mjs";
+import { spotPilotDecision, evaluateOrderLimits, planExecutionCappedFill } from "../src/lib/spotTradingFlags.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
@@ -12,7 +12,7 @@ const compile = source => ts.transpileModule(source, {
 const recoverySource = await readFile(new URL("../src/lib/evmSettlementRecovery.ts", import.meta.url), "utf8");
 const escrowSource = await readFile(new URL("../src/lib/evmOrderbookEscrow.ts", import.meta.url), "utf8");
 const queueSource = await readFile(new URL("../src/lib/evmSettlementSubmission.ts", import.meta.url), "utf8");
-const settleSource = escrowSource.slice(escrowSource.indexOf("export async function settleEvmOrderFill("),
+const settleSource = escrowSource.slice(escrowSource.indexOf("export interface SettlementPolicyContext"),
   escrowSource.indexOf("export async function getConfirmedEvmOrderSettlement("));
 function evaluate(source, dependencies = {}, globals = {}) {
   const exports = {};
@@ -81,8 +81,13 @@ function harness() {
   });
   const client = {
     getChainId: async () => setup.chainId,
-    readContract: async ({ functionName }) =>
-      functionName === "settledFillHashes" ? `0x${"00".repeat(32)}` : setup.wasSettled,
+    readContract: async ({ functionName } = {}) => functionName === "settledFillHashes"
+      ? (setup.wasSettled
+        ? viem.keccak256(viem.encodeAbiParameters(
+            viem.parseAbiParameters("bytes32, bytes32, bytes32, uint256, uint256"),
+            [settlementId, buyKey, sellKey, base, quote]))
+        : hash("0"))
+      : setup.wasSettled,
     async waitForTransactionReceipt() {
       setup.calls.push(["wait"]);
       if (setup.waitingFails) throw Error("Receipt timeout");
@@ -126,8 +131,8 @@ function harness() {
   });
   const queue = evaluate(queueSource);
   const settle = evaluate(settleSource, {}, {
-    spotPilotDecision,
-    process: { env: { TRADING_ENABLED: "true", get TRADING_KILL_SWITCH() { return setup.killSwitch ? "true" : "false"; }, EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED: "true", SPOT_MAX_ORDER_NOTIONAL: "50", SPOT_TRADING_PAIR_ALLOWLIST: "A8/ETH", SPOT_TRADING_USER_ALLOWLIST: buyer + "," + seller } },
+    spotPilotDecision, evaluateOrderLimits, planExecutionCappedFill,
+    process: { env: { TRADING_ENABLED: "true", get TRADING_KILL_SWITCH() { return setup.killSwitch ? "true" : "false"; }, EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED: "true", SPOT_MAX_ORDER_NOTIONAL: "50", SPOT_MAX_WALLET_AGGREGATE_NOTIONAL: "5000", SPOT_MAX_SYSTEM_AGGREGATE_NOTIONAL: "50000", SPOT_TRADING_PAIR_ALLOWLIST: "A8/ETH", SPOT_TRADING_USER_ALLOWLIST: buyer + "," + seller } },
     getEvmOrderbookEscrowConfig: async () => ({ available: true, address: escrow }),
     publicClient: () => client, ORDERBOOK_ESCROW_ABI: abi,
     getConfirmedEvmOrderSettlement: async () => ({ txHash, feeAmount: "0.00000098196" }),
@@ -152,7 +157,12 @@ function harness() {
     MIN_CONFIRMATIONS: 3n, ZERO_BYTES32: `0x${"00".repeat(32)}`,
   }).settleEvmOrderFill;
   const params = { settlementId, buyOrderKey: buyKey, sellOrderKey: sellKey,
-    base: "A8", quote: "ETH", baseAmount: "374.08", grossQuoteAmount: "0.000392784" };
+    base: "A8", quote: "ETH", baseAmount: "374.08", grossQuoteAmount: "0.000392784",
+    // E01: signer requires full policy context and revalidates caps.
+    context: { symbol: "A8/ETH", buyerAddress: buyer, sellerAddress: seller,
+      fillPrice: "0.00000105", buyerPriorExecutedNotional: "0", sellerPriorExecutedNotional: "0",
+      buyerAggregatePriorNotional: "0", sellerAggregatePriorNotional: "0",
+      systemAggregatePriorNotional: "0" } };
   return { setup, recovery, settle: () => settle(params, h => recovery.retainSettlementProof("buy", "sell", h)) };
 }
 

@@ -243,7 +243,7 @@ test("varied prices and partial amounts always satisfy contract integer bounds",
 
 const route = await readFile(new URL("../src/routes/orders.ts", import.meta.url), "utf8");
 
-test("actual route plans both directions before deriving settlement and accounting amounts", () => {
+test("actual route plans both directions before deriving settlement and accounting amounts", async () => {
   const start = route.indexOf("        const matchAvailRaw =");
   const end = route.indexOf("        const isBot =", start);
   assert.ok(start >= 0 && end > start);
@@ -262,7 +262,9 @@ test("actual route plans both directions before deriving settlement and accounti
       totalFillValueRaw: 0n,
       BOT_ADDRESS: "BOT_LIQUIDITY_ENGINE",
       req: { log: { warn() {} } },
-      process: { env: { SPOT_MAX_ORDER_NOTIONAL: "50" } },
+      process: { env: { SPOT_MAX_ORDER_NOTIONAL: "50", SPOT_MAX_WALLET_AGGREGATE_NOTIONAL: "5000", SPOT_MAX_SYSTEM_AGGREGATE_NOTIONAL: "50000" } },
+      // R10: aggregate priors lookup (zero cumulative exposure in this fixture)
+      pool: { query: async () => ({ rows: [{ incoming: "0", maker: "0", system: "0" }] }) },
       parseEvmOrderbookFundingRef: () => ({ escrowAddress: "0xabc" }),
       incomingOrderbookFunding: { escrowAddress: "0xabc" },
       result: null,
@@ -271,11 +273,11 @@ test("actual route plans both directions before deriving settlement and accounti
       price: 0.00000105, priceText: "0.00000105", LEDGER_DECIMALS: 18,
     };
     // The section's `continue` belongs to the real multi-fill loop.
-    const executable = ts.transpileModule(`for (let once = 0; once < 1; once++) {
+    const executable = ts.transpileModule(`(async () => { for (let once = 0; once < 1; once++) {
       ${section}
       result = { fillQtyRaw, fillValueRaw, fillQtyStr, fillValueStr };
-    }`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-    vm.runInNewContext(executable, context);
+    } })()`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    await vm.runInNewContext(executable, context);
     assert.equal(context.result.fillQtyStr, "374.08");
     assert.equal(context.result.fillValueStr, "0.000392784");
     assert.equal(context.result.fillQtyRaw, parseUnits("374.08", 18));

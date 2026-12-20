@@ -18,7 +18,6 @@ import {
   sendPayment,
   getChannelBalance,
 } from "../lib/lightningClient.js";
-import { creditAvailable } from "../lib/ledger.js";
 import { debitAvailableCanonical } from "../lib/privilegedLedgerMutation.js";
 import { creditBalanceCanonical } from "../lib/canonicalCredit.js";
 import { spotGateDecision } from "../lib/spotTradingFlags.mjs";
@@ -32,6 +31,23 @@ const router = Router();
 // ── DB bootstrap: ensure lightning_invoices table exists ──────────────────────
 
 async function ensureLightningTable(): Promise<void> {
+  // R05 durable withdrawal ledger: one row per (wallet, invoice), created
+  // in the same transaction as the debit. States: pending -> submitted ->
+  // confirmed | definitively_failed (refundable) | needs_reconciliation
+  // (ambiguous outcome; never auto-refunded, never re-sent).
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS lightning_withdrawals (
+      idempotency_key TEXT        PRIMARY KEY,
+      wallet_address  TEXT        NOT NULL,
+      amount_sat      INTEGER     NOT NULL,
+      invoice_hash    TEXT        NOT NULL,
+      status          TEXT        NOT NULL DEFAULT 'pending',
+      payment_hash    TEXT,
+      fee_sat         INTEGER,
+      created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `);
   await pool.query(`
     CREATE TABLE IF NOT EXISTS lightning_invoices (
       r_hash          TEXT        PRIMARY KEY,
@@ -257,18 +273,46 @@ router.post("/lightning/withdraw", async (req, res) => {
   })) return;
 
   const btcAmount = (amountSat / 1e8).toFixed(8);
+  const wallet = walletAddress.toLowerCase();
+  const idempotencyKey = crypto.createHash("sha256")
+    .update(`lightning-withdraw:${wallet}:${invoiceHash}`, "utf8").digest("hex");
 
   try {
-    // Debit BTC before sending, excluding seeded/mock BTC: only
-    // max(available - seeded, 0) is withdrawable, exactly as on the
-    // regular withdrawal path. Seeded demo BTC must never leave via
-    // Lightning (re-audit 15 Group A2).
+    await ensureLightningTable();
+    // Debit + durable pending row atomically. A duplicate submission for
+    // the same invoice can never debit or pay twice.
     const debitClient = await pool.connect();
     try {
       await debitClient.query("BEGIN");
+      const inserted = await debitClient.query(
+        `INSERT INTO lightning_withdrawals
+           (idempotency_key, wallet_address, amount_sat, invoice_hash, status)
+         VALUES ($1, $2, $3, $4, 'pending')
+         ON CONFLICT (idempotency_key) DO NOTHING
+         RETURNING idempotency_key`,
+        [idempotencyKey, wallet, amountSat, invoiceHash],
+      );
+      if (!inserted.rows.length) {
+        const { rows } = await debitClient.query<{ status: string; payment_hash: string | null; fee_sat: number | null }>(
+          "SELECT status, payment_hash, fee_sat FROM lightning_withdrawals WHERE idempotency_key = $1 FOR UPDATE",
+          [idempotencyKey],
+        );
+        await debitClient.query("COMMIT");
+        const existing = rows[0];
+        if (existing?.status === "confirmed") {
+          res.json({ success: true, alreadyConfirmed: true, paymentHash: existing.payment_hash, feeSat: existing.fee_sat });
+          return;
+        }
+        res.status(409).json({
+          error: "This Lightning withdrawal already exists and will not be re-sent or refunded automatically.",
+          code: "LIGHTNING_WITHDRAWAL_EXISTS",
+          status: existing?.status ?? "needs_reconciliation",
+        });
+        return;
+      }
+      // Debit excluding seeded/mock BTC (re-audit 15 A2).
       await debitAvailableCanonical(
-        debitClient as any, walletAddress.toLowerCase(), "BTC", btcAmount,
-        { excludeSeeded: true },
+        debitClient as any, wallet, "BTC", btcAmount, { excludeSeeded: true },
       );
       await debitClient.query("COMMIT");
     } catch (debitErr) {
@@ -278,20 +322,59 @@ router.post("/lightning/withdraw", async (req, res) => {
       debitClient.release();
     }
 
-    // Send Lightning payment
+    // Mark submitted BEFORE contacting LND: a crash after this point is
+    // ambiguous and reconciles manually, never refunds or re-sends.
+    await pool.query(
+      "UPDATE lightning_withdrawals SET status = 'submitted', updated_at = now() WHERE idempotency_key = $1 AND status = 'pending'",
+      [idempotencyKey],
+    );
+
     let payment;
     try {
       payment = await sendPayment({ paymentRequest });
     } catch (payErr: any) {
-      // Refund the deducted balance if payment failed
-      await creditAvailable(walletAddress.toLowerCase(), "BTC", btcAmount).catch(refundErr => {
-        logger.error({ refundErr: refundErr?.message, walletAddress, btcAmount }, "lightning: CRITICAL — failed to refund balance after payment failure");
-      });
+      const definitive = payErr?.code === "LND_PAYMENT_DEFINITELY_FAILED" ||
+        payErr?.message === "LND_NOT_CONFIGURED";
+      if (!definitive) {
+        await pool.query(
+          "UPDATE lightning_withdrawals SET status = 'needs_reconciliation', updated_at = now() WHERE idempotency_key = $1 AND status = 'submitted'",
+          [idempotencyKey],
+        ).catch(() => {});
+        logger.error({ walletAddress: wallet, amountSat }, "lightning: ambiguous payment outcome — needs reconciliation, no refund");
+        res.status(502).json({
+          error: "Lightning payment outcome is uncertain. Funds are held for reconciliation; do not retry this invoice.",
+          code: "LIGHTNING_PAYMENT_NEEDS_RECONCILIATION",
+          status: "needs_reconciliation",
+        });
+        return;
+      }
+      // Definitive failure only: refund + terminal state atomically.
+      const refundClient = await pool.connect();
+      try {
+        await refundClient.query("BEGIN");
+        const claimed = await refundClient.query(
+          "UPDATE lightning_withdrawals SET status = 'definitively_failed', updated_at = now() WHERE idempotency_key = $1 AND status = 'submitted' RETURNING idempotency_key",
+          [idempotencyKey],
+        );
+        if (claimed.rows.length) {
+          await creditBalanceCanonical(refundClient as any, wallet, "BTC", btcAmount);
+        }
+        await refundClient.query("COMMIT");
+      } catch (refundErr: any) {
+        await refundClient.query("ROLLBACK").catch(() => {});
+        logger.error({ err: refundErr?.message, walletAddress: wallet }, "lightning: CRITICAL — definitive-failure refund failed");
+        throw refundErr;
+      } finally {
+        refundClient.release();
+      }
       throw payErr;
     }
 
-    logger.info({ paymentHash: payment.paymentHash, walletAddress, amountSat, feeSat: payment.feeSat }, "lightning: withdrawal sent");
-
+    await pool.query(
+      "UPDATE lightning_withdrawals SET status = 'confirmed', payment_hash = $2, fee_sat = $3, updated_at = now() WHERE idempotency_key = $1",
+      [idempotencyKey, payment.paymentHash, payment.feeSat],
+    );
+    logger.info({ paymentHash: payment.paymentHash, walletAddress: wallet, amountSat, feeSat: payment.feeSat }, "lightning: withdrawal sent");
     res.json({ success: true, paymentHash: payment.paymentHash, feeSat: payment.feeSat });
   } catch (err: any) {
     if (err?.message === "LND_NOT_CONFIGURED") {
@@ -302,8 +385,8 @@ router.post("/lightning/withdraw", async (req, res) => {
       res.status(402).json({ error: "Insufficient BTC balance for this withdrawal" });
       return;
     }
-    logger.error({ err: err?.message, walletAddress }, "lightning: sendPayment failed");
-    res.status(500).json({ error: `Lightning payment failed: ${err?.message}` });
+    logger.error({ err: err?.message, walletAddress }, "lightning: withdraw failed");
+    res.status(500).json({ error: "Lightning withdrawal failed" });
   }
 });
 
