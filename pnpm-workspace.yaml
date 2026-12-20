@@ -34,7 +34,10 @@ catalog:
   vite: ^8.1.7
   zod: ^4.6.7
 
-minimumReleaseAge: 0
+# Supply-chain cooldown: newly published versions must age 24h (1440 minutes)
+# before resolution, giving the ecosystem time to catch compromised releases.
+# Exclusions below stay narrow (Replit tooling only).
+minimumReleaseAge: 1440
 
 minimumReleaseAgeExclude:
   - '@replit/*'

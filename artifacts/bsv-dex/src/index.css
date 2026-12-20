@@ -534,7 +534,9 @@ input[type=number] { -moz-appearance: textfield; }
 
 /* Hide third-party branding in the wallet connect popup */
 wui-footer,
+wui-ux-by-reown,
 w3m-footer,
+w3m-legal-footer,
 wcm-footer {
   display: none !important;
 }
