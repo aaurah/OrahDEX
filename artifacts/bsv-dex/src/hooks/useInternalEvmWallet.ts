@@ -15,10 +15,12 @@
 import { useEffect, useRef } from "react";
 import { useWalletStore } from "@/store/useWalletStore";
 import { API_BASE } from "@/lib/api";
+import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
 
 export function useInternalEvmWallet() {
   const address            = useWalletStore(s => s.address);
   const network            = useWalletStore(s => s.network);
+  const provider           = useWalletStore(s => s.provider);
   const setInternalEvm     = useWalletStore(s => s.setInternalEvmAddress);
   const internalEvmAddress = useWalletStore(s => s.internalEvmAddress);
 
@@ -38,11 +40,19 @@ export function useInternalEvmWallet() {
     if (provisionedFor.current === address) return;
     provisionedFor.current = address;
 
-    fetch(`${API_BASE}/user/evm-wallet`, {
+    // AUTH-04: provisioning requires a signed ownership proof for the BSV address.
+    walletRequestAuthHeaders({
+      address,
+      network,
+      provider: provider ?? undefined,
+      resource: "internal-wallet",
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      resourceId: "evm",
+    }).then(authHeaders => fetch(`${API_BASE}/user/evm-wallet`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...authHeaders },
       body: JSON.stringify({ bsvAddress: address }),
-    })
+    }))
       .then(r => r.ok ? r.json() : Promise.reject(r.status))
       .then((data: { evmAddress: string; isNew: boolean }) => {
         setInternalEvm(data.evmAddress);

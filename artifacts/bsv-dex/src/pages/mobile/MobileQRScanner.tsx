@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import { useWalletStore } from "@/store/useWalletStore";
 import { useToast } from "@/hooks/use-toast";
 import { API_BASE } from "@/lib/api";
+import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
 
 /* ── QR data types ────────────────────────────────────────────────────── */
 type ScanResult =
@@ -68,7 +69,7 @@ const CHAIN_ICON: Record<string, string> = { BSV: "⚡", BTC: "₿", ETH: "⬡",
 export function MobileQRScanner() {
   const [, navigate] = useLocation();
   const { toast }    = useToast();
-  const { address, provider: walletType } = useWalletStore();
+  const { address, provider: walletType, network } = useWalletStore();
 
   /* tabs: "scan" | "myqr" */
   const [tab, setTab] = useState<"scan" | "myqr">("scan");
@@ -160,10 +161,23 @@ export function MobileQRScanner() {
     setConnecting(true);
     setConnError(null);
     try {
+      // AUTH-03: sign a session-bound challenge proving wallet ownership;
+      // the QR token alone no longer connects an arbitrary address.
+      const chain = /^0x[0-9a-fA-F]{40}$/.test(address) ? "EVM" : "BSV";
+      const pairingWalletType = (walletType ?? "mobile").replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, 40) || "mobile";
+      const authHeaders = await walletRequestAuthHeaders({
+        address,
+        network: network ?? (chain === "EVM" ? "evm" : "bsv"),
+        provider: walletType ?? undefined,
+        resource: "connect-session",
+        method: "PUT",
+        resourceId: token,
+        context: { chain, walletType: pairingWalletType },
+      });
       const res = await fetch(`${API_BASE}/connect-session/${token}`, {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ address, chain: "BSV", walletType: walletType ?? "mobile" }),
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify({ address, chain, walletType: pairingWalletType }),
       });
       if (!res.ok) throw new Error("Session expired or not found");
       setConnected(true);

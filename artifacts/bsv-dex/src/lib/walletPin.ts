@@ -260,6 +260,18 @@ export function getDerivedAddresses(address: string | null | undefined): Derived
   return map[address.toLowerCase()] ?? null;
 }
 
+/** Reverse lookup: EVM identity address owning a derived chain address. */
+export function findEvmAddressForDerivedAddress(derivedAddress: string | null | undefined): string | null {
+  if (!derivedAddress) return null;
+  const map = readDerivedMap();
+  for (const [evmAddress, addrs] of Object.entries(map)) {
+    if (Object.values(addrs).some(value => value === derivedAddress)) {
+      return addrs.evm ?? evmAddress;
+    }
+  }
+  return null;
+}
+
 /**
  * One-time migration (v3):
  *  • Clears stale BSV addresses that matched BTC (old code set bsv = btc).

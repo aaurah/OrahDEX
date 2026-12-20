@@ -253,7 +253,7 @@ async function requestBackupChallenge(): Promise<BackupChallenge | null> {
     if (!response.ok) return null;
     const data = await response.json() as { challengeId?: string; challenge?: string };
     if (!data.challengeId || !data.challenge) return null;
-    return { challengeId: data.challengeId, challenge: b642buf(data.challenge) };
+    return { challengeId: data.challengeId, challenge: b642buf(url2b64(data.challenge)) };
   } catch {
     return null;
   }
@@ -385,7 +385,27 @@ async function createPasskeyCredential(label: string): Promise<{
   publicKeyAlgorithm?: number;
 }> {
   if (!isPasskeySupported()) throw new Error("Passkeys not supported in this browser");
-  const challenge = crypto.getRandomValues(new Uint8Array(32));
+  // AUTH-01: create the credential against a server challenge so the server
+  // can bind credentialId -> public key from verified attestation. If the
+  // server is unreachable the wallet still works locally; cloud backup then
+  // fails closed until a registered passkey exists.
+  let registrationChallenge: BackupChallenge | null = null;
+  try {
+    const response = await fetch(`${API_BASE}/passkey/register/challenge`, {
+      method: "POST",
+      cache: "no-store",
+    });
+    if (response.ok) {
+      const data = await response.json() as { challengeId?: string; challenge?: string };
+      if (data.challengeId && data.challenge) {
+        registrationChallenge = {
+          challengeId: data.challengeId,
+          challenge: b642buf(url2b64(data.challenge)),
+        };
+      }
+    }
+  } catch { /* local-only fallback */ }
+  const challenge = registrationChallenge?.challenge ?? crypto.getRandomValues(new Uint8Array(32));
   const userId    = crypto.getRandomValues(new Uint8Array(16));
   const credential = await navigator.credentials.create({
     publicKey: {
@@ -416,6 +436,25 @@ async function createPasskeyCredential(label: string): Promise<{
   }
   const rawId        = credential.rawId;
   const credentialId = b642url(buf2b64(rawId));
+  if (registrationChallenge) {
+    try {
+      const attestationResponse = credential.response as AuthenticatorAttestationResponse;
+      await fetch(`${API_BASE}/passkey/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          credentialId,
+          challengeId: registrationChallenge.challengeId,
+          attestation: {
+            id: credential.id,
+            rawId: credentialId,
+            clientDataJSON: b642url(buf2b64(attestationResponse.clientDataJSON)),
+            attestationObject: b642url(buf2b64(attestationResponse.attestationObject)),
+          },
+        }),
+      });
+    } catch { /* cloud backup fails closed without registration */ }
+  }
   const attestation = credential.response as AuthenticatorAttestationResponse & {
     getPublicKey?: () => ArrayBuffer | null;
     getPublicKeyAlgorithm?: () => number;
