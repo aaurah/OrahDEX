@@ -465,6 +465,15 @@ export function BridgeAggPanel({ walletAddress }: { walletAddress?: string }) {
       }
       if (!from) throw new Error("The connected wallet account is not available in its transaction provider. Reconnect the same account and try again.");
 
+      // M10: simulate first; a reverting/unexpected call never reaches signing.
+      await provider.request({
+        method: "eth_call",
+        params: [{
+          from, to: builtTx.tx.to, data: builtTx.tx.data,
+          value: builtTx.tx.value && builtTx.tx.value !== "0"
+                   ? "0x" + BigInt(builtTx.tx.value).toString(16) : "0x0",
+        }, "latest"],
+      });
       const txHash: string = await provider.request({
         method: "eth_sendTransaction",
         params: [{

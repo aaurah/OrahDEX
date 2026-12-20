@@ -168,7 +168,10 @@ export function spotReadinessStatus(env = {}) {
 const TRADING_ROUTES = [
   /^\/orders$/,
   /^\/orders\/(oco|trailing-stop|twap|iceberg)$/,
-  /^\/orders\/[^/]+\/(retry-prepare|retry-sync)$/,
+  // retry-prepare can create a new settlement plan: trading-gated.
+  // retry-sync only reconciles an already-broadcast tx against on-chain
+  // proof (M04): it must stay reachable under the kill switch.
+  /^\/orders\/[^/]+\/retry-prepare$/,
   /^\/trade\/exchange$/,
   /^\/trade\/exchange\/advanced$/,
   /^\/swap$/,

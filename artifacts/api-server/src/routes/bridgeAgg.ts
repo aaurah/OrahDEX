@@ -259,6 +259,16 @@ router.post("/build-tx", async (req: Request, res: Response) => {
     if (!isUnsignedEvmQuantity(tx.value)) {
       throw new Error("Bridge provider returned an invalid native-token amount.");
     }
+    // M10: a bridge tx must never be a plain token approve/transfer, must
+    // not target the user or the input token contract itself, and its
+    // calldata must embed the recipient (user) address.
+    const selector = tx.data.slice(0, 10).toLowerCase();
+    if (["0x095ea7b3", "0xa9059cbb", "0x23b872dd"].includes(selector) ||
+        tx.to.toLowerCase() === userAddress.toLowerCase() ||
+        tx.to.toLowerCase() === fromToken.address.toLowerCase() ||
+        !tx.data.toLowerCase().includes(userAddress.slice(2).toLowerCase())) {
+      throw new Error("Bridge provider returned calldata that does not bind the recipient or looks like a plain token transfer/approval.");
+    }
     const expectedValue = fromToken.isNative ? amountInWei : "0";
     if (BigInt(tx.value) !== BigInt(expectedValue)) {
       throw new Error("Bridge provider returned a transaction value that does not match the quoted amount.");

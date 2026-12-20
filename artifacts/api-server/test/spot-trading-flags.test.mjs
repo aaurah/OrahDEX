@@ -80,7 +80,7 @@ test("gate middleware rejects spot mutations when off, before handlers", () => {
     ["POST", "/orders", "SPOT_TRADING_DISABLED"],
     ["POST", "/ORDERS/", "SPOT_TRADING_DISABLED"],
     ["POST", "/orders/oco", "SPOT_TRADING_DISABLED"],
-    ["POST", "/orders/abc-123/retry-sync", "SPOT_TRADING_DISABLED"],
+    ["POST", "/orders/abc-123/retry-prepare", "SPOT_TRADING_DISABLED"], // M04: retry-sync reconciliation stays open
     ["POST", "/trade/exchange", "SPOT_TRADING_DISABLED"],
     ["POST", "/trade/exchange/advanced", "SPOT_TRADING_DISABLED"],
     ["POST", "/swap", "SPOT_TRADING_DISABLED"],

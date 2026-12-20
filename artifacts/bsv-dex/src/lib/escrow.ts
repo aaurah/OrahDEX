@@ -892,6 +892,9 @@ export async function lockOrderbookOrder(params: {
   chainId: number;
   isOrahWallet: boolean;
   onStage?: (stage: string) => void;
+  /** M03: re-run pilot preflight + signature-expiry check after any token
+   *  approval, immediately before the funding transaction is sent. */
+  beforeLock?: () => Promise<void>;
   onSubmitted?: (transaction: {
     hash: `0x${string}`;
     explorerUrl: string;
@@ -963,6 +966,7 @@ export async function lockOrderbookOrder(params: {
   });
   // Approval can take minutes. Recheck before the separate funding transaction.
   await assertTradingApiReady();
+  await params.beforeLock?.();
   params.onStage?.("Confirm escrow lock in wallet…");
   const txHash = await sendOrderbookWalletTx({
     from,

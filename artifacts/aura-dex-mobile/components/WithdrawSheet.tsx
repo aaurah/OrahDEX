@@ -9,7 +9,8 @@ import { useWallet, ExchangeBalance, getCoinColor } from "@/context/WalletContex
 import { Colors } from "@/constants/colors";
 
 const C = Colors.dark;
-const BASE_URL = `https://${process.env.EXPO_PUBLIC_DOMAIN}`;
+import { Linking } from "react-native";
+import { getWebsiteUrl } from "@/lib/query-client";
 
 type Step = "form" | "confirm" | "processing" | "success" | "error";
 
@@ -51,73 +52,15 @@ export function WithdrawSheet({ visible, onClose, initialAsset }: Props) {
   const isValidRecipient = recipient.trim().length > 8;
   const canReview = !!asset && isValidAmount && isValidRecipient;
 
+  // M05/M09: native app has no wallet signing, so it must never submit an
+  // unsigned withdrawal. Hand off to the verified website (central HTTPS
+  // origin from query-client) where the wallet signs the challenge.
   const handleWithdraw = async () => {
-    if (!wallet || !asset) return;
-    setStep("processing");
     try {
-      // Step 1: obtain server challenge (nonce)
-      const challengeRes = await fetch(`${BASE_URL}/api/withdraw/challenge`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          walletAddress: wallet.address,
-          asset: asset.asset,
-          amount: amount.trim(),
-          network: wallet.network,
-          recipient: recipient.trim(),
-        }),
-      });
-      const challengeData = await challengeRes.json();
-      if (!challengeRes.ok) {
-        setErrorMsg(challengeData.error ?? "Failed to get withdrawal challenge");
-        setStep("error");
-        return;
-      }
-
-      // Step 2: submit withdrawal request.
-      // Real wallets (MetaMask, HandCash, etc.) would sign the challenge nonce
-      // with the private key here. Simulated aura-wallet accounts do not hold
-      // private keys, so the request is submitted without a signature — the
-      // server will return 401 and the user will see an appropriate message.
-      const withdrawBody: Record<string, string> = {
-        walletAddress: wallet.address,
-        asset: asset.asset,
-        amount: amount.trim(),
-        network: wallet.network,
-        networkLabel: wallet.network === "evm" ? "Ethereum" : "Bitcoin SV",
-        recipient: recipient.trim(),
-        fee: "0",
-      };
-      // Include the challenge nonce so the server can validate request freshness.
-      // Signature must be provided separately by real wallet providers.
-      if (challengeData.nonce) withdrawBody.nonce = challengeData.nonce;
-
-      const withdrawRes = await fetch(`${BASE_URL}/api/withdrawals`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(withdrawBody),
-      });
-      const withdrawData = await withdrawRes.json();
-
-      if (!withdrawRes.ok) {
-        if (withdrawRes.status === 401) {
-          setErrorMsg(
-            "A cryptographic signature from your wallet is required to withdraw. " +
-            "Please connect via MetaMask, HandCash, or another supported provider to sign withdrawal requests."
-          );
-        } else {
-          setErrorMsg(withdrawData.error ?? "Withdrawal failed. Please try again.");
-        }
-        setStep("error");
-        return;
-      }
-
-      setTxId(withdrawData.id ?? withdrawData.txId ?? "");
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      setStep("success");
-      refreshBalance();
+      await Linking.openURL(`${getWebsiteUrl()}/portfolio`);
+      onClose();
     } catch {
-      setErrorMsg("Network error. Please check your connection and try again.");
+      setErrorMsg("Could not open the OrahDEX website. Open it manually to withdraw with a signed request.");
       setStep("error");
     }
   };
@@ -193,7 +136,7 @@ export function WithdrawSheet({ visible, onClose, initialAsset }: Props) {
       <View style={styles.warnCard}>
         <Feather name="alert-triangle" size={14} color="#FBBF24" />
         <Text style={styles.warnText}>
-          Withdrawals are final and irreversible. Double-check the recipient address before confirming.
+          Withdrawals need a wallet signature, so you will finish on the OrahDEX website. Nothing is submitted from this app.
         </Text>
       </View>
       <View style={{ flexDirection: "row", gap: 12 }}>
@@ -208,7 +151,7 @@ export function WithdrawSheet({ visible, onClose, initialAsset }: Props) {
           }}
         >
           <Feather name="send" size={16} color="#000" />
-          <Text style={styles.primaryBtnText}>Confirm</Text>
+          <Text style={styles.primaryBtnText}>Continue on website</Text>
         </TouchableOpacity>
       </View>
     </View>
