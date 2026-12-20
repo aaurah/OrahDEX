@@ -2,6 +2,7 @@ import { Router } from "express";
 import { logger } from "../lib/logger.js";
 import { getHandCashCredentials } from "../lib/handcashCredentials.js";
 import { handCashConnectionError } from "../lib/handcashConnectionError.js";
+import { rejectUnverifiedMoneyPath } from "../lib/unverifiedMoneyPaths.mjs";
 
 const router = Router();
 
@@ -158,6 +159,8 @@ router.route("/handcash/balance").all(async (req, res, next) => {
 // Send BSV from the connected HandCash wallet to any handle or BSV address.
 // Body: { authToken, destination, amount, currencyCode? }
 router.post("/handcash/pay", async (req, res) => {
+  // F-03: hard-disabled before token use / provider call.
+  if (rejectUnverifiedMoneyPath(res, "handcash-pay")) return;
   const { authToken, destination, amount, currencyCode = "BSV" } = req.body ?? {};
   if (!authToken || !destination || !amount) {
     return void res.status(400).json({ error: "authToken, destination, and amount are required" });

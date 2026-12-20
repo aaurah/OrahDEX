@@ -119,12 +119,12 @@ function makePool() {
       const text = String(sql);
       if (text.includes("FROM nft_activity")) {
         // Recorded sale: SELLER -> BUYER for nft-1 under RECORDED_TX.
-        const buyMatch = params.length === 3
-          && params[0] === "nft-1" && params[1] === BUYER && params[2] === RECORDED_TX;
-        const acceptMatch = params.length === 4
-          && params[0] === "nft-1" && params[1] === SELLER
-          && params[2] === BUYER && params[3] === RECORDED_TX;
-        return { rows: buyMatch || acceptMatch ? [{ id: "sale-1" }] : [] };
+        // F-02 bound params: nft, seller, buyer, tx, price, currency, chain.
+        const boundMatch = params.length === 7
+          && params[0] === "nft-1" && params[1] === SELLER && params[2] === BUYER
+          && params[3] === RECORDED_TX && params[4] === "0.05"
+          && params[5] === "ETH" && params[6] === "ETH";
+        return { rows: boundMatch ? [{ id: "sale-1", price: "0.05", currency: "ETH", chain: "ETH" }] : [] };
       }
       if (text.includes("FROM post_mints")) {
         const match = params[0] === PAID_POST.id && params[1] === BUYER

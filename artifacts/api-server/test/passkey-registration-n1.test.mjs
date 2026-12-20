@@ -255,38 +255,35 @@ test("N1 squat-then-legitimate: provisional binding cannot block owner registrat
   assert.equal(mergePasskeyBackupEntry(stored, real).added, false);
 });
 
-test("N1 capacity caps bound abuse; only stale backup-less provisional keys are evictable", () => {
+test("F-01 capacity caps bound abuse; oldest provisional evicted, owner never blocked", () => {
   const now = 100 * STALE_PROVISIONAL_KEY_MS;
   const fresh = Array.from({ length: MAX_REGISTERED_KEYS_PER_CREDENTIAL }, (_, i) => ({
     publicKeySpki: `key-${i}`, algorithm: -7, registeredAt: now,
   }));
-  assert.throws(
-    () => mergePasskeyRegistration(fresh, { publicKeySpki: "owner", algorithm: -7 }, { now }),
-    PasskeyCapacityError,
-  );
+  const freshMerged = mergePasskeyRegistration(fresh, { publicKeySpki: "owner", algorithm: -7 }, { now });
+  assert.equal(freshMerged.added, true);
+  assert.equal(freshMerged.keys.length, MAX_REGISTERED_KEYS_PER_CREDENTIAL);
   // A stale provisional key with no backup can be evicted for the owner...
   const stale = fresh.map((key, i) => (i === 0 ? { ...key, registeredAt: now - STALE_PROVISIONAL_KEY_MS - 1 } : key));
   const merged = mergePasskeyRegistration(stale, { publicKeySpki: "owner", algorithm: -7 }, { now });
   assert.equal(merged.added, true);
   assert.equal(merged.evicted.publicKeySpki, "key-0");
-  // ...but a stale key that holds a backup is never evicted.
-  assert.throws(
-    () => mergePasskeyRegistration(stale, { publicKeySpki: "owner", algorithm: -7 }, {
-      now,
-      keysWithBackup: new Set([passkeyKeyFingerprint(stale[0])]),
-    }),
-    PasskeyCapacityError,
-  );
+  // Keys with backups are evicted last, but never block the owner (F-01).
+  const backupMerged = mergePasskeyRegistration(stale, { publicKeySpki: "owner", algorithm: -7 }, {
+    now,
+    keysWithBackup: new Set(stale.map((k) => passkeyKeyFingerprint(k))),
+  });
+  assert.equal(backupMerged.added, true);
+  assert.equal(backupMerged.evicted.publicKeySpki, "key-0");
   const fullBackup = Array.from({ length: MAX_BACKUP_ENTRIES_PER_CREDENTIAL }, (_, i) => ({
     publicKeySpki: `key-${i}`, algorithm: -7,
     encryptedKey: "prf2:x", iv: "iv", address: "0x0",
   }));
-  assert.throws(
-    () => mergePasskeyBackupEntry(fullBackup, {
-      publicKeySpki: "owner", algorithm: -7, encryptedKey: "prf2:real", iv: "iv", address: "0x1",
-    }),
-    PasskeyCapacityError,
-  );
+  const backupEvict = mergePasskeyBackupEntry(fullBackup, {
+    publicKeySpki: "owner", algorithm: -7, encryptedKey: "prf2:real", iv: "iv", address: "0x1",
+  });
+  assert.equal(backupEvict.added, true);
+  assert.equal(backupEvict.entries.length, MAX_BACKUP_ENTRIES_PER_CREDENTIAL);
 });
 
 test("N1 routes use the provisional policy and never 409 a different registered key", () => {

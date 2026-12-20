@@ -17,6 +17,7 @@ import { requireFinancialActionProof } from "../lib/financialActionAuth.js";
 import { requireAdminToken } from "../middleware/adminAuth.js";
 import {
   assertUnverifiedMoneyPathDisabled,
+  rejectLegacyRefundIfUnevidenced,
   rejectUnverifiedMoneyPath,
 } from "../lib/unverifiedMoneyPaths.mjs";
 
@@ -664,6 +665,7 @@ router.post("/options/exercise/:positionId", async (req, res) => {
 // are hard-disabled and under the kill switch.
 // Cancel an open option order and return its reserved collateral to the owner.
 router.post("/options/cancel/:orderId", async (req, res) => {
+  if (rejectLegacyRefundIfUnevidenced(res)) return; // F-04
   try {
     const orderId = String(req.params.orderId ?? "").trim();
     const walletAddress = typeof req.body?.walletAddress === "string" ? req.body.walletAddress.trim() : "";

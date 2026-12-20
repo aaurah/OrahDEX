@@ -43,7 +43,7 @@ function runGate(env, method, path, body) {
 test("A1 surfaces are hard-disabled under every flag/kill/cap combination", () => {
   assert.deepEqual(SURFACES.sort(), [
     "copy-deposit", "copy-sync-price", "copy-trade", "copy-withdraw",
-    "creator-trade", "liquidity-add", "options-exercise", "options-order",
+    "creator-trade", "handcash-pay", "liquidity-add", "options-exercise", "options-order",
     "prediction-bet", "prediction-claim",
   ]);
   const envs = [
@@ -75,7 +75,8 @@ test("A1 surfaces are hard-disabled under every flag/kill/cap combination", () =
   const status = unverifiedMoneyPathStatus(ALL_FLAGS_ON);
   assert.equal(status.hardDisabled, true);
   assert.ok(status.surfaces.every((s) => s.allowed === false));
-  assert.deepEqual(status.preservedExits, ["liquidity-remove", "options-cancel"]);
+  assert.deepEqual(status.preservedExits, []); // F-04 legacy refunds gated
+  assert.equal(status.legacyRefunds.allowed, false);
   // Operator panel reports the same hard-disabled state.
   const panel = moneyPathStates().find((m) => m.id === "reaudit15-a1-unverified-paths");
   assert.equal(panel.state, "hard-disabled");
@@ -124,10 +125,17 @@ test("gate classification survives case, trailing/duplicate slashes and dot segm
 
 test("preserved exits and reads pass the A1 gate even under the kill switch", () => {
   const env = { ...ALL_FLAGS_ON, TRADING_KILL_SWITCH: "true" };
+  // F-04: legacy refund exits are gated unless reconciliation evidenced.
+  for (const [method, path] of [["DELETE", "/liquidity/41"], ["POST", "/options/cancel/order-1"]]) {
+    const blocked = runGate(env, method, path);
+    assert.equal(blocked.nextCalled, false, `${method} ${path}`);
+    assert.equal(blocked.res.statusCode, 503, `${method} ${path}`);
+    assert.equal(blocked.res.body.code, "LEGACY_REFUND_RECONCILIATION_REQUIRED");
+    const evidenced = runGate({ ...env, LEGACY_REFUND_RECONCILIATION_EVIDENCED: "true" }, method, path);
+    assert.equal(evidenced.nextCalled, true, `${method} ${path} evidenced`);
+  }
   const open = [
-    ["DELETE", "/liquidity/41", undefined], // reconciled LP exit
     ["POST", "/liquidity/challenge", { action: "remove" }],
-    ["POST", "/options/cancel/order-1", undefined], // collateral refund exit
     ["GET", "/liquidity", undefined],
     ["GET", "/options/contracts", undefined],
     ["GET", "/options/positions", undefined],
@@ -479,7 +487,9 @@ test("ledger.addLiquidity refuses in-process before DB; removeLiquidity exit sti
   assert.equal(balances.get(`${WALLET}|BSV`), "2");
   assert.equal(balances.get(`${WALLET}|USDT`), "3");
 
+  process.env.LEGACY_REFUND_RECONCILIATION_EVIDENCED = "true";
   const removed = await ledger.removeLiquidity({ walletAddress: WALLET, positionId: 41 });
+  delete process.env.LEGACY_REFUND_RECONCILIATION_EVIDENCED;
   assert.deepEqual({ ...removed }, { assetA: "BSV", assetB: "USDT", amountA: "1.5", amountB: "2.5" });
   assert.equal(balances.get(`${WALLET}|BSV`), "3.5");
   assert.equal(balances.get(`${WALLET}|USDT`), "5.5");

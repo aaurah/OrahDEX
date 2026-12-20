@@ -21,6 +21,7 @@ export function unverifiedMoneyPathStatus(env?: Record<string, string | undefine
   tradingEnabled: boolean;
   surfaces: Array<{ surface: string; code: string; allowed: boolean }>;
   preservedExits: string[];
+  legacyRefunds: { allowed: boolean; evidenced: boolean; code: string; error: string };
   note: string;
 };
 export function classifyUnverifiedRoute(
@@ -40,3 +41,7 @@ export function assertUnverifiedMoneyPathDisabled(
   surface: string,
   env?: Record<string, string | undefined>,
 ): never;
+export const LEGACY_REFUND_RECONCILIATION_ENV: string;
+export function legacyRefundDecision(env?: Record<string, string | undefined>): { allowed: boolean; evidenced: boolean; code: string; error: string };
+export function rejectLegacyRefundIfUnevidenced(res: any, env?: Record<string, string | undefined>): boolean;
+export function assertLegacyRefundEvidenced(env?: Record<string, string | undefined>): void;

@@ -101,6 +101,11 @@ export const UNVERIFIED_MONEY_PATHS = {
     error:
       "CopyVault trade execution is disabled. Mirrored execution feeds an unproven NAV.",
   },
+  "handcash-pay": {
+    code: "HANDCASH_PAY_DISABLED",
+    error:
+      "HandCash payment execution is disabled during the spot-only pilot. It bypassed the spot kill switch with no idempotency or caps.",
+  },
   "copy-sync-price": {
     code: "COPY_VAULT_VALUATION_DISABLED",
     error:
@@ -155,8 +160,9 @@ export function unverifiedMoneyPathStatus(env = {}) {
       code: spec.code,
       allowed: false,
     })),
-    preservedExits: ["liquidity-remove", "options-cancel"],
-    note: "Hard-disabled in code (re-audit 15 A1): env flags and caps cannot re-enable; re-enabling needs a reviewed change proving funding/backing. Liquidity removal and options-order cancel stay reachable as authenticated, reconciled exits.",
+    preservedExits: [],
+    legacyRefunds: legacyRefundDecision(env),
+    note: "Hard-disabled in code (re-audit 15 A1): env flags and caps cannot re-enable; re-enabling needs a reviewed change proving funding/backing. Legacy liquidity removal and options-order cancel additionally require LEGACY_REFUND_RECONCILIATION_EVIDENCED=true (F-04).",
   };
 }
 
@@ -164,7 +170,34 @@ export function unverifiedMoneyPathStatus(env = {}) {
 // Exact A1 mutation routes. Reads, admin contract/vault creation (no
 // ledger write), and the two preserved exits are deliberately absent.
 
+export const LEGACY_REFUND_RECONCILIATION_ENV =
+  "LEGACY_REFUND_RECONCILIATION_EVIDENCED";
+/** F-04: legacy options/LP refunds credit from historical rows whose
+ * original funding may be seeded/unbacked. Refuse unless operator has
+ * evidenced reconciliation with the exact flag value. */
+export function legacyRefundDecision(env = {}) {
+  const evidenced = env?.[LEGACY_REFUND_RECONCILIATION_ENV] === "true";
+  return {
+    allowed: evidenced,
+    evidenced,
+    code: "LEGACY_REFUND_RECONCILIATION_REQUIRED",
+    error:
+      "Legacy collateral/liquidity refunds are disabled until operator reconciliation evidences verified original funding for historical positions.",
+  };
+}
+export function rejectLegacyRefundIfUnevidenced(res, env = process.env) {
+  const decision = legacyRefundDecision(env);
+  if (decision.allowed) return false;
+  res.status(503).json({ code: decision.code, error: decision.error });
+  return true;
+}
+export function assertLegacyRefundEvidenced(env = process.env) {
+  const decision = legacyRefundDecision(env);
+  if (!decision.allowed) throw new Error(`${decision.code}: ${decision.error}`);
+}
+
 const ROUTE_SURFACES = [
+  [/^\/handcash\/pay$/, "handcash-pay"],
   [/^\/social\/trade\/challenge$/, "creator-trade"],
   [/^\/social\/creators\/[^/]+\/trade$/, "creator-trade"],
   [/^\/liquidity$/, "liquidity-add"],
@@ -218,6 +251,13 @@ export function classifyUnverifiedRoute(method, path, body) {
  */
 export function unverifiedMoneyPathGate(envProvider = () => process.env) {
   return (req, res, next) => {
+    const p = normalizePath(req.path);
+    const isLegacyRefund =
+      (req.method === "DELETE" && /^\/liquidity\/[^/]+$/.test(p)) ||
+      (req.method === "POST" && /^\/options\/cancel\/[^/]+$/.test(p));
+    if (isLegacyRefund && rejectLegacyRefundIfUnevidenced(res, envProvider())) {
+      return;
+    }
     const surface = classifyUnverifiedRoute(req.method, req.path, req.body);
     if (!surface) return next();
     const decision = unverifiedPathDecision(surface, envProvider());

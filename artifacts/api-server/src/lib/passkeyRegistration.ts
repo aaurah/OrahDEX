@@ -24,14 +24,14 @@
  *    assertion, so a squatter can only ever retrieve their own junk entry,
  *    never the victim's PRF-encrypted backup.
  *
- * Residual risk (accepted, documented): caps below bound storage abuse.
- * An attacker who knows a credentialId before the owner ever backs up and
- * fills every slot with junk keys/backups (each backup needs a registration
- * plus a signed assertion, all rate-limited per IP) could still exhaust a
- * cap. Stale provisional keys with no backup are evictable to blunt
- * pre-filling; keys with backups are never evicted. Fully closing this
- * needs verified attestation (packed/fido-u2f/android-key/apple) or
- * binding registration to an authenticated account.
+ * F-01 capacity: caps bound storage but must never permanently block the
+ * owner. At cap the oldest provisional entry is evicted (keys without a
+ * backup first, then oldest overall; backup entries oldest-first), so a
+ * squatter pre-filling every slot only churns their own junk and the owner
+ * can always register/save. Residual: sustained churn could evict the
+ * owner's entry, but re-registering/re-saving restores it — no permanent
+ * DoS and no entry is ever readable by another key. Fully closing churn
+ * needs verified attestation or authenticated-account binding.
  */
 
 export interface RegisteredPasskeyKey {
@@ -158,14 +158,14 @@ export function mergePasskeyRegistration(
     return { keys: [...existing, entry], added: true };
   }
   const keysWithBackup = options.keysWithBackup ?? new Set<string>();
-  const evictable = existing
-    .filter(
-      (key) =>
-        !keysWithBackup.has(passkeyKeyFingerprint(key)) &&
-        typeof key.registeredAt === "number" &&
-        now - key.registeredAt > STALE_PROVISIONAL_KEY_MS,
-    )
-    .sort((a, b) => (a.registeredAt ?? 0) - (b.registeredAt ?? 0))[0];
+  const byAge = [...existing].sort(
+    (a, b) => (a.registeredAt ?? 0) - (b.registeredAt ?? 0),
+  );
+  // F-01: never capacity-block a new key; evict oldest provisional,
+  // preferring keys with no backup entry.
+  const evictable =
+    byAge.find((key) => !keysWithBackup.has(passkeyKeyFingerprint(key))) ??
+    byAge[0];
   if (!evictable) {
     throw new PasskeyCapacityError(
       "Too many passkey registrations for this credential ID. Try again later.",
@@ -247,7 +247,7 @@ export function mergePasskeyBackupEntry(
   existing: PasskeyBackupEntry[],
   incoming: PasskeyBackupEntry,
   options: { maxEntries?: number } = {},
-): { entries: PasskeyBackupEntry[]; added: boolean } {
+): { entries: PasskeyBackupEntry[]; added: boolean; evicted?: PasskeyBackupEntry } {
   const maxEntries = options.maxEntries ?? MAX_BACKUP_ENTRIES_PER_CREDENTIAL;
   const matched = findPasskeyBackupEntry(existing, incoming);
   if (matched) {
@@ -263,9 +263,20 @@ export function mergePasskeyBackupEntry(
     );
   }
   if (existing.length >= maxEntries) {
-    throw new PasskeyCapacityError(
-      "Too many passkey backups for this credential ID. Try again later.",
-    );
+    // F-01: evict oldest provisional entry instead of blocking the owner.
+    const evicted = [...existing].sort(
+      (a, b) => (a.savedAt ?? 0) - (b.savedAt ?? 0),
+    )[0];
+    if (!evicted) {
+      throw new PasskeyCapacityError(
+        "Too many passkey backups for this credential ID. Try again later.",
+      );
+    }
+    return {
+      entries: [...existing.filter((entry) => entry !== evicted), incoming],
+      added: true,
+      evicted,
+    };
   }
   return { entries: [...existing, incoming], added: true };
 }
