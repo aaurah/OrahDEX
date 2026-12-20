@@ -202,20 +202,20 @@ function createMemoryDb({ assignments = [], transactions = [], sweeps = [], bala
               .reduce((sum, row) => sum + toWei(row.amount), 0n);
             return { rows: [{ amount: fromWei(amountWei), legacy_amount: fromWei(legacyWei) }], rowCount: 1 };
           }
-          if (q.startsWith("select tx_hash, user_wallet, asset, amount::text from evm_deposits_verified")) {
-            const [chainId, sweepKey, seededKey] = params;
-            const rows = [sweepKey, seededKey]
+          if (q.startsWith("select tx_hash, user_wallet, asset, amount::text, deposit_address from evm_deposits_verified")) {
+            const [chainId, ...keys] = params;
+            const rows = keys
               .map((k) => pendingSweeps.get(`${chainId}|${k}`) ?? state.sweeps.get(`${chainId}|${k}`))
               .filter(Boolean)
-              .map((row) => ({ tx_hash: row.tx_hash, user_wallet: row.user_wallet, asset: row.asset, amount: row.amount }));
+              .map((row) => ({ tx_hash: row.tx_hash, user_wallet: row.user_wallet, asset: row.asset, amount: row.amount, deposit_address: row.deposit_address ?? null }));
             return { rows, rowCount: rows.length };
           }
           if (q.startsWith("insert into evm_deposits_verified")) {
-            const [txHash, chainId, userWallet, asset, amount] = params;
+            const [txHash, chainId, userWallet, asset, amount, depositAddress] = params;
             releaseLock = await acquire(`${chainId}|${txHash}`);
             const key = `${chainId}|${txHash}`;
             if (state.sweeps.has(key)) return { rows: [], rowCount: 0 };
-            pendingSweep = { tx_hash: txHash, chain_id: chainId, user_wallet: userWallet, asset, amount };
+            pendingSweep = { tx_hash: txHash, chain_id: chainId, user_wallet: userWallet, asset, amount, deposit_address: depositAddress };
             pendingSweeps.set(key, pendingSweep);
             return { rows: [{ tx_hash: txHash }], rowCount: 1 };
           }
@@ -352,7 +352,7 @@ test("operator-seeded baseline credits only the excess above it", async () => {
 
   assert.equal(delta, toWei("2"));
   assert.equal(db.state.balances.get(`${USER_A}|ETH`), toWei("2"));
-  assert.equal(db.state.sweeps.get(`1|sweep:1:${ADDRESS}`).amount, "7.000000000000000000");
+  assert.equal(db.state.sweeps.get(`1|sweep:1:${ADDRESS}:ETH`).amount, "7.000000000000000000");
 });
 
 test("seeded-zero baseline credits the full first deposit", async () => {
@@ -380,7 +380,7 @@ test("zero-balance first observation seeds explicitly; later deposit credits", a
 
   assert.equal(await watcher.applyEvmDeltaCredit(fundingParams(0n), db.pool), 0n);
   assert.equal(
-    db.state.sweeps.get(`1|sweep-seeded:1:${ADDRESS}`).amount,
+    db.state.sweeps.get(`1|sweep-seeded:1:${ADDRESS}:ETH`).amount,
     "0.000000000000000000",
   );
   const delta = await watcher.applyEvmDeltaCredit(fundingParams(toWei("2")), db.pool);
@@ -507,7 +507,7 @@ test("concurrent first scans establish one baseline and never double-credit hist
 
   assert.deepEqual(deltas, [0n, 0n]);
   assert.equal(db.state.balances.size, 0);
-  assert.equal(db.state.sweeps.get(`1|sweep:1:${ADDRESS}`).amount, "10.000000000000000000");
+  assert.equal(db.state.sweeps.get(`1|sweep:1:${ADDRESS}:ETH`).amount, "10.000000000000000000");
 });
 
 test("concurrent sweeps credit the same later balance delta only once", async () => {
@@ -616,5 +616,32 @@ test("a misbound deposit row whose key does not control the address cannot credi
     watcher.applyEvmDeltaCredit(fundingParams(toWei("5")), db.pool),
     /stored key does not control/,
   );
+  assert.equal(db.state.balances.size, 0);
+});
+
+test("asset-scoped seed credits only its own asset; different asset legacy key is not reused", async () => {
+  const db = createMemoryDb({
+    assignments: [{ user_wallet: USER_A, deposit_address: ADDRESS }],
+    sweeps: [
+      { tx_hash: `sweep-seeded:1:${ADDRESS}:ETH`, chain_id: 1, user_wallet: USER_A, asset: "ETH", deposit_address: ADDRESS, amount: "5" },
+      { tx_hash: `sweep:1:${ADDRESS}`, chain_id: 1, user_wallet: USER_A, asset: "USDC", deposit_address: ADDRESS, amount: "100" },
+    ],
+  });
+  const watcher = await loadEnabledWatcher();
+  assert.equal(await watcher.applyEvmDeltaCredit(fundingParams(toWei("7")), db.pool), toWei("2"));
+  assert.equal(db.state.sweeps.get(`1|sweep:1:${ADDRESS}:ETH`).asset, "ETH");
+  assert.equal(db.state.sweeps.get(`1|sweep:1:${ADDRESS}`).amount, "100");
+  assert.equal(db.state.balances.get(`${USER_A}|ETH`), toWei("2"));
+});
+test("conflicting same-asset scoped and legacy seeds refuse without credit", async () => {
+  const db = createMemoryDb({
+    assignments: [{ user_wallet: USER_A, deposit_address: ADDRESS }],
+    sweeps: [
+      { tx_hash: `sweep-seeded:1:${ADDRESS}:ETH`, chain_id: 1, user_wallet: USER_A, asset: "ETH", deposit_address: ADDRESS, amount: "5" },
+      { tx_hash: `sweep-seeded:1:${ADDRESS}`, chain_id: 1, user_wallet: USER_A, asset: "ETH", amount: "3" },
+    ],
+  });
+  const watcher = await loadEnabledWatcher();
+  await assert.rejects(watcher.applyEvmDeltaCredit(fundingParams(toWei("7")), db.pool), /conflicting legacy/);
   assert.equal(db.state.balances.size, 0);
 });
