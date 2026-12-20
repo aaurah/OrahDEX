@@ -18,6 +18,13 @@ import { getNativeSymbol } from "@/lib/chainConfig";
 import { precheck, TradeTimer, reportTradeMetrics, getBadge, type PrecheckResult } from "@/lib/tradeEngine";
 import { MIN_QUICK_FILL_QTY } from "@/lib/tradeConstants";
 import { SettlementExplorer } from "@/components/trading/SettlementExplorer";
+import { useOrderFee } from "@/hooks/useOrderFee";
+import { estimateOrderFee } from "@/lib/orderFee";
+import {
+  classifyOrderSettlement,
+  settlementEvidenceCopy,
+  type SettlementEvidenceState,
+} from "@/lib/settlementEvidence";
 import { HTLCSettlementCard } from "@/components/trading/HTLCSettlementCard";
 
 import { type TradeErrorCode } from "@/lib/tradeErrors";
@@ -284,6 +291,7 @@ function SettlementBanner({
   crossChain,
   htlcAddress,
   settlementType,
+  evidenceState,
   onDismiss,
 }: {
   matched: boolean;
@@ -292,46 +300,54 @@ function SettlementBanner({
   crossChain?: boolean;
   htlcAddress?: string | null;
   settlementType?: string | null;
+  evidenceState?: SettlementEvidenceState;
   onDismiss: () => void;
 }) {
-  if (!matched) return null;
-  const isHtlc = settlementType === "utxo_htlc" || crossChain;
-  const txLabel = txid?.startsWith("0x")
-    ? "EVM tx"
-    : txid?.startsWith("htlc-pending-")
-      ? "HTLC session"
-      : "Settlement tx";
+  const evidence = classifyOrderSettlement({
+    matched,
+    settlementTxid: txid,
+    explorerUrl,
+    settlement: { type: settlementType, crossChain, evidenceState },
+  });
+  if (evidence.state === "open") return null;
+  const copy = settlementEvidenceCopy(evidence.state);
+  const confirmed = evidence.state === "confirmed_onchain";
+  const pending = evidence.state === "pending_confirmation" ||
+    evidence.state === "htlc_pending" || evidence.state === "broadcast_unconfirmed";
+  const tone = confirmed
+    ? "bg-green-500/10 border border-green-500/25"
+    : pending
+      ? "bg-amber-500/10 border border-amber-500/25"
+      : "bg-blue-500/10 border border-blue-500/25";
+  const textTone = confirmed ? "text-green-400" : pending ? "text-amber-300" : "text-blue-300";
   return (
-    <div className={`mx-4 mb-3 p-3 rounded-xl flex flex-col gap-1.5 ${
-      isHtlc
-        ? "bg-blue-500/10 border border-blue-500/25"
-        : "bg-green-500/10 border border-green-500/25"
-    }`}>
+    <div className={`mx-4 mb-3 p-3 rounded-xl flex flex-col gap-1.5 ${tone}`} role="status">
       <div className="flex items-center gap-2">
-        <CheckCircle2 className={`w-4 h-4 shrink-0 ${isHtlc ? "text-blue-400" : "text-green-400"}`} />
-        <span className={`text-xs font-semibold ${isHtlc ? "text-blue-400" : "text-green-400"}`}>
-          {isHtlc ? "Cross-Chain HTLC Settlement" : "Trade Matched & Settled On-Chain"}
-        </span>
+        {pending
+          ? <Loader2 className={`w-4 h-4 shrink-0 animate-spin ${textTone}`} />
+          : <CheckCircle2 className={`w-4 h-4 shrink-0 ${textTone}`} />}
+        <span className={`text-xs font-semibold ${textTone}`}>{copy.title}</span>
       </div>
-      {txid && (
+      <p className="text-[11px] text-muted-foreground leading-relaxed">{copy.detail}</p>
+      {evidence.txid && (
         <div className="flex items-center gap-1.5">
           <span className="text-[10px] text-muted-foreground font-mono break-all leading-relaxed">
-            {txLabel}: {txid.slice(0, 16)}…{txid.slice(-8)}
+            Settlement tx: {evidence.txid.slice(0, 16)}…{evidence.txid.slice(-8)}
           </span>
-          {explorerUrl && (
+          {evidence.explorerUrl && (
             <a
-              href={explorerUrl}
+              href={evidence.explorerUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="shrink-0 text-primary hover:text-primary/80"
-              title="View on WhatsOnChain"
+              title="View settlement transaction"
             >
               <ExternalLink className="w-3 h-3" />
             </a>
           )}
         </div>
       )}
-      {isHtlc && htlcAddress && (
+      {evidence.state === "htlc_pending" && htlcAddress && (
         <div className="text-[10px] text-muted-foreground font-mono break-all">
           HTLC: {htlcAddress.slice(0, 18)}…{htlcAddress.slice(-6)}
         </div>
@@ -465,6 +481,7 @@ export function OrderForm({
     matched: boolean; txid: string | null; explorerUrl: string | null;
     crossChain?: boolean; htlcAddress?: string | null; settlementType?: string | null;
     htlcLocktimeBlocks?: number | null; opReturnPayload?: string | null;
+    evidenceState?: SettlementEvidenceState;
   } | null>(null);
   // EVM HTLC session ID — set when a matched fill requires on-chain atomic lock
   const [evmHtlcSessionId, setEvmHtlcSessionId] = useState<string | null>(null);
@@ -556,6 +573,14 @@ export function OrderForm({
     !walletOrderbookConfigPending &&
     !walletOrderbookAvailable;
   const usesApiBalance = !walletOrderbookAvailable && !walletOrderbookViewOnly;
+  // FE02: fee from the config that will charge it (escrow feeBps on the
+  // Ethereum wallet route, otherwise the pair's market taker fee).
+  const orderFee = useOrderFee({
+    apiBase: API_BASE,
+    symbol,
+    walletOrderbookAvailable,
+    escrowFeeBps: evmOrderbookConfigQuery.data?.feeBps,
+  });
   const externalWalletOrderbookUnavailable =
     !!address &&
     ((isEvm && !walletOrderbookAvailable) || (!isEvm && !isOrahWallet));
@@ -742,22 +767,26 @@ export function OrderForm({
         const matched  = data?.matched ?? false;
         const txid     = data?.settlementTxid ?? data?.txid ?? null;
         const url      = data?.explorerUrl ?? null;
+        // FE01: matched is not settled — classify the evidence held.
+        const evidence = classifyOrderSettlement(data);
+        const evidenceCopy = settlementEvidenceCopy(evidence.state);
 
         // ── Fill data: use API response fields, never wallet/balance diff ──────
         const filledQty    = data?.filledQuantity ?? parseFloat(amount || "0");
         const avgFillPrice = data?.price ?? (data?.total && filledQty > 0 ? data.total / filledQty : parseFloat(price || "0"));
         const fillFee      = data?.fee ?? 0;
 
-        if (matched) {
+        if (evidence.state !== "open") {
           setSettlement({
-            matched:            true,
+            matched,
             txid,
-            explorerUrl:        url,
+            explorerUrl:        evidence.explorerUrl,
             crossChain:         data?.settlement?.crossChain ?? false,
             htlcAddress:        data?.settlement?.htlcAddress ?? null,
             settlementType:     data?.settlement?.type ?? null,
             htlcLocktimeBlocks: data?.settlement?.htlcLocktimeBlocks ?? null,
             opReturnPayload:    data?.settlement?.opReturnPayload ?? null,
+            evidenceState:      evidence.state,
           });
 
           // EVM HTLC non-custodial settlement — show lock prompt to the user
@@ -765,7 +794,9 @@ export function OrderForm({
             setEvmHtlcSessionId(data.evmHtlcSession.id);
           }
 
-          // Compute credited amount from fill payload — no wallet diff
+          // Compute amount from fill payload — no wallet diff. Only a
+          // confirmed on-chain settlement may be described as received
+          // on-chain; other states name the amount without that claim.
           let receivedQty: string;
           let receivedTok: string;
           if (side === "sell") {
@@ -779,28 +810,27 @@ export function OrderForm({
           }
 
           const hasEvmHtlc = !!data?.evmHtlcSession?.id;
-          const isCrossChainFill = side === "buy" && !walletCanReceive(network, getAssetNativeChain(receivedTok));
-          const fillChainName = CHAIN_DISPLAY[getAssetNativeChain(receivedTok)] ?? receivedTok;
+          const amountLine = evidence.state === "confirmed_onchain"
+            ? `+${receivedQty} ${receivedTok} settled on-chain to your wallet`
+            : evidence.state === "local_record_only" || evidence.state === "ledger_recorded"
+              ? `+${receivedQty} ${receivedTok} credited to your OrahDEX balance`
+              : `${receivedQty} ${receivedTok} — ${evidenceCopy.detail}`;
           toast({
-            title: hasEvmHtlc ? "Order Matched — Lock Funds to Settle" : "Order Filled ✓",
+            title: hasEvmHtlc ? "Order Matched — Lock Funds to Settle" : evidenceCopy.title,
             description: hasEvmHtlc
-              ? `Your order matched! Lock ${receivedQty} ${receivedTok} in the HTLC contract below to complete the P2P escrow settlement.`
-              : isCrossChainFill
-                ? `+${receivedQty} ${receivedTok} settled on-chain. Provide your ${fillChainName} address to receive funds.`
-                : `+${receivedQty} ${receivedTok} credited to your OrahDEX balance`,
+              ? `Your order matched. Lock funds in the HTLC contract below to complete settlement; nothing has settled yet.`
+              : amountLine,
           });
           addNotification({
             type: "order_filled",
-            title: `${side.toUpperCase()} Order Filled ✓`,
+            title: `${side.toUpperCase()} Order — ${evidenceCopy.title}`,
             body: hasEvmHtlc
-              ? `Lock ${receivedQty} ${receivedTok} on-chain to complete escrow settlement — see settlement card`
-              : isCrossChainFill
-                ? `+${receivedQty} ${receivedTok} settled on-chain · provide ${fillChainName} address to receive`
-                : `+${receivedQty} ${receivedTok} credited to your OrahDEX balance · withdraw anytime`,
+              ? `Lock funds on-chain to complete escrow settlement — see settlement card. Nothing has settled yet.`
+              : amountLine,
             pair: symbol,
             side: side as "buy" | "sell",
-            txid: txid ?? undefined,
-            href: url ?? undefined,
+            txid: evidence.txid ?? undefined,
+            href: evidence.explorerUrl ?? undefined,
           });
         } else {
           toast({
@@ -1402,10 +1432,11 @@ export function OrderForm({
             crossChain={settlement.crossChain}
             htlcAddress={settlement.htlcAddress}
             settlementType={settlement.settlementType}
+            evidenceState={settlement.evidenceState}
             onDismiss={() => setSettlement(null)}
           />
           {/* Settlement Explorer — shown for cross-chain HTLC settlements */}
-          {settlement.crossChain && settlement.txid && (
+          {settlement.crossChain && settlement.txid && settlement.explorerUrl && (
             <div className="mx-4 mb-2">
               <SettlementExplorer
                 settlementTxid={settlement.txid}
@@ -1989,9 +2020,19 @@ export function OrderForm({
             </p>
           )}
 
-          {/* Standard order-book fee */}
+          {/* Order-book fee, derived from the config that charges it (FE02) */}
           <div className="flex items-center justify-between px-1 text-[10px] text-muted-foreground">
-            <span>Fee: <span className="text-foreground font-mono">0.30%</span> standard</span>
+            <span>
+              Fee:{" "}
+              <span className="text-foreground font-mono">
+                {orderFee.label ?? (orderFee.pending ? "checking…" : "unavailable")}
+              </span>
+              {orderFee.source === "ethereum-escrow"
+                ? " Ethereum escrow"
+                : orderFee.source === "market-config"
+                  ? ` ${symbol} taker`
+                  : " — fee config could not be read"}
+            </span>
           </div>
 
         </form>
@@ -2026,11 +2067,10 @@ export function OrderForm({
 
       {/* ── Order Confirmation Modal ─────────────────────────────────────────── */}
       {showConfirm && (() => {
-        const FEE_RATE   = 0.001;   // 0.1% taker fee (matches backend default)
         const qty        = parseFloat(amount) || 0;
         const px         = parseFloat(price)  || currentPrice;
         const total      = qty * px;
-        const fee        = total * FEE_RATE;
+        const fee        = estimateOrderFee(total, orderFee);
         const isBuy      = side === "buy";
         // Market buy orders lock qty × price × 1.005 (0.5% slippage buffer).
         // Use the real lock amount so the insufficient-balance warning is accurate.
@@ -2082,8 +2122,12 @@ export function OrderForm({
                   <span className="font-mono font-semibold">{total.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {quote}</span>
                 </div>
                 <div className="flex justify-between text-xs text-muted-foreground/70">
-                  <span>Est. Fee (0.30%)</span>
-                  <span className="font-mono">{fee.toLocaleString("en-US", { minimumFractionDigits: 4, maximumFractionDigits: 6 })} {quote}</span>
+                  <span>Est. Fee{orderFee.label ? ` (${orderFee.label})` : ""}</span>
+                  <span className="font-mono">
+                    {fee === null
+                      ? "unavailable — fee config could not be read"
+                      : `${fee.toLocaleString("en-US", { minimumFractionDigits: 4, maximumFractionDigits: 6 })} ${quote}`}
+                  </span>
                 </div>
                 <div className="border-t border-border/50 pt-2 flex justify-between text-xs">
                   <span className="text-muted-foreground">Available {isBuy ? quote : base}</span>

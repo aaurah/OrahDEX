@@ -954,7 +954,7 @@ function CreateTab({ onSuccess }: { onSuccess: () => void }) {
       };
       const signed = await signSocialMutation(
         { apiBase: API, sign: (a, m) => signWalletMessage(a, provider ?? undefined, m) },
-        { address: creatorAddress, action: "post", context: buildPostContext(fields), actionLabel: "Publishing a post" },
+        { address: creatorAddress, action: "post", context: buildPostContext(fields), actionLabel: "Publishing an off-chain social post" },
       );
       const res = await fetch(`${API}/social/posts`, {
         method: "POST",
@@ -988,7 +988,7 @@ function CreateTab({ onSuccess }: { onSuccess: () => void }) {
           <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs"
                style={{ background: "rgba(255,170,0,0.12)", color: "#ffaa00" }}>
             <Lock size={13} />
-            <span>Connect a wallet to publish — you can still generate AI images now.</span>
+            <span>Connect a wallet to publish an off-chain social post — you can still generate AI images now. Nothing is inscribed or minted on-chain.</span>
           </div>
         )}
         <div className="space-y-2">
@@ -1041,7 +1041,7 @@ function CreateTab({ onSuccess }: { onSuccess: () => void }) {
             </select>
           </div>
           <div className="space-y-2">
-            <label className="text-xs text-muted-foreground font-semibold">Chain</label>
+            <label className="text-xs text-muted-foreground font-semibold">Chain label (metadata only — not posted or minted on-chain)</label>
             <select value={chain} onChange={e => setChain(e.target.value)}
               className="w-full px-3 py-2.5 rounded-xl text-sm bg-muted/30 border border-border text-foreground outline-none">
               {CHAINS.map(c => <option key={c} value={c}>{c}</option>)}
@@ -1064,7 +1064,7 @@ function CreateTab({ onSuccess }: { onSuccess: () => void }) {
         <button onClick={publish} disabled={loading}
           className="w-full py-3 rounded-xl text-sm font-bold disabled:opacity-50 transition-all"
           style={{ background: "#00ff88", color: "#000" }}>
-          {loading ? "Publishing…" : !address ? "Connect Wallet to Publish" : "Publish free post (off-chain record)"}
+          {loading ? "Publishing…" : !address ? "Connect Wallet to Publish Off-Chain Post" : "Publish free off-chain social post"}
         </button>
       </div>
     </div>

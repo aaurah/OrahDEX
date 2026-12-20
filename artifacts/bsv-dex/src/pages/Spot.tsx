@@ -184,13 +184,11 @@ function formatDateTime(value: string | Date) {
 }
 
 function getOrderExplorerUrl(order: any): string | null {
-  if (order?.explorerUrl) return String(order.explorerUrl);
-  if (!order?.txid) return null;
-  const txid = String(order.txid);
-  if (txid.startsWith("htlc-pending-")) return null;
-  return txid.startsWith("0x")
-    ? `https://etherscan.io/tx/${txid}`
-    : `https://whatsonchain.com/tx/${txid}`;
+  // FE01: only a real broadcast hash gets an explorer link.
+  const txid = String(order?.txid ?? "");
+  if (/^0x[0-9a-fA-F]{64}$/.test(txid)) return `https://etherscan.io/tx/${txid}`;
+  if (/^[0-9a-fA-F]{64}$/.test(txid)) return `https://whatsonchain.com/tx/${txid}`;
+  return null;
 }
 
 function normalise(m: any) {
