@@ -14,7 +14,7 @@ import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
 import { useEvmBalances } from "@/hooks/useEvmBalances";
 import { useBsvBalance } from "@/hooks/useBsvBalance";
 import { useLocation } from "wouter";
-import { sendEvmTransfer } from "@/lib/reown";
+import { sendEvmTransfer, switchEvmNetwork, waitForEvmTransaction } from "@/lib/reown";
 import { resolveNftSpendBalance } from "@/lib/nftBalance";
 import { deriveChannelKey, encryptMessage, decryptMessage } from "@/lib/chatCrypto";
 import { useHybridBalance } from "@/hooks/useHybridBalance";
@@ -22,8 +22,12 @@ import { signCreatorTradeChallenge } from "@/lib/tradeSig";
 import { signWalletMessage } from "@/lib/tradeAuth";
 import {
   buildFollowContext, buildPostContext, buildLikeContext, buildCommentContext,
+  buildSocialMintContext, paidNftSupport, decimalToWeiExact, requiredConfirmations, isEvmAddress,
+  PAID_NFT_DISABLED, PAID_NFT_DISABLED_REASON,
   signSocialMutation, signCreatorProfileAction,
 } from "@/lib/signedChallenge";
+import { runPaidNftFlow, PaidFlowError } from "@/lib/nftPaidFlow";
+import { loadPendingTx, savePendingTx } from "@/lib/nftPendingRecovery";
 import { useToast } from "@/hooks/use-toast";
 import { MediaCapture } from "@/components/MediaCapture";
 import {
@@ -94,7 +98,7 @@ interface Post {
   chain: string; mint_price: string; mint_currency: string; mint_price_usd: string;
   mint_count: number; max_supply: number | null; like_count: number;
   comment_count: number; is_verified: boolean; tags: string;
-  inscription_id: string; created_at: string;
+  created_at: string;
 }
 interface Comment {
   id: string; wallet_address: string; display_name: string;
@@ -637,14 +641,15 @@ function CreatorProfileSheet({
     setPhotoSaveError("");
     try {
       const compressed = await compressProfileImage(dataUrl);
+      const fields = { [field]: compressed };
       const signed = await signCreatorProfileAction(
         { apiBase: API, sign: (a, m) => signWalletMessage(a, provider ?? undefined, m) },
-        { address: creatorAddress, action: "update", actionLabel: "Updating your creator profile" },
+        { address: creatorAddress, action: "update", actionLabel: "Updating your creator profile", fields },
       );
       const res = await fetch(`${API}/social/creators/${creatorAddress}/update`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ [field]: compressed, nonce: signed.nonce, signature: signed.signature }),
+        body: JSON.stringify({ ...fields, nonce: signed.nonce, signature: signed.signature }),
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
@@ -1349,7 +1354,7 @@ function EditProfileSheet({ address, profile, onClose, onSave }: {
     try {
       const signed = await signCreatorProfileAction(
         { apiBase: API, sign: (a, m) => signWalletMessage(a, provider ?? undefined, m) },
-        { address, action: "update", actionLabel: "Updating your creator profile" },
+        { address, action: "update", actionLabel: "Updating your creator profile", fields: form },
       );
       const res = await fetch(`${API}/social/creators/${address}/update`, {
         method: "POST",
@@ -1374,7 +1379,7 @@ function EditProfileSheet({ address, profile, onClose, onSave }: {
     try {
       const signed = await signCreatorProfileAction(
         { apiBase: API, sign: (a, m) => signWalletMessage(a, provider ?? undefined, m) },
-        { address, action: "delete", actionLabel: "Deleting your creator profile" },
+        { address, action: "delete", actionLabel: "Deleting your creator profile", confirm: "DELETE" },
       );
       const res = await fetch(`${API}/social/creators/${address}`, {
         method: "DELETE",
@@ -1646,7 +1651,7 @@ function PostCard({ post, likedIds, onLike, onMint, onOpen, onCreator }: {
           : <div className="w-full h-full flex items-center justify-center text-5xl">🖼️</div>
         }
         <div className="absolute top-2 left-2 text-[10px] font-bold px-2 py-0.5 rounded-full" style={{ background: "rgba(0,0,0,0.65)", color: "#fff", backdropFilter: "blur(4px)" }}>
-          Off-chain ID · #{post.inscription_id?.slice(0, 8)}… (unverified)
+          Off-chain post
         </div>
         <div className="absolute top-2 right-2 text-[10px] font-bold px-2 py-0.5 rounded-full" style={{ background: "rgba(0,0,0,0.65)", color: "var(--color-accent)", backdropFilter: "blur(4px)" }}>
           {CAT_ICONS[post.category]} {post.category}
@@ -1670,8 +1675,8 @@ function PostCard({ post, likedIds, onLike, onMint, onOpen, onCreator }: {
           <Share2 size={15} />
         </button>
         <div className="flex-1" />
-        <button onClick={() => !soldOut && onMint(post)} disabled={!NFT_PAID_ACTIONS_AVAILABLE || soldOut}
-          aria-label="NFT collection unavailable"
+        <button onClick={() => !soldOut && onMint(post)} disabled={soldOut}
+          aria-label="Collect"
           data-testid={`button-mobile-nft-collect-${post.id}`}
           className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-bold text-xs transition-all disabled:opacity-50"
           style={{ background: "rgba(255,255,255,0.08)", color: "var(--color-text-secondary)" }}>
@@ -1783,10 +1788,9 @@ function PostDetailSheet({ post, onClose, onMint, onSell, onLike, liked, onCreat
           <div className="mt-3 rounded-xl p-3 flex items-center gap-2" style={{ background: "var(--color-surface)" }}>
             <Layers size={14} style={{ color: "var(--color-accent)" }} />
             <div className="flex-1 min-w-0">
-              <div className="text-[10px]" style={{ color: "var(--color-text-secondary)" }}>Off-chain record ID (not verified on-chain)</div>
-              <div className="text-xs font-mono truncate" style={{ color: "var(--color-text)" }}>{post.inscription_id}</div>
+              <div className="text-[10px]" style={{ color: "var(--color-text-secondary)" }}>Record type</div>
+              <div className="text-xs" style={{ color: "var(--color-text)" }}>Off-chain social post record</div>
             </div>
-            <button onClick={() => navigator.clipboard.writeText(post.inscription_id).catch(() => {})}><Copy size={14} style={{ color: "var(--color-text-secondary)" }} /></button>
           </div>
           {post.tags && (() => { try { const t: string[] = JSON.parse(post.tags); return <div className="flex flex-wrap gap-1.5 mt-3">{t.map(g => <span key={g} className="text-xs px-2 py-0.5 rounded-full" style={{ background: "rgba(0,255,136,0.1)", color: "var(--color-accent)" }}>#{g}</span>)}</div>; } catch { return null; } })()}
         </div>
@@ -1813,11 +1817,11 @@ function PostDetailSheet({ post, onClose, onMint, onSell, onLike, liked, onCreat
           <NftPaidActionsUnavailableNotice surface="mobile-post-detail-actions" />
         </div>
         <div className="flex gap-2 mb-3">
-          <button onClick={() => !soldOut && onMint(post)} disabled={!NFT_PAID_ACTIONS_AVAILABLE || soldOut}
+          <button onClick={() => !soldOut && onMint(post)} disabled={soldOut}
             data-testid="button-mobile-nft-buy-detail"
             className="flex-1 py-3.5 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 transition-all disabled:opacity-50"
             style={{ background: "rgba(255,255,255,0.08)", color: "var(--color-text-secondary)" }}>
-            <Zap size={16} />Collect unavailable
+            <Zap size={16} />Collect
           </button>
           <button onClick={() => onSell?.(post)} disabled={!NFT_PAID_ACTIONS_AVAILABLE}
             data-testid="button-mobile-nft-list-detail"
@@ -1892,70 +1896,117 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
     ? Math.max(1, Math.min(remainingSupply, maxAffordable, 100))
     : Math.max(1, Math.min(maxAffordable, 100));
 
-  const totalPrice = mintPrice * qty;
+  const [pendingTx, setPendingTxState] = useState<string | null>(
+    () => loadPendingTx("social-mint", post.id, actorAddress));
+  const setPendingTx = (tx: string | null) => {
+    savePendingTx("social-mint", post.id, actorAddress, tx);
+    setPendingTxState(tx);
+  };
+  const paidDisabled = PAID_NFT_DISABLED && mintPrice > 0 && !pendingTx;
+  const paidSupport = mintPrice > 0 ? paidNftSupport(post.chain, post.mint_currency) : null;
+  const paidUnsupported = !!paidSupport && !paidSupport.ok;
+  // A paid mint claims exactly one payment tx for exactly one mint, so
+  // quantity > 1 cannot be paid for in one transfer (B1 funds-loss).
+  const effectiveQty = mintPrice > 0 ? 1 : qty;
+  const totalPrice = mintPrice * effectiveQty;
   const insufficientFunds = mode === "buy" && !!address && hasLoadedBalance && totalPrice > 0 && availableNum < totalPrice;
   const [, navigate] = useLocation();
 
-  // Chain name → EVM chainId (for on-chain payment)
-  const EVM_CHAIN_IDS: Record<string, number> = {
-    ETH: 1, OP: 10, BASE: 8453, ARB: 42161, BNB: 56, MATIC: 137,
-  };
-
   async function doMint() {
-    if (!NFT_PAID_ACTIONS_AVAILABLE) { setError(NFT_PAID_ACTIONS_UNAVAILABLE_MESSAGE); return; }
+    if (!NFT_PAID_ACTIONS_AVAILABLE && mintPrice > 0 && !pendingTx) { setError(NFT_PAID_ACTIONS_UNAVAILABLE_MESSAGE); return; }
     if (!address) { navigate("/settings"); return; }
     if (!actorAddress) return;
-    if (insufficientFunds) return;
+    if (insufficientFunds && !pendingTx) return;
     setLoading(true); setError("");
+    const signDeps = { apiBase: API, sign: (a: string, m: string) => signWalletMessage(a, provider ?? undefined, m) };
+    const submitMint = async (txHash: string | null) => {
+      const signed = await signSocialMutation(signDeps, {
+        address: actorAddress,
+        action: "social-mint",
+        context: buildSocialMintContext({
+          postId: post.id, minter: actorAddress, txHash,
+          mintPrice: post.mint_price, mintCurrency: post.mint_currency, chain: post.chain,
+        }),
+        actionLabel: "Minting",
+      });
+      const res = await fetch(`${API}/social/posts/${post.id}/mint`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          minter: actorAddress,
+          ...(txHash ? { tx_hash: txHash } : {}),
+          nonce: signed.nonce, signature: signed.signature,
+        }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.error ?? "Mint failed");
+      return d;
+    };
     try {
-      // ── On-chain payment for EVM posts ──────────────────────────────────
-      const postChain = post.chain ?? "BSV";
-      const targetChainId = EVM_CHAIN_IDS[postChain];
-      if (targetChainId && mintPrice > 0 && post.creator) {
-        const valueWei = BigInt(Math.round(mintPrice * qty * 1e18));
-        await sendEvmTransfer({
-          from: address,
-          to: post.creator,
-          valueWei,
-          targetChainId,
-        });
+      if (mintPrice <= 0) {
+        for (let i = 0; i < effectiveQty; i++) await submitMint(null);
+        setDone(true);
+        return;
       }
-
-      // ── Record in backend ───────────────────────────────────────────────
-      for (let i = 0; i < qty; i++) {
-        const res = await fetch(`${API}/social/posts/${post.id}/mint`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ minter: actorAddress }) });
-        const d = await res.json();
-        if (!res.ok) throw new Error(d.error ?? "Mint failed");
-      }
+      // B1: preflight BEFORE payment — the old flow paid on-chain and
+      // then fired an unsigned mint that always failed, losing the
+      // payment. Now unsupported mints refuse before any payment, and
+      // post-payment failures retry submission only, never re-pay.
+      const support = paidNftSupport(post.chain, post.mint_currency);
+      await runPaidNftFlow({
+        preflight: async () => {
+          const statusRes = await fetch(`${API}/social/mint-status`).catch(() => null);
+          const statusData = statusRes?.ok ? await statusRes.json().catch(() => null) : null;
+          if (!statusData?.mintEnabled || statusData?.paidMintEnabled === false) {
+            throw new Error(PAID_NFT_DISABLED_REASON);
+          }
+          if (!support.ok) throw new Error(support.reason);
+          if (!isEvmAddress(actorAddress) || !isEvmAddress(address) ||
+              actorAddress.toLowerCase() !== address.toLowerCase()) {
+            throw new Error("Paid minting requires the connected EVM wallet to be the minter. No payment was taken.");
+          }
+          if (!isEvmAddress(post.creator)) {
+            throw new Error("The creator address cannot receive a verifiable EVM payment. No payment was taken.");
+          }
+          if (post.max_supply !== null && post.mint_count >= post.max_supply) {
+            throw new Error("Sold out. No payment was taken.");
+          }
+          if (!decimalToWeiExact(post.mint_price)) {
+            throw new Error("Mint price is not a verifiable amount. No payment was taken.");
+          }
+        },
+        pay: async () => {
+          await switchEvmNetwork(support.chainId!);
+          return sendEvmTransfer({
+            from: address, to: post.creator,
+            valueWei: decimalToWeiExact(post.mint_price)!,
+            targetChainId: support.chainId!,
+          });
+        },
+        wait: async (txHash) => {
+          const status = await waitForEvmTransaction(txHash, support.chainId!, requiredConfirmations(post.chain));
+          if (status === "reverted") {
+            throw new Error("Payment transaction reverted — no mint payment was taken (gas only).");
+          }
+        },
+        submit: (txHash) => submitMint(txHash),
+      }, pendingTx);
+      setPendingTx(null);
       setDone(true);
-    } catch (err: any) { setError(err.message); }
+    } catch (err: any) {
+      if (err instanceof PaidFlowError && !/reverted/.test(err.message)) {
+        setPendingTx(err.txHash);
+      } else if (/reverted/.test(String(err?.message ?? ""))) {
+        setPendingTx(null);
+      }
+      setError(err.message);
+    }
     finally { setLoading(false); }
   }
 
   async function doList() {
-    if (!NFT_PAID_ACTIONS_AVAILABLE) { setError(NFT_PAID_ACTIONS_UNAVAILABLE_MESSAGE); return; }
-    if (!address) { navigate("/settings"); return; }
-    const price = parseFloat(listPrice);
-    if (!price || price <= 0) { setError("Enter a valid price"); return; }
-    setLoading(true); setError("");
-    try {
-      const res = await fetch(`${API}/nft/listings`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          nftId: post.id,
-          collectionId: "social-posts",
-          seller: address,
-          chain: post.chain,
-          price: String(price),
-          currency: post.mint_currency || "BSV",
-        }),
-      });
-      const d = await res.json();
-      if (!res.ok) throw new Error(d.error ?? "Failed to list");
-      setDone(true);
-    } catch (err: any) { setError(err.message); }
-    finally { setLoading(false); }
+    // B2: a social post has no transferable NFT record, so listing it
+    // would take a buyer's payment with no delivery. Disabled fail-closed.
+    setError("Social-post listings are disabled: a post has no transferable NFT record, so a sale cannot deliver anything to the buyer.");
   }
 
   return (
@@ -1967,7 +2018,6 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
             <div className="text-5xl mb-3">{mode === "buy" ? "🎉" : "🏷️"}</div>
             <h3 className="text-xl font-bold mb-1" style={{ color: "var(--color-text)" }}>{mode === "buy" ? "Off-chain collection record" : "Off-chain listing record"}</h3>
             <p className="text-sm mb-3" style={{ color: "var(--color-text-secondary)" }}>No on-chain inscription is verified for this social post.</p>
-            {mode === "buy" && <div className="text-xs font-mono px-3 py-1.5 rounded-xl inline-block mb-4" style={{ background: "var(--color-surface)", color: "var(--color-accent)" }}>Off-chain record ID · {post.inscription_id.slice(0, 24)}…</div>}
             <button onClick={onClose} className="w-full py-3 rounded-xl font-bold text-sm" style={{ background: "var(--color-surface)", color: "var(--color-text)" }}>Done</button>
           </div>
         ) : (
@@ -2023,7 +2073,7 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
                   </div>
 
                   {/* Quantity slider */}
-                  {maxQty > 1 && mintPrice > 0 && (
+                  {maxQty > 1 && mintPrice <= 0 && (
                     <div className="mb-3">
                       <div className="flex items-center justify-between mb-1.5">
                         <span className="text-[10px] uppercase tracking-widest" style={{ color: "var(--color-text-secondary)" }}>Quantity</span>
@@ -2075,7 +2125,7 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
                 </div>
 
                 {/* Remaining details */}
-                {[["Network metadata", post.chain ?? "BSV"], ["Record status", "Off-chain; not verified on-chain"], ["Collection records", `${fmtNum(post.mint_count)}${post.max_supply ? ` / ${fmtNum(post.max_supply)}` : " (open edition)"}`], ["Off-chain record ID", `${post.inscription_id.slice(0, 20)}…`]].map(([l, v]) => (
+                {[["Chain", `${post.chain ?? "BSV"} (off-chain post record)`], ["Minted", `${fmtNum(post.mint_count)}${post.max_supply ? ` / ${fmtNum(post.max_supply)}` : " (open edition)"}`], ["Record", "Off-chain social post"]].map(([l, v]) => (
                   <div key={l} className="flex justify-between py-2.5 border-b" style={{ borderColor: "var(--color-border)" }}>
                     <span className="text-sm" style={{ color: "var(--color-text-secondary)" }}>{l}</span>
                     <span className="text-sm font-medium" style={{ color: "var(--color-text)" }}>{v}</span>
@@ -2083,7 +2133,8 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
                 ))}
                 <div className="mt-3"><SupplyBar minted={post.mint_count} max={post.max_supply} /></div>
                 {!address && <div className="mt-4 p-3 rounded-xl flex items-center gap-2" style={{ background: "rgba(255,170,0,0.12)" }}><Lock size={14} style={{ color: "#ffaa00" }} /><span className="text-xs" style={{ color: "#ffaa00" }}>Connect wallet to collect</span></div>}
-                {insufficientFunds && <div className="mt-4 p-3 rounded-xl text-xs flex items-center gap-2" style={{ background: "rgba(255,60,60,0.12)", color: "#ff4444" }}><span>Insufficient — need {safePrice(totalPrice)} {post.mint_currency} for {qty}×, you have {safePrice(availableNum)}</span></div>}
+                {insufficientFunds && !pendingTx && <div className="mt-4 p-3 rounded-xl text-xs flex items-center gap-2" style={{ background: "rgba(255,60,60,0.12)", color: "#ff4444" }}><span>Insufficient — need {safePrice(totalPrice)} {post.mint_currency} for {qty}×, you have {safePrice(availableNum)}</span></div>}
+                {paidDisabled && <div className="mt-4 p-3 rounded-xl text-xs" style={{ background: "rgba(255,170,0,0.12)", color: "#ffaa00" }}>{PAID_NFT_DISABLED_REASON}</div>}
                 {error && <div className="mt-4 p-3 rounded-xl text-xs" style={{ background: "rgba(255,60,60,0.12)", color: "#ff4444" }}>{error}</div>}
                 <div className="mt-4 rounded-xl overflow-hidden" style={{ border: "1px solid var(--color-border)" }}>
                   <button
@@ -2103,15 +2154,19 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
                     </div>
                   )}
                 </div>
-                <button onClick={doMint} disabled={!NFT_PAID_ACTIONS_AVAILABLE || loading || insufficientFunds}
-                  data-testid="button-mobile-nft-mint"
+                {paidUnsupported && <div className="mt-4 p-3 rounded-xl text-xs" style={{ background: "rgba(255,170,0,0.12)", color: "#ffaa00" }}>{paidSupport?.reason}</div>}
+                {pendingTx && <div className="mt-4 p-3 rounded-xl text-xs" style={{ background: "rgba(255,170,0,0.12)", color: "#ffaa00" }}>Payment sent ({pendingTx.slice(0, 10)}…). Retry recording the mint — you will not be charged again.</div>}
+                <button onClick={doMint} disabled={loading || paidDisabled || (insufficientFunds && !pendingTx) || (paidUnsupported && !pendingTx)}
                   className="w-full py-3.5 rounded-xl font-bold text-sm mt-5 flex items-center justify-center gap-2 active:opacity-80 disabled:opacity-50"
-                  style={{ background: !NFT_PAID_ACTIONS_AVAILABLE || insufficientFunds ? "#555" : "linear-gradient(135deg,var(--color-accent),#00aaff)", color: !NFT_PAID_ACTIONS_AVAILABLE || insufficientFunds ? "#fff" : "#000" }}>
-                  {!NFT_PAID_ACTIONS_AVAILABLE ? "Minting unavailable" : loading ? <div className="w-4 h-4 border-2 border-black/40 border-t-black rounded-full animate-spin" /> :
+                  style={{ background: (insufficientFunds && !pendingTx) || paidDisabled ? "#555" : "linear-gradient(135deg,var(--color-accent),#00aaff)", color: (insufficientFunds && !pendingTx) || paidDisabled ? "#fff" : "#000" }}>
+                  {loading ? <div className="w-4 h-4 border-2 border-black/40 border-t-black rounded-full animate-spin" /> :
+                    pendingTx ? "Retry recording mint (no new payment)" :
+                    paidDisabled ? "Paid mint disabled" :
                     insufficientFunds ? "Insufficient Balance" :
+                    paidUnsupported ? "Paid mint not supported on this chain" :
                     <><Zap size={16} />{address
-                      ? qty > 1
-                        ? `Buy ${qty}× for ${safePrice(totalPrice)} ${post.mint_currency}`
+                      ? effectiveQty > 1
+                        ? `Buy ${effectiveQty}× for ${safePrice(totalPrice)} ${post.mint_currency}`
                         : `Buy for ${safePrice(mintPrice)} ${post.mint_currency}`
                       : "Connect Wallet"
                     }</>}
@@ -2190,15 +2245,13 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
                   {!address && <div className="mb-3 p-3 rounded-xl flex items-center gap-2" style={{ background: "rgba(255,170,0,0.12)" }}><Lock size={14} style={{ color: "#ffaa00" }} /><span className="text-xs" style={{ color: "#ffaa00" }}>Connect wallet to list</span></div>}
                   {error && <div className="mb-3 p-3 rounded-xl text-xs" style={{ background: "rgba(255,60,60,0.12)", color: "#ff4444" }}>{error}</div>}
 
-                  <button onClick={doList} disabled={!NFT_PAID_ACTIONS_AVAILABLE || loading || !listPrice || parsedListPrice <= 0}
-                    data-testid="button-mobile-nft-list"
-                    className="w-full py-3.5 rounded-xl font-bold text-sm flex items-center justify-center gap-2 active:opacity-80 disabled:opacity-50"
-                    style={{ background: !NFT_PAID_ACTIONS_AVAILABLE || loading || !listPrice || parsedListPrice <= 0 ? "#555" : "#ff4444", color: "#fff" }}>
-                    {!NFT_PAID_ACTIONS_AVAILABLE ? "Listing unavailable" : loading
-                      ? <div className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin" />
-                      : address
-                        ? <><Tag size={15} />{`List for ${listPrice || "…"} ${post.mint_currency}`}</>
-                        : "Connect Wallet"}
+                  <div className="mb-3 p-3 rounded-xl text-xs" style={{ background: "rgba(255,170,0,0.12)", color: "#ffaa00" }}>
+                    Listing is disabled: a social post has no transferable NFT record, so a sale could not deliver anything to a buyer.
+                  </div>
+                  <button onClick={doList} disabled
+                    className="w-full py-3.5 rounded-xl font-bold text-sm flex items-center justify-center gap-2 disabled:opacity-50"
+                    style={{ background: "#555", color: "#fff" }}>
+                    Listing disabled
                   </button>
                 </>
                 );
@@ -2358,7 +2411,7 @@ function CreateTab({ onSuccess }: { onSuccess: () => void }) {
   const actorAddress = getNftProfileAddress({ address, provider, network, internalEvmAddress });
   const [form, setForm] = useState({
     title: "", description: "", imageUrl: "", ticker: "",
-    mintPrice: "0.001", mintCurrency: "BSV", category: "art", maxSupply: "", chain: "BSV",
+    mintPrice: "0", mintCurrency: "BSV", category: "art", maxSupply: "", chain: "BSV",
   });
   const [mediaMode, setMediaMode] = useState<"url" | "file">("url");
   const [filePreview, setFilePreview] = useState("");
@@ -2372,13 +2425,9 @@ function CreateTab({ onSuccess }: { onSuccess: () => void }) {
   const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) =>
     setForm(f => ({ ...f, [k]: e.target.value }));
 
-  const CHAIN_DEFAULT_PRICE: Record<string, string> = {
-    BSV: "0.001", ETH: "0.0001", BASE: "0.0001", OP: "0.0001", ARB: "0.0001",
-    BNB: "0.0005", MATIC: "0.01", SOL: "0.001", BTC: "0.00001", BCH: "0.001",
-  };
 
   function selectChain(c: string) {
-    setForm(f => ({ ...f, chain: c, mintCurrency: CHAIN_CURRENCY[c] ?? c, mintPrice: CHAIN_DEFAULT_PRICE[c] ?? "0.001" }));
+    setForm(f => ({ ...f, chain: c, mintCurrency: CHAIN_CURRENCY[c] ?? c, mintPrice: "0" }));
   }
 
   const inp: React.CSSProperties = {
@@ -2428,7 +2477,7 @@ function CreateTab({ onSuccess }: { onSuccess: () => void }) {
         title: form.title,
         description: form.description,
         image_url,
-        mint_price: parseFloat(form.mintPrice) || 0,
+        mint_price: 0,
         mint_currency: form.mintCurrency,
         category: form.category,
         max_supply: form.maxSupply ? parseInt(form.maxSupply, 10) : null,
@@ -2600,12 +2649,11 @@ function CreateTab({ onSuccess }: { onSuccess: () => void }) {
 
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label className="text-xs font-medium block mb-1" style={{ color: "var(--color-text-secondary)" }}>Displayed price (not purchasable)</label>
+            <label className="text-xs font-medium block mb-1" style={{ color: "var(--color-text-secondary)" }}>Mint Price (paid mint disabled)</label>
             <input style={inp} type="number" min="0" step="any" inputMode="decimal"
-              placeholder={CHAIN_DEFAULT_PRICE[form.chain] ?? "0.001"}
-              value={form.mintPrice} onChange={set("mintPrice")} />
+              placeholder="0" value="0" disabled />
             <div className="text-[10px] mt-1" style={{ color: "var(--color-text-secondary)" }}>
-              Micro: {CHAIN_DEFAULT_PRICE[form.chain] ?? "0.001"} · any amount OK
+              Free posts only until paid settlement is atomic.
             </div>
           </div>
           <div>
@@ -2657,7 +2705,7 @@ function CreateTab({ onSuccess }: { onSuccess: () => void }) {
             ? <div className="w-4 h-4 border-2 border-black/40 border-t-black rounded-full animate-spin" />
             : !address
               ? <><Lock size={15} /> Connect Wallet to Publish</>
-              : <><Zap size={15} /> Publish social post</>
+              : <><Zap size={15} /> Publish free post</>
           }
         </button>
       </div>

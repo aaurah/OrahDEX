@@ -6,8 +6,11 @@
  * single-use by the caller (paymentTxClaim.ts) inside its transaction.
  */
 import {
+  chainIdForChain,
   decimalToWei,
   nativeCurrencyForChain,
+  PAYMENT_TX_MAX_AGE_SECONDS,
+  requiredConfirmationsForChain,
   verifyEvmPaymentBinding,
 } from "./evmPaymentBinding.mjs";
 
@@ -61,12 +64,15 @@ export async function verifyNativeEvmPayment(params: {
   const minValueWei = decimalToWei(params.minAmount);
   if (minValueWei === null) return { ok: false, reason: "Price is not verifiable." };
   const rpc = EVM_CHAIN_RPC_URLS[chain]!;
-  let tx: unknown, receipt: unknown, headHex: unknown;
+  let tx: any, receipt: any, headHex: unknown, rpcChainIdHex: unknown;
   try {
-    [tx, receipt, headHex] = await Promise.all([
+    [tx, receipt, headHex, rpcChainIdHex] = await Promise.all([
       rpcCall(rpc, "eth_getTransactionByHash", [params.txHash]),
       rpcCall(rpc, "eth_getTransactionReceipt", [params.txHash]),
       rpcCall(rpc, "eth_blockNumber", []),
+      // B3: prove the RPC endpoint is really the chain being paid on —
+      // a misconfigured/spoofed RPC must not vouch for another chain.
+      rpcCall(rpc, "eth_chainId", []),
     ]);
   } catch (err: any) {
     return { ok: false, reason: `Could not verify payment on ${chain}: ${err?.message ?? "timeout"}` };
@@ -75,6 +81,32 @@ export async function verifyNativeEvmPayment(params: {
     typeof headHex === "string" && /^0x[0-9a-fA-F]+$/.test(headHex)
       ? parseInt(headHex, 16)
       : null;
+  const rpcChainId =
+    typeof rpcChainIdHex === "string" && /^0x[0-9a-fA-F]+$/.test(rpcChainIdHex)
+      ? parseInt(rpcChainIdHex, 16)
+      : null;
+  // B3 freshness: fetch both block timestamps from the same RPC so the
+  // tx age is measured in chain time, not wall-clock time.
+  let txBlockTimestamp: number | null = null;
+  let headBlockTimestamp: number | null = null;
+  try {
+    const txBlockHex = typeof receipt?.blockNumber === "string" ? receipt.blockNumber : null;
+    const [txBlock, headBlockObj] = await Promise.all([
+      txBlockHex ? rpcCall(rpc, "eth_getBlockByNumber", [txBlockHex, false]) : Promise.resolve(null),
+      headBlock !== null
+        ? rpcCall(rpc, "eth_getBlockByNumber", ["0x" + headBlock.toString(16), false])
+        : Promise.resolve(null),
+    ]) as any[];
+    const ts = (b: any) =>
+      typeof b?.timestamp === "string" && /^0x[0-9a-fA-F]+$/.test(b.timestamp)
+        ? parseInt(b.timestamp, 16)
+        : null;
+    txBlockTimestamp = ts(txBlock);
+    headBlockTimestamp = ts(headBlockObj);
+  } catch {
+    txBlockTimestamp = null;
+    headBlockTimestamp = null;
+  }
   return verifyEvmPaymentBinding({
     tx,
     receipt,
@@ -82,6 +114,11 @@ export async function verifyNativeEvmPayment(params: {
     expectedFrom: params.expectedFrom,
     expectedTo: params.expectedTo,
     minValueWei,
-    minConfirmations: 1,
+    minConfirmations: requiredConfirmationsForChain(chain) ?? 6,
+    expectedChainId: chainIdForChain(chain),
+    rpcChainId,
+    txBlockTimestamp,
+    headBlockTimestamp,
+    maxAgeSeconds: PAYMENT_TX_MAX_AGE_SECONDS,
   });
 }

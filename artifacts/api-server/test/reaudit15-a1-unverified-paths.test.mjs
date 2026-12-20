@@ -178,6 +178,12 @@ async function load(relativePath, dependencies) {
         ensureBalanceCanonical: async () => { throw new Error("DB_REACHED"); },
         creditSeededCanonical: async () => { throw new Error("DB_REACHED"); },
       };
+      if (name.endsWith("creatorProfileContext.mjs")) return {
+        creatorProfileFieldsError: () => null,
+        creatorProfileUpdateContext: () => ({}),
+        creatorProfileDeleteContext: () => ({}),
+        creatorProfileContextError: () => null,
+      };
       if (name.endsWith("socialMutationAuth.js")) return {
         requireSocialMutationAuth: () => false,
         handleSocialChallenge: () => {},
