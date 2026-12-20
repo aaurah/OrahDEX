@@ -13,9 +13,12 @@
  *   from the user's prompt (metadataSource: "fallback") instead of failing.
  * - Single-concurrency queue: the target engine runs on a phone-class
  *   device, so jobs are processed strictly one at a time.
- * - No new DB schema: jobs live in memory with a short TTL; the result is
- *   a data URI the client prefills into the existing create/mint flow,
- *   which already stores data-URI image_url values.
+ * - Jobs are persisted in shared storage when a job store is wired
+ *   (AI04, aiJobStore.ts): ownership, status, hashed poll token, expiry
+ *   and result survive restarts and polls routed to another instance.
+ *   The in-memory map is only a cache/queue for this instance. The
+ *   result is a data URI the client prefills into the existing
+ *   create/mint flow, which already stores data-URI image_url values.
  * - The image command is executed with execFile argument arrays only
  *   (never a shell), so prompt text cannot inject shell syntax.
  */
@@ -70,6 +73,52 @@ export function estimateNftImageCostUsd(provider: NftImageProvider, quality: Nft
   return Math.round(base * (size === "1024x1024" ? 1 : 1.5) * 1000) / 1000;
 }
 
+/** AI02 — explicitly priced cloud model allowlist. Only these exact
+ *  provider models have known pricing, so only these may ever run a
+ *  paid generation. A configured model outside this list (env typo,
+ *  newer/pricier model, unknown vendor slug) is rejected fail-closed
+ *  instead of being reserved at a guessed estimate. Adding a model
+ *  requires pricing it here first. */
+export const PRICED_CLOUD_MODELS: Record<Exclude<NftImageProvider, "termux">, string> = {
+  flux: "fal-ai/flux/dev",
+  openai: "gpt-image-2.6-sunburst",
+  ideogram: "ideogram-4-5",
+};
+
+export function cloudModelFor(config: {
+  fluxModel?: string; openaiImageModel?: string; ideogramModel?: string;
+}, provider: Exclude<NftImageProvider, "termux">): string {
+  if (provider === "flux") return config.fluxModel ?? PRICED_CLOUD_MODELS.flux;
+  if (provider === "openai") return config.openaiImageModel ?? PRICED_CLOUD_MODELS.openai;
+  return config.ideogramModel ?? PRICED_CLOUD_MODELS.ideogram;
+}
+
+/** True only for an allowlisted model with known pricing (AI02). */
+export function isPricedCloudModel(
+  config: { fluxModel?: string; openaiImageModel?: string; ideogramModel?: string },
+  provider: NftImageProvider,
+): boolean {
+  if (provider === "termux") return true;
+  return cloudModelFor(config, provider) === PRICED_CLOUD_MODELS[provider];
+}
+
+/** AI02 — conservative maximum reservation (USD) for one paid job.
+ *  Provider APIs do not return authoritative per-request billing, so
+ *  the global cap reserves 2x the published list-price estimate,
+ *  rounded up to the cent, rather than the estimate itself: token-
+ *  billed (OpenAI) and megapixel-rounded (FLUX) charges above the
+ *  estimate are absorbed by the margin instead of silently exceeding
+ *  the operator's daily budget. The reservation is never refunded on
+ *  failure (conservative: never under-counts spend). Operators should
+ *  also set independent provider-account spending limits. */
+export function conservativeReserveUsd(
+  provider: NftImageProvider, quality: NftImageQuality, size: NftImageSize,
+): number {
+  const estimate = estimateNftImageCostUsd(provider, quality, size);
+  if (estimate <= 0) return 0;
+  return Math.ceil(estimate * 2 * 100) / 100;
+}
+
 export const NFT_AI_MAX_PROMPT = 500;
 export const NFT_AI_MIN_PROMPT = 3;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
@@ -107,6 +156,8 @@ export interface NftAiJobView {
   quality: NftImageQuality;
   size: NftImageSize;
   estimatedCostUsd: number;
+  /** Conservative amount reserved against the global cap (AI02). */
+  reservedCostUsd?: number;
   /** Returned once at submit; required to poll (F-5). */
   pollToken?: string;
   metadataSource?: "ollama" | "fallback";
@@ -140,6 +191,73 @@ export interface NftAiGeneratorConfig {
   cloudRateLimitPerAddress?: number;
   cloudDailyCapPerAddress?: number;
   cloudDailyCapPerIp?: number;
+  /** Global persisted daily cloud spend cap, USD (C2). 0/unset in a
+   *  manually built config = cloud fails closed unless set. */
+  cloudGlobalDailyCapUsd?: number;
+}
+
+/** Persisted global spend reservation (see aiCloudSpendCap.ts). */
+export interface CloudSpendStore {
+  reserve: (input: { day: string; costUsd: number; capUsd: number }) => Promise<boolean>;
+}
+
+/** AI04 — persisted generation job (shared storage). The raw poll
+ *  token is never stored, only its SHA-256 hash. No IP is persisted. */
+export interface PersistedAiJob {
+  id: string;
+  owner: string;
+  prompt: string;
+  style: NftAiStyle;
+  provider: NftImageProvider;
+  quality: NftImageQuality;
+  size: NftImageSize;
+  seed: number;
+  status: NftAiJobStatus;
+  pollTokenHash: string;
+  estimatedCostUsd: number;
+  reservedCostUsd: number;
+  /** UTC day the submit-time reservation was charged to (AI03). */
+  reservedDay: string | null;
+  metadataSource?: "ollama" | "fallback";
+  result?: { imageDataUri: string; metadata: NftAiMetadata };
+  error?: string;
+  createdAtMs: number;
+  expiresAtMs: number;
+}
+
+export interface AiJobStore {
+  /** Insert only; false = a row with this id already exists. */
+  create: (job: PersistedAiJob) => Promise<boolean | void>;
+  /**
+   * Conditional transition (AI04): apply only when the stored status is
+   * in expectedStatuses (when given) and never overwrite a terminal
+   * state with a different state. False = a newer/terminal writer won;
+   * the stale update was discarded, not applied.
+   */
+  update: (job: PersistedAiJob, expectedStatuses?: readonly NftAiJobStatus[]) => Promise<boolean | void>;
+  /**
+   * Atomically reserve global cloud spend AND insert the job in one
+   * DB transaction (AI04): either both commit or neither does, so a
+   * failed job insert cannot leave an orphaned reservation and a
+   * refused reservation cannot leave an unreserved paid job.
+   * False = cap reached (nothing written).
+   */
+  createWithReservation?: (
+    job: PersistedAiJob,
+    reservation: { day: string; costUsd: number; capUsd: number },
+  ) => Promise<boolean>;
+  get: (jobId: string) => Promise<PersistedAiJob | null>;
+  /** Atomically claim a queued job for execution (queued -> generating).
+   *  False = another instance already owns it; never run it twice. */
+  claim: (jobId: string) => Promise<boolean>;
+  /** Queued jobs not yet executed (restart recovery), oldest first. */
+  listQueued: (limit: number) => Promise<PersistedAiJob[]>;
+  /** Delete expired finished jobs; returns rows removed. */
+  pruneExpired: (nowMs: number) => Promise<number>;
+  /** Mark long-stale queued/running jobs error (crashed instance).
+   *  Running jobs are never re-executed: the paid request may already
+   *  have happened, so re-running could double-charge. */
+  failStale: (cutoffMs: number) => Promise<number>;
 }
 
 export interface NftAiGeneratorDeps {
@@ -157,6 +275,12 @@ export interface NftAiGeneratorDeps {
   randomUUID?: () => string;
   randomSeed?: () => number;
   log?: (msg: string, meta?: Record<string, unknown>) => void;
+  /** Required for cloud providers; without it cloud fails closed (C2). */
+  cloudSpendStore?: CloudSpendStore;
+  /** Shared job persistence (AI04). Wired in production routes; when
+   *  present, submitAsync persists before queueing and polls can be
+   *  served by any instance. */
+  jobStore?: AiJobStore;
 }
 
 export class NftAiError extends Error {
@@ -282,12 +406,17 @@ interface InternalJob {
   quality: NftImageQuality;
   size: NftImageSize;
   estimatedCostUsd: number;
-  /** Returned once at submit; required to poll (F-5). */
-  pollToken?: string;
+  reservedCostUsd: number;
+  reservedDay: string | null;
   metadataSource?: "ollama" | "fallback";
   result?: { imageDataUri: string; metadata: NftAiMetadata };
   error?: string;
   pollTokenHash: string;
+  /** AI04: terminal state is durably stored (or no store is wired).
+   *  Until true the job is retained in memory and persistence is
+   *  retried — a paid result must not be pruned while its only copy
+   *  is in this process. */
+  terminalPersisted?: boolean;
 }
 
 function expandHome(p: string): string {
@@ -300,6 +429,18 @@ function safeModelSlug(raw: string | undefined, fallback: string): string {
   return raw && /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(raw) && !raw.includes("..") && !raw.includes("//")
     ? raw
     : fallback;
+}
+
+/**
+ * Global cloud spend cap (USD/day, all users/instances). Default $5/day.
+ * An explicit value that is unparsable or negative fails closed (0 =
+ * cloud disabled) rather than silently reverting to the default.
+ */
+export function globalDailyCapUsd(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === "") return 5;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.min(n, 10_000);
 }
 
 export function nftAiConfigFromEnv(env: NodeJS.ProcessEnv = process.env): NftAiGeneratorConfig {
@@ -340,6 +481,7 @@ export function nftAiConfigFromEnv(env: NodeJS.ProcessEnv = process.env): NftAiG
     cloudRateLimitPerAddress: int(env.NFT_CLOUD_RATE_PER_ADDRESS, 2),
     cloudDailyCapPerAddress: int(env.NFT_CLOUD_DAILY_CAP_PER_ADDRESS, 5),
     cloudDailyCapPerIp: int(env.NFT_CLOUD_DAILY_CAP_PER_IP, 10),
+    cloudGlobalDailyCapUsd: globalDailyCapUsd(env.NFT_CLOUD_GLOBAL_DAILY_CAP_USD),
   };
 }
 
@@ -388,13 +530,39 @@ export function createNftAiGenerator(
   let running = false;
   const rateHits = new Map<string, number[]>();
 
-  const defaultProvider: NftImageProvider = config.defaultProvider ?? "termux";
+  const configuredDefaultProvider: NftImageProvider = config.defaultProvider ?? "termux";
+
+  type ProviderState = { available: boolean; reason?: string; reasonCode?: string };
+  function providerState(provider: NftImageProvider): ProviderState {
+    if (!config.enabled) {
+      return { available: false, reasonCode: "AI_GENERATOR_UNAVAILABLE", reason: "AI generation is not enabled on this server." };
+    }
+    if (provider === "termux") {
+      return accessFn(config.imageCmd)
+        ? { available: true }
+        : { available: false, reasonCode: "AI_GENERATOR_UNAVAILABLE", reason: "Local image engine is unavailable on this server." };
+    }
+    const key = provider === "flux" ? config.falApiKey
+      : provider === "openai" ? config.openaiApiKey : config.ideogramApiKey;
+    if (!key) {
+      return { available: false, reasonCode: "CLOUD_PROVIDER_UNCONFIGURED", reason: `Cloud provider "${provider}" is not configured on this server.` };
+    }
+    // AI02: unknown-pricing models never run paid generation.
+    if (!isPricedCloudModel(config, provider)) {
+      return { available: false, reasonCode: "CLOUD_MODEL_UNPRICED", reason: `Cloud provider "${provider}" is configured with a model that has no approved pricing.` };
+    }
+    // AI05: a zero/disabled global budget means cloud is unavailable,
+    // not "available until submit rejects it".
+    if (!((config.cloudGlobalDailyCapUsd ?? 0) > 0)) {
+      return { available: false, reasonCode: "CLOUD_BUDGET_DISABLED", reason: "Cloud generation budget is disabled on this server. Use the free local engine." };
+    }
+    if (!deps.cloudSpendStore) {
+      return { available: false, reasonCode: "CLOUD_SPEND_CAP_UNAVAILABLE", reason: "Cloud generation is unavailable right now. Use the free local engine or try again later." };
+    }
+    return { available: true };
+  }
   function providerAvailable(provider: NftImageProvider): boolean {
-    if (!config.enabled) return false;
-    if (provider === "termux") return accessFn(config.imageCmd);
-    if (provider === "flux") return !!config.falApiKey;
-    if (provider === "openai") return !!config.openaiApiKey;
-    return !!config.ideogramApiKey;
+    return providerState(provider).available;
   }
   function providersStatus(): Record<NftImageProvider, boolean> {
     return {
@@ -407,27 +575,31 @@ export function createNftAiGenerator(
   function availability(provider?: NftImageProvider): {
     available: boolean;
     reason?: string;
+    reasonCode?: string;
     providers: Record<NftImageProvider, boolean>;
+    providerReasonCodes: Partial<Record<NftImageProvider, string>>;
     defaultProvider: NftImageProvider;
   } {
     const providers = providersStatus();
-    const base = { providers, defaultProvider };
-    if (!config.enabled) {
-      return { ...base, available: false, reason: "AI generation is not enabled on this server." };
+    const providerReasonCodes: Partial<Record<NftImageProvider, string>> = {};
+    for (const id of NFT_IMAGE_PROVIDERS) {
+      const st = providerState(id);
+      if (!st.available && st.reasonCode) providerReasonCodes[id] = st.reasonCode;
     }
+    // Never preselect a provider that cannot actually run (AI05).
+    const effectiveDefault = providers[configuredDefaultProvider]
+      ? configuredDefaultProvider
+      : (NFT_IMAGE_PROVIDERS.find((id) => providers[id]) ?? configuredDefaultProvider);
+    const base = { providers, providerReasonCodes, defaultProvider: effectiveDefault };
     if (provider) {
-      if (providers[provider]) return { ...base, available: true };
-      return {
-        ...base,
-        available: false,
-        reason:
-          provider === "termux"
-            ? "Local image engine is unavailable on this server."
-            : `Cloud provider "${provider}" is not configured on this server.`,
-      };
+      const st = providerState(provider);
+      return st.available
+        ? { ...base, available: true }
+        : { ...base, available: false, reason: st.reason, reasonCode: st.reasonCode };
     }
     if (Object.values(providers).some(Boolean)) return { ...base, available: true };
-    return { ...base, available: false, reason: "Local image engine is unavailable on this server." };
+    const st = providerState(configuredDefaultProvider);
+    return { ...base, available: false, reason: st.reason, reasonCode: st.reasonCode };
   }
 
   const MAX_RETAINED_RESULT_BYTES = 64 * 1024 * 1024;
@@ -436,7 +608,10 @@ export function createNftAiGenerator(
   function pruneExpired(): void {
     const t = now();
     for (const [id, job] of jobs) {
-      if (job.expiresAtMs <= t && job.status !== "enhancing" && job.status !== "generating") {
+      // Only finished jobs expire: a queued job behind slow local jobs
+      // must not be pruned before it ever runs.
+      if (job.expiresAtMs <= t && (job.status === "done" || job.status === "error") &&
+          job.terminalPersisted !== false) {
         jobs.delete(id);
         const idx = queue.indexOf(id);
         if (idx >= 0) queue.splice(idx, 1);
@@ -455,7 +630,7 @@ export function createNftAiGenerator(
     if (retainedBytes > MAX_RETAINED_RESULT_BYTES || jobs.size > MAX_RETAINED_JOBS) {
       for (const [id, job] of jobs) {
         if (retainedBytes <= MAX_RETAINED_RESULT_BYTES && jobs.size <= MAX_RETAINED_JOBS) break;
-        if (job.status === "done" || job.status === "error") {
+        if ((job.status === "done" || job.status === "error") && job.terminalPersisted !== false) {
           retainedBytes -= job.result?.imageDataUri.length ?? 0;
           jobs.delete(id);
         }
@@ -646,6 +821,94 @@ export function createNftAiGenerator(
     return imageDataUriFromBuffer(buf);
   }
 
+  function utcDay(ms: number): string {
+    return new Date(ms).toISOString().slice(0, 10);
+  }
+  function toPersisted(job: InternalJob): PersistedAiJob {
+    return {
+      id: job.id, owner: job.owner, prompt: job.prompt, style: job.style,
+      provider: job.provider, quality: job.quality, size: job.size, seed: job.seed,
+      status: job.status, pollTokenHash: job.pollTokenHash,
+      estimatedCostUsd: job.estimatedCostUsd, reservedCostUsd: job.reservedCostUsd,
+      reservedDay: job.reservedDay,
+      ...(job.metadataSource ? { metadataSource: job.metadataSource } : {}),
+      ...(job.result ? { result: job.result } : {}),
+      ...(job.error ? { error: job.error } : {}),
+      createdAtMs: job.createdAtMs, expiresAtMs: job.expiresAtMs,
+    };
+  }
+  function fromPersisted(job: PersistedAiJob): InternalJob {
+    return { ...job };
+  }
+  const TERMINAL: readonly NftAiJobStatus[] = ["done", "error"];
+  const NON_TERMINAL: readonly NftAiJobStatus[] = ["queued", "enhancing", "generating"];
+  // Jobs whose terminal state is not yet durably stored; retried in
+  // the background and on recovery until the store accepts them.
+  const pendingTerminalPersist = new Map<string, ReturnType<typeof setTimeout>>();
+
+  function scheduleTerminalPersistRetry(job: InternalJob): void {
+    if (pendingTerminalPersist.has(job.id)) return;
+    const timer = setTimeout(() => {
+      pendingTerminalPersist.delete(job.id);
+      void persistJob(job);
+    }, 5_000);
+    // Never keep the process alive just to retry persistence.
+    (timer as any)?.unref?.();
+    pendingTerminalPersist.set(job.id, timer);
+  }
+
+  /**
+   * Conditional status/result persistence (AI04). Returns true when
+   * the stored row now reflects this state (or a terminal writer
+   * already won — the stale write is discarded by the store).
+   * Terminal states are retried with backoff and then in the
+   * background; until one succeeds the job stays in memory
+   * (terminalPersisted=false) so polls on this instance still serve
+   * the result and pruneExpired cannot evict the only copy.
+   * Residual risk, documented: if this process dies while the DB is
+   * unreachable after a paid provider call succeeded, that result
+   * cannot be recovered — providers here offer no result retrieval
+   * by job id, and re-running could double-charge.
+   */
+  async function persistJob(job: InternalJob): Promise<boolean> {
+    if (!deps.jobStore) {
+      if (TERMINAL.includes(job.status)) job.terminalPersisted = true;
+      return true;
+    }
+    const terminal = TERMINAL.includes(job.status);
+    // A writer may only move a job forward: non-terminal writes apply
+    // over non-terminal rows; terminal writes apply over non-terminal
+    // rows or the same terminal state (expiry extension).
+    const expected: readonly NftAiJobStatus[] = terminal
+      ? [...NON_TERMINAL, job.status]
+      : NON_TERMINAL;
+    const attempts = terminal ? 4 : 1;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      try {
+        const applied = await deps.jobStore.update(toPersisted(job), expected);
+        if (applied === false) {
+          log("nft-ai: job persistence superseded by newer state", { jobId: job.id, status: job.status });
+        }
+        if (terminal) {
+          job.terminalPersisted = true;
+          const timer = pendingTerminalPersist.get(job.id);
+          if (timer) { clearTimeout(timer); pendingTerminalPersist.delete(job.id); }
+        }
+        return true;
+      } catch (err: any) {
+        log("nft-ai: job persistence update failed", { jobId: job.id, attempt, err: err?.message });
+        if (attempt + 1 < attempts) {
+          await new Promise((r) => setTimeout(r, 100 * 3 ** attempt));
+        }
+      }
+    }
+    if (terminal) {
+      job.terminalPersisted = false;
+      scheduleTerminalPersistRetry(job);
+    }
+    return false;
+  }
+
   async function runJob(job: InternalJob): Promise<void> {
     if (job.provider !== "termux") {
       const metadata = fallbackNftAiMetadata(job.prompt, job.style);
@@ -656,6 +919,51 @@ export function createNftAiGenerator(
       job.metadataSource = "fallback";
       job.status = "generating";
       try {
+        // Execution-time revalidation (AI02/AI03/AI05): a queued or
+        // recovered job must not call a paid provider if the model is
+        // no longer priced, the budget was disabled, or its reservation
+        // was charged to a previous UTC day. In the last case reserve
+        // the execution day as well (the submit day stays counted —
+        // conservative, never under-counts) immediately before the
+        // paid request, so actual spend on the execution day cannot
+        // exceed that day's cap.
+        const state = providerState(job.provider);
+        if (!state.available) {
+          throw new NftAiError(503, state.reasonCode ?? "CLOUD_PROVIDER_UNCONFIGURED",
+            state.reason ?? "Cloud generation is unavailable right now.");
+        }
+        const executionDay = utcDay(now());
+        if (job.reservedDay !== executionDay) {
+          if (!deps.cloudSpendStore || !(job.reservedCostUsd > 0)) {
+            throw new NftAiError(503, "CLOUD_SPEND_CAP_UNAVAILABLE",
+              "Cloud generation is unavailable right now. Use the free local engine or try again later.");
+          }
+          let reserved: boolean;
+          try {
+            reserved = await deps.cloudSpendStore.reserve({
+              day: executionDay,
+              costUsd: job.reservedCostUsd,
+              capUsd: config.cloudGlobalDailyCapUsd ?? 0,
+            });
+          } catch (err: any) {
+            log("nft-ai: execution-day spend cap check failed, refusing cloud job", { jobId: job.id, err: err?.message });
+            throw new NftAiError(503, "CLOUD_SPEND_CAP_UNAVAILABLE",
+              "Cloud generation is unavailable right now. Use the free local engine or try again later.");
+          }
+          if (!reserved) {
+            throw new NftAiError(429, "CLOUD_GLOBAL_DAILY_CAP",
+              "Daily cloud generation budget reached. Use the free local engine or try tomorrow.");
+          }
+          job.reservedDay = executionDay;
+        }
+        // AI04: the pre-provider state (generating + reservation day)
+        // must be durable before any paid call. If the store is
+        // unreachable, abort now — paying first and persisting later
+        // is exactly how a result becomes irrecoverable.
+        if (deps.jobStore && !(await persistJob(job))) {
+          throw new NftAiError(503, "JOB_PERSISTENCE_UNAVAILABLE",
+            "AI generation is unavailable right now. Please try again later.");
+        }
         const imageDataUri = await generateCloudImage(job, metadata.enhancedPrompt);
         job.result = { imageDataUri, metadata };
         job.status = "done";
@@ -664,9 +972,11 @@ export function createNftAiGenerator(
         job.error = err instanceof NftAiError ? err.message : "Cloud image generation failed. Please try again.";
         log("nft-ai: cloud provider failed", { jobId: job.id, provider: job.provider, err: err?.message });
       }
+      await persistJob(job);
       return;
     }
     job.status = "enhancing";
+    await persistJob(job);
     let metadata: NftAiMetadata;
     try {
       const enhanced = await enhanceWithOllama(job.prompt, job.style);
@@ -688,6 +998,7 @@ export function createNftAiGenerator(
     }
 
     job.status = "generating";
+    await persistJob(job);
     const outPath = path.join(tmpDir, `nft-ai-${job.id}.png`);
     try {
       // Argument array + shell:false — prompt text is data, never shell syntax.
@@ -719,6 +1030,7 @@ export function createNftAiGenerator(
     } finally {
       unlinkFn(outPath);
     }
+    await persistJob(job);
   }
 
   function pump(): void {
@@ -731,20 +1043,70 @@ export function createNftAiGenerator(
       return;
     }
     running = true;
-    runJob(job)
+    let claimed = true;
+    (async () => {
+      if (deps.jobStore) {
+        // AI04: exactly one instance may execute a persisted job.
+        // Claim failure (another instance owns it, or the store is
+        // unreachable) means this instance must not run it — a paid
+        // job is never executed twice, and an unclaimable job is
+        // left queued in shared storage for recovery.
+        try {
+          claimed = await deps.jobStore.claim(job.id);
+        } catch (err: any) {
+          claimed = false;
+          log("nft-ai: job claim failed, leaving job queued", { jobId: job.id, err: err?.message });
+        }
+        if (!claimed) {
+          jobs.delete(job.id);
+          return;
+        }
+      }
+      await runJob(job);
+    })()
       .catch((err) => {
         job.status = "error";
         job.error = "Image generation failed. Please try again.";
         log("nft-ai: unexpected job failure", { jobId: job.id, err: err?.message });
       })
-      .finally(() => {
-        // TTL runs from completion, not creation: a queued+slow job must
-        // not expire before its result can be polled.
-        job.expiresAtMs = now() + config.jobTtlMs;
+      .finally(async () => {
+        if (claimed && jobs.has(job.id)) {
+          // TTL runs from completion, not creation: a queued+slow job
+          // must not expire before its result can be polled.
+          job.expiresAtMs = now() + config.jobTtlMs;
+          await persistJob(job);
+        }
         running = false;
         pruneExpired();
         pump();
       });
+  }
+
+  /** AI04 restart recovery: re-queue persisted queued jobs this
+   *  instance does not know about. The atomic claim in pump() stops
+   *  two instances executing the same (possibly paid) job. */
+  async function recoverPersistedJobs(): Promise<number> {
+    if (!deps.jobStore) return 0;
+    // Flush any terminal states this instance could not persist
+    // earlier (DB outage) before recovering queued work.
+    for (const job of jobs.values()) {
+      if (job.terminalPersisted === false) await persistJob(job);
+    }
+    await deps.jobStore.pruneExpired(now()).catch(() => 0);
+    // Jobs stale beyond a full TTL past expiry belong to a crashed
+    // instance; terminal-error them instead of polling forever.
+    await deps.jobStore.failStale(now() - config.jobTtlMs).catch(() => 0);
+    const queued = await deps.jobStore.listQueued(config.maxQueue);
+    let added = 0;
+    for (const persisted of queued) {
+      if (jobs.has(persisted.id) || queue.includes(persisted.id)) continue;
+      if (queue.length >= config.maxQueue) break;
+      jobs.set(persisted.id, fromPersisted(persisted));
+      queue.push(persisted.id);
+      added++;
+    }
+    if (added > 0) pump();
+    return added;
   }
 
   function view(job: InternalJob): NftAiJobView {
@@ -759,6 +1121,7 @@ export function createNftAiGenerator(
       quality: job.quality,
       size: job.size,
       estimatedCostUsd: job.estimatedCostUsd,
+      reservedCostUsd: job.reservedCostUsd,
       seed: job.seed,
       createdAt: new Date(job.createdAtMs).toISOString(),
       expiresAt: new Date(job.expiresAtMs).toISOString(),
@@ -768,87 +1131,270 @@ export function createNftAiGenerator(
     };
   }
 
-  return {
-    availability,
+  type SubmitParams = {
+    address: string; ip: string; prompt: string; style: NftAiStyle;
+    provider?: NftImageProvider; quality?: NftImageQuality; size?: NftImageSize;
+  };
+  interface PreparedSubmit {
+    provider: NftImageProvider; quality: NftImageQuality; size: NftImageSize;
+    day: string; capKey: string; ipCapKey: string; estimatedCostUsd: number;
+    reservedCostUsd: number;
+  }
 
-    submit(params: {
-      address: string; ip: string; prompt: string; style: NftAiStyle;
-      provider?: NftImageProvider; quality?: NftImageQuality; size?: NftImageSize;
-    }): NftAiJobView {
-      const provider = params.provider ?? defaultProvider;
-      const quality = params.quality ?? "high";
-      const size = params.size ?? "1024x1024";
-      const avail = availability(provider);
-      if (!avail.available) {
-        throw new NftAiError(
-          503,
-          provider === "termux" ? "AI_GENERATOR_UNAVAILABLE" : "CLOUD_PROVIDER_UNCONFIGURED",
-          avail.reason ?? "AI generation unavailable.",
-        );
+  // Availability + queue + every in-memory limit, checked before any hit
+  // is recorded or any global spend is reserved, so a refused submit
+  // burns neither the per-address cap nor the global cap.
+  function prepareSubmit(params: SubmitParams): PreparedSubmit {
+    const provider = params.provider ?? availability().defaultProvider;
+    const quality = params.quality ?? "high";
+    const size = params.size ?? "1024x1024";
+    const avail = availability(provider);
+    if (!avail.available) {
+      throw new NftAiError(
+        503,
+        avail.reasonCode ?? (provider === "termux" ? "AI_GENERATOR_UNAVAILABLE" : "CLOUD_PROVIDER_UNCONFIGURED"),
+        avail.reason ?? "AI generation unavailable.",
+      );
+    }
+    pruneExpired();
+    if (queue.length >= config.maxQueue) {
+      throw new NftAiError(
+        503,
+        "AI_QUEUE_FULL",
+        "AI generation queue is full — please try again in a few minutes.",
+      );
+    }
+    const day = new Date(now()).toISOString().slice(0, 10);
+    const capKey = `cloud-day:${day}:${params.address.toLowerCase()}`;
+    const ipCapKey = `cloud-day-ip:${day}:${params.ip}`;
+    if (provider !== "termux") {
+      // Cloud jobs cost real money: stricter window limit + daily caps
+      // per address AND per IP (addresses are free to mint — Sybil).
+      // These are retained alongside the persisted global cap (C2).
+      const cap = config.cloudDailyCapPerAddress ?? 5;
+      if ((rateHits.get(capKey) ?? []).length >= cap) {
+        throw new NftAiError(429, "CLOUD_DAILY_CAP", `Daily cloud generation limit reached (${cap}/day). Use the free local engine or try tomorrow.`);
       }
-      pruneExpired();
-      if (queue.length >= config.maxQueue) {
-        throw new NftAiError(
-          503,
-          "AI_QUEUE_FULL",
-          "AI generation queue is full — please try again in a few minutes.",
-        );
+      const ipCap = config.cloudDailyCapPerIp ?? 10;
+      if ((rateHits.get(ipCapKey) ?? []).length >= ipCap) {
+        throw new NftAiError(429, "CLOUD_DAILY_CAP", "Daily cloud generation limit reached for this network. Use the free local engine or try tomorrow.");
       }
-      // Check every limit before recording any hit, so a refused submit
-      // does not burn the daily cloud cap (and vice versa).
-      const day = new Date(now()).toISOString().slice(0, 10);
-      const capKey = `cloud-day:${day}:${params.address.toLowerCase()}`;
-      const ipCapKey = `cloud-day-ip:${day}:${params.ip}`;
-      if (provider !== "termux") {
-        // Cloud jobs cost real money: stricter window limit + daily caps
-        // per address AND per IP (addresses are free to mint — Sybil).
-        const cap = config.cloudDailyCapPerAddress ?? 5;
-        if ((rateHits.get(capKey) ?? []).length >= cap) {
-          throw new NftAiError(429, "CLOUD_DAILY_CAP", `Daily cloud generation limit reached (${cap}/day). Use the free local engine or try tomorrow.`);
-        }
-        const ipCap = config.cloudDailyCapPerIp ?? 10;
-        if ((rateHits.get(ipCapKey) ?? []).length >= ipCap) {
-          throw new NftAiError(429, "CLOUD_DAILY_CAP", "Daily cloud generation limit reached for this network. Use the free local engine or try tomorrow.");
-        }
-        if (rateLimitExceeded(`cloud-addr:${params.address.toLowerCase()}`, config.cloudRateLimitPerAddress ?? 2)) {
-          throw new NftAiError(429, "RATE_LIMITED", "Too many AI generation requests — please wait a few minutes and try again.");
-        }
-      }
-      if (rateLimitExceeded(`addr:${params.address.toLowerCase()}`, config.rateLimitPerAddress) ||
-          rateLimitExceeded(`ip:${params.ip}`, config.rateLimitPerIp)) {
+      if (rateLimitExceeded(`cloud-addr:${params.address.toLowerCase()}`, config.cloudRateLimitPerAddress ?? 2)) {
         throw new NftAiError(429, "RATE_LIMITED", "Too many AI generation requests — please wait a few minutes and try again.");
       }
-      if (provider !== "termux") {
-        recordRateHit(`cloud-addr:${params.address.toLowerCase()}`);
-        rateHits.set(capKey, [...(rateHits.get(capKey) ?? []), now()]);
-        rateHits.set(ipCapKey, [...(rateHits.get(ipCapKey) ?? []), now()]);
-      }
-      recordRateHit(`addr:${params.address.toLowerCase()}`);
-      recordRateHit(`ip:${params.ip}`);
+    }
+    if (rateLimitExceeded(`addr:${params.address.toLowerCase()}`, config.rateLimitPerAddress) ||
+        rateLimitExceeded(`ip:${params.ip}`, config.rateLimitPerIp)) {
+      throw new NftAiError(429, "RATE_LIMITED", "Too many AI generation requests — please wait a few minutes and try again.");
+    }
+    return {
+      provider, quality, size, day, capKey, ipCapKey,
+      estimatedCostUsd: estimateNftImageCostUsd(provider, quality, size),
+      // AI02: reserve the conservative maximum, not the estimate.
+      reservedCostUsd: conservativeReserveUsd(provider, quality, size),
+    };
+  }
 
-      const t = now();
-      const pollToken = crypto.randomBytes(24).toString("hex");
-      const job: InternalJob = {
-        pollTokenHash: crypto.createHash("sha256").update(pollToken).digest("hex"),
-        id: randomUUID(),
-        owner: params.address.toLowerCase(),
-        prompt: params.prompt,
-        style: params.style,
-        provider,
-        quality,
-        size,
-        estimatedCostUsd: estimateNftImageCostUsd(provider, quality, size),
-        seed: randomSeed(),
-        status: "queued",
-        createdAtMs: t,
-        expiresAtMs: t + config.jobTtlMs,
-      };
-      jobs.set(job.id, job);
-      queue.push(job.id);
-      const result = { ...view(job), pollToken };
-      pump();
-      return result;
-    },
+  function buildJob(
+    params: SubmitParams, prep: PreparedSubmit, reservedDay: string | null,
+  ): { job: InternalJob; pollToken: string } {
+    const t = now();
+    const pollToken = crypto.randomBytes(24).toString("hex");
+    const job: InternalJob = {
+      pollTokenHash: crypto.createHash("sha256").update(pollToken).digest("hex"),
+      id: randomUUID(),
+      owner: params.address.toLowerCase(),
+      prompt: params.prompt,
+      style: params.style,
+      provider: prep.provider,
+      quality: prep.quality,
+      size: prep.size,
+      estimatedCostUsd: prep.estimatedCostUsd,
+      reservedCostUsd: prep.reservedCostUsd,
+      reservedDay,
+      seed: randomSeed(),
+      status: "queued",
+      createdAtMs: t,
+      expiresAtMs: t + config.jobTtlMs,
+    };
+    return { job, pollToken };
+  }
+
+  function activateJob(params: SubmitParams, prep: PreparedSubmit, job: InternalJob, pollToken: string): NftAiJobView {
+    if (prep.provider !== "termux") {
+      recordRateHit(`cloud-addr:${params.address.toLowerCase()}`);
+      rateHits.set(prep.capKey, [...(rateHits.get(prep.capKey) ?? []), now()]);
+      rateHits.set(prep.ipCapKey, [...(rateHits.get(prep.ipCapKey) ?? []), now()]);
+    }
+    recordRateHit(`addr:${params.address.toLowerCase()}`);
+    recordRateHit(`ip:${params.ip}`);
+    jobs.set(job.id, job);
+    queue.push(job.id);
+    const result = { ...view(job), pollToken };
+    pump();
+    return result;
+  }
+
+  function enqueueSubmit(params: SubmitParams, prep: PreparedSubmit): NftAiJobView {
+    const { job, pollToken } = buildJob(params, prep, null);
+    return activateJob(params, prep, job, pollToken);
+  }
+
+  function submit(params: SubmitParams): NftAiJobView {
+    const prep = prepareSubmit(params);
+    if (deps.jobStore) {
+      // AI04: the sync path cannot persist the job before queueing, so
+      // it must not create an instance-local job when shared storage
+      // is wired. Production routes use submitAsync().
+      throw new NftAiError(
+        503,
+        "JOB_PERSISTENCE_UNAVAILABLE",
+        "AI generation is unavailable right now. Please try again later.",
+      );
+    }
+    if (prep.provider !== "termux") {
+      // Cloud spend must be reserved against the persisted global cap
+      // first (C2); the sync path cannot do that, so it fails closed
+      // instead of bypassing the cap.
+      throw new NftAiError(
+        503,
+        "CLOUD_SPEND_CAP_UNAVAILABLE",
+        "Cloud generation is unavailable right now. Use the free local engine or try again later.",
+      );
+    }
+    return enqueueSubmit(params, prep);
+  }
+
+  // Serialise async submits within this instance so check -> reserve ->
+  // persist -> record cannot interleave; across instances the DB
+  // reservation is the atomic guard for the global cap.
+  let submitChain: Promise<unknown> = Promise.resolve();
+  function submitAsync(params: SubmitParams): Promise<NftAiJobView> {
+    const run = async (): Promise<NftAiJobView> => {
+      const prep = prepareSubmit(params);
+      // AI04: when the store can do it, reserve spend and insert the
+      // job in ONE transaction — no orphaned reservation if the
+      // insert fails, no unreserved job if the cap refuses.
+      if (prep.provider !== "termux" && deps.jobStore?.createWithReservation) {
+        const { job, pollToken } = buildJob(params, prep, prep.day);
+        let created: boolean;
+        try {
+          created = await deps.jobStore.createWithReservation(toPersisted(job), {
+            day: prep.day,
+            costUsd: prep.reservedCostUsd,
+            capUsd: config.cloudGlobalDailyCapUsd ?? 0,
+          });
+        } catch (err: any) {
+          log("nft-ai: transactional reserve+create failed, refusing cloud job", { err: err?.message });
+          throw new NftAiError(
+            503,
+            "JOB_PERSISTENCE_UNAVAILABLE",
+            "AI generation is unavailable right now. Please try again later.",
+          );
+        }
+        if (!created) {
+          throw new NftAiError(
+            429,
+            "CLOUD_GLOBAL_DAILY_CAP",
+            "Daily cloud generation budget reached. Use the free local engine or try tomorrow.",
+          );
+        }
+        return activateJob(params, prep, job, pollToken);
+      }
+      let reservedDay: string | null = null;
+      if (prep.provider !== "termux") {
+        // availability() in prepareSubmit already refused unpriced
+        // models (AI02), a disabled budget (AI05) and a missing spend
+        // store; reserve the conservative maximum (AI02) against the
+        // submit day. Execution on a later UTC day re-reserves that
+        // day in runJob (AI03).
+        const capUsd = config.cloudGlobalDailyCapUsd ?? 0;
+        let reserved: boolean;
+        try {
+          reserved = await deps.cloudSpendStore!.reserve({
+            day: prep.day,
+            costUsd: prep.reservedCostUsd,
+            capUsd,
+          });
+        } catch (err: any) {
+          // Fail closed: cap state unknown => no paid generation.
+          // Counts only in the log — no address/prompt/key material.
+          log("nft-ai: global spend cap check failed, refusing cloud job", { err: err?.message });
+          throw new NftAiError(
+            503,
+            "CLOUD_SPEND_CAP_UNAVAILABLE",
+            "Cloud generation is unavailable right now. Use the free local engine or try again later.",
+          );
+        }
+        if (!reserved) {
+          throw new NftAiError(
+            429,
+            "CLOUD_GLOBAL_DAILY_CAP",
+            "Daily cloud generation budget reached. Use the free local engine or try tomorrow.",
+          );
+        }
+        reservedDay = prep.day;
+        // A concurrent local submit may have filled the queue / limits
+        // while the reservation was in flight. Re-checking here can
+        // only refuse (the reservation stays counted — conservative,
+        // never under-counts spend).
+        prepareSubmit(params);
+      }
+      const { job, pollToken } = buildJob(params, prep, reservedDay);
+      if (deps.jobStore) {
+        // AI04: persist (owner, status, hashed poll token, expiry,
+        // reservation) before queueing, so a restart or a poll routed
+        // to another instance can still find the job and its result.
+        // Failure fails closed: no instance-local paid job.
+        try {
+          const inserted = await deps.jobStore.create(toPersisted(job));
+          if (inserted === false) throw new Error("job id already exists");
+        } catch (err: any) {
+          log("nft-ai: job persistence failed, refusing job", { err: err?.message });
+          throw new NftAiError(
+            503,
+            "JOB_PERSISTENCE_UNAVAILABLE",
+            "AI generation is unavailable right now. Please try again later.",
+          );
+        }
+      }
+      return activateJob(params, prep, job, pollToken);
+    };
+    const result = submitChain.then(run, run);
+    submitChain = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  function tokenMatches(storedHash: string, token: string): boolean {
+    if (!token) return false;
+    const presented = crypto.createHash("sha256").update(token).digest();
+    const stored = Buffer.from(storedHash, "hex");
+    return presented.length === stored.length && crypto.timingSafeEqual(presented, stored);
+  }
+
+  /** AI04: load a job this instance does not hold from shared storage. */
+  async function loadPersisted(jobId: string): Promise<InternalJob | null> {
+    if (!deps.jobStore) return null;
+    let persisted: PersistedAiJob | null;
+    try {
+      persisted = await deps.jobStore.get(jobId);
+    } catch (err: any) {
+      log("nft-ai: persisted job lookup failed", { jobId, err: err?.message });
+      return null;
+    }
+    if (!persisted) return null;
+    if (persisted.expiresAtMs <= now() &&
+        (persisted.status === "done" || persisted.status === "error")) {
+      return null;
+    }
+    return fromPersisted(persisted);
+  }
+
+  return {
+    availability,
+    submit,
+    submitAsync,
+    recoverPersistedJobs,
 
     /** Owner-scoped lookup. Job ids are unguessable UUIDs (capability
      *  token) and the caller must also present the owning address. */
@@ -859,13 +1405,28 @@ export function createNftAiGenerator(
       return view(job);
     },
 
+    /** AI04: owner-scoped lookup across instances/restarts. */
+    async getJobAsync(jobId: string, address: string): Promise<NftAiJobView | null> {
+      pruneExpired();
+      const local = jobs.get(jobId);
+      const job = local ?? (await loadPersisted(jobId));
+      if (!job || job.owner !== address.toLowerCase()) return null;
+      return view(job);
+    },
+
     /** Poll authorisation: job UUID + owner address + submit-time token. */
     verifyPollToken(jobId: string, address: string, token: string): boolean {
       const job = jobs.get(jobId);
-      if (!job || job.owner !== address.toLowerCase() || !token) return false;
-      const presented = crypto.createHash("sha256").update(token).digest();
-      const stored = Buffer.from(job.pollTokenHash, "hex");
-      return presented.length === stored.length && crypto.timingSafeEqual(presented, stored);
+      if (!job || job.owner !== address.toLowerCase()) return false;
+      return tokenMatches(job.pollTokenHash, token);
+    },
+
+    /** AI04: poll authorisation against the persisted token hash. */
+    async verifyPollTokenAsync(jobId: string, address: string, token: string): Promise<boolean> {
+      const local = jobs.get(jobId);
+      const job = local ?? (await loadPersisted(jobId));
+      if (!job || job.owner !== address.toLowerCase()) return false;
+      return tokenMatches(job.pollTokenHash, token);
     },
 
     /** Test/ops introspection. */

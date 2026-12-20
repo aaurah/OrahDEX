@@ -6,7 +6,9 @@
  *   GET  /api/nft/ai/status            provider availability probe
  *   POST /api/social/challenge         action "nft-ai-generate"
  *   POST /api/nft/ai/generate          create job (202)
- *   GET  /api/nft/ai/generate/:jobId   poll until done/error
+ *   GET  /api/nft/ai/generate/:jobId   poll until done/error, sending the
+ *                                      submit-time pollToken as the
+ *                                      x-nft-ai-poll-token header (C1)
  *
  * The challenge context is recomputed server-side from the generate body,
  * so the context and body built here MUST carry identical field values.
@@ -209,4 +211,62 @@ export interface AiGenerateResult {
     enhancedPrompt: string;
     traits: { trait_type: string; value: string }[];
   };
+}
+
+/* ── Status + poll contract (re-audit 15 C1) ───────────────────────────────
+ * GET /nft/ai/status returns { available, providers: { termux, flux,
+ * openai, ideogram } booleans, defaultProvider, reason? }. Both panels
+ * must parse it through parseAiStatus and poll through aiPollHeaders —
+ * the dead contract was status without providers (every option disabled)
+ * plus polls without the token the backend requires (404 on every poll).
+ */
+
+export interface AiStatus {
+  available: boolean;
+  providers: Record<AiImageProvider, boolean>;
+  defaultProvider: AiImageProvider;
+  reason: string;
+  /** Machine-readable unavailability per provider (AI05), e.g.
+   *  CLOUD_BUDGET_DISABLED / CLOUD_MODEL_UNPRICED. */
+  providerReasons: Partial<Record<AiImageProvider, string>>;
+  reasonCode: string;
+}
+
+export function parseAiStatus(raw: unknown): AiStatus {
+  const d = (raw ?? {}) as Record<string, unknown>;
+  const p = (d.providers ?? {}) as Record<string, unknown>;
+  const providers: Record<AiImageProvider, boolean> = {
+    termux: p.termux === true,
+    flux: p.flux === true,
+    openai: p.openai === true,
+    ideogram: p.ideogram === true,
+  };
+  const rawReasons = (d.providerReasons ?? {}) as Record<string, unknown>;
+  const providerReasons: Partial<Record<AiImageProvider, string>> = {};
+  for (const { id } of AI_PROVIDER_OPTIONS) {
+    if (typeof rawReasons[id] === "string") providerReasons[id] = rawReasons[id] as string;
+  }
+  return {
+    // Available only if the server says so AND at least one provider is
+    // actually configured — never enable a dead Generate button. A
+    // budget-disabled cloud provider arrives as providers[x] === false
+    // with providerReasons[x] === "CLOUD_BUDGET_DISABLED" (AI05).
+    available: d.available === true && Object.values(providers).some(Boolean),
+    providers,
+    defaultProvider: pickDefaultProvider(providers, typeof d.defaultProvider === "string" ? d.defaultProvider : null),
+    reason: typeof d.reason === "string" ? d.reason : "",
+    providerReasons,
+    reasonCode: typeof d.reasonCode === "string" ? d.reasonCode : "",
+  };
+}
+
+/** Poll token returned once by POST /nft/ai/generate; null if absent. */
+export function extractPollToken(job: unknown): string | null {
+  const token = (job as Record<string, unknown> | null)?.pollToken;
+  return typeof token === "string" && token.length > 0 ? token : null;
+}
+
+/** Header the poll endpoint requires alongside the owner address. */
+export function aiPollHeaders(pollToken: string): Record<string, string> {
+  return buildAiPollHeaders(pollToken);
 }

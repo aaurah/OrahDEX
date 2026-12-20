@@ -2,7 +2,8 @@
  * nftAiGenerate.ts — NFT "Generate with AI" endpoints (local engine).
  *
  * POST /nft/ai/generate        create a generation job (signed challenge)
- * GET  /nft/ai/generate/:jobId poll job status/result (owner address)
+ * GET  /nft/ai/generate/:jobId poll job status/result (owner address +
+ *      x-nft-ai-poll-token header from the submit response)
  * GET  /nft/ai/status          availability probe for the frontend panel
  *
  * Auth reuses the social signed-challenge flow: the wallet signs a
@@ -17,7 +18,10 @@
  */
 import { Router, type IRouter } from "express";
 import rateLimit from "express-rate-limit";
+import { pool } from "@workspace/db";
 import { logger } from "../lib/logger.js";
+import { createDbCloudSpendStore } from "../lib/aiCloudSpendCap.js";
+import { createDbAiJobStore } from "../lib/aiJobStore.js";
 import { requireSocialMutationAuth } from "../lib/socialMutationAuth.js";
 import {
   createNftAiGenerator,
@@ -38,7 +42,29 @@ function getGenerator(): NftAiGenerator {
   if (!generator) {
     generator = createNftAiGenerator(nftAiConfigFromEnv(), {
       log: (msg, meta) => logger.info(meta ?? {}, msg),
+      // Persisted global daily cloud spend cap (C2): survives restarts
+      // and is shared across instances; cloud fails closed without it.
+      cloudSpendStore: createDbCloudSpendStore(pool),
+      // Persisted jobs + poll-token hashes (AI04): polls survive
+      // restarts and routing to another instance; queued jobs are
+      // recovered (atomic claim prevents double execution).
+      jobStore: createDbAiJobStore(pool),
     });
+    if (typeof generator.recoverPersistedJobs === "function") {
+      // AI04: retry recovery with backoff — a DB outage at startup
+      // must not strand queued persisted jobs until the next restart.
+      const gen = generator;
+      const attemptRecovery = (attempt: number): void => {
+        void gen.recoverPersistedJobs().catch((err) => {
+          logger.warn({ err: err?.message, attempt }, "NFT AI persisted job recovery failed");
+          if (attempt < 6) {
+            const timer = setTimeout(() => attemptRecovery(attempt + 1), 5_000 * 2 ** attempt);
+            timer.unref?.();
+          }
+        });
+      };
+      attemptRecovery(0);
+    }
   }
   return generator;
 }
@@ -74,15 +100,39 @@ function sendError(res: any, err: unknown): void {
 }
 
 /* GET /nft/ai/status — availability probe (no auth, no side effects).
-   Minimal disclosure (F-5): only whether generation is available, not
-   which providers/engines are configured. */
+   Contract (C1): the Create Post + NFT panels enable provider options
+   from `providers` booleans and preselect `defaultProvider`; returning
+   only `available` left every option disabled (dead UI). Booleans only
+   — no keys, endpoints, spend counts or engine paths are disclosed. */
 router.get("/nft/ai/status", (_req, res) => {
   const avail = getGenerator().availability();
-  res.json({ available: avail.available });
+  const providers = {
+    termux: avail.providers?.termux === true,
+    flux: avail.providers?.flux === true,
+    openai: avail.providers?.openai === true,
+    ideogram: avail.providers?.ideogram === true,
+  };
+  res.json({
+    available: avail.available === true && Object.values(providers).some(Boolean),
+    providers,
+    defaultProvider: avail.defaultProvider ?? "termux",
+    // AI05/AI02: machine-readable per-provider unavailability (e.g.
+    // CLOUD_BUDGET_DISABLED, CLOUD_MODEL_UNPRICED) so panels can show
+    // why a cloud option is disabled instead of offering a dead button.
+    ...(avail.providerReasonCodes && Object.keys(avail.providerReasonCodes).length > 0
+      ? { providerReasons: avail.providerReasonCodes }
+      : {}),
+    ...(avail.available
+      ? {}
+      : {
+          reason: avail.reason ?? "AI generation is unavailable on this server.",
+          ...(avail.reasonCode ? { reasonCode: avail.reasonCode } : {}),
+        }),
+  });
 });
 
 /* POST /nft/ai/generate — create job */
-router.post("/nft/ai/generate", createLimiter, (req, res) => {
+router.post("/nft/ai/generate", createLimiter, async (req, res) => {
   try {
     const gen = getGenerator();
     const body = (req.body ?? {}) as Record<string, unknown>;
@@ -96,7 +146,8 @@ router.post("/nft/ai/generate", createLimiter, (req, res) => {
     if (!avail.available) {
       res.status(503).json({
         error: avail.reason,
-        code: provider === "termux" ? "AI_GENERATOR_UNAVAILABLE" : "CLOUD_PROVIDER_UNCONFIGURED",
+        code: avail.reasonCode ??
+          (provider === "termux" ? "AI_GENERATOR_UNAVAILABLE" : "CLOUD_PROVIDER_UNCONFIGURED"),
       });
       return;
     }
@@ -115,7 +166,7 @@ router.post("/nft/ai/generate", createLimiter, (req, res) => {
       return;
     }
 
-    const job = gen.submit({ address, ip: req.ip ?? "unknown", prompt, style, provider, quality, size });
+    const job = await gen.submitAsync({ address, ip: req.ip ?? "unknown", prompt, style, provider, quality, size });
     res.status(202).json(job);
   } catch (err) {
     sendError(res, err);
@@ -123,7 +174,7 @@ router.post("/nft/ai/generate", createLimiter, (req, res) => {
 });
 
 /* GET /nft/ai/generate/:jobId?address=0x… — poll job */
-router.get("/nft/ai/generate/:jobId", pollLimiter, (req, res) => {
+router.get("/nft/ai/generate/:jobId", pollLimiter, async (req, res) => {
   try {
     const address = typeof req.query.address === "string" ? req.query.address : "";
     if (!address) {
@@ -133,14 +184,22 @@ router.get("/nft/ai/generate/:jobId", pollLimiter, (req, res) => {
     // Poll requires the submit-time poll token (header), not just the
     // public owner address + job UUID (F-5).
     const pollToken = req.header("x-nft-ai-poll-token") ?? "";
-    if (!getGenerator().verifyPollToken(String(req.params.jobId), address, pollToken)) {
+    // AI04: verify against shared storage so polls work after a
+    // restart or on another instance (hash comparison only).
+    const gen = getGenerator();
+    const verified = typeof gen.verifyPollTokenAsync === "function"
+      ? await gen.verifyPollTokenAsync(String(req.params.jobId), address, pollToken)
+      : gen.verifyPollToken(String(req.params.jobId), address, pollToken);
+    if (!verified) {
       res.status(404).json({
         error: "Job not found or expired. Please generate again.",
         code: "JOB_NOT_FOUND",
       });
       return;
     }
-    const job = getGenerator().getJob(String(req.params.jobId), address);
+    const job = typeof gen.getJobAsync === "function"
+      ? await gen.getJobAsync(String(req.params.jobId), address)
+      : gen.getJob(String(req.params.jobId), address);
     if (!job) {
       res.status(404).json({
         error: "Job not found or expired. Please generate again.",
