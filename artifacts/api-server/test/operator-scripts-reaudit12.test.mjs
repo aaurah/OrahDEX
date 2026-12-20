@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createCipheriv, createECDH, randomBytes, scryptSync } from "node:crypto";
+import { keccak_256 } from "@noble/hashes/sha3.js";
 import {
   PLATFORM_SECRET_ALLOWLIST,
   classifyPlatformSecretRow,
@@ -99,10 +101,11 @@ test("seed baseline argument validation rejects malformed input", () => {
     asset: "ETH",
     baseline: "1.5",
   });
-  assert.equal(ok.seededKey, "sweep-seeded:1:0xcccccccccccccccccccccccccccccccccccccccc");
+  assert.equal(ok.seededKey, "sweep-seeded:1:0xcccccccccccccccccccccccccccccccccccccccc:ETH");
+  assert.notEqual(ok.seededKey, validateSeedArguments({ ...ok, asset: "USDC" }).seededKey);
   for (const bad of [
     { chainId: 0 }, { address: "nope" }, { userWallet: "0x123" },
-    { asset: "eth" }, { baseline: "-1" }, { baseline: "1.1234567890123456789" },
+    { asset: "eth" }, { baseline: "-1" }, { baseline: "1000000000000000000" }, { baseline: "1.1234567890123456789" },
   ]) {
     assert.throws(() => validateSeedArguments({
       chainId: 1,
@@ -115,54 +118,111 @@ test("seed baseline argument validation rejects malformed input", () => {
   }
 });
 
-test("seed baseline dry-run validates assignment and writes nothing", async () => {
-  const queries = [];
-  const pool = {
-    async connect() {
-      return {
-        async query(sql, params = []) {
-          queries.push(sql);
-          const q = sql.replace(/\s+/g, " ").trim().toLowerCase();
-          if (q.includes("from evm_deposit_addresses")) {
-            return { rows: [{ user_wallet: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }], rowCount: 1 };
-          }
-          if (q.includes("from evm_deposits_verified")) return { rows: [], rowCount: 0 };
-          throw new Error(`unexpected query ${q}`);
-        },
-        release() {},
-      };
-    },
-  };
-  const result = await seedEvmDepositBaseline({
-    pool,
-    confirmed: false,
-    chainId: 1,
-    address: "0xcccccccccccccccccccccccccccccccccccccccc",
-    userWallet: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    asset: "ETH",
-    baseline: "2",
-  });
-  assert.equal(result.dryRun, true);
-  assert.equal(result.seeded, false);
-  assert.ok(!queries.some((q) => /insert/i.test(q)));
+// Random offline-only key fixture: never a live wallet or production secret.
+const fixtureSecret = "offline-fixture-only";
+function walletFixture() {
+  const ecdh = createECDH("secp256k1");
+  ecdh.generateKeys();
+  const address = "0x" + Buffer.from(keccak_256(ecdh.getPublicKey().subarray(1)).slice(-20)).toString("hex");
+  const salt = randomBytes(16), iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", scryptSync(fixtureSecret, salt, 32), iv);
+  const encrypted = Buffer.concat([cipher.update(ecdh.getPrivateKey().toString("hex").padStart(64, "0"), "utf8"), cipher.final()]);
+  return { address, encrypted_key: [salt, iv, cipher.getAuthTag(), encrypted].map(v => v.toString("hex")).join(":") };
+}
+const wallet = walletFixture();
+const owner = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const identity = { databaseName: "fixture", schemaName: "public", serverAddress: "127.0.0.1", serverPort: 5432, databaseUser: "fixture" };
+const args = { expectedIdentity: identity, evmSecret: fixtureSecret, chainId: 1, address: wallet.address, userWallet: owner, asset: "ETH", baseline: "2" };
+const legacy = `sweep-seeded:1:${wallet.address}`;
+const scoped = `${legacy}:ETH`;
+function baselinePool({ records = [], assignments = [{ user_wallet: owner, encrypted_key: wallet.encrypted_key }], identityMatches = true } = {}) {
+  const queries = [], writes = [];
+  return { queries, writes, records, async connect() { return {
+    async query(sql, params = []) {
+      const q = sql.replace(/\s+/g, " ").trim().toLowerCase();
+      queries.push(q);
+      if (/^(begin|commit|rollback|lock table|select set_config)/.test(q)) return { rows: [] };
+      if (q.startsWith("select current_database()")) return { rows: [{
+        database_name: identityMatches ? "fixture" : "wrong", schema_name: "public",
+        server_address: "127.0.0.1", server_port: 5432, database_user: "fixture",
+      }] };
+      if (q.includes("from evm_deposit_addresses")) return { rows: assignments };
+      if (q.includes("from evm_deposits_verified")) return { rows: records.filter(r => params.slice(1).includes(r.tx_hash)) };
+      if (q.startsWith("insert into evm_deposits_verified")) {
+        const [tx_hash, chain_id, user_wallet, asset, amount, deposit_address] = params;
+        const row = { tx_hash, chain_id, user_wallet, asset, amount, deposit_address };
+        records.push(row); writes.push(row); return { rows: [{ tx_hash }] };
+      }
+      throw new Error("unexpected query");
+    }, release() {},
+  }; } };
+}
+const record = (tx_hash, asset = "ETH", amount = "2") => ({ tx_hash, user_wallet: owner, asset, amount, deposit_address: wallet.address });
 
-  const wrongOwner = {
-    async connect() {
-      return {
-        async query() {
-          return { rows: [{ user_wallet: "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }], rowCount: 1 };
-        },
-        release() {},
-      };
-    },
-  };
-  await assert.rejects(
-    seedEvmDepositBaseline({
-      pool: wrongOwner, confirmed: false, chainId: 1,
-      address: "0xcccccccccccccccccccccccccccccccccccccccc",
-      userWallet: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      asset: "ETH", baseline: "2",
-    }),
-    /another wallet/,
-  );
+test("dry-run checks identity in a read-only transaction, verifies real fixture key, writes nothing", async () => {
+  const pool = baselinePool();
+  assert.deepEqual(await seedEvmDepositBaseline({ pool, ...args }), { dryRun: true, seeded: false, alreadySeeded: false });
+  assert.equal(pool.queries[0], "begin isolation level repeatable read read only");
+  assert.equal(pool.queries.at(-1), "commit");
+  assert.equal(pool.writes.length, 0);
+});
+test("both modes reject missing and mismatched database identity before any wallet query", async () => {
+  for (const confirmed of [false, true]) {
+    const pool = baselinePool({ identityMatches: false });
+    await assert.rejects(seedEvmDepositBaseline({ pool, ...args, confirmed, expectedIdentity: undefined }), /expected/i);
+    assert.equal(pool.queries.length, 0);
+    await assert.rejects(seedEvmDepositBaseline({ pool, ...args, confirmed }), /database identity/);
+    assert.equal(pool.queries.some(q => q.includes("from evm_deposit_addresses")), false);
+    assert.equal(pool.writes.length, 0);
+  }
+});
+test("both modes reject wrong key, wrong secret, missing secret, wrong owner and duplicate assignments", async () => {
+  const other = walletFixture();
+  for (const confirmed of [false, true]) {
+    for (const [assignments, evmSecret, pattern] of [
+      [[{ user_wallet: owner, encrypted_key: other.encrypted_key }], fixtureSecret, /stored key/],
+      [[{ user_wallet: owner, encrypted_key: wallet.encrypted_key }], "wrong-fixture-secret", /stored key/],
+      [[{ user_wallet: owner, encrypted_key: wallet.encrypted_key }], "", /required/],
+      [[{ user_wallet: "0x" + "b".repeat(40), encrypted_key: wallet.encrypted_key }], fixtureSecret, /another wallet/],
+      [[{ user_wallet: owner, encrypted_key: wallet.encrypted_key }, { user_wallet: owner, encrypted_key: wallet.encrypted_key }], fixtureSecret, /duplicated/],
+    ]) {
+      const pool = baselinePool({ assignments });
+      await assert.rejects(seedEvmDepositBaseline({ pool, ...args, confirmed, evmSecret }), pattern);
+      assert.equal(pool.writes.length, 0);
+    }
+  }
+});
+test("confirmed seed scopes new keys by asset and is exactly idempotent", async () => {
+  const pool = baselinePool();
+  const result = await seedEvmDepositBaseline({ pool, ...args, confirmed: true });
+  assert.equal(result.seeded, true);
+  assert.equal(pool.writes[0].tx_hash, scoped);
+  assert.equal((await seedEvmDepositBaseline({ pool, ...args, confirmed: true, baseline: "2.000000000000000000" })).alreadySeeded, true);
+  assert.equal((await seedEvmDepositBaseline({ pool, ...args, confirmed: true, asset: "USDC" })).seeded, true);
+  assert.equal(pool.writes[1].tx_hash, `${legacy}:USDC`);
+  assert.equal(pool.writes.length, 2);
+});
+test("one-wei mismatch is refused even for decimals indistinguishable as Number", async () => {
+  const pool = baselinePool({ records: [record(scoped, "ETH", "9007199254740992.000000000000000001")] });
+  await assert.rejects(seedEvmDepositBaseline({ pool, ...args, baseline: "9007199254740992.000000000000000002", confirmed: true }), /different seeded baseline/);
+  assert.equal(pool.writes.length, 0);
+});
+test("legacy same-asset baseline is retained; other asset uses scoped key", async () => {
+  const pool = baselinePool({ records: [record(legacy)] });
+  assert.equal((await seedEvmDepositBaseline({ pool, ...args, confirmed: true })).alreadySeeded, true);
+  assert.equal((await seedEvmDepositBaseline({ pool, ...args, asset: "USDC", confirmed: true })).seeded, true);
+  assert.equal(pool.writes.length, 1);
+  assert.equal(pool.writes[0].tx_hash, `${legacy}:USDC`);
+});
+test("conflicting legacy and scoped same-asset rows fail closed", async () => {
+  const pool = baselinePool({ records: [record(legacy), record(scoped)] });
+  await assert.rejects(seedEvmDepositBaseline({ pool, ...args, confirmed: true }), /both legacy and asset-scoped/);
+  assert.equal(pool.writes.length, 0);
+});
+test("scoped record with inconsistent asset or address refuses", async () => {
+  for (const row of [record(scoped, "USDC"), { ...record(scoped), deposit_address: "0x" + "d".repeat(40) }]) {
+    const pool = baselinePool({ records: [row] });
+    await assert.rejects(seedEvmDepositBaseline({ pool, ...args, confirmed: true }), /inconsistent/);
+    assert.equal(pool.writes.length, 0);
+  }
 });
