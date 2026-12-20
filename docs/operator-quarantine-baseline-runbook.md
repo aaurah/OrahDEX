@@ -175,3 +175,36 @@ Gate 0 publish, Gate 1 verifier counts, Gate 4 reserved/bot inventory,
 Gate 5 envelope sweep, and Gate 6 C-1 rotation/purge remain operator
 evidence. Watchers, deposit crediting, withdrawals, and trading stay off
 until all gates close and a final re-audit passes.
+
+## EVM baseline identifier and verification (both modes)
+
+The EVM seed tool requires all five expected database identity arguments and
+`EVM_WALLET_SECRET` locally in both dry-run and confirmed mode. Dry-run uses a
+read-only repeatable-read transaction. The stored encrypted key must derive the
+assigned EVM address, and the exact decimal amount must fit NUMERIC(36,18).
+CLI stdout contains only dryRun/seeded/alreadySeeded booleans; errors are
+sanitized. Never share credentials.
+
+New seed keys are `sweep-seeded:{chainId}:{lowercase-address}:{asset}`; new
+watcher high-water marks are `sweep:{chainId}:{lowercase-address}:{asset}`.
+The asset is the canonical uppercase ledger symbol, not an ERC-20 contract
+address. Legacy keys are retained for their recorded asset, not copied or
+overwritten. Both legacy and scoped records for the same asset/type are an
+operator reconciliation blocker. Existing legacy high-water marks remain in
+use. Different asset symbols no longer collide. This does not introduce
+contract-address-disambiguated token balances or an ERC-20 deposit watcher;
+the watcher remains native-token only and paused. Do not seed ambiguous
+same-symbol tokens. No operator gate is closed by these code changes.
+
+Example (independently reconciled local arguments; no real database in tests):
+
+```bash
+node scripts/seed-evm-deposit-baseline.mjs \\
+  --chain-id "$CHAIN_ID" --address "$DEPOSIT_ADDRESS" \\
+  --user-wallet "$OWNER_WALLET" --asset "$NATIVE_ASSET" \\
+  --baseline "$RECONCILED_BASELINE" "${DB_ARGS[@]}"
+```
+
+A confirmed write still requires separate approval and the explicit
+`--confirm-seed-evm-baseline` flag. Re-run dry-run afterward to verify
+`alreadySeeded=true`. Never enable any watcher as part of this procedure.

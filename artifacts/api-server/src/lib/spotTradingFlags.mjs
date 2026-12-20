@@ -535,3 +535,38 @@ export function planExecutionCappedFill(
       : formatRawDecimal(tightestHeadroomRaw),
   };
 }
+
+/** Strict, finite, explicitly approved wallet-to-wallet pilot envelope. */
+export function spotPilotDecision(env = {}) {
+  const gate = spotGateDecision("trading", env);
+  if (!gate.allowed) return gate;
+  if (env.TRADING_KILL_SWITCH !== "false" || env.EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED !== "true") {
+    return { allowed: false, code: "SPOT_PILOT_NOT_APPROVED", error: "Explicit mainnet approval and an explicit off kill switch are required." };
+  }
+  if (env.DEPOSIT_CREDITING_ENABLED === "true" || env.WITHDRAWALS_ENABLED === "true") {
+    return { allowed: false, code: "SPOT_PILOT_LEDGER_ENABLED", error: "Ledger deposits and withdrawals must remain disabled for this wallet-only pilot." };
+  }
+  const config = parseSpotLimitConfig(env);
+  if (config.error || !String(env.SPOT_MAX_ORDER_NOTIONAL ?? "").trim() || !config.maxOrderNotionalRaw || !config.pairAllowlist?.length || !config.userAllowlist?.length) {
+    return { allowed: false, code: "SPOT_PILOT_LIMITS_REQUIRED", error: "Explicit finite nonzero notional cap and nonempty wallet/pair allowlists are required." };
+  }
+  return { allowed: true, code: null, error: null };
+}
+
+/**
+ * Escrow-only pilot admission for one order. These are order parameters,
+ * not credentials: admission additionally requires the signed order and
+ * on-chain escrow lock verification in the route, so supplying conforming
+ * parameters cannot bypass authentication or funding proof.
+ */
+export function escrowPilotAdmission({ walletSourceClaim, isEvmAddress, orderType, chainId, hasLockTxHash } = {}) {
+  const allowed =
+    walletSourceClaim !== "orah" &&
+    isEvmAddress === true &&
+    orderType === "limit" &&
+    Number(chainId) === 1 &&
+    hasLockTxHash === true;
+  return allowed
+    ? { allowed: true, code: null, error: null }
+    : { allowed: false, code: "SPOT_ESCROW_ONLY", error: "Only signed Ethereum mainnet escrow-backed limit orders are available in this pilot." };
+}

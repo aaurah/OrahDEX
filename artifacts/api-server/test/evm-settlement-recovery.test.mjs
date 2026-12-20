@@ -1,3 +1,4 @@
+import { spotPilotDecision } from "../src/lib/spotTradingFlags.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
@@ -124,6 +125,8 @@ function harness() {
   });
   const queue = evaluate(queueSource);
   const settle = evaluate(settleSource, {}, {
+    spotPilotDecision,
+    process: { env: { TRADING_ENABLED: "true", get TRADING_KILL_SWITCH() { return setup.killSwitch ? "true" : "false"; }, EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED: "true", SPOT_MAX_ORDER_NOTIONAL: "50", SPOT_TRADING_PAIR_ALLOWLIST: "A8/ETH", SPOT_TRADING_USER_ALLOWLIST: buyer + "," + seller } },
     getEvmOrderbookEscrowConfig: async () => ({ available: true, address: escrow }),
     publicClient: () => client, ORDERBOOK_ESCROW_ABI: abi,
     getConfirmedEvmOrderSettlement: async () => ({ txHash, feeAmount: "0.00000098196" }),
@@ -365,4 +368,11 @@ test("matcher retains processing claims on uncertain outcomes and uses determini
   assert.match(catchBlock, /res.status\(202\)/);
   assert.match(route, /tradeId = `evm-settlement:/);
   assert.match(route, /finally \{\s*for \(const release of releaseSettlementOwners\) release\(\)/);
+});
+
+ test("pilot kill switch prevents settlement broadcast and proof mutation", async () => {
+  const h = harness(); h.setup.killSwitch = true;
+  await assert.rejects(h.settle(), /SPOT_KILL_SWITCH_ACTIVE/);
+  assert.equal(h.setup.calls.some(c => c[0] === "broadcast"), false);
+  assert.equal(h.setup.calls.some(c => c[0] === "BEGIN"), false);
 });

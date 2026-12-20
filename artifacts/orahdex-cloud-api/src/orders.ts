@@ -258,15 +258,9 @@ export async function getOrderbookConfig(env: OrderbookEnv): Promise<OrderbookCo
     if ((unresolved?.count ?? 0) > 0) {
       return unavailable([{ code: "settlements_need_review", message: "An unresolved settlement requires operator review." }]);
     }
-    return {
-      chainId: CHAIN_ID,
-      address: escrow,
-      feeBps: Number(feeBps),
-      available: true,
-      supportedPairs: [SYMBOL],
-      backend: "cloudflare-orderbook",
-      blockers: [],
-    };
+    // Read-only diagnostics may run, but the separate D1 matcher must never
+    // activate until it independently implements the API pilot safety policy.
+    return unavailable([{ code: "matching_disabled", message: "Cloudflare matching is disabled for the API-only spot pilot." }]);
   } catch {
     return unavailable([{ code: "verification_failed", message: "RPC, escrow or database verification could not be completed. Trading remains disabled." }]);
   }

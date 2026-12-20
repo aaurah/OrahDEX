@@ -11,7 +11,7 @@
  * transaction total is REFUSED with a distinct unseeded-baseline error (never
  * silently baselined, which would under-credit a real first deposit, and
  * never credited, which could double-credit history). The operator seeds an
- * explicit baseline row `sweep-seeded:{chainId}:{address}` in
+ * explicit baseline row `sweep-seeded:{chainId}:{address}:{asset}` in
  * evm_deposits_verified (see scripts/seed-evm-deposit-baseline.mjs) after
  * reconciling history, before the watcher is ever enabled.
  *
@@ -56,7 +56,7 @@ function weiToDecimalString(wei: bigint): string {
  * Atomic, bigint-precise delta credit for an EVM deposit address.
  * Uses an insert-then-lock pattern to prevent the first-credit race.
  * The dedup row in evm_deposits_verified uses synthetic key
- * `sweep:{chainId}:{address}` so it never collides with real txid dedup rows.
+ * `sweep:{chainId}:{address}:{asset}` so it never collides with real txid dedup rows.
  * Returns the credited delta in wei (0n = no-op).
  */
 export async function applyEvmDeltaCredit(
@@ -92,7 +92,12 @@ export async function applyEvmDeltaCredit(
     throw new Error("EVM deposit credit refused: negative chain balance.");
   }
 
-  const sweepKey = `sweep:${params.chainId}:${params.address.toLowerCase()}`;
+  if (!/^[A-Z0-9]{2,12}$/.test(params.asset)) {
+    throw new Error("EVM deposit credit refused: invalid asset.");
+  }
+  const address = params.address.toLowerCase();
+  const legacySweepKey = `sweep:${params.chainId}:${address}`;
+  const scopedSweepKey = `${legacySweepKey}:${params.asset}`;
   const client = await database.connect();
   try {
     await client.query("BEGIN");
@@ -144,23 +149,38 @@ export async function applyEvmDeltaCredit(
     );
     const verifiedTransactionsWei = decimalToWei(verifiedRows[0]?.amount ?? "0");
     const legacyUnattributedWei = decimalToWei(verifiedRows[0]?.legacy_amount ?? "0");
-    const seededKey = `sweep-seeded:${params.chainId}:${params.address.toLowerCase()}`;
+    const legacySeededKey = `sweep-seeded:${params.chainId}:${address}`;
+    const seededKey = `${legacySeededKey}:${params.asset}`;
     const { rows: existingRows } = await client.query<{
-      tx_hash: string; user_wallet: string; asset: string; amount: string;
+      tx_hash: string; user_wallet: string; asset: string; amount: string; deposit_address: string | null;
     }>(
-      `SELECT tx_hash, user_wallet, asset, amount::text
+      `SELECT tx_hash, user_wallet, asset, amount::text, deposit_address
        FROM evm_deposits_verified
-       WHERE chain_id = $1 AND tx_hash IN ($2, $3)
+       WHERE chain_id = $1 AND tx_hash IN ($2, $3, $4, $5)
        FOR UPDATE`,
-      [params.chainId, sweepKey, seededKey],
+      [params.chainId, scopedSweepKey, seededKey, legacySweepKey, legacySeededKey],
     );
-    const seededRow = existingRows.find((r) => r.tx_hash === seededKey);
-    const existingSweepRow = existingRows.find((r) => r.tx_hash === sweepKey);
     for (const row of existingRows) {
-      if (row.user_wallet.toLowerCase() !== ownerWallet.toLowerCase() || row.asset !== params.asset) {
-        throw new Error("EVM deposit credit refused: baseline record does not match its verified owner or asset.");
+      const scoped = row.tx_hash === scopedSweepKey || row.tx_hash === seededKey;
+      if (row.user_wallet.toLowerCase() !== ownerWallet.toLowerCase()
+          || !/^[A-Z0-9]{2,12}$/.test(row.asset)
+          || (row.deposit_address != null && row.deposit_address.toLowerCase() !== address)
+          || (scoped && (row.asset !== params.asset || row.deposit_address == null))) {
+        throw new Error("EVM deposit credit refused: baseline record does not match its verified owner, address or asset.");
       }
+      if (decimalToWei(row.amount) < 0n) throw new Error("EVM deposit credit refused: negative baseline.");
     }
+    // Legacy records belong only to the asset recorded on them. Keep using
+    // the legacy sweep key when present to preserve its high-water mark.
+    const assetRows = existingRows.filter(row => row.asset === params.asset);
+    const seeds = assetRows.filter(row => row.tx_hash === seededKey || row.tx_hash === legacySeededKey);
+    const sweeps = assetRows.filter(row => row.tx_hash === scopedSweepKey || row.tx_hash === legacySweepKey);
+    if (seeds.length > 1 || sweeps.length > 1) {
+      throw new Error("EVM deposit credit refused: conflicting legacy and asset-scoped baselines; reconcile manually.");
+    }
+    const seededRow = seeds[0];
+    const existingSweepRow = sweeps[0];
+    const sweepKey = existingSweepRow?.tx_hash ?? scopedSweepKey;
     const seededBaselineWei = seededRow ? decimalToWei(seededRow.amount) : null;
     if (legacyUnattributedWei > 0n && seededBaselineWei === null && !existingSweepRow) {
       throw new Error(
@@ -194,7 +214,7 @@ export async function applyEvmDeltaCredit(
       );
     }
     // The first observation is a baseline, not a credit. The unique-key
-    // insert serializes concurrent first scans for the same chain/address.
+    // insert serializes concurrent first scans for the same chain/address/asset.
     const inserted = await client.query(
       `INSERT INTO evm_deposits_verified (tx_hash, chain_id, user_wallet, asset, amount, deposit_address)
        VALUES ($1, $2, $3, $4, $5, $6)

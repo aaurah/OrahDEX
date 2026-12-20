@@ -1,3 +1,4 @@
+import { spotGateDecision } from "./spotTradingFlags.mjs";
 /**
  * depositAddresses.ts
  *
@@ -248,6 +249,8 @@ export async function recordAndCreditDeposit(params: {
   amount:     string;
   depositAddress?: string;
 }): Promise<boolean> {
+  const gate = spotGateDecision("depositCrediting", process.env);
+  if (!gate.allowed) throw new Error(gate.code ?? "Deposit crediting disabled");
   assertLedgerIdentityAllowed(params.userWallet);
   await ensureTable();
   const client = await pool.connect();

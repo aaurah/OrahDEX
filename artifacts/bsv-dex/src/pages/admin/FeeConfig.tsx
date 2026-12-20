@@ -302,10 +302,10 @@ export function AdminFeeConfig() {
               Distribution Total: {distTotal}% {distTotal === 100 ? "✓ Valid" : `(must equal 100% — off by ${Math.abs(100 - distTotal)}%)`}
             </div>
             <div className="mt-6 pt-4 border-t border-border">
-              <p className="text-sm font-semibold text-foreground mb-2">Verified EVM Fee Recipient</p>
-              <p className="text-sm font-mono text-primary break-all" data-testid="text-evm-fee-recipient">0x67C7f23eE49B6417661748F23F743C0B274039e2</p>
+              <p className="text-sm font-semibold text-foreground mb-2">Rotated EVM Fee Recipient (new deployments only)</p>
+              <p className="text-sm font-mono text-primary break-all" data-testid="text-evm-fee-recipient">0xEEEB1f1e14532E81151BF01355ef237AFAD47F15</p>
               <p className="text-xs text-muted-foreground mt-2">
-                Ethereum mainnet orderbook settlements send 0.10% directly here. New AMM deployments are configured to send the existing 0.30% pool fee here; the current Sepolia contracts are unchanged until replaced.
+                New orderbook escrow and AMM deployments must send fees here. The existing Ethereum mainnet escrow is superseded: its immutable fee recipient is the compromised former treasury, so it must not be enabled — a new escrow deployment with this recipient is required. Existing Sepolia contracts are likewise unchanged until replaced.
               </p>
             </div>
           </>

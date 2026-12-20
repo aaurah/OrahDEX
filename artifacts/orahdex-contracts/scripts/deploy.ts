@@ -17,7 +17,7 @@ const WETH_ADDRESSES: Record<number, string> = {
   84532:    "0x4200000000000000000000000000000000000006", // Base Sepolia
 };
 
-const FEE_RECIPIENT = "0x67C7f23eE49B6417661748F23F743C0B274039e2";
+const FEE_RECIPIENT = "0xEEEB1f1e14532E81151BF01355ef237AFAD47F15";
 
 async function main() {
   const [deployer] = await ethers.getSigners();
