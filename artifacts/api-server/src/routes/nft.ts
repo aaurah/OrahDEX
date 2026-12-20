@@ -381,17 +381,24 @@ router.post("/nft/listings/:id/buy", async (req, res) => {
       currency: listing.currency, chain: listing.chain, tx_hash: tx_hash.toLowerCase(),
     })) return;
     const { rows: sales } = await pool.query(
+      // F-02: bind recovery to immutable sale fields (seller, buyer,
+      // price, currency, chain, tx) so an earlier sale cannot satisfy a
+      // different listing; return historical price/currency/chain.
       `SELECT id, price, currency, chain, created_at FROM nft_activity
         WHERE type = 'sale' AND nft_id = $1
-          AND LOWER(to_address) = $2 AND LOWER(tx_hash) = $3
+          AND LOWER(from_address) = $2 AND LOWER(to_address) = $3
+          AND LOWER(tx_hash) = $4 AND price = $5::numeric
+          AND LOWER(currency) = LOWER($6) AND LOWER(chain) = LOWER($7)
         ORDER BY created_at ASC LIMIT 1`,
-      [listing.nftId, buyer.toLowerCase(), tx_hash.toLowerCase()],
+      [listing.nftId, listing.seller.toLowerCase(), buyer.toLowerCase(),
+       tx_hash.toLowerCase(), String(listing.price), listing.currency, listing.chain],
     ).catch(() => ({ rows: [] as any[] }));
     if (sales.length) {
       res.json({
         success: true, idempotent: true, listing,
-        buyer: buyer.toLowerCase(), price: listing.price,
-        currency: listing.currency, tx_hash: tx_hash.toLowerCase(),
+        buyer: buyer.toLowerCase(), price: sales[0].price,
+        currency: sales[0].currency, chain: sales[0].chain,
+        tx_hash: tx_hash.toLowerCase(),
       }); return;
     }
     // No recorded sale for this signer + tx: this would be a new paid
@@ -423,18 +430,22 @@ router.post("/nft/bids/:id/accept", async (req, res) => {
       currency: bid.currency, chain: bid.chain, tx_hash: tx_hash.toLowerCase(),
     })) return;
     const { rows: sales } = await pool.query(
-      `SELECT id FROM nft_activity
+      // F-02: as buy — immutable sale fields must match this bid.
+      `SELECT id, price, currency, chain FROM nft_activity
         WHERE type = 'sale' AND nft_id = $1
           AND LOWER(from_address) = $2 AND LOWER(to_address) = $3
-          AND LOWER(tx_hash) = $4
+          AND LOWER(tx_hash) = $4 AND price = $5::numeric
+          AND LOWER(currency) = LOWER($6) AND LOWER(chain) = LOWER($7)
         ORDER BY created_at ASC LIMIT 1`,
-      [bid.nftId, seller.toLowerCase(), bid.bidder.toLowerCase(), tx_hash.toLowerCase()],
+      [bid.nftId, seller.toLowerCase(), bid.bidder.toLowerCase(),
+       tx_hash.toLowerCase(), String(bid.price), bid.currency, bid.chain],
     ).catch(() => ({ rows: [] as any[] }));
     if (sales.length) {
       res.json({
         success: true, idempotent: true, bid,
         seller: seller.toLowerCase(), buyer: bid.bidder,
-        price: bid.price, currency: bid.currency, tx_hash: tx_hash.toLowerCase(),
+        price: sales[0].price, currency: sales[0].currency, chain: sales[0].chain,
+        tx_hash: tx_hash.toLowerCase(),
       }); return;
     }
     // No recorded sale for this signer + tx: new paid accept, 503.

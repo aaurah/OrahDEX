@@ -25,7 +25,7 @@ import {
   verifyLiquiditySignature,
 } from "../lib/walletAuth.js";
 import { pool } from "@workspace/db";
-import { rejectUnverifiedMoneyPath } from "../lib/unverifiedMoneyPaths.mjs";
+import { rejectLegacyRefundIfUnevidenced, rejectUnverifiedMoneyPath } from "../lib/unverifiedMoneyPaths.mjs";
 
 const router: IRouter = Router();
 
@@ -216,6 +216,7 @@ router.post("/liquidity", async (req, res) => {
 // reachable while adds are hard-disabled and under the kill switch.
 // Body: { walletAddress, nonce?, signature? } — same auth rules as POST.
 router.delete("/liquidity/:positionId", async (req, res) => {
+  if (rejectLegacyRefundIfUnevidenced(res)) return; // F-04
   const body = (req.body ?? {}) as Record<string, unknown>;
   const walletAddress = body.walletAddress;
   const positionId    = parseInt(req.params.positionId, 10);

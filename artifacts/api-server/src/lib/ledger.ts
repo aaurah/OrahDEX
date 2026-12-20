@@ -16,7 +16,7 @@ import { logger } from "./logger.js";
 import { parseUnits, formatUnits, mulDiv, pow10 } from "./money.js";
 import { assertLedgerIdentityAllowed } from "./reservedLedgerIdentity.mjs";
 import { creditBalanceCanonical, creditSeededCanonical, ensureBalanceCanonical } from "./canonicalCredit.js";
-import { assertUnverifiedMoneyPathDisabled } from "./unverifiedMoneyPaths.mjs";
+import { assertLegacyRefundEvidenced, assertUnverifiedMoneyPathDisabled } from "./unverifiedMoneyPaths.mjs";
 
 export interface LedgerSystemOpts { allowReservedSystemIdentity?: boolean }
 
@@ -985,6 +985,7 @@ export async function removeLiquidity(params: {
   walletAddress: string;
   positionId:    number;
 }): Promise<{ assetA: string; assetB: string; amountA: string; amountB: string }> {
+  assertLegacyRefundEvidenced(); // F-04
   assertLedgerIdentityAllowed(params.walletAddress);
   const walletAddress = normalizeLedgerAddress(params.walletAddress);
   const { positionId } = params;

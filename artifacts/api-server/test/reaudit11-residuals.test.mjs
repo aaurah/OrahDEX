@@ -79,7 +79,7 @@ test("every ledger mutator rejects reserved/garbage before touching DB", async (
       baseAsset: "BSV", quoteAsset: "USDT", amount: "1", price: "1", isBotSeller: true }),
   ];
   for (const call of calls) {
-    await assert.rejects(call(), /RESERVED|UNSUPPORTED|bot flag/);
+    await assert.rejects(call(), /RESERVED|UNSUPPORTED|bot flag|LEGACY_REFUND_RECONCILIATION_REQUIRED/);
   }
   assert.equal(dbCalls, 0, "rejection must happen before any DB access");
 });

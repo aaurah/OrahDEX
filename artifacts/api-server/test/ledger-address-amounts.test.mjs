@@ -372,10 +372,13 @@ test("failed second liquidity withdrawal credit restores the position and first 
   });
   const ledger = await loadLedger(fixture.pool);
 
-  await assert.rejects(ledger.removeLiquidity({
-    walletAddress: CHECKSUM_ADDRESS,
-    positionId: 41,
-  }), /Injected credit failure for USDC/);
+  process.env.LEGACY_REFUND_RECONCILIATION_EVIDENCED = "true";
+  try {
+    await assert.rejects(ledger.removeLiquidity({
+      walletAddress: CHECKSUM_ADDRESS,
+      positionId: 41,
+    }), /Injected credit failure for USDC/);
+  } finally { delete process.env.LEGACY_REFUND_RECONCILIATION_EVIDENCED; }
 
   assert.equal(fixture.state.positions.get(41).status, "active");
   assert.equal(fixture.state.balances.get(keyFor(LOWERCASE_ADDRESS, "BSV")).available, "2");

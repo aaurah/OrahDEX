@@ -44,6 +44,9 @@ function harness() {
       if (name === "express") return { Router: () => router };
       if (name.includes("logger")) return { logger: { warn() {}, error() {} } };
       if (name.includes("handcashConnectionError")) return diagnostic;
+      if (name.includes("unverifiedMoneyPaths")) return {
+        rejectUnverifiedMoneyPath: (res) => { res.status(503).json({ code: "HANDCASH_PAY_DISABLED" }); return true; },
+      };
       if (name.includes("handcashCredentials")) return {
         getHandCashCredentials: async () => state.configured ? { appId: "test-id", appSecret: "test-secret" } : {},
       };
