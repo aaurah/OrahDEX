@@ -1965,6 +1965,12 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
           await verifyCloudflareOrderbookBeforeLock(`${BASE}/api`, symbol, walletChainId, evmOrderbookConfig!);
         }
         orderbookExpiresAt = Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60;
+        const pilotPreflight = await fetch(`${BASE}/api/orders/spot-pilot-preflight`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ symbol, walletAddress: address, quantity: orderAmountText, price: usePrice, chainId: 1, type: "limit" }),
+        });
+        const pilotResult = await pilotPreflight.json().catch(() => null);
+        if (!pilotPreflight.ok || pilotResult?.ok !== true) throw new Error(pilotResult?.error ?? "Spot pilot preflight failed; no escrow lock was sent.");
         const lock = await lockOrderbookOrder({
           escrowAddress,
           nonce: orderNonce,

@@ -681,6 +681,10 @@ router.patch(["/withdrawals/:id", "/admin/withdrawals/:id/status"], requireAdmin
     confirmNoBroadcast?: boolean;
   };
 
+  if (status === "processing" || status === "completed") {
+    const gate = spotGateDecision("withdrawals", process.env);
+    if (!gate.allowed) { res.status(503).json(gate); return; }
+  }
   const VALID = ["cancelled", "processing", "completed"];
   if (!VALID.includes(status)) {
     res.status(400).json({ error: `status must be one of: ${VALID.join(", ")}` });

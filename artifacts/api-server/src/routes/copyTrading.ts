@@ -85,6 +85,8 @@ router.get("/copy/vaults/:id", async (req, res) => {
 
 /* ── Create a vault (admin only) ───────────────────────────────────── */
 router.post("/copy/vaults", requireAdminToken, async (req, res) => {
+  // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
   try {
     const {
       leaderWallet, leaderName, name, description,

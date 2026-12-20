@@ -1160,6 +1160,12 @@ export function OrderForm({
         if (isCloudflareOrderbook) {
           await verifyCloudflareOrderbookBeforeLock(API_BASE, symbol, walletChainId, evmOrderbookConfigQuery.data!);
         }
+        const pilotPreflight = await fetch(`${API_BASE}/orders/spot-pilot-preflight`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ symbol, walletAddress: address, quantity: orderAmountText, price: orderLimitPriceText, chainId: 1, type: "limit" }),
+        });
+        const pilotResult = await pilotPreflight.json().catch(() => null);
+        if (!pilotPreflight.ok || pilotResult?.ok !== true) throw new Error(pilotResult?.error ?? "Spot pilot preflight failed; no escrow lock was sent.");
         const lock = await lockOrderbookOrder({
           escrowAddress,
           nonce: orderNonce,

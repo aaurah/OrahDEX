@@ -60,6 +60,8 @@ import { ownSettlementOrders, retainSettlementProof } from "../lib/evmSettlement
 import { appendTradeExecutionEvent, orderStatusEvent } from "./tradeExecution.js";
 import {
   spotGateDecision,
+  spotPilotDecision,
+  escrowPilotAdmission,
   evaluatePricedPair,
   evaluateOrderLimits,
   planExecutionCappedFill,
@@ -267,6 +269,8 @@ function serializeOrder(o: typeof ordersTable.$inferSelect) {
 router.get("/orders/evm-settlement/config", async (req, res) => {
   try {
     res.setHeader("Cache-Control", "no-store");
+    const pilot = spotPilotDecision(process.env);
+    if (!pilot.allowed) { res.json({ chainId: 1, available: false, supportedPairs: [], reason: pilot.code }); return; }
     const [config, supportedPairs] = await Promise.all([
       getEvmOrderbookEscrowConfig(),
       getActiveEthereumOrderbookPairs(),
@@ -462,6 +466,8 @@ router.post("/orders", async (req, res) => {
       res.status(503).json({ error: spotGate.error, code: spotGate.code });
       return;
     }
+    const pilotGate = spotPilotDecision(process.env);
+    if (!pilotGate.allowed) { res.status(503).json(pilotGate); return; }
     const body = req.body;
     if (!body.walletAddress || !body.symbol || !body.side || !body.type || !body.quantity) {
       res.status(400).json({ error: "Missing required fields" });
@@ -593,11 +599,12 @@ router.post("/orders", async (req, res) => {
     // Derive networkType from address format when not explicitly provided.
     // Detection order matters: Solana addresses are base58 like BSV, so Sol must
     // be checked before BSV; EVM is unambiguous (0x prefix + 40 hex chars).
-    const networkType = body.networkType ?? (
+    // Server-derived only: a client-supplied networkType claim must not
+    // steer admission or auth classification.
+    const networkType =
       isEvmAddress ? "evm" :
       isSolAddress ? "sol" :
-      "bsv"
-    );
+      "bsv";
 
     // Any recognized chain wallet format must be treated as external so clients
     // cannot spoof walletSource to bypass signature verification.
@@ -625,6 +632,17 @@ router.post("/orders", async (req, res) => {
         code: "UNSUPPORTED_WALLET_FORMAT",
       });
       return;
+    }
+    // No internal ledger, unsigned balance assertions, or non-Ethereum route in the pilot.
+    const admission = escrowPilotAdmission({
+      walletSourceClaim: body.walletSource,
+      isEvmAddress,
+      orderType: type,
+      chainId: body.chainId,
+      hasLockTxHash: Boolean(body.orderbookLockTxHash),
+    });
+    if (!admission.allowed) {
+      res.status(503).json({ code: admission.code, error: admission.error }); return;
     }
     if (isExplicitOrahLedgerOrder && body.utxoRef != null) {
       res.status(400).json({
@@ -1011,6 +1029,9 @@ router.post("/orders", async (req, res) => {
     }
 
     const incomingOrderbookFunding = parseEvmOrderbookFundingRef(fundingRef);
+    if (!incomingOrderbookFunding) { res.status(503).json({ error: "Verified Ethereum escrow is required.", code: "SPOT_ESCROW_ONLY" }); return; }
+    const entryGate = spotPilotDecision(process.env);
+    if (!entryGate.allowed) { res.status(503).json(entryGate); return; }
 
     // ── All checks passed — insert the order ──────────────────────────────────
     const newOrder = {
@@ -1247,6 +1268,9 @@ router.post("/orders", async (req, res) => {
       const [baseAsset, quoteAsset = "USDT"] = symbol.split("/");
 
       for (const match of eligibleMatches) {
+        if (!spotPilotDecision(process.env).allowed) break;
+        if (!incomingOrderbookFunding || !parseEvmOrderbookFundingRef(match.fundingRef ?? "")) continue;
+        if (!evaluateOrderLimits({ symbol, walletAddress: match.walletAddress, quantity: match.quantity, price: match.price }, process.env).allowed) continue;
         // Exact 18-decimal remainder — a dust remainder is not "filled".
         if (remainingQtyRawTotal === 0n) break;
 
@@ -1396,6 +1420,9 @@ router.post("/orders", async (req, res) => {
         const fillQty = parseFloat(fillQtyStr);
         const fillPrice = parseFloat(fillPriceStr);
         const fillValue = parseFloat(fillValueStr);
+        // Enforce both original order notionals at the actual execution price as well.
+        if (!evaluateOrderLimits({ symbol, walletAddress: body.walletAddress, quantity: quantityText, price: fillPriceStr }, process.env).allowed ||
+            !evaluateOrderLimits({ symbol, walletAddress: match.walletAddress, quantity: match.quantity, price: fillPriceStr }, process.env).allowed) continue;
         const isBot = match.walletAddress === BOT_ADDRESS;
 
         let tradeId: string  = crypto.randomUUID();
@@ -2972,7 +2999,7 @@ router.post("/orders/recover-evm", async (req, res) => {
   const activating = req.body?.activateOrderKey !== undefined;
   const activateOrderKey = String(req.body?.activateOrderKey ?? "").trim().toLowerCase();
   if (activating) {
-    const gate = spotGateDecision("trading", process.env);
+    const gate = spotPilotDecision(process.env);
     if (!gate.allowed) { res.status(503).json({ error: gate.error, code: gate.code }); return; }
     if (!/^0x[0-9a-f]{64}$/.test(activateOrderKey) || !lockTxHash) {
       res.status(400).json({ error: "Activation requires an exact order key and lock transaction hash." }); return;
@@ -3168,6 +3195,7 @@ router.post("/orders/recover-evm", async (req, res) => {
 
         if (activating) {
           if (existingStatus !== "recovery_quarantined") continue;
+          if (!(await getEvmOrderbookEscrowConfig()).available) { res.status(503).json({ error: "Verified escrow matching is unavailable." }); return; }
           if (!supportsEthereumOrderbookPair(baseSymbol, quoteSymbol) ||
               !await isActiveEthereumOrderbookPair(symbol)) {
             res.status(403).json({ error: "Ethereum escrow pair is not enabled.", code: "ORDERBOOK_PAIR_NOT_ENABLED" }); return;
@@ -3178,7 +3206,7 @@ router.post("/orders/recover-evm", async (req, res) => {
           // Use the verified original quantity (conservative) and on-chain limit price.
           const limits = evaluateOrderLimits({ symbol, walletAddress: walletKey, quantity, price }, process.env);
           if (!limits.allowed) { res.status(403).json({ error: limits.error, code: limits.code }); return; }
-          const gate = spotGateDecision("trading", process.env);
+          const gate = spotPilotDecision(process.env);
           if (!gate.allowed) { res.status(503).json({ error: gate.error, code: gate.code }); return; }
           if (chainOrder.expiresAt <= Math.floor(Date.now() / 1000)) {
             res.status(409).json({ error: "Recovered order expired before activation." }); return;
@@ -3279,6 +3307,27 @@ router.post("/orders/recover-locked", (_req, res) => {
 // ── POST /orders/precheck ─────────────────────────────────────────────────────
 // Validates a potential order WITHOUT creating any DB record or transaction.
 // This is order-book validation only; it never estimates AMM or swap liquidity.
+router.post("/orders/spot-pilot-preflight", async (req, res) => {
+  try {
+    const gate = spotPilotDecision(process.env);
+    if (!gate.allowed) { res.status(503).json(gate); return; }
+    const { symbol, walletAddress, quantity, price, chainId, type } = req.body ?? {};
+    if (chainId !== 1 || type !== "limit" || !/^0x[0-9a-fA-F]{40}$/.test(String(walletAddress ?? "")) || typeof symbol !== "string") {
+      res.status(400).json({ code: "SPOT_ESCROW_ONLY", error: "An Ethereum wallet and limit order are required." }); return;
+    }
+    const [market] = await db.select().from(marketsTable).where(eq(marketsTable.symbol, symbol));
+    const priced = evaluatePricedPair(market, symbol);
+    if (!priced.ok) { res.status(400).json(priced); return; }
+    const limits = evaluateOrderLimits({ symbol, walletAddress, quantity, price }, process.env);
+    if (!limits.allowed) { res.status(403).json(limits); return; }
+    const [base, quote] = symbol.split("/");
+    if (!base || !quote || !supportsEthereumOrderbookPair(base, quote) || !await isActiveEthereumOrderbookPair(symbol) || !(await getEvmOrderbookEscrowConfig()).available) {
+      res.status(503).json({ code: "WALLET_SETTLEMENT_UNAVAILABLE", error: "Wallet escrow is unavailable for this pair." }); return;
+    }
+    res.json({ ok: true });
+  } catch { res.status(503).json({ code: "SPOT_PREFLIGHT_UNAVAILABLE", error: "Spot preflight could not be verified." }); }
+});
+
 router.post("/orders/precheck", async (req, res) => {
   try {
     const { side, type, amount, price, currentPrice } = req.body;
