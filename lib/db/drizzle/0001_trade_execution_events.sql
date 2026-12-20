@@ -1,4 +1,4 @@
-CREATE TABLE "trade_execution_events" (
+CREATE TABLE IF NOT EXISTS "trade_execution_events" (
   "sequence" serial PRIMARY KEY NOT NULL,
   "subject_type" text NOT NULL,
   "subject_id" text NOT NULL,
@@ -18,8 +18,8 @@ CREATE TABLE "trade_execution_events" (
   "occurred_at" timestamp DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE UNIQUE INDEX "trade_execution_events_idempotency_idx" ON "trade_execution_events" USING btree ("idempotency_key");
+CREATE UNIQUE INDEX IF NOT EXISTS "trade_execution_events_idempotency_idx" ON "trade_execution_events" USING btree ("idempotency_key");
 --> statement-breakpoint
-CREATE INDEX "trade_execution_events_subject_sequence_idx" ON "trade_execution_events" USING btree ("subject_type", "subject_id", "sequence");
+CREATE INDEX IF NOT EXISTS "trade_execution_events_subject_sequence_idx" ON "trade_execution_events" USING btree ("subject_type", "subject_id", "sequence");
 --> statement-breakpoint
-CREATE INDEX "trade_execution_events_owner_created_idx" ON "trade_execution_events" USING btree ("owner_address", "occurred_at");
+CREATE INDEX IF NOT EXISTS "trade_execution_events_owner_created_idx" ON "trade_execution_events" USING btree ("owner_address", "occurred_at");
