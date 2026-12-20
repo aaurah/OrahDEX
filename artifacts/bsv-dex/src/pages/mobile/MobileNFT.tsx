@@ -1913,7 +1913,7 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
   const [, navigate] = useLocation();
 
   async function doMint() {
-    if (!NFT_PAID_ACTIONS_AVAILABLE && mintPrice > 0 && !pendingTx) { setError(NFT_PAID_ACTIONS_UNAVAILABLE_MESSAGE); return; }
+    if (!NFT_PAID_ACTIONS_AVAILABLE) { if (mintPrice > 0 && !pendingTx) { setError(NFT_PAID_ACTIONS_UNAVAILABLE_MESSAGE); return; } }
     if (!address) { navigate("/settings"); return; }
     if (!actorAddress) return;
     if (insufficientFunds && !pendingTx) return;
@@ -1976,7 +1976,7 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
         },
         pay: async () => {
           await switchEvmNetwork(support.chainId!);
-          return sendEvmTransfer({
+          return await sendEvmTransfer({
             from: address, to: post.creator,
             valueWei: decimalToWeiExact(post.mint_price)!,
             targetChainId: support.chainId!,
