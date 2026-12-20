@@ -133,3 +133,77 @@ export async function applyPrivilegedLedgerMutation(
   }
   await insertPrivilegedLedgerAudit(client, entry);
 }
+
+/**
+ * Durable audit for privileged treasury movements that leave the
+ * ledger (on-chain broadcasts, bulk payout retries). Unlike a ledger
+ * mutation there is no single DB transaction spanning the broadcast,
+ * so the authorisation row is written BEFORE any funds move: if this
+ * insert fails the handler must not broadcast. The row is then moved
+ * to completed/failed/uncertain with the txid; a crash between
+ * broadcast and outcome update leaves an "authorised" row that
+ * reconciliation must resolve — never a silent, unaudited transfer.
+ */
+export async function insertPrivilegedTreasuryAudit(
+  client: QueryClient,
+  entry: {
+    route: string;
+    asset: string;
+    amount: string;
+    destination: string;
+    reason: string;
+    reference?: string | null;
+    principal: string;
+  },
+): Promise<number> {
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS privileged_treasury_audit (
+      id          SERIAL PRIMARY KEY,
+      route       TEXT NOT NULL,
+      asset       VARCHAR(20) NOT NULL,
+      amount      TEXT NOT NULL,
+      destination TEXT NOT NULL,
+      principal   TEXT NOT NULL,
+      note        TEXT,
+      status      VARCHAR(12) NOT NULL DEFAULT 'authorised'
+                  CHECK (status IN ('authorised','completed','failed','uncertain')),
+      txid        TEXT,
+      detail      TEXT,
+      created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `);
+  const { rows } = await client.query(
+    `INSERT INTO privileged_treasury_audit
+       (route, asset, amount, destination, principal, note)
+     VALUES ($1, $2, $3, $4, $5, $6)
+     RETURNING id`,
+    [
+      entry.route,
+      entry.asset.slice(0, 20),
+      entry.amount,
+      entry.destination.slice(0, 200),
+      entry.principal,
+      privilegedLedgerAuditNote(entry),
+    ],
+  );
+  const id = Number(rows?.[0]?.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    throw new Error("PRIVILEGED_TREASURY_AUDIT_FAILED: audit row was not recorded; refusing to move funds");
+  }
+  return id;
+}
+
+export async function updatePrivilegedTreasuryAudit(
+  client: QueryClient,
+  id: number,
+  outcome: { status: "completed" | "failed" | "uncertain"; txid?: string | null; detail?: string | null },
+): Promise<void> {
+  await client.query(
+    `UPDATE privileged_treasury_audit
+        SET status = $1, txid = COALESCE($2, txid),
+            detail = COALESCE($3, detail), updated_at = now()
+      WHERE id = $4 AND status = 'authorised'`,
+    [outcome.status, outcome.txid ?? null, outcome.detail?.slice(0, 500) ?? null, id],
+  );
+}

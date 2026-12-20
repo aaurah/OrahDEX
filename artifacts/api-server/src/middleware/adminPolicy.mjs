@@ -41,6 +41,7 @@ const OWNER_ONLY_PATHS = [
   /^\/rescue-evm-wallet(?:\/|$)/,
   /^\/retry-pending-withdrawals(?:\/|$)/,
   /^\/seeded-pool\/reclaim(?:\/|$)/,
+  /^\/bot-profit\/withdraw(?:\/|$)/,
   /^\/db-sync(?:\/|$)/,
   /^\/arb-bot\/(?:toggle|reset-stats)(?:\/|$)/,
   /^\/le-sync(?:\/|$)/,

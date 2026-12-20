@@ -5,7 +5,11 @@
  * Routes that mint/burn or manually adjust internal ledger balances
  * (exchange mint/burn, admin mint-burn, admin ledger-adjust, admin
  * balance-adjust, ledger wipe, seeded-pool reclaim) create or destroy
- * user-visible money without a deposit/withdrawal proof. Admin-session
+ * user-visible money without a deposit/withdrawal proof. The same
+ * policy gates direct treasury movements that bypass the ledger
+ * entirely (BSV settlement-wallet send, EVM hot-wallet rescue,
+ * bulk withdrawal retry, bot-profit withdraw): an admin session alone
+ * must never broadcast platform funds. Admin-session
  * auth alone is not enough: a stolen owner session or a fat-fingered
  * UI call must not silently move ledger money while trading is halted.
  *
@@ -43,6 +47,10 @@ const PRIVILEGED_LEDGER_ROUTES = new Set([
   "POST /admin/balance-adjust",
   "DELETE /admin/ledger-wipe-all",
   "POST /admin/seeded-pool/reclaim",
+  "POST /admin/bsv-wallet/send",
+  "POST /admin/rescue-evm-wallet",
+  "POST /admin/retry-pending-withdrawals",
+  "POST /admin/bot-profit/withdraw",
 ]);
 
 export function isPrivilegedLedgerRoute(method, path) {
@@ -52,7 +60,10 @@ export function isPrivilegedLedgerRoute(method, path) {
   // Routers mount under /api and sometimes /api/admin; accept the
   // spellings that actually reach these handlers, nothing broader.
   const candidates = [p, p.replace(/^\/api(?=\/)/, "")];
-  return candidates.some((candidate) => PRIVILEGED_LEDGER_ROUTES.has(`${m} ${candidate}`));
+  if (candidates.some((candidate) => PRIVILEGED_LEDGER_ROUTES.has(`${m} ${candidate}`))) return true;
+  // Single-withdrawal retry carries the request id in the path.
+  return m === "POST" && candidates.some((candidate) =>
+    /^\/admin\/withdrawals\/[^/]+\/retry$/.test(candidate));
 }
 
 /**

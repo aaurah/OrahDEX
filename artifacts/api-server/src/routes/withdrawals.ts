@@ -31,7 +31,11 @@ import { verifyWalletRequestProof } from "../lib/walletRequestAuth.js";
 import { BoundedMap } from "../lib/boundedMap.js";
 import { spotGateDecision } from "../lib/spotTradingFlags.mjs";
 import { requirePrivilegedLedgerPolicy } from "../lib/privilegedLedgerPolicy.mjs";
-import { applyPrivilegedLedgerMutation } from "../lib/privilegedLedgerMutation.js";
+import {
+  applyPrivilegedLedgerMutation,
+  insertPrivilegedTreasuryAudit,
+  updatePrivilegedTreasuryAudit,
+} from "../lib/privilegedLedgerMutation.js";
 
 const router: IRouter = Router();
 
@@ -460,6 +464,8 @@ router.get("/admin/withdrawals", requireAdminToken, async (req, res) => {
 // already refunded) the user balance is re-deducted before re-attempting so the
 // books stay correct.
 router.post("/admin/withdrawals/:id/retry", requireAdminToken, async (req, res) => {
+  const policy = requirePrivilegedLedgerPolicy(req, res);
+  if (!policy) return;
   // Processing a payout is gated by the same withdrawals flag; cancelling
   // (refund) via the status route deliberately stays reachable.
   const spotGate = spotGateDecision("withdrawals", process.env);
@@ -542,6 +548,14 @@ router.post("/admin/withdrawals/:id/retry", requireAdminToken, async (req, res) 
       `UPDATE withdrawal_requests SET status = 'processing', note = 'Manual retry by admin' WHERE id = $1`,
       [id],
     );
+    // Audit authorisation in the same transaction as the claim, before
+    // any broadcast: if this insert fails the retry rolls back.
+    const treasuryAuditId = await insertPrivilegedTreasuryAudit(client as any, {
+      route: "POST /admin/withdrawals/:id/retry", asset: wr.asset,
+      amount: normalizedAmount.amount, destination: wr.recipient,
+      reason: policy.reason!, reference: policy.reference,
+      principal: req.adminSession!.principal,
+    });
     await client.query("COMMIT");
 
     // Fire the on-chain attempt asynchronously and respond fast.
@@ -560,6 +574,7 @@ router.post("/admin/withdrawals/:id/retry", requireAdminToken, async (req, res) 
            WHERE id = $2 AND status = 'processing'`,
           [`Retry outcome is uncertain; verify the chain before retrying or refunding. ${(err?.message ?? err).toString().slice(0, 200)}`, id],
         ).catch(() => {});
+        await updatePrivilegedTreasuryAudit(pool as any, treasuryAuditId, { status: "uncertain", detail: "single retry outcome uncertain" }).catch(() => {});
         req.log.error({ err, id }, "withdrawals: retry outcome uncertain; balance remains reserved");
         return;
       }
@@ -581,6 +596,7 @@ router.post("/admin/withdrawals/:id/retry", requireAdminToken, async (req, res) 
           ).catch(() => {});
           req.log.error({ persistErr, id, txid: result.txid }, "withdrawals: retry broadcast succeeded but completion could not be persisted");
         }
+        await updatePrivilegedTreasuryAudit(pool as any, treasuryAuditId, { status: "completed", txid: result.txid }).catch(() => {});
         return;
       }
 
@@ -600,6 +616,11 @@ router.post("/admin/withdrawals/:id/retry", requireAdminToken, async (req, res) 
       ).catch((persistErr: any) => {
         req.log.error({ persistErr, id }, "withdrawals: failed to persist retry result");
       });
+      await updatePrivilegedTreasuryAudit(pool as any, treasuryAuditId, {
+        status: outcomeUncertain ? "uncertain" : "failed",
+        txid: result.txid ?? null,
+        detail: outcomeUncertain ? "single retry needs reconciliation" : "single retry returned no transaction",
+      }).catch(() => {});
       if (outcomeUncertain) {
         req.log.error({ id, txid: result.txid }, "withdrawals: retry outcome needs on-chain reconciliation");
       }
