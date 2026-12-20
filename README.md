@@ -1,6 +1,8 @@
 # OrahDEX — Multi-chain decentralized exchange
 
-[Website](https://orahdex.com) · [Cloudflare preview](https://orahdex-preview.pages.dev) · [GitHub Actions](https://github.com/aaurah/OrahDEX/actions) · [Issues](https://github.com/aaurah/OrahDEX/issues) · [MIT License](LICENSE)
+[Website](https://orahdex.com) · [Cloudflare preview](https://orahdex-preview.pages.dev) · [Whitepaper](docs/WHITEPAPER.md) · [GitHub Actions](https://github.com/aaurah/OrahDEX/actions) · [Issues](https://github.com/aaurah/OrahDEX/issues) · [MIT License](LICENSE)
+
+> **Status (20 December 2026):** OrahDEX is under active security remediation. Real-fund trading is **not enabled** and the platform is **not yet cleared as safe for real user funds**. The target model is a decentralised, non-custodial, wallet-to-wallet spot orderbook, rolled out as a restricted pilot (Ethereum escrow limit orders, allowlisted pairs/users, finite caps, kill switch) only after operator gates close and a final re-audit passes. See the [whitepaper](docs/WHITEPAPER.md) and [spot-only readiness](docs/spot-only-readiness.md).
 
 OrahDEX is an open-source multi-chain exchange project that combines market discovery, swap aggregation, wallet-signed transaction routes, order-book infrastructure, and route-specific settlement. It also includes bridge, portfolio, wallet, futures, liquidity, CopyVault, P2P and NFT components.
 
@@ -14,7 +16,7 @@ OrahDEX is an open-source multi-chain exchange project that combines market disc
 | --- | --- |
 | Market discovery | External market references; coverage and freshness vary by source. |
 | Swap aggregation | Provider quotes and wallet-signable routes where available; verify fees, final output and network. |
-| Spot order book | Only wallet-funded orders on independently verified, explicitly enabled settlement routes. |
+| Spot order book | Pilot design only: signed Ethereum escrow limit orders under an explicit pilot envelope; not enabled for real funds yet. Internal-ledger and Cloudflare-Worker matching are disabled for the pilot. |
 | Liquidity / VAMM | Deposits and withdrawals are disabled; off-chain or virtual pool records are not funded liquidity. |
 | Futures | External Hyperliquid reference data only; OrahDEX orders, margin and settlement are disabled. |
 | Bridge / HTLC | Route-specific components for BTC, BSV, BCH, EVM and TRON; funding, claim, refund and recovery require verification. |
