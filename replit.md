@@ -11,7 +11,7 @@ PORT=20180 pnpm --filter @workspace/bsv-dex run dev     # Frontend on port 20180
 
 Workflows are configured: **"API Server"** (port 8080, console) and **"OrahDEX Frontend"** (port 20180, webview).
 
-DB schema: Apply with `sed 's/--> statement-breakpoint/;/g' lib/db/drizzle/0000_noisy_wilson_fisk.sql | psql $DATABASE_URL` (drizzle-kit push requires TTY). Also create `internal_bsv_wallets` via raw SQL (see `lib/internalBsvWallet.ts`).
+DB schema: see `docs/db-migrations.md` — baseline via drizzle-kit push (dev/disposable only), then versioned migrations in `lib/db/drizzle/` via `runMigrations`. Also create `internal_bsv_wallets` via raw SQL (see `lib/internalBsvWallet.ts`).
 
 Required env vars:
 - `EVM_WALLET_SECRET` — relayer private key
@@ -126,7 +126,7 @@ lib/
 - esbuild bundles everything; TypeScript imports at the bottom of a file still work at runtime but tsc will reject them — keep all imports at file top.
 - LetsExchange Partner ID: `1692`.
 - EVM HTLC watcher polls every 30 s; webhook supplements it (not replaces).
-- DB schema must be applied before first run: `pnpm --filter @workspace/db run push-force` (requires TTY) or run `node -e "..."` migration script — migration SQL is at `lib/db/drizzle/0000_noisy_wilson_fisk.sql`.
+- DB schema must be applied before first run: see `docs/db-migrations.md` (no push-force; versioned migrations only for production).
 - LE/SimpleSwap/Stripe routes return errors gracefully when API keys are missing; reference-price internal swaps remain disabled until verified funded liquidity and settlement are available.
 - Stripe apiVersion pinned to `"2025-03-31.basil"` in both `stripeClient.ts` and `webhookHandlers.ts` — keep in sync.
 - `LE_COIN_NETWORK` map lives in `src/lib/leCoinNetwork.ts` (single source-of-truth); both `stripeCheckout.ts` and `webhookHandlers.ts` import from there.

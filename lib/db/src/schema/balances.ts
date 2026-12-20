@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { pgTable, bigserial, text, numeric, timestamp, uniqueIndex, index } from "drizzle-orm/pg-core";
 
 export const userBalancesTable = pgTable("user_balances", {
@@ -9,6 +10,9 @@ export const userBalancesTable = pgTable("user_balances", {
   updatedAt:   timestamp("updated_at").notNull().defaultNow(),
 }, (t) => [
   uniqueIndex("user_balances_wallet_asset_idx").on(t.walletAddress, t.assetSymbol),
+  // DB-03: ledger identity is case-insensitive; enforce it at the DB too
+  // (migration 0003). Original index kept for ON CONFLICT upsert targets.
+  uniqueIndex("user_balances_wallet_asset_ci_idx").on(sql`lower(${t.walletAddress})`, sql`upper(${t.assetSymbol})`),
   index("user_balances_wallet_idx").on(t.walletAddress),
 ]);
 

@@ -1,20 +1,27 @@
 {
-  "version": "7",
-  "dialect": "postgresql",
-  "entries": [
-    {
-      "idx": 0,
-      "version": "7",
-      "when": 1778059705978,
-      "tag": "0000_noisy_wilson_fisk",
-      "breakpoints": true
-    },
-    {
-      "idx": 1,
-      "version": "7",
-      "when": 1797650528603,
-      "tag": "0002_treasury_sweep_recovery",
-      "breakpoints": true
-    }
-  ]
+    "dialect": "postgresql",
+    "entries": [
+        {
+            "breakpoints": true,
+            "idx": 0,
+            "tag": "0001_trade_execution_events",
+            "version": "7",
+            "when": 1778059705978
+        },
+        {
+            "breakpoints": true,
+            "idx": 1,
+            "tag": "0002_treasury_sweep_recovery",
+            "version": "7",
+            "when": 1797650528603
+        },
+        {
+            "breakpoints": true,
+            "idx": 2,
+            "tag": "0003_user_balances_case_insensitive_unique",
+            "version": "7",
+            "when": 1797650528604
+        }
+    ],
+    "version": "7"
 }
