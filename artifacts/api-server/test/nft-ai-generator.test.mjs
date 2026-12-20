@@ -372,6 +372,12 @@ async function loadRoute({ generator, auth }) {
     "../lib/aiCloudSpendCap.js": {
       createDbCloudSpendStore: () => ({ reserve: async () => true }),
     },
+    "../lib/aiJobStore.js": {
+      createDbAiJobStore: () => ({
+        create: async () => {}, update: async () => {}, get: async () => null,
+        claim: async () => true, listQueued: async () => [], pruneExpired: async () => 0, failStale: async () => 0,
+      }),
+    },
     "../lib/socialMutationAuth.js": auth,
     "../lib/nftAiGenerator.js": {
       ...lib,
@@ -527,20 +533,20 @@ test("route: poll requires owner address and 404s unknown jobs", async () => {
   const get = routes.get("GET /nft/ai/generate/:jobId");
 
   let res = fakeRes();
-  get({ params: { jobId: "job-1" }, query: {} }, res);
+  await get({ params: { jobId: "job-1" }, query: {} }, res);
   assert.equal(res.statusCode, 400);
 
   res = fakeRes();
-  get({ params: { jobId: "job-1" }, query: { address: ADDR2 }, header: () => "poll-secret" }, res);
+  await get({ params: { jobId: "job-1" }, query: { address: ADDR2 }, header: () => "poll-secret" }, res);
   assert.equal(res.statusCode, 404);
 
   // Owner address alone no longer authorises polling (F-5).
   res = fakeRes();
-  get({ params: { jobId: "job-1" }, query: { address: ADDR }, header: () => undefined }, res);
+  await get({ params: { jobId: "job-1" }, query: { address: ADDR }, header: () => undefined }, res);
   assert.equal(res.statusCode, 404);
 
   res = fakeRes();
-  get({ params: { jobId: "job-1" }, query: { address: ADDR }, header: () => "poll-secret" }, res);
+  await get({ params: { jobId: "job-1" }, query: { address: ADDR }, header: () => "poll-secret" }, res);
   assert.equal(res.statusCode, 200);
   assert.equal(res.body.status, "done");
 });
@@ -595,12 +601,12 @@ test("route C1 e2e: status providers, submit pollToken, poll header, mocked clou
   const get = routes.get("GET /nft/ai/generate/:jobId");
   // Without the header the backend must refuse (frontend now sends it).
   let res = fakeRes();
-  get({ params: { jobId: postRes.body.jobId }, query: { address: ADDR }, header: () => undefined }, res);
+  await get({ params: { jobId: postRes.body.jobId }, query: { address: ADDR }, header: () => undefined }, res);
   assert.equal(res.statusCode, 404);
 
   for (let i = 0; i < 200; i++) {
     res = fakeRes();
-    get(
+    await get(
       {
         params: { jobId: postRes.body.jobId },
         query: { address: ADDR },

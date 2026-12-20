@@ -176,7 +176,9 @@ export async function checkInvoice(rHashHex: string): Promise<{
     settle_date?: string;  // unix timestamp as string
   };
 
-  const amountSat = parseInt(data.amt_paid_sat ?? data.value ?? "0", 10) || 0;
+  // Do not substitute the invoice face value for observed paid satoshis.
+  const paid = String(data.amt_paid_sat ?? "");
+  const amountSat = /^\d+$/.test(paid) && Number.isSafeInteger(Number(paid)) ? Number(paid) : 0;
   const settledAt = data.settle_date ? parseInt(data.settle_date, 10) : undefined;
 
   return {

@@ -64,8 +64,15 @@ test("kill switch blocks all three even when every flag is on", () => {
     assert.equal(d.code, "SPOT_KILL_SWITCH_ACTIVE", capability);
     assert.equal(d.flagEnabled, true, "flag state still reported honestly");
   }
-  // Kill switch itself is exact-"true" only.
-  assert.equal(spotGateDecision("trading", { ...ALL_ON, TRADING_KILL_SWITCH: "1" }).allowed, true);
+  // A6: ambiguous kill-switch values fail closed as KILLED; only
+  // unset or exactly "false" means the switch is off.
+  for (const value of ["1", "TRUE", "yes", " true", "true ", "", "0", "off"]) {
+    const d = spotGateDecision("trading", { ...ALL_ON, TRADING_KILL_SWITCH: value });
+    assert.equal(d.allowed, false, `kill=${JSON.stringify(value)}`);
+    assert.equal(d.code, "SPOT_KILL_SWITCH_ACTIVE", `kill=${JSON.stringify(value)}`);
+  }
+  assert.equal(spotGateDecision("trading", { ...ALL_ON, TRADING_KILL_SWITCH: "false" }).allowed, true);
+  assert.equal(spotGateDecision("trading", ALL_ON).allowed, true);
 });
 
 test("gate middleware rejects spot mutations when off, before handlers", () => {

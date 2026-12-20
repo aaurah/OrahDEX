@@ -40,6 +40,33 @@ exchange-deposit endpoints still return `410` even with
 `503`, and the deposit watchers stay paused. Re-enabling any of those
 needs its own reviewed change.
 
+## Re-audit 15 A1 hard-disabled surfaces
+
+Creator-coin trade (`POST /social/creators/:address/trade` + its challenge),
+liquidity add (`POST /liquidity` + add challenge), options order/exercise,
+prediction bet/claim, and CopyVault deposit/withdraw/trade/sync-price are
+**hard-disabled in code** (`artifacts/api-server/src/lib/unverifiedMoneyPaths.mjs`,
+gate mounted ahead of the spot-flag gate, handler-level guards, and
+service-layer guards in `ledger.addLiquidity`, the copy orchestrator, the
+options debit/credit helpers, and financial-action challenge issuance).
+Their funding is unproven — virtual bonding-curve reserves, seeded
+prediction pool float, unbacked/non-atomic options exercise, unproven
+CopyVault NAV — so no flag, kill-switch state, or cap re-enables them;
+blocked requests return `503` with a stable `*_DISABLED` code before any
+nonce consumption or ledger write. Trading readiness reports them under
+`unverifiedPaths`, and the operator-gates panel lists them hard-disabled.
+
+Two authenticated, reconciled exits stay reachable, including under the
+kill switch: liquidity removal (`DELETE /liquidity/:positionId`, returns
+exactly the amounts debited atomically at add time) and options-order
+cancel (`POST /options/cancel/:orderId`, refunds collateral that was
+debited and committed before the order row existed). Creator sells,
+options exercise, prediction claims, and CopyVault withdrawals credit
+from unproven value, so existing holdings/positions/stakes/shares need
+operator reconciliation before any payout path is restored. Re-enabling
+any A1 surface requires its own reviewed change proving funding/backing
+and atomicity — never an env flip.
+
 Provider-backed swaps (LetsExchange/ChangeNOW/etc. via `/buy/execute`,
 `/letsexchange/exchange`, the external leg of `/swap/execute`) are a
 separate non-custodial route where the user settles with the provider;
@@ -78,6 +105,29 @@ Malformed limit config fails closed (`SPOT_LIMIT_CONFIG_INVALID`): a typo
 must never silently drop a cap mid-rollout. Exceeding a cap returns `403`
 `SPOT_ORDER_LIMIT_EXCEEDED`; outside an allowlist returns `403`
 `PAIR_NOT_IN_ROLLOUT` / `USER_NOT_IN_ROLLOUT`.
+
+The cap is also an **execution cap** (re-audit 15 A4): entry valuation
+(limit/last price) does not bound a sell or market fill, so the matcher
+re-applies the cap on the actual fill price, cumulatively per order
+across partial fills (prior executed notional is persisted in
+`orders.total`), for both parties, truncating or skipping fills that
+would exceed it. Legacy partially-filled orders whose `total` still
+holds the entry valuation over-count prior execution and may need
+cancel/replace after a cap is introduced or lowered.
+
+Kill-switch parsing is fail-closed (A6): only unset or exactly
+`TRADING_KILL_SWITCH=false` means off; `true` or any ambiguous value
+(`TRUE`, `1`, `yes`, whitespace, …) halts trading, deposit crediting,
+withdrawals **and** privileged ledger mutations. Readiness reports
+`spotFlags.killSwitch.ambiguous` when the value is misspelled.
+
+Privileged ledger mutations (exchange/admin mint-burn, ledger-adjust,
+balance-adjust, ledger wipe, seeded-pool reclaim) are default-off
+behind `PRIVILEGED_LEDGER_MUTATIONS_ENABLED=true` (emergency only,
+then off again), require the owner admin session as before plus a
+per-request `confirmPrivilegedLedgerMutation: "PRIVILEGED_LEDGER_MUTATION"`
+and a reason, and write the audit row (`mint_burn_log`, with admin
+principal) in the same transaction as the balance change.
 
 Current flag/limit state is visible (counts only, no wallet lists) at
 `GET /api/trading/readiness?symbol=BTC/USDT` under `spotFlags`.

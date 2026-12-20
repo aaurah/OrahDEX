@@ -23,9 +23,20 @@ import {
   buildPostContext, buildLikeContext, buildCommentContext,
   signSocialMutation, signCreatorProfileAction,
 } from "@/lib/signedChallenge";
-import { aiPollHeaders, extractPollToken, parseAiStatus } from "@/lib/aiImageGenerate";
 import { useToast } from "@/hooks/use-toast";
 import { MediaCapture } from "@/components/MediaCapture";
+import {
+  NftPaidActionsUnavailableNotice,
+  NFT_PAID_ACTIONS_AVAILABLE,
+  NFT_PAID_ACTIONS_UNAVAILABLE_MESSAGE,
+} from "@/components/NftPaidActionsUnavailableNotice";
+import {
+  buildAiPollHeaders,
+  pickDefaultProvider,
+  readAiProviderAvailability,
+  type AiImageProvider,
+  type AiProviderAvailability,
+} from "@/lib/aiImageGenerate";
 
 const API = (import.meta.env.BASE_URL?.replace(/\/$/, "") ?? "") + "/api";
 
@@ -208,7 +219,7 @@ function SupplyBar({ minted, max }: { minted: number; max: number | null }) {
   return (
     <div className="mt-2">
       <div className="flex justify-between text-[10px] mb-0.5 text-muted-foreground">
-        <span>{fmtNum(minted)} minted</span>
+        <span>{fmtNum(minted)} collection records</span>
         <span>{max - minted > 0 ? `${max - minted} left` : "SOLD OUT"}</span>
       </div>
       <div className="h-1 rounded-full overflow-hidden bg-muted/30">
@@ -422,6 +433,9 @@ function FeedTab({ likedIds, onLike, onMint, onOpen, onCreator }: {
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
+      <div className="px-4 pt-3">
+        <NftPaidActionsUnavailableNotice surface="desktop-feed" />
+      </div>
       <div className="shrink-0 px-4 py-2 flex items-center gap-2 border-b border-border">
         <div className="flex gap-1 p-0.5 rounded-lg bg-muted/30">
           {(["hot", "new", "top"] as const).map(s => (
@@ -504,9 +518,9 @@ function FeedTab({ likedIds, onLike, onMint, onOpen, onCreator }: {
                     {p.description && <p className="text-xs text-muted-foreground line-clamp-2 mt-0.5">{p.description}</p>}
                   </button>
                   {p.inscription_id && (
-                    <div className="flex items-center gap-1 text-[9px] text-muted-foreground font-mono">
+                    <div className="flex items-center gap-1 text-[9px] text-muted-foreground">
                       <Layers size={10} />
-                      <span className="truncate">{p.inscription_id.slice(0, 16)}…</span>
+                      <span className="truncate">Off-chain record · {p.inscription_id.slice(0, 16)}… (unverified)</span>
                     </div>
                   )}
                   <SupplyBar minted={p.mint_count} max={p.max_supply} />
@@ -520,10 +534,12 @@ function FeedTab({ likedIds, onLike, onMint, onOpen, onCreator }: {
                         <MessageCircle size={14} /><span>{fmtNum(p.comment_count)}</span>
                       </button>
                     </div>
-                    <button onClick={() => onMint(p)}
-                      className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-[10px] font-bold transition-all hover:scale-105"
-                      style={{ background: "rgba(0,255,136,0.15)", color: "#00ff88" }}>
-                      <Zap size={12} />{safePrice(p.mint_price)} {p.mint_currency} · Collect
+                    <button onClick={() => onMint(p)} disabled={!NFT_PAID_ACTIONS_AVAILABLE}
+                      aria-label="NFT collection unavailable"
+                      data-testid={`button-nft-collect-${p.id}`}
+                      className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-[10px] font-bold transition-all disabled:opacity-50"
+                      style={{ background: "rgba(0,255,136,0.08)", color: "#8b9a92" }}>
+                      <Zap size={12} />Collect unavailable
                     </button>
                   </div>
                 </div>
@@ -662,8 +678,8 @@ function AiGeneratePanel({ actorAddress, provider, onUse }: {
 }) {
   const [available, setAvailable] = useState<boolean | null>(null);
   const [unavailableReason, setUnavailableReason] = useState("");
-  const [providers, setProviders] = useState<Record<string, boolean>>({ termux: false, flux: false, openai: false, ideogram: false });
-  const [providerSel, setProviderSel] = useState<string>("termux");
+  const [providers, setProviders] = useState<AiProviderAvailability | null>(null);
+  const [providerSel, setProviderSel] = useState<AiImageProvider>("termux");
   const [quality, setQuality] = useState<string>("high");
   const [size, setSize] = useState<string>("1024x1024");
   const [prompt, setPrompt] = useState("");
@@ -680,11 +696,11 @@ function AiGeneratePanel({ actorAddress, provider, onUse }: {
       .then(r => (r.ok ? r.json() : Promise.reject(new Error("status"))))
       .then(d => {
         if (cancelled) return;
-        const status = parseAiStatus(d);
-        setAvailable(status.available);
-        setUnavailableReason(status.reason);
-        setProviders(status.providers);
-        setProviderSel(status.defaultProvider);
+        setAvailable(!!d.available);
+        setUnavailableReason(d.reason ?? "");
+        const availability = readAiProviderAvailability(d);
+        setProviders(availability);
+        setProviderSel(pickDefaultProvider(availability, d.defaultProvider));
       })
       .catch(() => { if (!cancelled) { setAvailable(false); setUnavailableReason("AI generation is unavailable right now."); } });
     return () => {
@@ -703,6 +719,10 @@ function AiGeneratePanel({ actorAddress, provider, onUse }: {
     if (cleanPrompt.length > 500) { setError("Prompt must be 500 characters or less."); return; }
     if (!isEvmActor || !actorAddress) {
       setError("Connect an EVM wallet to generate — signed authorization is required and non-EVM wallets are not supported yet.");
+      return;
+    }
+    if (providers?.[providerSel] === false) {
+      setError("That image provider is unavailable on this server.");
       return;
     }
     setPhase("signing");
@@ -738,11 +758,12 @@ function AiGeneratePanel({ actorAddress, provider, onUse }: {
         return;
       }
       if (!res.ok) throw new Error(job.error ?? "Failed to start generation");
-      const pollToken = extractPollToken(job);
-      if (!job.jobId || !pollToken) throw new Error("Generation started without a poll token — please try again.");
+      if (typeof job.jobId !== "string" || typeof job.pollToken !== "string" || !job.pollToken) {
+        throw new Error("The server did not return secure polling authorization. Please try again.");
+      }
       setPhase(job.status ?? "queued");
       setQueuePosition(job.queuePosition ?? 0);
-      poll(job.jobId, actorAddress, pollToken);
+      poll(job.jobId, actorAddress, job.pollToken);
     } catch (err: any) {
       setPhase("error");
       setError(err?.message ?? "Generation failed");
@@ -754,9 +775,10 @@ function AiGeneratePanel({ actorAddress, provider, onUse }: {
     const startedAt = Date.now();
     pollRef.current = setInterval(async () => {
       try {
-        const r = await fetch(`${API}/nft/ai/generate/${encodeURIComponent(jobId)}?address=${encodeURIComponent(address)}`, {
-          headers: aiPollHeaders(pollToken),
-        });
+        const r = await fetch(
+          `${API}/nft/ai/generate/${encodeURIComponent(jobId)}?address=${encodeURIComponent(address)}`,
+          { headers: buildAiPollHeaders(pollToken) },
+        );
         const job = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(job.error ?? "Lost track of this generation job");
         setQueuePosition(job.queuePosition ?? 0);
@@ -803,13 +825,13 @@ function AiGeneratePanel({ actorAddress, provider, onUse }: {
             disabled={busy || available === null}
             className="w-full px-3 py-2.5 rounded-xl text-sm bg-muted/30 border border-border text-foreground outline-none focus:border-primary resize-none disabled:opacity-50" />
           <div className="flex gap-2">
-            <select value={providerSel} onChange={e => setProviderSel(e.target.value)} disabled={busy}
+            <select value={providerSel} onChange={e => setProviderSel(e.target.value as AiImageProvider)} disabled={busy}
               aria-label="Image provider"
               className="flex-1 px-3 py-2.5 rounded-xl text-sm bg-muted/30 border border-border text-foreground outline-none disabled:opacity-50">
-              <option value="termux" disabled={!providers.termux}>Termux SDXL — free, ~3 min{providers.termux ? "" : " (unavailable)"}</option>
-              <option value="flux" disabled={!providers.flux}>FLUX cloud — best value ~$0.03, seconds{providers.flux ? "" : " (not configured)"}</option>
-              <option value="openai" disabled={!providers.openai}>OpenAI GPT Image — best prompt/text{providers.openai ? "" : " (not configured)"}</option>
-              <option value="ideogram" disabled={!providers.ideogram}>Ideogram — best text/logo{providers.ideogram ? "" : " (not configured)"}</option>
+              <option value="termux" disabled={providers?.termux === false}>Termux SDXL — free, ~3 min{providers?.termux === false ? " (unavailable)" : ""}</option>
+              <option value="flux" disabled={providers?.flux === false}>FLUX cloud — best value ~$0.03, seconds{providers?.flux === false ? " (not configured)" : ""}</option>
+              <option value="openai" disabled={providers?.openai === false}>OpenAI GPT Image — best prompt/text{providers?.openai === false ? " (not configured)" : ""}</option>
+              <option value="ideogram" disabled={providers?.ideogram === false}>Ideogram — best text/logo{providers?.ideogram === false ? " (not configured)" : ""}</option>
             </select>
             {providerSel !== "termux" && (
               <>
@@ -835,7 +857,7 @@ function AiGeneratePanel({ actorAddress, provider, onUse }: {
               className="px-3 py-2.5 rounded-xl text-sm bg-muted/30 border border-border text-foreground outline-none disabled:opacity-50">
               {AI_STYLES.map(s => <option key={s} value={s}>{s}</option>)}
             </select>
-            <button type="button" onClick={generate} disabled={busy || available === null}
+            <button type="button" onClick={generate} disabled={busy || available === null || providers?.[providerSel] === false}
               className="flex-1 py-2.5 rounded-xl text-sm font-bold disabled:opacity-50 transition-all flex items-center justify-center gap-1.5"
               style={{ background: "#00ff88", color: "#000" }}>
               <Sparkles size={14} />
@@ -880,7 +902,7 @@ function AiGeneratePanel({ actorAddress, provider, onUse }: {
               <button type="button" onClick={() => onUse(result)}
                 className="w-full py-2.5 rounded-xl text-sm font-bold transition-all"
                 style={{ background: "#00ff88", color: "#000" }}>
-                Use for mint ↓
+                Use in post ↓
               </button>
               <p className="text-[11px] text-muted-foreground">
                 Fills the create form below — review the title, price and supply, then publish.
@@ -950,6 +972,7 @@ function CreateTab({ onSuccess }: { onSuccess: () => void }) {
     <div className="h-full overflow-y-auto px-4 py-4">
       <div className="max-w-2xl mx-auto space-y-4">
         <h2 className="text-lg font-bold text-foreground">Create Post</h2>
+        <NftPaidActionsUnavailableNotice surface="desktop-create-post" />
         <AiGeneratePanel
           actorAddress={actorAddress}
           provider={provider}
@@ -1027,7 +1050,7 @@ function CreateTab({ onSuccess }: { onSuccess: () => void }) {
         </div>
         <div className="grid grid-cols-2 gap-3">
           <div className="space-y-2">
-            <label className="text-xs text-muted-foreground font-semibold">Mint Price (BSV)</label>
+            <label className="text-xs text-muted-foreground font-semibold">Displayed price (not purchasable)</label>
             <input type="number" value={mintPrice} onChange={e => setMintPrice(e.target.value)} step="0.001"
               className="w-full px-3 py-2.5 rounded-xl text-sm bg-muted/30 border border-border text-foreground outline-none focus:border-primary" />
           </div>
@@ -1490,6 +1513,7 @@ function PostDetailSheet({ post, onClose, onMint, onSell, onLike, liked, onCreat
           <div className="p-4 space-y-3">
             <h3 className="text-lg font-bold text-foreground">{post.title}</h3>
             {post.description && <p className="text-sm text-muted-foreground">{post.description}</p>}
+            <NftPaidActionsUnavailableNotice surface="desktop-post-detail" />
             <div className="flex items-center gap-4">
               <button onClick={() => onLike(post.id)} className="flex items-center gap-1 text-sm hover:scale-110 transition-transform">
                 <Heart size={18} fill={liked ? "#ff4444" : "none"} className={liked ? "text-red-500" : "text-muted-foreground"} />
@@ -1498,23 +1522,26 @@ function PostDetailSheet({ post, onClose, onMint, onSell, onLike, liked, onCreat
               <span className="flex items-center gap-1 text-sm text-muted-foreground">
                 <MessageCircle size={18} />{fmtNum(post.comment_count)}
               </span>
-              <button onClick={() => onMint(post)}
-                className="ml-auto flex items-center gap-1 px-4 py-2 rounded-xl text-sm font-bold"
-                style={{ background: "rgba(0,255,136,0.15)", color: "#00ff88" }}>
-                <Zap size={14} /> Collect · {safePrice(post.mint_price)} {post.mint_currency}
+              <button onClick={() => onMint(post)} disabled={!NFT_PAID_ACTIONS_AVAILABLE}
+                aria-label="NFT collection unavailable"
+                data-testid="button-nft-collect-detail"
+                className="ml-auto flex items-center gap-1 px-4 py-2 rounded-xl text-sm font-bold disabled:opacity-50"
+                style={{ background: "rgba(0,255,136,0.08)", color: "#8b9a92" }}>
+                <Zap size={14} /> Collect unavailable
               </button>
               {onSell && (
-                <button onClick={() => onSell(post)}
+                <button onClick={() => onSell(post)} disabled={!NFT_PAID_ACTIONS_AVAILABLE}
                   aria-label="Sell"
-                  className="flex items-center gap-1 px-4 py-2 rounded-xl text-sm font-bold"
-                  style={{ background: "#ff4444", color: "#fff" }}>
-                  Sell
+                  data-testid="button-nft-list-detail"
+                  className="flex items-center gap-1 px-4 py-2 rounded-xl text-sm font-bold disabled:opacity-50"
+                  style={{ background: "#553838", color: "#bca0a0" }}>
+                  Listing unavailable
                 </button>
               )}
             </div>
             {post.inscription_id && (
               <div className="flex items-center gap-1 text-[10px] text-muted-foreground font-mono p-2 rounded-lg bg-muted/20">
-                <Layers size={12} />BSV Inscription: {post.inscription_id}
+                <Layers size={12} />Off-chain record ID (not verified on-chain): {post.inscription_id}
               </div>
             )}
             <div className="border-t border-border pt-3 space-y-2">
@@ -1572,16 +1599,18 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
   const [listPriceInput, setListPriceInput] = useState("");
   const [showAdvanced, setShowAdvanced] = useState(false);
   const sellDisabled = mode === "sell" && !listPriceInput;
-  const actionDisabled = loading || insufficientFunds || sellDisabled;
+  const actionDisabled = !NFT_PAID_ACTIONS_AVAILABLE || loading || insufficientFunds || sellDisabled;
   const actionBg = actionDisabled ? "#555" : mode === "buy" ? "#00ff88" : "#ff4444";
   const actionColor = actionDisabled ? "#fff" : mode === "buy" ? "#000" : "#fff";
-  const actionLabel = loading
-    ? (mode === "buy" ? "Minting…" : "Listing…")
-    : insufficientFunds
-      ? "Insufficient Balance"
-      : mode === "buy"
-        ? `Collect for ${safePrice(post.mint_price)} ${post.mint_currency}`
-        : `List for ${listPriceInput || "…"} ${post.mint_currency}`;
+  const actionLabel = !NFT_PAID_ACTIONS_AVAILABLE
+    ? (mode === "buy" ? "Minting unavailable" : "Listing unavailable")
+    : loading
+      ? (mode === "buy" ? "Minting…" : "Listing…")
+      : insufficientFunds
+        ? "Insufficient Balance"
+        : mode === "buy"
+          ? `Collect for ${safePrice(post.mint_price)} ${post.mint_currency}`
+          : `List for ${listPriceInput || "…"} ${post.mint_currency}`;
 
   function ensureAddress() {
     if (address) return true;
@@ -1590,6 +1619,7 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
   }
 
   async function doMint() {
+    if (!NFT_PAID_ACTIONS_AVAILABLE) { setError(NFT_PAID_ACTIONS_UNAVAILABLE_MESSAGE); return; }
     if (!ensureAddress()) return;
     if (!actorAddress) return;
     if (insufficientFunds) return;
@@ -1608,6 +1638,7 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
   }
 
   async function doList() {
+    if (!NFT_PAID_ACTIONS_AVAILABLE) { setError(NFT_PAID_ACTIONS_UNAVAILABLE_MESSAGE); return; }
     if (!ensureAddress()) return;
     const price = parseFloat(listPriceInput);
     if (!price || price <= 0) { setError("Price must be greater than 0"); return; }
@@ -1639,10 +1670,11 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
         {success ? (
           <div className="text-center py-6">
             <div className="text-5xl mb-3">{mode === "buy" ? "⚡" : "🏷️"}</div>
-            <h3 className="text-xl font-bold text-foreground mb-1">{mode === "buy" ? "Collected!" : "Listed!"}</h3>
+            <h3 className="text-xl font-bold text-foreground mb-1">{mode === "buy" ? "Off-chain collection record" : "Off-chain listing record"}</h3>
             <p className="text-sm text-muted-foreground mb-2">{post.title}</p>
+            <p className="text-xs text-muted-foreground">No on-chain inscription is verified for this social post.</p>
             {mode === "buy" && success.inscriptionId && (
-              <p className="text-[10px] text-muted-foreground font-mono">Inscription: {String(success.inscriptionId).slice(0, 20)}…</p>
+              <p className="text-[10px] text-muted-foreground font-mono">Off-chain record ID (not verified on-chain): {String(success.inscriptionId).slice(0, 20)}…</p>
             )}
             <button onClick={onClose} className="mt-4 px-6 py-2 rounded-xl text-sm font-bold" style={{ background: "#00ff88", color: "#000" }}>Done</button>
           </div>
@@ -1652,6 +1684,7 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
               <h3 className="text-sm font-bold text-foreground">{mode === "buy" ? "Collect NFT" : "List NFT for Sale"}</h3>
               <button onClick={onClose}><X size={18} className="text-muted-foreground" /></button>
             </div>
+            <NftPaidActionsUnavailableNotice surface="desktop-mint-sheet" />
             <div className="flex gap-1 mb-4 p-1 rounded-xl bg-muted/30">
               {(["buy", "sell"] as const).map(m => (
                 <button key={m} onClick={() => { setMode(m); setError(""); }}
@@ -1674,7 +1707,7 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
                     </div>
                   )}
                   <div className="flex justify-between"><span>Chain</span><span style={{ color: CHAIN_COLOR[post.chain] }}>{post.chain}</span></div>
-                  <div className="flex justify-between"><span>Minted</span><span>{fmtNum(post.mint_count)}{post.max_supply ? ` / ${fmtNum(post.max_supply)}` : ""}</span></div>
+                  <div className="flex justify-between"><span>Collection records</span><span>{fmtNum(post.mint_count)}{post.max_supply ? ` / ${fmtNum(post.max_supply)}` : ""}</span></div>
                 </div>
                 {insufficientFunds && <p className="text-xs text-red-400 mt-2">Insufficient balance to collect this NFT</p>}
               </>
@@ -1844,7 +1877,7 @@ function NftChatPanel() {
               <MessagesSquare size={48} className="text-muted-foreground/30 mb-3" />
               <p className="text-base font-semibold text-foreground">NFT Community Chat</p>
               <p className="text-sm text-muted-foreground mt-1 max-w-xs">
-                Discuss NFTs, drops, creator coins, and BSV inscriptions with the community.
+                Discuss NFTs, creator coins, and social posts with the community.
               </p>
             </div>
           )}
@@ -1938,6 +1971,7 @@ function BuyBidModal({ listing, nft, mode, walletAddress, onClose, onDone }: {
   const [, navigate] = useLocation();
 
   async function submit() {
+    if (!NFT_PAID_ACTIONS_AVAILABLE) { setError(NFT_PAID_ACTIONS_UNAVAILABLE_MESSAGE); return; }
     if (!walletAddress) { navigate("/settings"); return; }
     setLoading(true); setError("");
     try {
@@ -1982,6 +2016,7 @@ function BuyBidModal({ listing, nft, mode, walletAddress, onClose, onDone }: {
                 <h3 className="text-sm font-bold text-foreground">{mode === "buy" ? "Buy Now" : "Place Bid"}</h3>
                 <button onClick={onClose}><X size={18} className="text-muted-foreground" /></button>
               </div>
+              <NftPaidActionsUnavailableNotice surface="desktop-buy-bid-modal" />
               {nft?.imageUrl && (
                 <div className="rounded-xl overflow-hidden mb-4" style={{ aspectRatio: "1/1" }}>
                   <img src={nft.imageUrl} alt={nft.name} className="w-full h-full object-cover" />
@@ -2009,10 +2044,11 @@ function BuyBidModal({ listing, nft, mode, walletAddress, onClose, onDone }: {
               )}
               {error && <p className="text-xs text-red-400 mb-2">{error}</p>}
               {!walletAddress && <p className="text-xs text-amber-400 mb-2">Connect a wallet to {mode === "buy" ? "purchase" : "bid"}.</p>}
-              <button onClick={submit} disabled={loading || !walletAddress}
+              <button onClick={submit} disabled={!NFT_PAID_ACTIONS_AVAILABLE || loading || !walletAddress}
+                data-testid={`button-nft-${mode}-submit`}
                 className="w-full py-3 rounded-xl font-bold text-sm disabled:opacity-50 transition-all"
-                style={{ background: mode === "buy" ? "#00ff88" : "#4a9eff", color: "#000" }}>
-                {loading ? "Processing…" : !walletAddress ? "Connect Wallet" : mode === "buy" ? `Buy for ${listing.price} ${listing.currency}` : `Bid ${bidPrice} ${currency}`}
+                style={{ background: NFT_PAID_ACTIONS_AVAILABLE ? (mode === "buy" ? "#00ff88" : "#4a9eff") : "#555", color: NFT_PAID_ACTIONS_AVAILABLE ? "#000" : "#ddd" }}>
+                {!NFT_PAID_ACTIONS_AVAILABLE ? "Unavailable" : loading ? "Processing…" : !walletAddress ? "Connect Wallet" : mode === "buy" ? `Buy for ${listing.price} ${listing.currency}` : `Bid ${bidPrice} ${currency}`}
               </button>
             </>
           )}
@@ -2062,6 +2098,9 @@ function MarketTab({ walletAddress }: { walletAddress: string | null }) {
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
+      <div className="px-4 pt-3">
+        <NftPaidActionsUnavailableNotice surface="desktop-marketplace" />
+      </div>
       {/* Collections strip */}
       <div className="shrink-0 px-4 py-2 border-b border-border">
         <div className="flex gap-2 overflow-x-auto pb-1" style={{ scrollbarWidth: "none" }}>
@@ -2118,13 +2157,17 @@ function MarketTab({ walletAddress }: { walletAddress: string | null }) {
                     </div>
                     <div className="flex gap-1.5">
                       <button onClick={() => setModal({ listing: lst, mode: "buy" })}
-                        className="flex-1 py-1.5 rounded-lg text-[10px] font-bold transition-all hover:scale-105"
-                        style={{ background: "#00ff88", color: "#000" }}>
-                        Buy
+                        disabled={!NFT_PAID_ACTIONS_AVAILABLE}
+                        data-testid={`button-nft-buy-${lst.id}`}
+                        className="flex-1 py-1.5 rounded-lg text-[10px] font-bold transition-all disabled:opacity-50"
+                        style={{ background: "#26362e", color: "#9bb4a5" }}>
+                        Buy unavailable
                       </button>
                       <button onClick={() => setModal({ listing: lst, mode: "bid" })}
-                        className="flex-1 py-1.5 rounded-lg text-[10px] font-bold border border-border text-muted-foreground hover:text-foreground hover:border-foreground/40 transition-all">
-                        Bid
+                        disabled={!NFT_PAID_ACTIONS_AVAILABLE}
+                        data-testid={`button-nft-bid-${lst.id}`}
+                        className="flex-1 py-1.5 rounded-lg text-[10px] font-bold border border-border text-muted-foreground transition-all disabled:opacity-50">
+                        Bid unavailable
                       </button>
                     </div>
                   </div>
@@ -2154,8 +2197,8 @@ type ActiveTab = "market" | "feed" | "search" | "create" | "chat" | "profile";
 export function NFTPage() {
   useSEO({
     title: "NFT Marketplace — OrahDEX",
-    description: "Mint, trade, and collect NFTs on OrahDEX. Creator coins, on-chain provenance, and BSV-settled NFT transactions across EVM and BSV networks.",
-    keywords: "NFT marketplace, OrahDEX NFT, BSV NFT, mint NFT, buy NFT, sell NFT, creator coins, on-chain NFT",
+    description: "Browse NFT listings and creator posts on OrahDEX. Paid minting and marketplace actions are unavailable; social post IDs are off-chain until verified.",
+    keywords: "NFT marketplace, OrahDEX NFT, BSV NFT, creator coins, social posts",
   });
   const { address, provider, network, internalEvmAddress } = useWalletStore();
   const profileAddress = getNftProfileAddress({ address, provider, network, internalEvmAddress });

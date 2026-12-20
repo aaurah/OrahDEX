@@ -20,6 +20,7 @@ export type AiImageProvider = "termux" | "flux" | "openai" | "ideogram";
 export type AiImageSize = "1024x1024" | "1024x1536" | "1536x1024";
 export type AiImageQuality = "low" | "medium" | "high";
 export type AiAspect = "square" | "portrait" | "landscape";
+export type AiProviderAvailability = Partial<Record<AiImageProvider, boolean>>;
 export type AiJobPhase =
   | "idle" | "signing" | "queued" | "enhancing" | "generating" | "done" | "error";
 
@@ -138,18 +139,40 @@ export function buildAiGenerateBody(
   };
 }
 
+/** Read per-provider availability when the status endpoint includes it. */
+export function readAiProviderAvailability(response: unknown): AiProviderAvailability | null {
+  if (!response || typeof response !== "object") return null;
+  const raw = (response as { providers?: unknown }).providers;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+
+  const source = raw as Record<string, unknown>;
+  const providers: AiProviderAvailability = {};
+  for (const { id } of AI_PROVIDER_OPTIONS) {
+    if (typeof source[id] === "boolean") providers[id] = source[id] as boolean;
+  }
+  return Object.keys(providers).length > 0 ? providers : null;
+}
+
+/** The job poll token is sent only in this header, never in the poll URL. */
+export function buildAiPollHeaders(pollToken: string): Record<string, string> {
+  const token = pollToken.trim();
+  if (!token) throw new Error("NFT AI poll token is required.");
+  return { "x-nft-ai-poll-token": token };
+}
+
 /** Pick the server default if configured, else the first configured provider. */
 export function pickDefaultProvider(
-  providers: Record<string, boolean> | null | undefined,
+  providers: AiProviderAvailability | null | undefined,
   defaultProvider?: string | null,
 ): AiImageProvider {
   const known = AI_PROVIDER_OPTIONS.map(o => o.id);
+  if (defaultProvider && known.includes(defaultProvider as AiImageProvider)) {
+    const preferred = defaultProvider as AiImageProvider;
+    if (!providers || providers[preferred] !== false) return preferred;
+  }
   if (providers) {
-    if (defaultProvider && known.includes(defaultProvider as AiImageProvider) && providers[defaultProvider]) {
-      return defaultProvider as AiImageProvider;
-    }
-    const first = known.find(id => providers[id]);
-    if (first) return first;
+    const configured = known.find(id => providers[id] === true);
+    if (configured) return configured;
   }
   return "termux";
 }
@@ -203,6 +226,10 @@ export interface AiStatus {
   providers: Record<AiImageProvider, boolean>;
   defaultProvider: AiImageProvider;
   reason: string;
+  /** Machine-readable unavailability per provider (AI05), e.g.
+   *  CLOUD_BUDGET_DISABLED / CLOUD_MODEL_UNPRICED. */
+  providerReasons: Partial<Record<AiImageProvider, string>>;
+  reasonCode: string;
 }
 
 export function parseAiStatus(raw: unknown): AiStatus {
@@ -214,13 +241,22 @@ export function parseAiStatus(raw: unknown): AiStatus {
     openai: p.openai === true,
     ideogram: p.ideogram === true,
   };
+  const rawReasons = (d.providerReasons ?? {}) as Record<string, unknown>;
+  const providerReasons: Partial<Record<AiImageProvider, string>> = {};
+  for (const { id } of AI_PROVIDER_OPTIONS) {
+    if (typeof rawReasons[id] === "string") providerReasons[id] = rawReasons[id] as string;
+  }
   return {
     // Available only if the server says so AND at least one provider is
-    // actually configured — never enable a dead Generate button.
+    // actually configured — never enable a dead Generate button. A
+    // budget-disabled cloud provider arrives as providers[x] === false
+    // with providerReasons[x] === "CLOUD_BUDGET_DISABLED" (AI05).
     available: d.available === true && Object.values(providers).some(Boolean),
     providers,
     defaultProvider: pickDefaultProvider(providers, typeof d.defaultProvider === "string" ? d.defaultProvider : null),
     reason: typeof d.reason === "string" ? d.reason : "",
+    providerReasons,
+    reasonCode: typeof d.reasonCode === "string" ? d.reasonCode : "",
   };
 }
 
@@ -232,5 +268,5 @@ export function extractPollToken(job: unknown): string | null {
 
 /** Header the poll endpoint requires alongside the owner address. */
 export function aiPollHeaders(pollToken: string): Record<string, string> {
-  return { "x-nft-ai-poll-token": pollToken };
+  return buildAiPollHeaders(pollToken);
 }

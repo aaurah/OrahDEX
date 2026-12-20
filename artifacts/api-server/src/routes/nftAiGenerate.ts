@@ -21,6 +21,7 @@ import rateLimit from "express-rate-limit";
 import { pool } from "@workspace/db";
 import { logger } from "../lib/logger.js";
 import { createDbCloudSpendStore } from "../lib/aiCloudSpendCap.js";
+import { createDbAiJobStore } from "../lib/aiJobStore.js";
 import { requireSocialMutationAuth } from "../lib/socialMutationAuth.js";
 import {
   createNftAiGenerator,
@@ -44,7 +45,16 @@ function getGenerator(): NftAiGenerator {
       // Persisted global daily cloud spend cap (C2): survives restarts
       // and is shared across instances; cloud fails closed without it.
       cloudSpendStore: createDbCloudSpendStore(pool),
+      // Persisted jobs + poll-token hashes (AI04): polls survive
+      // restarts and routing to another instance; queued jobs are
+      // recovered (atomic claim prevents double execution).
+      jobStore: createDbAiJobStore(pool),
     });
+    if (typeof generator.recoverPersistedJobs === "function") {
+      void generator.recoverPersistedJobs().catch((err) =>
+        logger.warn({ err: err?.message }, "NFT AI persisted job recovery failed"),
+      );
+    }
   }
   return generator;
 }
@@ -96,7 +106,18 @@ router.get("/nft/ai/status", (_req, res) => {
     available: avail.available === true && Object.values(providers).some(Boolean),
     providers,
     defaultProvider: avail.defaultProvider ?? "termux",
-    ...(avail.available ? {} : { reason: avail.reason ?? "AI generation is unavailable on this server." }),
+    // AI05/AI02: machine-readable per-provider unavailability (e.g.
+    // CLOUD_BUDGET_DISABLED, CLOUD_MODEL_UNPRICED) so panels can show
+    // why a cloud option is disabled instead of offering a dead button.
+    ...(avail.providerReasonCodes && Object.keys(avail.providerReasonCodes).length > 0
+      ? { providerReasons: avail.providerReasonCodes }
+      : {}),
+    ...(avail.available
+      ? {}
+      : {
+          reason: avail.reason ?? "AI generation is unavailable on this server.",
+          ...(avail.reasonCode ? { reasonCode: avail.reasonCode } : {}),
+        }),
   });
 });
 
@@ -115,7 +136,8 @@ router.post("/nft/ai/generate", createLimiter, async (req, res) => {
     if (!avail.available) {
       res.status(503).json({
         error: avail.reason,
-        code: provider === "termux" ? "AI_GENERATOR_UNAVAILABLE" : "CLOUD_PROVIDER_UNCONFIGURED",
+        code: avail.reasonCode ??
+          (provider === "termux" ? "AI_GENERATOR_UNAVAILABLE" : "CLOUD_PROVIDER_UNCONFIGURED"),
       });
       return;
     }
@@ -142,7 +164,7 @@ router.post("/nft/ai/generate", createLimiter, async (req, res) => {
 });
 
 /* GET /nft/ai/generate/:jobId?address=0x… — poll job */
-router.get("/nft/ai/generate/:jobId", pollLimiter, (req, res) => {
+router.get("/nft/ai/generate/:jobId", pollLimiter, async (req, res) => {
   try {
     const address = typeof req.query.address === "string" ? req.query.address : "";
     if (!address) {
@@ -152,14 +174,22 @@ router.get("/nft/ai/generate/:jobId", pollLimiter, (req, res) => {
     // Poll requires the submit-time poll token (header), not just the
     // public owner address + job UUID (F-5).
     const pollToken = req.header("x-nft-ai-poll-token") ?? "";
-    if (!getGenerator().verifyPollToken(String(req.params.jobId), address, pollToken)) {
+    // AI04: verify against shared storage so polls work after a
+    // restart or on another instance (hash comparison only).
+    const gen = getGenerator();
+    const verified = typeof gen.verifyPollTokenAsync === "function"
+      ? await gen.verifyPollTokenAsync(String(req.params.jobId), address, pollToken)
+      : gen.verifyPollToken(String(req.params.jobId), address, pollToken);
+    if (!verified) {
       res.status(404).json({
         error: "Job not found or expired. Please generate again.",
         code: "JOB_NOT_FOUND",
       });
       return;
     }
-    const job = getGenerator().getJob(String(req.params.jobId), address);
+    const job = typeof gen.getJobAsync === "function"
+      ? await gen.getJobAsync(String(req.params.jobId), address)
+      : gen.getJob(String(req.params.jobId), address);
     if (!job) {
       res.status(404).json({
         error: "Job not found or expired. Please generate again.",

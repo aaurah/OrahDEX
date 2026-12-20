@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
+import { planExecutionCappedFill } from "../src/lib/spotTradingFlags.mjs";
 
 async function loadModule(path, dependencies = {}) {
   const source = await readFile(new URL(path, import.meta.url), "utf8");
@@ -250,8 +251,17 @@ test("actual route plans both directions before deriving settlement and accounti
     const counter = side === "buy" ? "374.08020941" : "374.08";
     const incoming = side === "buy" ? "374.08" : "374.08020941";
     const context = {
-      ...money, planEvmOrderbookFill, orderPriceAllowsFill, side,
-      match: { remainingQuantity: counter, price: "0.00000105", fundingRef: "funded" },
+      ...money, planEvmOrderbookFill, orderPriceAllowsFill, planExecutionCappedFill, side,
+      symbol: "BSV/USDT", id: "incoming-order",
+      body: { walletAddress: "0xincoming" },
+      match: {
+        id: "maker-order", walletAddress: "0xmaker", filledQuantity: "0", total: "0",
+        remainingQuantity: counter, price: "0.00000105", fundingRef: "funded",
+      },
+      totalFillValueRaw: 0n,
+      BOT_ADDRESS: "BOT_LIQUIDITY_ENGINE",
+      req: { log: { warn() {} } },
+      process: { env: {} },
       parseEvmOrderbookFundingRef: () => ({ escrowAddress: "0xabc" }),
       incomingOrderbookFunding: { escrowAddress: "0xabc" },
       result: null,

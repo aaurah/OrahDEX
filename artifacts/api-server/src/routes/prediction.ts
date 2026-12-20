@@ -5,6 +5,7 @@ import { assertLedgerIdentityAllowed } from "../lib/reservedLedgerIdentity.mjs";
 import { logger } from "../lib/logger.js";
 import { FALLBACK_PRICES } from "../lib/priceUpdater.js";
 import { requireFinancialActionProof } from "../lib/financialActionAuth.js";
+import { rejectUnverifiedMoneyPath } from "../lib/unverifiedMoneyPaths.mjs";
 
 const router = Router();
 
@@ -346,6 +347,9 @@ router.get("/prediction/rounds/:symbol", async (req, res) => {
 });
 
 router.post("/prediction/bet", async (req, res) => {
+  // Re-audit 15 A1 hard disable: refuse before proof verification consumes
+  // the single-use challenge, table creation, or any stake debit.
+  if (rejectUnverifiedMoneyPath(res, "prediction-bet")) return;
   try {
     const { roundId, symbol, wallet, position, amount, leverage = 1 } = req.body ?? {};
     if (
@@ -442,6 +446,8 @@ router.post("/prediction/bet", async (req, res) => {
 });
 
 router.post("/prediction/claim", async (req, res) => {
+  // Re-audit 15 A1 hard disable: payouts draw on seeded pool float.
+  if (rejectUnverifiedMoneyPath(res, "prediction-claim")) return;
   try {
     const { roundId, symbol, wallet } = req.body ?? {};
     if (

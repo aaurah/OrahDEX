@@ -55,7 +55,7 @@ import { BoundedMap } from "./lib/boundedMap.js";
 import { startSettlementRecovery } from "./lib/evmSettlementRecovery.js";
 import { discoverConfirmedSettlements } from "./lib/evmSettlementDiscovery.js";
 import { invalidateMarketOrderCaches } from "./routes/markets.js";
-import { getAllowedOrigins } from "./lib/corsOrigins.js";
+import { getAllowedOrigins, STANDARD_CORS_ALLOWED_HEADERS } from "./lib/corsOrigins.js";
 
 // Run the chain_id column migration at startup (idempotent — IF NOT EXISTS).
 pool.query(`
@@ -456,14 +456,7 @@ const standardCors = cors({
   exposedHeaders: ["X-Candle-Source"],
   origin: _allowedOrigins.filter(origin => origin !== GITHUB_PREVIEW_ORIGIN),
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-  allowedHeaders: [
-    "Content-Type",
-    "Authorization",
-    "X-API-Key",
-    "x-wallet-auth-challenge",
-    "x-wallet-auth-signature",
-    "x-orahdex-webhook-secret",
-  ],
+  allowedHeaders: [...STANDARD_CORS_ALLOWED_HEADERS],
   credentials: true,
 });
 app.use((req, res, next) => req.headers.origin === GITHUB_PREVIEW_ORIGIN

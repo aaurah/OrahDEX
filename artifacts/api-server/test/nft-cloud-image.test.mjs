@@ -134,9 +134,10 @@ test("C2: global cap is shared across instances/addresses (persisted store), pro
   let fetches = 0;
   const counting = async () => { fetches++; return okFlux(); };
   const store = fakeSpendStore(); // one DB row, two generator "instances"
-  // flux square/high estimates $0.05; cap $0.05 => exactly one job/day.
-  const g1 = gen({ falApiKey: "k", cloudGlobalDailyCapUsd: 0.05 }, counting, { cloudSpendStore: store });
-  const g2 = gen({ falApiKey: "k", cloudGlobalDailyCapUsd: 0.05 }, counting, { cloudSpendStore: store });
+  // flux square/high estimates $0.05, conservative reserve $0.10 (AI02);
+  // cap $0.10 => exactly one job/day.
+  const g1 = gen({ falApiKey: "k", cloudGlobalDailyCapUsd: 0.1 }, counting, { cloudSpendStore: store });
+  const g2 = gen({ falApiKey: "k", cloudGlobalDailyCapUsd: 0.1 }, counting, { cloudSpendStore: store });
   await waitJob(g1, (await g1.submitAsync({ address: ADDR, ip: "1.1.1.1", prompt: "a fox", style: "anime", provider: "flux" })).jobId);
   // Different address + IP on a fresh instance (restart/Sybil): still capped.
   await assert.rejects(
@@ -145,7 +146,7 @@ test("C2: global cap is shared across instances/addresses (persisted store), pro
   );
   assert.equal(fetches, 1);
   assert.equal(store.calls.length, 2);
-  assert.ok(store.calls.every((c) => /^\d{4}-\d{2}-\d{2}$/.test(c.day) && c.costUsd === 0.05 && c.capUsd === 0.05));
+  assert.ok(store.calls.every((c) => /^\d{4}-\d{2}-\d{2}$/.test(c.day) && c.costUsd === 0.1 && c.capUsd === 0.1));
 });
 
 test("C2: cap store unavailable / missing / zero cap all fail closed, per-address not burned", async () => {
@@ -174,9 +175,12 @@ test("C2: cap store unavailable / missing / zero cap all fail closed, per-addres
     (e) => e.code === "CLOUD_SPEND_CAP_UNAVAILABLE",
   );
   const zeroCap = gen({ falApiKey: "k", cloudGlobalDailyCapUsd: 0 }, counting);
+  // AI05: budget-disabled is unavailable up front, not a submit surprise.
+  assert.equal(zeroCap.availability().providers.flux, false);
+  assert.equal(zeroCap.availability().providerReasonCodes.flux, "CLOUD_BUDGET_DISABLED");
   await assert.rejects(
     () => zeroCap.submitAsync({ address: ADDR, ip: "1.1.1.1", prompt: "a fox", style: "anime", provider: "flux" }),
-    (e) => e.status === 429 && e.code === "CLOUD_GLOBAL_DAILY_CAP",
+    (e) => e.status === 503 && e.code === "CLOUD_BUDGET_DISABLED",
   );
   assert.equal(fetches, 1);
   // Free local engine is unaffected by the cloud cap.

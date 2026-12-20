@@ -8,7 +8,8 @@ import assert from "node:assert/strict";
 import {
   aspectToSize, effectiveSize, isEvmAddress, normalizeAiPrompt,
   validateAiPrompt, buildAiGenerateContext, buildAiGenerateBody,
-  pickDefaultProvider, aiPhaseLabel, aiWaitHint,
+  pickDefaultProvider, readAiProviderAvailability, buildAiPollHeaders,
+  aiPhaseLabel, aiWaitHint,
   parseAiStatus, extractPollToken, aiPollHeaders,
 } from "../src/lib/aiImageGenerate.ts";
 import { readFile } from "node:fs/promises";
@@ -68,6 +69,23 @@ test("default provider prefers configured server default, else first configured"
   assert.equal(pickDefaultProvider({ termux: false, flux: true }, "termux"), "flux");
   assert.equal(pickDefaultProvider(null, null), "termux");
   assert.equal(pickDefaultProvider({}, "bogus"), "termux");
+  assert.equal(pickDefaultProvider(null, "flux"), "flux");
+});
+
+test("provider availability is consumed only when the server supplies known providers", () => {
+  assert.equal(readAiProviderAvailability({ available: true }), null);
+  assert.equal(readAiProviderAvailability({ providers: [] }), null);
+  assert.deepEqual(
+    readAiProviderAvailability({ providers: { termux: false, flux: true, unknown: true } }),
+    { termux: false, flux: true },
+  );
+});
+
+test("poll authorization uses the required header and rejects a missing token", () => {
+  assert.deepEqual(buildAiPollHeaders("test-poll-token"), {
+    "x-nft-ai-poll-token": "test-poll-token",
+  });
+  assert.throws(() => buildAiPollHeaders("  "), /poll token is required/i);
 });
 
 test("EVM address gate", () => {
@@ -105,6 +123,17 @@ test("parseAiStatus: providers booleans drive availability + default", () => {
   assert.equal(off.available, false);
   assert.equal(off.reason, "not enabled");
   assert.equal(parseAiStatus(null).available, false);
+  // AI05: budget-disabled cloud provider is disabled with a reason code,
+  // while the free local engine stays available and becomes default.
+  const budgetOff = parseAiStatus({
+    available: true,
+    providers: { termux: true, flux: false, openai: false, ideogram: false },
+    defaultProvider: "flux",
+    providerReasons: { flux: "CLOUD_BUDGET_DISABLED" },
+  });
+  assert.equal(budgetOff.providers.flux, false);
+  assert.equal(budgetOff.providerReasons.flux, "CLOUD_BUDGET_DISABLED");
+  assert.equal(budgetOff.defaultProvider, "termux");
 });
 
 test("poll token: extracted from submit response, sent as required header", () => {
@@ -118,9 +147,10 @@ test("poll token: extracted from submit response, sent as required header", () =
 test("both panels use the shared status/poll contract (Create Post + NFT)", async () => {
   for (const rel of ["../src/components/MediaCapture.tsx", "../src/pages/NFT.tsx"]) {
     const src = await readFile(new URL(rel, import.meta.url), "utf8");
-    assert.match(src, /parseAiStatus\(d\)/, rel);
-    assert.match(src, /extractPollToken\(job\)/, rel);
-    assert.match(src, /headers: aiPollHeaders\(pollToken\)/, rel);
+    // Shared status/poll helpers (Main names or C1 names — one contract).
+    assert.match(src, /(parseAiStatus\(d\)|readAiProviderAvailability\(d\))/, rel);
+    assert.match(src, /(extractPollToken\(job\)|job\.pollToken)/, rel);
+    assert.match(src, /headers: (aiPollHeaders|buildAiPollHeaders)\(pollToken\)|headers: buildAiPollHeaders\(job\.pollToken\)|buildAiPollHeaders\(pollToken\)/, rel);
     // No bare poll fetch without the token header remains.
     assert.doesNotMatch(src, /nft\/ai\/generate\/\$\{encodeURIComponent\(jobId\)\}[^`]*`\);/, rel);
   }

@@ -2,7 +2,8 @@
  * lightning.ts — Lightning Network deposit/withdrawal routes for OrahDEX
  *
  * POST /api/lightning/invoice         - create BOLT-11 invoice for BTC deposit
- * GET  /api/lightning/invoice/:rHash  - poll invoice settlement status
+ * GET  /api/lightning/invoice/:rHash  - read-only invoice status
+ * POST /api/lightning/invoice/:rHash/claim - signed, gated ledger credit
  * POST /api/lightning/withdraw        - pay a BOLT-11 invoice (BTC withdrawal)
  * GET  /api/lightning/status          - check LND node connectivity
  */
@@ -17,7 +18,11 @@ import {
   sendPayment,
   getChannelBalance,
 } from "../lib/lightningClient.js";
-import { creditAvailable, debitAvailable } from "../lib/ledger.js";
+import { creditAvailable } from "../lib/ledger.js";
+import { debitAvailableCanonical } from "../lib/privilegedLedgerMutation.js";
+import { creditBalanceCanonical } from "../lib/canonicalCredit.js";
+import { spotGateDecision } from "../lib/spotTradingFlags.mjs";
+import { claimLightningInvoice, type LightningClaimResult } from "../lib/lightningClaim.js";
 import crypto from "node:crypto";
 import { requireFinancialActionProof } from "../lib/financialActionAuth.js";
 import { logger } from "../lib/logger.js";
@@ -91,8 +96,8 @@ function decodeBolt11AmountSat(paymentRequest: string): number | null {
 router.post("/lightning/invoice", async (req, res) => {
   const { walletAddress, amountSat } = req.body ?? {};
 
-  if (!walletAddress || typeof walletAddress !== "string" || !isValidWalletAddress(walletAddress)) {
-    res.status(400).json({ error: "walletAddress must be a valid EVM (0x…) or BSV (1…/3…) address" });
+  if (!walletAddress || typeof walletAddress !== "string" || !EVM_ADDR_RE.test(walletAddress)) {
+    res.status(400).json({ error: "A valid EVM wallet with a signed invoice claim path is required." });
     return;
   }
 
@@ -133,74 +138,79 @@ router.post("/lightning/invoice", async (req, res) => {
 // ── GET /api/lightning/invoice/:rHash ─────────────────────────────────────────
 
 router.get("/lightning/invoice/:rHash", async (req, res) => {
-  const rHash = (req.params.rHash ?? "").toLowerCase().replace(/[^0-9a-f]/g, "");
-
-  if (!rHash || rHash.length < 32) {
-    res.status(400).json({ error: "Invalid rHash" });
-    return;
+  const rHash = String(req.params.rHash ?? "").toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(rHash)) {
+    res.status(400).json({ error: "Invalid rHash" }); return;
   }
-
   try {
-    // Look up DB record first (must exist to credit the right wallet)
-    const { rows } = await pool.query<{
-      wallet_address: string;
-      amount_sat: number;
-      status: string;
-    }>(
-      `SELECT wallet_address, amount_sat, status FROM lightning_invoices WHERE r_hash = $1`,
-      [rHash],
+    const { rows } = await pool.query<{ amount_sat: number; status: string }>(
+      "SELECT amount_sat, status FROM lightning_invoices WHERE r_hash = $1", [rHash],
     );
-
     const row = rows[0];
-    if (!row) {
-      res.status(404).json({ error: "Invoice not found" });
-      return;
+    if (!row) { res.status(404).json({ error: "Invoice not found" }); return; }
+    res.setHeader("Cache-Control", "no-store");
+    if (row.status === "credited") {
+      res.json({ settled: true, credited: true, alreadyCredited: true, amountSat: row.amount_sat }); return;
     }
-
-    // Already credited — return settled immediately without hitting LND again
+    // Legacy 'settled' was committed before credit. Never assume credit or replay it.
     if (row.status === "settled") {
-      res.json({ settled: true, amountSat: row.amount_sat, alreadyCredited: true });
-      return;
+      res.json({ settled: true, credited: false, reconciliationRequired: true, amountSat: row.amount_sat }); return;
     }
-
     const status = await checkInvoice(rHash);
-
-    if (status.settled) {
-      // Atomically claim the pending invoice so concurrent polls credit once.
-      const claimed = await pool.query<{ wallet_address: string; amount_sat: number }>(
-        `UPDATE lightning_invoices SET status = 'settled'
-         WHERE r_hash = $1 AND status = 'pending'
-         RETURNING wallet_address, amount_sat`,
-        [rHash],
-      );
-      if (!claimed.rows[0]) {
-        res.json({ settled: true, amountSat: row.amount_sat, alreadyCredited: true });
-        return;
-      }
-      const btcAmount = (claimed.rows[0].amount_sat / 1e8).toFixed(8);
-      try {
-        await creditAvailable(claimed.rows[0].wallet_address, "BTC", btcAmount);
-      } catch (creditErr) {
-        await pool.query(
-          `UPDATE lightning_invoices SET status = 'pending' WHERE r_hash = $1 AND status = 'settled'`,
-          [rHash],
-        ).catch(() => undefined);
-        throw creditErr;
-      }
-
-      logger.info({ rHash, walletAddress: claimed.rows[0].wallet_address, amountSat: claimed.rows[0].amount_sat }, "lightning: deposit settled and credited");
-
-      res.json({ settled: true, amountSat: status.amountSat || claimed.rows[0].amount_sat, crediting: true });
-    } else {
-      res.json({ settled: false });
-    }
+    res.json({ settled: status.settled, credited: false, amountSat: row.amount_sat,
+      claimRequired: status.settled && row.status === "pending" });
   } catch (err: any) {
     if (err?.message === "LND_NOT_CONFIGURED") {
-      res.status(503).json({ error: "Lightning Network node is not configured on this server" });
-      return;
+      res.status(503).json({ error: "Lightning Network node is not configured on this server" }); return;
     }
-    logger.error({ err: err?.message, rHash }, "lightning: checkInvoice failed");
-    res.status(500).json({ error: "Failed to check invoice status" });
+    res.status(502).json({ error: "Could not verify invoice status" });
+  }
+});
+
+// Explicit signed claim; the GET status route never mutates balances or invoices.
+router.post("/lightning/invoice/:rHash/claim", async (req, res) => {
+  const gate = spotGateDecision("depositCrediting", process.env);
+  if (!gate.allowed) { res.status(503).json({ error: gate.error, code: gate.code }); return; }
+  const rHash = String(req.params.rHash ?? "").toLowerCase();
+  const supplied = typeof req.body?.walletAddress === "string" ? req.body.walletAddress : "";
+  // Only EVM identities have a canonical legacy ledger mapping. Legacy BSV invoice
+  // addresses were lowercased; require manual reconciliation rather than crediting
+  // a potentially different address.
+  if (!/^[0-9a-f]{64}$/.test(rHash) || !EVM_ADDR_RE.test(supplied)) {
+    res.status(400).json({ error: "Valid invoice hash and EVM wallet required; other invoice owners require reconciliation." }); return;
+  }
+  const wallet = supplied.toLowerCase();
+  if (!await requireFinancialActionProof(req, res, wallet, { action: "lightning.claim", rHash })) return;
+  try {
+    const { rows } = await pool.query<{ wallet_address: string; amount_sat: number; status: string }>(
+      "SELECT wallet_address, amount_sat, status FROM lightning_invoices WHERE r_hash = $1", [rHash],
+    );
+    const invoice = rows[0];
+    if (!invoice || invoice.wallet_address !== wallet) {
+      res.status(404).json({ error: "Invoice not found for this wallet" }); return;
+    }
+    if (invoice.status === "credited") {
+      res.json({ settled: true, credited: true, alreadyCredited: true, amountSat: invoice.amount_sat }); return;
+    }
+    if (invoice.status !== "pending") {
+      res.status(409).json({ error: "Invoice requires reconciliation; no new credit was made." }); return;
+    }
+    const evidence = await checkInvoice(rHash);
+    if (!evidence.settled || !Number.isSafeInteger(evidence.amountSat) || evidence.amountSat !== invoice.amount_sat) {
+      res.status(409).json({ error: "Exact settled invoice payment not verified; no credit was made." }); return;
+    }
+    const result: LightningClaimResult = await claimLightningInvoice({
+      connect: () => pool.connect(),
+      gate: () => spotGateDecision("depositCrediting", process.env),
+      credit: (client, address, amount) => creditBalanceCanonical(client, address, "BTC", amount),
+    }, { rHash, wallet, amountSat: evidence.amountSat });
+    if (!result.ok) { res.status(result.status).json({ error: result.error, code: result.code }); return; }
+    res.json({ settled: true, credited: true, alreadyCredited: result.alreadyCredited, amountSat: evidence.amountSat });
+  } catch (err: any) {
+    if (err?.message === "LND_NOT_CONFIGURED") {
+      res.status(503).json({ error: "Lightning Network node is not configured on this server" }); return;
+    }
+    res.status(502).json({ error: "Invoice claim could not be completed; retry with a fresh signature." });
   }
 });
 
@@ -249,8 +259,24 @@ router.post("/lightning/withdraw", async (req, res) => {
   const btcAmount = (amountSat / 1e8).toFixed(8);
 
   try {
-    // Debit BTC balance before sending (throws INSUFFICIENT_FUNDS if balance too low)
-    await debitAvailable(walletAddress.toLowerCase(), "BTC", btcAmount);
+    // Debit BTC before sending, excluding seeded/mock BTC: only
+    // max(available - seeded, 0) is withdrawable, exactly as on the
+    // regular withdrawal path. Seeded demo BTC must never leave via
+    // Lightning (re-audit 15 Group A2).
+    const debitClient = await pool.connect();
+    try {
+      await debitClient.query("BEGIN");
+      await debitAvailableCanonical(
+        debitClient as any, walletAddress.toLowerCase(), "BTC", btcAmount,
+        { excludeSeeded: true },
+      );
+      await debitClient.query("COMMIT");
+    } catch (debitErr) {
+      await debitClient.query("ROLLBACK").catch(() => {});
+      throw debitErr;
+    } finally {
+      debitClient.release();
+    }
 
     // Send Lightning payment
     let payment;

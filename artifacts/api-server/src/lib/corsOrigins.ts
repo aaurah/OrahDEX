@@ -1,3 +1,20 @@
+/**
+ * Headers authorized origins may send cross-origin (standard CORS).
+ * AI01: x-nft-ai-poll-token is required by the AI job poll endpoint;
+ * without it here the browser preflight blocks every cross-origin poll.
+ * This list is NOT used by the GitHub Pages preview boundary, which
+ * stays read-only with its own minimal allowlist.
+ */
+export const STANDARD_CORS_ALLOWED_HEADERS = [
+  "Content-Type",
+  "Authorization",
+  "X-API-Key",
+  "x-wallet-auth-challenge",
+  "x-wallet-auth-signature",
+  "x-orahdex-webhook-secret",
+  "x-nft-ai-poll-token",
+] as const;
+
 export type CorsEnvironment = {
   ALLOWED_ORIGINS?: string;
   NODE_ENV?: string;

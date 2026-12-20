@@ -10,6 +10,7 @@ import {
 import { handleSocialChallenge, requireSocialMutationAuth } from "../lib/socialMutationAuth.js";
 import { calcBuy, calcSell, assertReserveInvariant, createKeyedMutex } from "../lib/creatorCoinReserve.mjs";
 import { validateImageUrl } from "../lib/socialPostValidation.mjs";
+import { rejectUnverifiedMoneyPath } from "../lib/unverifiedMoneyPaths.mjs";
 import rateLimit from "express-rate-limit";
 
 // Challenge issuance is unauthenticated; throttle it (re-audit 14 F-6).
@@ -307,6 +308,8 @@ router.post("/social/creators/:address/update", async (req, res) => {
 // Mint a single-use, 5-minute signing challenge for a creator-coin trade.
 // External EVM wallets must sign this and pass nonce+signature to /trade.
 router.post("/social/trade/challenge", challengeLimiter, (req, res) => {
+  // Re-audit 15 A1 hard disable: do not mint a nonce for a dead trade path.
+  if (rejectUnverifiedMoneyPath(res, "creator-trade")) return;
   try {
     const { walletAddress, creator, side, amount, asset } = req.body as Record<string, any>;
     if (!isEvmAddress(walletAddress)) { res.status(400).json({ error: "walletAddress must be a 0x… EVM address" }); return; }
@@ -324,6 +327,9 @@ router.post("/social/trade/challenge", challengeLimiter, (req, res) => {
 
 /* ── POST /social/creators/:address/trade ─────────────────────────────────── */
 router.post("/social/creators/:address/trade", async (req, res) => {
+  // Re-audit 15 A1 hard disable (virtual, unfunded reserves): refuse before
+  // signature verification consumes the single-use nonce or any ledger write.
+  if (rejectUnverifiedMoneyPath(res, "creator-trade")) return;
   // Serialise per coin so concurrent trades cannot price off the same
   // reserve snapshot (F-3); DB FOR UPDATE + CAS below guard cross-instance.
   return coinTradeMutex.run((req.params.address ?? "").toLowerCase(), async () => {

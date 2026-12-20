@@ -25,6 +25,7 @@ import {
   verifyLiquiditySignature,
 } from "../lib/walletAuth.js";
 import { pool } from "@workspace/db";
+import { rejectUnverifiedMoneyPath } from "../lib/unverifiedMoneyPaths.mjs";
 
 const router: IRouter = Router();
 
@@ -53,6 +54,11 @@ function asAsset(v: unknown, label: string): string {
 // ── POST /liquidity/challenge ──────────────────────────────────────────────────
 // Add body includes amountA + amountB; remove body includes positionId.
 router.post("/liquidity/challenge", (req, res) => {
+  // Re-audit 15 A1: adds are hard-disabled (no nonce minted); the remove
+  // challenge stays reachable for the preserved, reconciled exit.
+  if ((req.body ?? {}).action === "add") {
+    if (rejectUnverifiedMoneyPath(res, "liquidity-add")) return;
+  }
   const { walletAddress, action, poolId } = (req.body ?? {}) as {
     walletAddress?: string; action?: string; poolId?: string;
     amountA?: unknown; amountB?: unknown; positionId?: unknown;
@@ -118,6 +124,9 @@ router.get("/liquidity", async (req, res) => {
 // Body: { walletAddress, assetA, assetB, amountA, amountB, nonce?, signature? }
 // EVM wallets MUST include nonce + signature (from /liquidity/challenge).
 router.post("/liquidity", async (req, res) => {
+  // Re-audit 15 A1 hard disable: refuse before signature verification
+  // consumes the single-use nonce or any ledger write.
+  if (rejectUnverifiedMoneyPath(res, "liquidity-add")) return;
   const body = (req.body ?? {}) as Record<string, unknown>;
   const walletAddress = body.walletAddress;
 
@@ -201,6 +210,10 @@ router.post("/liquidity", async (req, res) => {
 });
 
 // ── DELETE /liquidity/:positionId ──────────────────────────────────────────────
+// Preserved exit (re-audit 15 A1): a position exists only if its add debited
+// both assets in the same transaction, and removal returns exactly the
+// stored amounts atomically — authenticated and reconciled, so it stays
+// reachable while adds are hard-disabled and under the kill switch.
 // Body: { walletAddress, nonce?, signature? } — same auth rules as POST.
 router.delete("/liquidity/:positionId", async (req, res) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
