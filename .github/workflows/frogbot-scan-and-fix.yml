@@ -33,7 +33,7 @@ jobs:
       # Pass only configuration presence here, never the credential itself.
       FROGBOT_CONFIGURED: ${{ (secrets.JF_URL != '' || vars.JF_URL != '') && (secrets.JF_ACCESS_TOKEN != '' || secrets.JFROG_ACCESS_TOKEN != '') }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Validate Frogbot configuration
         if: ${{ env.FROGBOT_CONFIGURED != 'true' }}
