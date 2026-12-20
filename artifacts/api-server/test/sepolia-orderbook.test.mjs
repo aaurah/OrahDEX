@@ -4,7 +4,7 @@ import test from "node:test";
 import { toFunctionSelector } from "viem";
 import vm from "node:vm";
 import ts from "typescript";
-import { spotGateDecision, evaluatePricedPair, evaluateOrderLimits } from "../src/lib/spotTradingFlags.mjs";
+import { spotGateDecision, spotPilotDecision, evaluatePricedPair, evaluateOrderLimits } from "../src/lib/spotTradingFlags.mjs";
 
 const source = await readFile(new URL("../src/routes/orders.ts", import.meta.url), "utf8");
 const routeStart = source.indexOf('router.post("/orders/recover-evm"');
@@ -67,7 +67,7 @@ function createScannerHarness({ failAtRequest, logChunks = new Map() } = {}) {
       ].map(signature => toFunctionSelector(signature).slice(2)).join("")}`;
     },
     async readContract({ functionName }) {
-      if (functionName === "feeBps") return 25n;
+      if (functionName === "feeBps") return 10n;
       if (functionName === "paused") return false;
       if (functionName === "owner") return walletAddress;
       if (functionName === "settledFills") return false;
@@ -140,6 +140,7 @@ function createScannerHarness({ failAtRequest, logChunks = new Map() } = {}) {
       if (moduleName === "viem/accounts") return { privateKeyToAccount: () => ({}) };
       if (moduleName === "./tokenRegistry.js") return { getTokenInfo: () => null, isNativeAsset: () => false };
       if (moduleName === "./boundedMap.js") return { BoundedMap: TestBoundedMap };
+      if (moduleName === "./spotTradingFlags.mjs") return { spotPilotDecision };
       if (moduleName === "./evmSettlementSubmission.js") {
         return { serializedSettlementSubmission: (submit) => submit() };
       }
@@ -314,9 +315,10 @@ function createRouteProcess(shared) {
     ordersTable,
     marketsTable: { symbol: "symbol" },
     process: { env: shared.env ?? {} },
-    spotGateDecision, evaluatePricedPair, evaluateOrderLimits,
+    spotGateDecision, spotPilotDecision, evaluatePricedPair, evaluateOrderLimits,
     supportsEthereumOrderbookPair: () => shared.pairEnabled !== false,
     isActiveEthereumOrderbookPair: async () => shared.pairEnabled !== false,
+    getEvmOrderbookEscrowConfig: async () => ({ available: shared.escrowEnabled !== false }),
     invalidateMarketOrderCaches() {},
     requireFinancialActionProof: async (_req, res, _wallet, context) => {
       shared.authContexts ??= [];
@@ -636,13 +638,14 @@ test("discovery quarantines even under kill switch; activation is independently 
 
 test("activation requires existing quarantine, exact lock, proof, active priced pair and cap", async () => {
   const request = { activateOrderKey: orderKey, lockTxHash };
+  const pilotEnv = { TRADING_ENABLED: "true", TRADING_KILL_SWITCH: "false", EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED: "true", SPOT_MAX_ORDER_NOTIONAL: "1000000", SPOT_TRADING_PAIR_ALLOWLIST: "ETH/USDT", SPOT_TRADING_USER_ALLOWLIST: walletAddress };
   for (const change of [
     { env: {} },
-    { env: { TRADING_ENABLED: "true", SPOT_MAX_ORDER_NOTIONAL: "1" } },
-    { env: { TRADING_ENABLED: "true", SPOT_TRADING_USER_ALLOWLIST: "other" } },
-    { env: { TRADING_ENABLED: "true" }, market: null },
-    { env: { TRADING_ENABLED: "true" }, pairEnabled: false },
-    { env: { TRADING_ENABLED: "true" }, rejectProof: true },
+    { env: { ...pilotEnv, SPOT_MAX_ORDER_NOTIONAL: "1" } },
+    { env: { ...pilotEnv, SPOT_TRADING_USER_ALLOWLIST: "other" } },
+    { env: pilotEnv, market: null },
+    { env: pilotEnv, pairEnabled: false },
+    { env: pilotEnv, rejectProof: true },
   ]) {
     const shared = { settings: new Map(), orders: new Map(), scans: [] };
     await postRecovery(createRouteProcess(shared));
@@ -651,7 +654,7 @@ test("activation requires existing quarantine, exact lock, proof, active priced 
     assert.ok(denied.statusCode >= 400);
     assert.equal(shared.orders.get(`evm-recovered:${orderKey}`).status, "recovery_quarantined");
   }
-  const shared = { settings: new Map(), orders: new Map(), scans: [], env: { TRADING_ENABLED: "true" } };
+  const shared = { settings: new Map(), orders: new Map(), scans: [], env: pilotEnv };
   assert.equal((await postRecovery(createRouteProcess(shared), request)).statusCode, 409);
   assert.equal(shared.orders.size, 0);
   await postRecovery(createRouteProcess(shared));

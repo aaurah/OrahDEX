@@ -1,3 +1,4 @@
+import { spotPilotDecision } from "./spotTradingFlags.mjs";
 import {
   createPublicClient,
   createWalletClient,
@@ -345,7 +346,21 @@ export async function getDeployedOrderbookEscrowConfig() {
         functionName: "owner",
       }),
     ]);
-    if (feeBps > 200n || owner === ZERO_ADDRESS) {
+    // E06: pin exact runtime bytecode + fee recipient/rate when configured;
+    // selector probes alone never prove the reviewed logic is deployed.
+    const pinnedHash = process.env.EVM_ORDERBOOK_ESCROW_RUNTIME_CODE_HASH?.trim().toLowerCase();
+    if (pinnedHash && keccak256(bytecode).toLowerCase() !== pinnedHash) {
+      return { chainId: CHAIN_ID, available: false as const };
+    }
+    const feeRecipient = await client.readContract({
+      address, abi: ORDERBOOK_ESCROW_ABI, functionName: "feeRecipient",
+    }).catch(() => ZERO_ADDRESS);
+    const expectedRecipient = process.env.EVM_ORDERBOOK_FEE_RECIPIENT?.trim();
+    if (expectedRecipient && (!isAddress(expectedRecipient) ||
+        feeRecipient.toLowerCase() !== expectedRecipient.toLowerCase())) {
+      return { chainId: CHAIN_ID, available: false as const };
+    }
+    if (BigInt(feeBps) !== 10n || owner === ZERO_ADDRESS) {
       return { chainId: CHAIN_ID, available: false as const };
     }
     // A paused escrow stays readable for recovery/cancellation reconciliation;
@@ -493,8 +508,15 @@ export async function verifyEvmOrderbookCancelTx(params: {
       !/^0x[0-9a-fA-F]{64}$/.test(params.txHash)) {
     throw new Error("Invalid Ethereum order cancellation proof");
   }
+  // E08: historical escrows are cancellation-only. They may prove a maker
+  // refund here but can never enter matching (config resolves only the
+  // current escrow). List them in EVM_ORDERBOOK_LEGACY_ESCROW_ADDRESSES.
   const configuredEscrow = getEscrowAddress();
-  if (!configuredEscrow || configuredEscrow.toLowerCase() !== params.escrowAddress.toLowerCase()) {
+  const legacyEscrows = (process.env.EVM_ORDERBOOK_LEGACY_ESCROW_ADDRESSES ?? "")
+    .split(",").map(v => v.trim()).filter(v => isAddress(v));
+  const approved = [configuredEscrow, ...legacyEscrows]
+    .filter(Boolean).map(v => String(v).toLowerCase());
+  if (!approved.includes(params.escrowAddress.toLowerCase())) {
     throw new Error("Cancellation contract does not match the configured Ethereum order escrow");
   }
   const client = publicClient();
@@ -972,23 +994,10 @@ export async function settleEvmOrderFill(params: {
   baseAmount: string | number;
   grossQuoteAmount: string | number;
 }, retainProof: (txHash: Hex) => Promise<void>): Promise<{ txHash: Hex; alreadySettled: boolean; feeAmount: string }> {
+  const pilot = spotPilotDecision(process.env);
+  if (!pilot.allowed) throw new Error(pilot.code ?? "Spot pilot is disabled");
   const config = await getEvmOrderbookEscrowConfig();
   if (!config.available) throw new Error("Ethereum order escrow is not available");
-  const client = publicClient();
-  const wasSettled = await client.readContract({
-    address: config.address,
-    abi: ORDERBOOK_ESCROW_ABI,
-    functionName: "settledFills",
-    args: [params.settlementId],
-  });
-
-  if (wasSettled) {
-    const existing = await getConfirmedEvmOrderSettlement(params.settlementId);
-    if (!existing) throw new Error("Settlement is awaiting Ethereum confirmations");
-    await retainProof(existing.txHash);
-    return { txHash: existing.txHash, alreadySettled: true, feeAmount: existing.feeAmount };
-  }
-
   const baseAsset = assetDetails(params.base);
   const quoteAsset = assetDetails(params.quote);
   if (baseAsset.decimals !== 18 || quoteAsset.decimals !== 18) {
@@ -996,6 +1005,33 @@ export async function settleEvmOrderFill(params: {
   }
   const baseAmount = toUnits(params.baseAmount, baseAsset.decimals);
   const grossQuoteAmount = toUnits(params.grossQuoteAmount, quoteAsset.decimals, true);
+  const client = publicClient();
+  // E03: a used settlement ID is proof only for the exact fill parameters.
+  const expectedFillHash = keccak256(encodeAbiParameters(
+    parseAbiParameters("bytes32, bytes32, bytes32, uint256, uint256"),
+    [params.settlementId, params.buyOrderKey, params.sellOrderKey, baseAmount, grossQuoteAmount],
+  ));
+  const existingFillHash = await client.readContract({
+    address: config.address,
+    abi: ORDERBOOK_ESCROW_ABI,
+    functionName: "settledFillHashes",
+    args: [params.settlementId],
+  });
+  if (existingFillHash !== ZERO_BYTES32) {
+    if (existingFillHash.toLowerCase() !== expectedFillHash.toLowerCase()) {
+      throw new Error("Settlement ID conflict: existing fill parameters differ");
+    }
+    const existing = await getConfirmedEvmOrderSettlement(params.settlementId);
+    if (!existing ||
+        existing.buyOrderKey.toLowerCase() !== params.buyOrderKey.toLowerCase() ||
+        existing.sellOrderKey.toLowerCase() !== params.sellOrderKey.toLowerCase() ||
+        existing.baseAmount !== formatUnits(baseAmount, 18) ||
+        existing.grossQuoteAmount !== formatUnits(grossQuoteAmount, 18)) {
+      throw new Error("Settlement is awaiting Ethereum confirmations");
+    }
+    await retainProof(existing.txHash);
+    return { txHash: existing.txHash, alreadySettled: true, feeAmount: existing.feeAmount };
+  }
   const account = getRelayerAccount();
   const wallet = createWalletClient({ account, chain: mainnet, transport: http(getEthRpcUrl(), { timeout: 8_000, retryCount: 0 }) });
   const txHash = await serializedSettlementSubmission(async () => {
@@ -1006,10 +1042,12 @@ export async function settleEvmOrderFill(params: {
         args: [params.settlementId, params.buyOrderKey, params.sellOrderKey, baseAmount, grossQuoteAmount],
       }),
     });
+    if (!spotPilotDecision(process.env).allowed) throw new Error("Spot pilot is disabled before signing");
     const signed = await wallet.signTransaction(request);
     const expectedHash = keccak256(signed);
     // A DB failure here prevents broadcast. A failure after this point retains
     // both claims, even when the RPC's send response is lost.
+    if (!spotPilotDecision(process.env).allowed) throw new Error("Spot pilot is disabled before broadcast preparation");
     await retainProof(expectedHash);
     const actualHash = await wallet.sendRawTransaction({ serializedTransaction: signed });
     if (actualHash.toLowerCase() !== expectedHash.toLowerCase()) throw new Error("Unexpected settlement transaction hash");

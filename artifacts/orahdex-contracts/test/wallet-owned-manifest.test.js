@@ -70,6 +70,6 @@ describe("wallet-owned EVM deployment manifest", function () {
     );
     assert.equal(await escrow.feeBps(), 10n);
     assert.equal(await escrow.isRelayer(relayer.address), true);
-    assert.equal(await escrow.paused(), false);
+    assert.equal(await escrow.paused(), true); // E07: deploys paused
   });
 });

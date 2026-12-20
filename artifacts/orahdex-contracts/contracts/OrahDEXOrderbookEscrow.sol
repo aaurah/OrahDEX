@@ -116,7 +116,11 @@ contract OrahDEXOrderbookEscrow is ReentrancyGuard {
         feeRecipient = feeRecipient_;
         feeBps = feeBps_;
         owner = msg.sender;
+        // Deploy paused: activation is a separate owner-signed unpause()
+        // after operator verification. Cancel/refund stays available.
+        paused = true;
         isRelayer[initialRelayer_] = true;
+        emit Paused(msg.sender);
         emit OwnershipTransferred(address(0), msg.sender);
         emit RelayerUpdated(initialRelayer_, true);
     }

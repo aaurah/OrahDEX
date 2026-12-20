@@ -63,3 +63,5 @@ export function planExecutionCappedFill(
   limit: string | null;
   headroomNotional: string;
 };
+export function spotPilotDecision(env?: Record<string, string | undefined>): { allowed: boolean; code: string | null; error: string | null };
+export function escrowPilotAdmission(input?: { walletSourceClaim?: unknown; isEvmAddress?: unknown; orderType?: unknown; chainId?: unknown; hasLockTxHash?: unknown }): { allowed: boolean; code: string | null; error: string | null };

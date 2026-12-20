@@ -16,7 +16,7 @@ import {
   evaluateEthereumOrderbookReadiness,
   resolvePairNetworkIdentity,
 } from "../lib/tradingReadinessPolicy.js";
-import { spotReadinessStatus, spotGateDecision } from "../lib/spotTradingFlags.mjs";
+import { spotReadinessStatus, spotGateDecision, spotPilotDecision } from "../lib/spotTradingFlags.mjs";
 import { unverifiedMoneyPathStatus } from "../lib/unverifiedMoneyPaths.mjs";
 
 const router = Router();
@@ -275,6 +275,7 @@ router.get(["/trading/readiness", "/order-engine/status"], async (req, res) => {
       spotFlags: spotReadinessStatus(process.env),
       // Re-audit 15 A1 hard-disabled surfaces (env cannot re-enable).
       unverifiedPaths: unverifiedMoneyPathStatus(process.env),
+      spotPilot: spotPilotDecision(process.env),
       activation: {
         matcherEnabled,
         escrowEnabled,

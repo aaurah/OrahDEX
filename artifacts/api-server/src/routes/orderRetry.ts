@@ -99,13 +99,11 @@ router.post("/orders/:id/retry-sync", async (req, res) => {
     const transaction = await client.getTransaction({ hash: txHash as Hex });
     const senderIsMaker = [event.buyer, event.seller]
       .some(owner => owner.toLowerCase() === transaction.from.toLowerCase());
-    const senderIsRelayer = !senderIsMaker && await client.readContract({
-      address: config.address, abi: ORDERBOOK_ESCROW_ABI,
-      functionName: "isRelayer", args: [transaction.from],
-    }).catch(() => false);
-    if (transaction.to?.toLowerCase() !== config.address.toLowerCase() ||
-        (!senderIsMaker && !senderIsRelayer)) {
-      throw new Error("This proof must be a settlement sent by an authorised relayer or one of the order's wallets.");
+    // E05: historical proof must survive relayer revocation. Authority is the
+    // confirmed OrderSettled event from the configured escrow plus the exact
+    // DB order/state checks below — not current relayer authorisation.
+    if (transaction.to?.toLowerCase() !== config.address.toLowerCase()) {
+      throw new Error("This proof must be a settlement sent to the configured escrow.");
     }
     if (![event.buyer, event.seller].some(owner => owner.toLowerCase() === walletAddress.toLowerCase())) {
       throw new Error("Settlement does not belong to the connected wallet.");

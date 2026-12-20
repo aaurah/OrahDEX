@@ -202,7 +202,7 @@ test("confirmed retry repairs exact counters for both wallets and records one tr
   assert.equal(h.trades.size, 1);
 });
 
-test("a settlement sent by the authorised relayer syncs for either maker", async () => {
+test("E05: settlement from a since-revoked relayer still syncs (historical proof)", async () => {
   const h = await harness(); h.confirmChain(); h.sender = relayer;
   const result = await h.sync();
   assert.equal(result.code, 200);
@@ -211,7 +211,7 @@ test("a settlement sent by the authorised relayer syncs for either maker", async
 });
 
 test("unconfirmed, reverted, foreign-wallet and ambiguous receipts never update orders", async () => {
-  for (const variant of ["confirmations", "receiptStatus", "sender", "eventOwner", "extraLogs"]) {
+  for (const variant of ["confirmations", "receiptStatus", "eventOwner", "extraLogs"]) {
     const h = await harness(); h.confirmChain();
     h[variant] = { confirmations: 1n, receiptStatus: "reverted", sender: addr("8"), eventOwner: addr("8"), extraLogs: true }[variant];
     const result = await h.sync();

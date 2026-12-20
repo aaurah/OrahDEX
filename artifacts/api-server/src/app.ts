@@ -805,7 +805,8 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
 
 /* ── Background services — each wrapped so one failure can't crash others ──── */
 hydrateAdminTokens().catch(e => logger.warn({ err: e }, "hydrateAdminTokens failed (non-fatal)"));
-startCopyOrchestrator();
+// Spot-only pilot: copy-vault execution is hard disabled.
+// startCopyOrchestrator();
 // Warm the LE currencies cache shortly after boot so the first user request
 // gets the live 1 000+ coin list rather than the 331-coin built-in fallback.
 setTimeout(() => {
@@ -967,24 +968,30 @@ process.on("unhandledRejection", (reason) => {
 _s(    0, startHlWebSocket,            "startHlWebSocket");
 _s(    0, startPriceUpdater,          "startPriceUpdater");
 _s(    0, startOrderbookCandleSampler, "orderbookCandleSampler");
-_s(6_000, startLiquidityBot,          "startLiquidityBot");
-_s(12_000, startArbBot,               "startArbBot");
-_s(18_000, startFuturesProfitEngine,  "startFuturesProfitEngine");
+// Spot-only pilot: do not schedule financial engine.
+// _s(6_000, startLiquidityBot,          "startLiquidityBot");
+// Spot-only pilot: do not schedule financial engine.
+// _s(12_000, startArbBot,               "startArbBot");
+// Spot-only pilot: do not schedule financial engine.
+// _s(18_000, startFuturesProfitEngine,  "startFuturesProfitEngine");
 _s(24_000, startBsvChainMonitor,      "startBsvChainMonitor");
-_s(30_000, startBsvDepositWatcher,    "startBsvDepositWatcher");
-_s(36_000, startEvmDepositWatcher,    "startEvmDepositWatcher");
-_s(42_000, () => {
-  startHtlcWatcher().catch(e    => logger.error({ err: e }, "startHtlcWatcher failed to init"));
-  startEvmHtlcWatcher().catch(e => logger.error({ err: e }, "startEvmHtlcWatcher failed to init"));
-}, "startHtlcWatchers");
+// Spot-only pilot: do not schedule financial engine.
+// _s(30_000, startBsvDepositWatcher,    "startBsvDepositWatcher");
+// Spot-only pilot: do not schedule financial engine.
+// _s(36_000, startEvmDepositWatcher,    "startEvmDepositWatcher");
+// Legacy HTLC execution watchers are not started in the escrow-only pilot.
 _s(48_000, startRouteCache,           "startRouteCache");
 _s(54_000, startOrderReconciler,      "startOrderReconciler");
-_s(60_000, startAllReconcilers,       "startAllReconcilers");
+// Spot-only pilot: do not schedule financial engine.
+// _s(60_000, startAllReconcilers,       "startAllReconcilers");
 _s(66_000, startExchangeApiRepairEngine, "startExchangeApiRepairEngine");
-_s(72_000, startBsvIntentWatcher,       "startBsvIntentWatcher");
+// Spot-only pilot: do not schedule financial engine.
+// _s(72_000, startBsvIntentWatcher,       "startBsvIntentWatcher");
 _s(78_000, startArcStatusPoller,        "startArcStatusPoller");
-_s(84_000, startAdvancedOrderEngines,  "startAdvancedOrderEngines");
-_s(90_000, startFundingRateEngine,     "startFundingRateEngine");
+// Spot-only pilot: do not schedule financial engine.
+// _s(84_000, startAdvancedOrderEngines,  "startAdvancedOrderEngines");
+// Spot-only pilot: do not schedule financial engine.
+// _s(90_000, startFundingRateEngine,     "startFundingRateEngine");
 _s(96_000, startBsvMempoolWatcher,    "startBsvMempoolWatcher");
 _s(102_000, startOverlayScanner,     "startOverlayScanner");
 _s(108_000, startSelfDiagnostic,    "startSelfDiagnostic");

@@ -14,6 +14,8 @@ async function setup() {
   const base = await Token.deploy();
   const Escrow = await ethers.getContractFactory("OrahDEXOrderbookEscrow");
   const escrow = await Escrow.deploy(feeRecipient.address, 10, relayer.address);
+  assert.equal(await escrow.paused(), true); // E07: deploys paused
+  await escrow.unpause();
   await base.mint(seller.address, scale(20));
   await base.connect(seller).approve(escrow.target, scale(10));
   return { deployer, seller, buyer, feeRecipient, stranger, relayer, relayer2, base, escrow };

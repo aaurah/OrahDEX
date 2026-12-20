@@ -148,7 +148,7 @@ async function main() {
     deployedFeeBps !== FEE_BPS ||
     deployedFeeRecipient.toLowerCase() !== feeRecipient.toLowerCase() ||
     deployedOwner.toLowerCase() !== wallet.address.toLowerCase() ||
-    deployedPaused !== false ||
+    deployedPaused !== true ||
     deployedRelayerAuthorised !== true
   ) {
     throw new Error(`Deployed contract configuration mismatch; address: ${address}`);
@@ -162,7 +162,7 @@ async function main() {
     feeBps: FEE_BPS,
     owner: wallet.address,
     initialRelayer,
-    paused: false,
+    paused: true,
     deploymentTxHash: txHash,
     deploymentBlock: Number(BigInt(receipt.blockNumber)),
     confirmations: 3,
