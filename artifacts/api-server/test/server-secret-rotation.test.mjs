@@ -122,6 +122,10 @@ function makePool(state, { forceConflict = false } = {}) {
         snapshot = undefined;
         return { rows: [], rowCount: null };
       }
+      if (normalized.startsWith("select to_regclass")) {
+        const absent = state.absentTables?.includes(params[0]);
+        return { rows: [{ reg: absent ? null : params[0] }], rowCount: 1 };
+      }
       if (normalized.startsWith("select evm_address, encrypted_key from internal_evm_wallets")) {
         return { rows: clone(state.internalEvmWallets), rowCount: state.internalEvmWallets.length };
       }
@@ -172,8 +176,9 @@ function makePool(state, { forceConflict = false } = {}) {
   };
 }
 
-function identityOptions(matches = true) {
+function identityOptions(matches = true, expectedTotal = 1) {
   return {
+    expectedTotal,
     expectedIdentity: { test: true },
     requireExpectedIdentity(identity) { return identity; },
     async readDatabaseIdentity() { return { matches }; },
@@ -554,4 +559,56 @@ test("CLI defaults to dry-run and logs counts without secret material", async ()
   assert.doesNotMatch(output.join("\n"), new RegExp(SECRET_NEW));
   assert.doesNotMatch(output.join("\n"), new RegExp(SECRET_OLD));
   assert.equal(state.platformSettings.get("bsv_settlement_wif"), wif);
+});
+
+test("confirmed sweep refuses without exact expected total and rolls back on mismatch", async () => {
+  const { wif, address } = bsvWifAndAddress();
+  const makeState = () => ({
+    internalEvmWallets: [],
+    platformSettings: new Map([
+      ["bsv_settlement_wif", wif],
+      ["bsv_settlement_address", address],
+    ]),
+    evmHtlcSessions: [],
+  });
+  await assert.rejects(
+    sweepServerSecretRole({
+      pool: makePool(makeState()),
+      role: "bsv-settlement-wallet",
+      env: roleEnv("bsv-settlement-wallet"),
+      confirmed: true,
+      expectedIdentity: { test: true },
+      requireExpectedIdentity: (identity) => identity,
+      readDatabaseIdentity: async () => ({ matches: true }),
+    }),
+    /expected-total/i,
+  );
+  const state = makeState();
+  const report = await sweepServerSecretRole({
+    pool: makePool(state),
+    role: "bsv-settlement-wallet",
+    env: roleEnv("bsv-settlement-wallet"),
+    confirmed: true,
+    ...identityOptions(true, 2),
+  });
+  assert.equal(report.expectedTotalMismatch, 1);
+  assert.equal(report.committed, false);
+  assert.equal(state.platformSettings.get("bsv_settlement_wif"), wif);
+});
+
+test("absent runtime table reports tableAbsent instead of crashing", async () => {
+  const state = {
+    internalEvmWallets: [],
+    platformSettings: new Map(),
+    evmHtlcSessions: [],
+    absentTables: ["internal_evm_wallets"],
+  };
+  const report = await sweepServerSecretRole({
+    pool: makePool(state),
+    role: "internal-evm-wallets",
+    env: roleEnv("internal-evm-wallets"),
+  });
+  assert.equal(report.tableAbsent, true);
+  assert.equal(report.total, 0);
+  assert.equal(report.absent, 1);
 });

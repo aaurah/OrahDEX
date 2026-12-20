@@ -41,7 +41,7 @@ pnpm --filter @workspace/api-server run reencrypt:server-secret-role -- --role e
 ```
 
 For writes, add
-`--confirm-server-secret-reencryption` and provide
+`--confirm-server-secret-reencryption`, `--expected-total` with the exact dry-run total, and provide
 `--expected-database-name`, `--expected-schema-name`,
 `--expected-server-address`, `--expected-server-port`, and
 `--expected-database-user`. Confirm the selected database out of band before a

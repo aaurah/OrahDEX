@@ -35,6 +35,8 @@ function formatReport(report) {
     `legacyPlaintext=${report.legacyPlaintext}`,
     `legacyCiphertext=${report.legacyCiphertext}`,
     `absent=${report.absent}`,
+    `tableAbsent=${report.tableAbsent}`,
+    `expectedTotalMismatch=${report.expectedTotalMismatch}`,
     `unreadable=${report.unreadable}`,
     `invalid=${report.invalid}`,
     `identityMismatch=${report.identityMismatch}`,
@@ -62,6 +64,14 @@ export async function runServerSecretRotationCli({
 } = {}) {
   const role = roleFromArguments(argv);
   const confirmed = argv.includes(CONFIRMATION_FLAG);
+  const totalIndex = argv.indexOf("--expected-total");
+  const totalRaw = totalIndex >= 0 ? argv[totalIndex + 1] : undefined;
+  const expectedTotal = totalRaw !== undefined && /^(0|[1-9]\d*)$/.test(totalRaw)
+    ? Number(totalRaw)
+    : undefined;
+  if (confirmed && expectedTotal === undefined) {
+    throw new Error("Pass --expected-total with the exact dry-run total for a confirmed sweep.");
+  }
   if (!env.DATABASE_URL) throw new Error("DATABASE_URL is required.");
   if (typeof createPool !== "function") throw new Error("A PostgreSQL pool factory is required.");
   const pool = createPool({ connectionString: env.DATABASE_URL });
@@ -71,6 +81,7 @@ export async function runServerSecretRotationCli({
       role,
       env,
       confirmed,
+      expectedTotal,
       expectedIdentity: confirmed ? expectedIdentityFromArguments(argv) : undefined,
       readDatabaseIdentity: readBsvDatabaseIdentity,
       requireExpectedIdentity: requireExpectedBsvDatabaseIdentity,
@@ -79,6 +90,7 @@ export async function runServerSecretRotationCli({
     if (
       report.unreadable > 0 || report.invalid > 0 ||
       report.identityMismatch > 0 || report.conflicts > 0 ||
+      report.expectedTotalMismatch > 0 ||
       (confirmed && !report.committed)
     ) {
       process.exitCode = 2;

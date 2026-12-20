@@ -322,6 +322,8 @@ function makeReport(role, dryRun) {
     legacyPlaintext: 0,
     legacyCiphertext: 0,
     absent: 0,
+    tableAbsent: false,
+    expectedTotalMismatch: 0,
     unreadable: 0,
     invalid: 0,
     identityMismatch: 0,
@@ -343,6 +345,7 @@ export async function sweepServerSecretRole({
   role,
   env = process.env,
   confirmed = false,
+  expectedTotal,
   expectedIdentity,
   readDatabaseIdentity,
   requireExpectedIdentity,
@@ -351,6 +354,9 @@ export async function sweepServerSecretRole({
   if (!pool?.connect) throw new Error("A PostgreSQL pool is required.");
   if (confirmed && (!readDatabaseIdentity || !requireExpectedIdentity)) {
     throw new Error("Database identity validation helpers are required for confirmed sweeps.");
+  }
+  if (confirmed && (!Number.isSafeInteger(expectedTotal) || expectedTotal < 0)) {
+    throw new Error("An exact --expected-total from the dry-run is required for confirmed sweeps.");
   }
   const expected = confirmed ? requireExpectedIdentity(expectedIdentity) : null;
   const client = await pool.connect();
@@ -364,7 +370,18 @@ export async function sweepServerSecretRole({
       if (!matches) throw new Error("Refusing sweep: database identity does not match the expected target.");
     }
 
-    const { rows } = await readRoleRows(client, role, confirmed);
+    // Runtime-created tables may not exist yet; that is an absent role.
+    // Check first: a 42P01 inside the transaction would abort it.
+    const tableCheck = await client.query(
+      "SELECT to_regclass($1) AS reg",
+      [config.table],
+    );
+    let rows = [];
+    if (tableCheck.rows[0]?.reg) {
+      ({ rows } = await readRoleRows(client, role, confirmed));
+    } else {
+      report.tableAbsent = true;
+    }
     const records = buildRecords(role, rows);
     if (records.length === 0) report.absent++;
     for (const row of records) {
@@ -410,7 +427,8 @@ export async function sweepServerSecretRole({
       }
     }
 
-    const blocked = report.unreadable + report.invalid + report.identityMismatch + report.conflicts;
+    if (confirmed && report.total !== expectedTotal) report.expectedTotalMismatch++;
+    const blocked = report.unreadable + report.invalid + report.identityMismatch + report.conflicts + report.expectedTotalMismatch;
     if (confirmed && blocked > 0) {
       await client.query("ROLLBACK");
       inTransaction = false;
