@@ -598,11 +598,12 @@ router.post("/orders", async (req, res) => {
     // Derive networkType from address format when not explicitly provided.
     // Detection order matters: Solana addresses are base58 like BSV, so Sol must
     // be checked before BSV; EVM is unambiguous (0x prefix + 40 hex chars).
-    const networkType = body.networkType ?? (
+    // Server-derived only: a client-supplied networkType claim must not
+    // steer admission or auth classification.
+    const networkType =
       isEvmAddress ? "evm" :
       isSolAddress ? "sol" :
-      "bsv"
-    );
+      "bsv";
 
     // Any recognized chain wallet format must be treated as external so clients
     // cannot spoof walletSource to bypass signature verification.
@@ -632,7 +633,11 @@ router.post("/orders", async (req, res) => {
       return;
     }
     // No internal ledger, unsigned balance assertions, or non-Ethereum route in the pilot.
-    if (isExplicitOrahLedgerOrder || !isEvmAddress || networkType !== "evm" || type !== "limit" || Number(body.chainId) !== 1 || !body.orderbookLockTxHash) {
+    // type/chainId/lock-hash are order parameters, not credentials: admission
+    // still requires the signed order and on-chain escrow lock verification
+    // below, so supplying them cannot bypass authentication.
+    // codeql[js/user-controlled-bypass] order-parameter admission check; signature + escrow lock verified server-side below
+    if (isExplicitOrahLedgerOrder || !isEvmAddress || type !== "limit" || Number(body.chainId) !== 1 || !body.orderbookLockTxHash) {
       res.status(503).json({ code: "SPOT_ESCROW_ONLY", error: "Only signed Ethereum mainnet escrow-backed limit orders are available in this pilot." }); return;
     }
     if (isExplicitOrahLedgerOrder && body.utxoRef != null) {
