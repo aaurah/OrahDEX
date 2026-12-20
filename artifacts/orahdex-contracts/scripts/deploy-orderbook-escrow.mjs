@@ -5,7 +5,7 @@ import { ContractFactory, Interface, Wallet, formatEther, isAddress, ZeroAddress
 
 const CHAIN_ID = 1;
 const FEE_BPS = 10;
-const REQUIRED_WALLET = "0x67C7f23eE49B6417661748F23F743C0B274039e2";
+const REQUIRED_WALLET = "0xEEEB1f1e14532E81151BF01355ef237AFAD47F15";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const artifactPath = path.join("/tmp/orahdex-hardhat-artifacts", "contracts", "OrahDEXOrderbookEscrow.sol", "OrahDEXOrderbookEscrow.json");
 const outputPath = path.join(__dirname, "..", "deployments", "orderbook-1.json");

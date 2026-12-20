@@ -6,7 +6,7 @@ import { createPublicClient, http, type Abi, type Hex } from "viem";
 import { AlertTriangle, Download, ExternalLink, LoaderCircle, Wallet } from "lucide-react";
 import { orderbookEscrowArtifact } from "@/generated-contract-artifacts/orderbookEscrow";
 
-const FEE_WALLET = "0x67C7f23eE49B6417661748F23F743C0B274039e2";
+const FEE_WALLET = "0xEEEB1f1e14532E81151BF01355ef237AFAD47F15";
 const ORDERBOOK_FEE_BPS = 10;
 
 const DEPLOYABLE_NETWORKS = [

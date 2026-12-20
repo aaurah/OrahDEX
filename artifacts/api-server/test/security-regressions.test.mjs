@@ -609,27 +609,23 @@ test("withdrawal signatures bind the account, asset, amount, network and recipie
   assert.match(sheetSrc, /\.\.\.challengeFields/);
 });
 
-test("withdrawal operator scripts preserve exact amounts and stop ambiguous retries", async () => {
+test("withdrawal operator scripts are hard-disabled after wallet rotation", async () => {
   const [retrySrc, manualSrc] = await Promise.all([
     read(withdrawalRetryScriptPath),
     read(manualWithdrawalScriptPath),
   ]);
-  assert.doesNotMatch(retrySrc, /parseFloat/);
-  assert.match(retrySrc, /amount::text AS amount/);
-  assert.match(retrySrc, /amount:\s+row\.amount/);
-  assert.match(retrySrc, /row\.txid \|\| \/auto-processing failed\|uncertain\|reconcile\/i/);
-  assert.match(retrySrc, /WHERE id = \$1 AND status = 'pending'/);
-  assert.match(retrySrc, /outcome may be uncertain; reconcile before another broadcast/i);
-  assert.ok(retrySrc.indexOf("typeof row.amount") < retrySrc.indexOf("UPDATE withdrawal_requests SET status = 'processing'"));
-  assert.doesNotMatch(manualSrc, /parseFloat/);
-  assert.match(manualSrc, /amount:\s+AMOUNT/);
-  assert.match(manualSrc, /parseAmount\(available, 18\)/);
-  assert.match(manualSrc, /--confirm-manual-base-eth-restoration/);
-  assert.match(manualSrc, /const RESTORATION_ID =/);
-  assert.match(manualSrc, /This manual restoration already exists/);
-  assert.match(manualSrc, /recipient = \$6/);
-  assert.doesNotMatch(manualSrc, /SET status='completed', txid=\$1, note=\$2/);
-  assert.match(manualSrc, /Outcome uncertain; reconcile on-chain before retrying/);
+  // Both scripts targeted the compromised former treasury. They must stay
+  // inert stubs: no database, processor, balance, or wallet wiring at all.
+  for (const src of [retrySrc, manualSrc]) {
+    assert.match(src, /DISABLED/);
+    assert.match(src, /hard-disabled after the treasury/);
+    assert.doesNotMatch(src, /processWithdrawal\(|withdrawalProcessor\.js|from "@workspace\/db"|from "pg"/);
+    assert.doesNotMatch(src, /DATABASE_URL|user_balances|withdrawal_requests/);
+    assert.doesNotMatch(src, /0x[0-9a-fA-F]{40}/);
+    assert.doesNotMatch(src, /parseFloat/);
+  }
+  assert.match(retrySrc, /throw new Error\(/);
+  assert.match(manualSrc, /throw new Error\(DISABLED_MESSAGE\)/);
 });
 
 test("legacy API keys are hashed off the event loop", async () => {

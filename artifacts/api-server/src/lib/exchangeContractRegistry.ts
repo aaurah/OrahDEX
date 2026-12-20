@@ -41,7 +41,11 @@ export interface ExchangeContractRecord {
   source: "repository_manifest" | "admin";
 }
 
-const FEE_WALLET = "0x67C7f23eE49B6417661748F23F743C0B274039e2";
+// Rotated treasury/fee recipient for NEW deployments only. The previously
+// deployed Ethereum escrow below has an immutable fee recipient pointing at
+// the compromised former treasury; it is superseded and must not be enabled.
+// A new escrow deployment with this recipient is required before any use.
+const FEE_WALLET = "0xEEEB1f1e14532E81151BF01355ef237AFAD47F15";
 const LEGACY_ESCROW = "0xeE234cEb85697b64800E696699b7841e00413B4f";
 const LEGACY_RELAYER = "0x5A391a3A2d6d885C412FE24be624126694de08dA";
 const ORDERBOOK_SOURCE = "artifacts/orahdex-contracts/contracts/OrahDEXOrderbookEscrow.sol";
@@ -116,7 +120,10 @@ for (const network of EVM_NETWORKS) {
     isEthereum
       ? {
           address: "0x50ca6cebad36bddc73752ad4f0ab6401a1625ed9",
-          deployer: FEE_WALLET,
+          // Required rotated recipient. This deployed contract's immutable
+          // fee recipient is the compromised former treasury (see the
+          // historical deployment manifest), so it does NOT match this
+          // value: verification must report a mismatch, never a pass.
           feeRecipient: FEE_WALLET,
           feeBps: 10,
           deploymentTxHash: "0x19113337c650bece8ddb1b13c4709a52bbc0a508c76d5164f5c710defab05cef",
@@ -124,10 +131,10 @@ for (const network of EVM_NETWORKS) {
           abiId: "OrahDEXOrderbookEscrow",
           artifactRef: ORDERBOOK_SOURCE,
           explorerUrl: `${network.explorer}/address/0x50ca6cebad36bddc73752ad4f0ab6401a1625ed9`,
-          verificationStatus: "interface_verified",
-          lastVerifiedAt: "2026-12-02",
-          verificationDetails: "Public RPC confirmed bytecode, feeBps=10, feeRecipient, and deployment transaction sender. Receipt lookup was unavailable. This verifies the contract interface and fee routing only; it does not activate trading.",
-          notes: "Same-chain escrow orderbook only. Fees are immutable and route to the configured wallet. No privileged relayer or owner role.",
+          verificationStatus: "mismatch",
+          lastVerifiedAt: null,
+          verificationDetails: "SUPERSEDED: this escrow's immutable fee recipient is the compromised former treasury and cannot be rotated in place. Do not enable it. A new escrow deployment with the rotated fee recipient is required, followed by on-chain verification.",
+          notes: "SUPERSEDED — do not use or enable. New escrow deployment required with the rotated fee recipient; escrow and matching stay disabled until that deployment is verified. Historical deployment records are retained unchanged for audit.",
         }
       : {
           explorerUrl: network.explorer,
@@ -202,13 +209,15 @@ records.push(
     "Sepolia OrahDEX Escrow",
     {
       address: "0x4deb6023abD9E1C640aDa35201be8ff591d21cF2",
+      // Required rotated relayer; the historical deployment's relayer is
+      // the compromised former treasury, so verification must mismatch.
       relayer: FEE_WALLET,
       explorerUrl: "https://sepolia.etherscan.io/address/0x4deb6023abD9E1C640aDa35201be8ff591d21cF2",
-      verificationStatus: "manifest_only",
+      verificationStatus: "mismatch",
       abiId: "OrahDEXEscrow",
       artifactRef: "artifacts/orahdex-contracts/contracts/OrahDEXEscrow.sol",
-      verificationDetails: "Address and relayer are present in the repository deployment manifest; not live-verified in this registry.",
-      notes: "Generic escrow, not an orderbook escrow. Testnet only.",
+      verificationDetails: "SUPERSEDED: historical Sepolia deployment recorded with the compromised former treasury as relayer (see historical deployment manifest). Redeploy with the rotated wallet before any use.",
+      notes: "SUPERSEDED generic escrow, not an orderbook escrow. Testnet only; do not use until redeployed with the rotated wallet.",
     },
   ),
   row(
