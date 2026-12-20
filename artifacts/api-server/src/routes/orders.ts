@@ -125,22 +125,45 @@ function isNonceUniqueViolation(err: unknown): boolean {
 function settlementExplorerUrl(txid: string | null | undefined, chainId?: number | null): string | null {
   if (!txid) return null;
 
-  // Pending EVM HTLC sessions do not have a final settlement tx yet.
-  if (txid.startsWith("htlc-pending-")) {
-    const cfg = chainId ? EVM_CHAINS[chainId] : null;
-    if (!cfg) return null;
-    return cfg.contractAddress
-      ? `${cfg.blockExplorer}/address/${cfg.contractAddress}`
-      : cfg.blockExplorer;
-  }
-
-  if (txid.startsWith("0x")) {
+  // FE01: only a real broadcast hash gets an explorer link. Placeholder
+  // HTLC ids and `local:` deterministic records were never broadcast, and
+  // linking them (or a contract page) presented them as settlement proof.
+  if (/^0x[0-9a-fA-F]{64}$/.test(txid)) {
     const cfg = chainId ? EVM_CHAINS[chainId] : null;
     const explorerBase = cfg?.blockExplorer ?? "https://etherscan.io";
     return `${explorerBase}/tx/${txid}`;
   }
 
-  return `${BSV_NET.explorer}/tx/${txid}`;
+  if (/^[0-9a-fA-F]{64}$/.test(txid)) {
+    return `${BSV_NET.explorer}/tx/${txid}`;
+  }
+
+  return null;
+}
+
+type SettlementEvidenceState =
+  | "pending_confirmation"
+  | "htlc_pending"
+  | "local_record_only"
+  | "broadcast_unconfirmed"
+  | "confirmed_onchain";
+
+// Weakest evidence wins across partial fills: one unbroadcast or pending leg
+// must not be hidden behind a later confirmed leg in the response summary.
+const EVIDENCE_RANK: Record<SettlementEvidenceState, number> = {
+  htlc_pending: 0,
+  local_record_only: 1,
+  broadcast_unconfirmed: 2,
+  confirmed_onchain: 3,
+  pending_confirmation: 0,
+};
+
+function weakerEvidence(
+  current: SettlementEvidenceState | null,
+  next: SettlementEvidenceState,
+): SettlementEvidenceState {
+  if (!current) return next;
+  return EVIDENCE_RANK[next] < EVIDENCE_RANK[current] ? next : current;
 }
 
 type EvmOrderbookFunding = {
@@ -1142,6 +1165,9 @@ router.post("/orders", async (req, res) => {
     let lastHtlcLocktimeBlocks: number | undefined;
     let lastCrossChain = false;
     let lastOpReturnPayload: string | undefined;
+    // FE01: evidence actually held for the fill(s), weakest leg wins.
+    let settlementEvidenceState: SettlementEvidenceState | null = null;
+    let lastWasRealBroadcast: boolean | null = null;
     // Hoisted so the IOC check after the match block can read them
     let totalFilled    = 0;
     let totalFillValue = 0;
@@ -1709,6 +1735,9 @@ router.post("/orders", async (req, res) => {
             const [waiting] = await db.select().from(ordersTable).where(eq(ordersTable.id, id));
             res.status(202).json({
               ...serializeOrder(waiting), matched: false, settlementTxid: retainedSettlementHash,
+              settlementPending: true,
+              explorerUrl: settlementExplorerUrl(retainedSettlementHash, 1),
+              settlement: { evidenceState: "pending_confirmation", wasRealBroadcast: true },
               code: "SETTLEMENT_CONFIRMATION_PENDING",
               message: "Settlement proof saved. Waiting for confirmed on-chain status; do not resend.",
             });
@@ -1805,6 +1834,9 @@ router.post("/orders", async (req, res) => {
           if (!updatedMatch) {
             if (bothEvmOrderbookEscrow) {
               res.status(202).json({ code: "SETTLEMENT_CONFIRMATION_PENDING", settlementTxid: broadcastTxid,
+                settlementPending: true,
+                explorerUrl: settlementExplorerUrl(broadcastTxid, 1),
+                settlement: { evidenceState: "pending_confirmation", wasRealBroadcast: true },
                 message: "Settlement proof retained. Refresh order status; do not resend." });
               return;
             }
@@ -1973,7 +2005,7 @@ router.post("/orders", async (req, res) => {
                 pushNotification(buyerAddress, {
                   type:  "settlement_onchain",
                   title: "On-chain settlement",
-                  body:  `Received ${fillQty.toFixed(6)} ${symbol.split("/")[0]} on-chain.`,
+                  body:  `Escrow release of ${fillQty.toFixed(6)} ${symbol.split("/")[0]} was broadcast; confirmation is pending.`,
                   pair:  symbol,
                   txid:  result.baseLeg.txHash,
                   side:  "buy",
@@ -1983,7 +2015,7 @@ router.post("/orders", async (req, res) => {
                 pushNotification(sellerAddress, {
                   type:  "settlement_onchain",
                   title: "On-chain settlement",
-                  body:  `Received ${(fillQty * fillPrice).toFixed(2)} ${symbol.split("/")[1] ?? "USDT"} on-chain.`,
+                  body:  `Escrow release of ${(fillQty * fillPrice).toFixed(2)} ${symbol.split("/")[1] ?? "USDT"} was broadcast; confirmation is pending.`,
                   pair:  symbol,
                   txid:  result.quoteLeg.txHash,
                   side:  "sell",
@@ -2019,7 +2051,7 @@ router.post("/orders", async (req, res) => {
                   pushNotification(addr, {
                     type:  "settlement_skipped",
                     title: "Settlement needs review",
-                    body:  "One side of the trade settled on-chain but the other failed. Support has been notified — your funds are not at risk. Please contact support if not resolved within 1 hour.",
+                    body:  "One side of the trade was released on-chain but the other failed. Support has been notified — your funds are not at risk. Please contact support if not resolved within 1 hour.",
                     pair:  symbol,
                   });
                 }
@@ -2181,6 +2213,23 @@ router.post("/orders", async (req, res) => {
           }
         }
 
+        // FE01: record the evidence this fill actually carries. The Ethereum
+        // order-book path verified receipt + OrderSettled event at depth;
+        // a legacy escrow release / BSV audit broadcast is only a broadcast
+        // until reconciled; `local:` records were never broadcast; HTLC
+        // matches are pending until lock/claim completes.
+        lastWasRealBroadcast = escrowSettled ? true : fillResult.wasRealBroadcast;
+        const fillEvidenceState: SettlementEvidenceState =
+          (lastEvmHtlcSession && !escrowSettled) ||
+          fillResult.txid.startsWith("htlc-pending-") && !escrowSettled
+            ? "htlc_pending"
+            : fillResult.settlementType === "evm_orderbook"
+              ? "confirmed_onchain"
+              : escrowSettled || fillResult.wasRealBroadcast
+                ? "broadcast_unconfirmed"
+                : "local_record_only";
+        settlementEvidenceState = weakerEvidence(settlementEvidenceState, fillEvidenceState);
+
         // Persist one canonical row per actually settled fill. Keep pending
         // wallet-to-wallet HTLC matches out until both assets are delivered.
         const fillTradeTxid = escrowSettled ? (settlementTxid ?? fillResult.txid) : fillResult.txid;
@@ -2315,6 +2364,12 @@ router.post("/orders", async (req, res) => {
               ...serializeOrder(waiting),
               matched: true,
               settlementTxid,
+              settlementPending: true,
+              explorerUrl: settlementExplorerUrl(settlementTxid, null),
+              settlement: {
+                evidenceState: "pending_confirmation",
+                wasRealBroadcast: lastWasRealBroadcast,
+              },
               code: "ORDER_REMAINDER_UNLOCK_PENDING",
               message: "The filled portion is recorded. The unfilled remainder is not matchable; its reserve needs reconciliation. Do not resubmit this order.",
             });
@@ -2347,7 +2402,15 @@ router.post("/orders", async (req, res) => {
           title: isFullyFilled ? "Order Filled ✓" : cancelIocRemainder
             ? `Partially Filled — remainder cancelled`
             : `Partial Fill — ${filledQuantityText} ${fillBase}`,
-          body:  `${filledQuantityText} ${fillBase} @ $${averagePriceText} avg · ${incomingOrderbookFunding ? "Ethereum escrow settled on-chain" : "settled on-chain"}`,
+          body:  `${filledQuantityText} ${fillBase} @ $${averagePriceText} avg · ${
+            settlementEvidenceState === "confirmed_onchain"
+              ? "Ethereum escrow settlement confirmed on-chain"
+              : settlementEvidenceState === "broadcast_unconfirmed"
+                ? "settlement transaction broadcast — confirmation pending"
+                : settlementEvidenceState === "htlc_pending"
+                  ? "matched — HTLC settlement pending"
+                  : "recorded in your OrahDEX balance — no on-chain broadcast verified"
+          }`,
           pair:  fillSymbol,
           txid:  lastTxid ?? undefined,
           side,
@@ -2440,12 +2503,17 @@ router.post("/orders", async (req, res) => {
       ...serializeOrder(created),
       matched:        !!settlementTxid,
       settlementTxid,
+      // FE01: matched is not settled. Clients must key any on-chain claim
+      // off evidenceState, not off the presence of a settlement reference.
+      settlementPending: settlementEvidenceState === "htlc_pending",
       quoteSymbol,
       explorerUrl:    settlementExplorerUrl(settlementTxid, lastEvmHtlcSession?.chainId ?? null),
       // BSV Core DEX v2 settlement metadata
       settlement: settlementTxid ? {
         type:              lastSettlementType,
         crossChain:        lastCrossChain,
+        evidenceState:     settlementEvidenceState,
+        wasRealBroadcast:  lastWasRealBroadcast,
         htlcAddress:       lastHtlcAddress ?? null,
         htlcSecretHash:    lastHtlcSecretHash ?? null,
         htlcLocktimeBlocks: lastHtlcLocktimeBlocks ?? null,

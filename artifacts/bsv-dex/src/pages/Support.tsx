@@ -38,7 +38,7 @@ const DEFAULT_FAQS = [
   {
     id: 2,
     question: "What fees does OrahDEX charge?",
-    answer: "Spot trading fees are 0.30% maker / 0.30% taker for Standard tier. Fees reduce for Guardian (0.25%), Elder (0.20%), and Archon (0.15%) keeper tiers. Futures trading starts at 0.02% maker / 0.04% taker.",
+    answer: "Order-book spot fees are shown on the order form for the selected pair and route (the published fee schedule lists 0.10% maker / 0.10% taker as standard; the Ethereum escrow route shows its contract fee). The separate AMM swap fee is 0.30% before any Keeper-tier reduction (Guardian 0.25%, Elder 0.20%, Archon 0.15%). Futures trading starts at 0.02% maker / 0.04% taker.",
     category: "fees",
   },
   {

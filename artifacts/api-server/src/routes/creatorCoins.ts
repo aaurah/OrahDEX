@@ -816,9 +816,9 @@ router.delete("/social/creators/:address", async (req, res) => {
   if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
   let client: SqlClient | null = null;
   try {
-    client = await pool.connect() as SqlClient;
     const address = (req.params.address ?? "").toLowerCase();
     const { confirm } = req.body as Record<string, string>;
+    // Reject non-EVM/unsigned creators before acquiring a DB client.
     if (!requireCreatorProfileAuth(
       req, res, req.params.address ?? "", "delete", creatorProfileDeleteContext(confirm),
     )) return;
@@ -826,6 +826,7 @@ router.delete("/social/creators/:address", async (req, res) => {
       res.status(400).json({ error: "Confirmation required — send { confirm: 'DELETE' }" });
       return;
     }
+    client = await pool.connect() as SqlClient;
     await client.query("BEGIN");
     await client.query(
       `UPDATE creator_profiles

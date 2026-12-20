@@ -88,7 +88,7 @@ const STATUS_CONFIG: Record<HtlcStatus, {
   },
   UNKNOWN: {
     label:  "Unknown",
-    detail: "HTLC address not yet funded or chain API unavailable",
+    detail: "No verified HTLC state is available yet",
     color:  "text-muted-foreground",
     bg:     "bg-muted/20",
     border: "border-border",
@@ -108,6 +108,7 @@ export function SettlementExplorer({
 }: SettlementExplorerProps) {
   const [htlcStatus,  setHtlcStatus]  = useState<HtlcStatusResult | null>(null);
   const [loading,     setLoading]     = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
   const [lastRefresh, setLastRefresh] = useState<Date | null>(null);
 
   const fetchHtlcStatus = useCallback(async () => {
@@ -116,13 +117,21 @@ export function SettlementExplorer({
     try {
       const url = `${API_BASE}/settlements/htlc-status?htlcAddress=${encodeURIComponent(htlcAddress)}&locktimeBlocks=${htlcLocktimeBlocks}`;
       const res  = await fetch(url);
-      if (res.ok) {
-        const data = await res.json() as HtlcStatusResult;
-        setHtlcStatus(data);
-        setLastRefresh(new Date());
-      }
+      if (!res.ok) throw new Error("HTLC status unavailable");
+      const data = await res.json() as HtlcStatusResult;
+      // FE01: an unrecognised status, or a claimed/refunded state without
+      // the spend transaction that proves it, is not evidence of completion.
+      const known = ["LOCKED", "CLAIMED", "REFUNDED", "EXPIRED", "UNKNOWN"].includes(data.status);
+      const spendProven = !["CLAIMED", "REFUNDED"].includes(data.status) ||
+        /^[0-9a-fA-F]{64}$/.test(data.spendTxid ?? "");
+      if (!known || !spendProven) throw new Error("HTLC status unverified");
+      setHtlcStatus(data);
+      setUnavailable(false);
+      setLastRefresh(new Date());
     } catch {
-      // silent — network may be unavailable
+      // Keep any previously verified state, but say the check failed rather
+      // than presenting "unknown/unfunded" as a chain fact.
+      setUnavailable(true);
     } finally {
       setLoading(false);
     }
@@ -147,7 +156,7 @@ export function SettlementExplorer({
     return (
       <div className={cn("flex items-center gap-2 text-[10px]", className)}>
         <cfg.Icon className={cn("w-3 h-3", cfg.color)} />
-        <span className={cfg.color}>HTLC {cfg.label}</span>
+        <span className={cfg.color}>HTLC {unavailable && !htlcStatus ? "status unavailable" : loading && !htlcStatus ? "checking…" : cfg.label}</span>
         {htlcStatus?.spendTxid && (
           <a
             href={`https://whatsonchain.com/tx/${htlcStatus.spendTxid}`}
@@ -182,9 +191,8 @@ export function SettlementExplorer({
             <div className="text-xs font-semibold text-foreground flex items-center gap-1.5">
               Settlement Explorer
               {opReturnPayload?.startsWith("ORAH|") && (
-                <span className="inline-flex items-center gap-1 text-[9px] font-bold text-emerald-400 bg-emerald-400/10 border border-emerald-400/25 px-1.5 py-0.5 rounded-full">
-                  <CheckCircle2 className="w-2.5 h-2.5" />
-                  Verified on-chain ✓
+                <span className="inline-flex items-center gap-1 text-[9px] font-bold text-amber-300 bg-amber-400/10 border border-amber-400/25 px-1.5 py-0.5 rounded-full">
+                  OP_RETURN payload recorded — not verified on-chain
                 </span>
               )}
             </div>
@@ -211,7 +219,13 @@ export function SettlementExplorer({
             <cfg.Icon className="w-2.5 h-2.5" />
             {cfg.label.toUpperCase()}
           </span>
-          <span className="text-[10px] text-muted-foreground">{cfg.detail}</span>
+          <span className="text-[10px] text-muted-foreground">
+            {unavailable
+              ? "Status check failed — retry. No HTLC state is verified."
+              : loading && !htlcStatus
+                ? "Checking HTLC status…"
+                : cfg.detail}
+          </span>
         </div>
       )}
 
@@ -261,7 +275,7 @@ export function SettlementExplorer({
         {/* OP_RETURN payload */}
         {opReturnPayload && (
           <div className="mt-1 pt-1.5 border-t border-border/50">
-            <div className="text-muted-foreground mb-0.5">OP_RETURN v2 Payload</div>
+            <div className="text-muted-foreground mb-0.5">OP_RETURN v2 Payload (recorded, unverified)</div>
             <div className="font-mono text-[9px] text-foreground/70 break-all bg-muted/30 rounded px-2 py-1 leading-relaxed">
               {opReturnPayload}
             </div>

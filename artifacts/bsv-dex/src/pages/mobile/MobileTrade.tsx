@@ -35,6 +35,13 @@ import { hasEscrow, chainLabel, checkEscrowDeposit, readEscrowDeposit, resolveEs
 import { cancelEvmOrderbookOrder, hasPendingEvmOrderbookCancellation, reconcileEvmOrderbookCancellation, retryPendingEvmOrderbookCancellations } from "@/lib/orderbookCancellation";
 import { OrderRetryButton } from "@/components/OrderRetryButton";
 import { SettlementPendingNotice, isPendingEvmOrder } from "@/components/SettlementPendingNotice";
+import { useOrderFee } from "@/hooks/useOrderFee";
+import { estimateOrderFee } from "@/lib/orderFee";
+import {
+  classifyOrderSettlement,
+  settlementEvidenceCopy,
+  type SettlementEvidenceState,
+} from "@/lib/settlementEvidence";
 import { useWalletOrderPages } from "@/hooks/useWalletOrderPages";
 import { WalletOrdersSummary } from "@/components/WalletOrdersSummary";
 import { isActiveOrder } from "@/lib/walletOrderPages";
@@ -107,18 +114,16 @@ const EVM_EXPLORERS: Record<number, string> = {
 };
 
 function getOrderExplorerUrl(order: any): string | null {
-  if (order?.explorerUrl) return String(order.explorerUrl);
+  // FE01: only a real broadcast hash gets an explorer link; placeholder and
+  // local-record references must not be presented as on-chain proof.
   const txid = String(order?.txid ?? "");
-  if (!txid) return null;
-  if (txid.startsWith("htlc-pending-")) return null;
-  if (txid.startsWith("evm-settlement:")) return null;
-  if (txid.startsWith("local:")) return null;
-  if (txid.startsWith("0x")) {
+  if (/^0x[0-9a-fA-F]{64}$/.test(txid)) {
     const chainId = order?.chainId ?? order?.evmChainId;
     const base = (chainId && EVM_EXPLORERS[Number(chainId)]) ?? "https://etherscan.io/tx/";
     return base + txid;
   }
-  return `https://whatsonchain.com/tx/${txid}`;
+  if (/^[0-9a-fA-F]{64}$/.test(txid)) return `https://whatsonchain.com/tx/${txid}`;
+  return null;
 }
 
 function getNotifPath(n: { type: string; pair?: string; href?: string }): string | null {
@@ -533,6 +538,14 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   const externalWalletOrderbookUnavailable =
     !!address &&
     ((isEvm && !walletOrderbookAvailable) || (!isEvm && !isOrahWallet));
+  // FE02: fee from the config that will charge it (escrow feeBps on the
+  // Ethereum wallet route, otherwise the pair's market taker fee).
+  const orderFee = useOrderFee({
+    apiBase: `${BASE}/api`,
+    symbol,
+    walletOrderbookAvailable,
+    escrowFeeBps: evmOrderbookConfig?.feeBps,
+  });
   const { open: openWallet } = useWalletModalStore();
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -861,6 +874,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     fee: number;
     quantity: number;
     price: number;
+    evidenceState?: SettlementEvidenceState;
   } | null>(_bootLockFlow?.order ?? null);
   const [trackedExecution, setTrackedExecution] = useState<{
     subjectType: TradeExecutionSubjectType;
@@ -963,8 +977,12 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     onSuccess: (data, variables: any) => {
       setOrderError(null);
       const matched  = data?.matched ?? false;
-      const txid     = data?.settlementTxid ?? data?.txid;
-      const explorerUrl = data?.explorerUrl ?? null;
+      // FE01: matched is not settled — classify the evidence held. This also
+      // covers HTTP 202 pending-confirmation responses (matched may be false).
+      const evidence = classifyOrderSettlement(data);
+      const evidenceCopy = settlementEvidenceCopy(evidence.state);
+      const txid     = evidence.txid ?? undefined;
+      const explorerUrl = evidence.explorerUrl;
       const tradeId  = data?.id ?? null;
       const ordSide  = variables?.side ?? side;
       const ordBase  = data?.symbol?.split("/")[0] ?? base;
@@ -978,7 +996,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       // data.filledQuantity — actual qty filled (base asset, set by matcher)
       // data.price          — avgFillPrice (always set for matched orders)
       // data.total          — filledQty × price (gross quote, set by matcher)
-      // data.fee            — 0.1% of gross in quote currency
+      // data.fee            — charged fee in quote currency (rate from pair/escrow config)
       const filledQty    = data?.filledQuantity ?? 0;
       const avgFillPrice = data?.price ?? (data?.total && filledQty > 0 ? data.total / filledQty : 0);
       const fee          = data?.fee ?? 0;
@@ -998,6 +1016,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
         side: ordSide, base: ordBase, quoteSymbol: ordQuote, avgFillPrice, filledQty, fee,
         quantity: Number(ordQtyDisplay) || 0,
         price:    Number(ordPriceDisplay) || 0,
+        evidenceState: evidence.state,
       });
       if (tradeId) {
         setTrackedExecution({
@@ -1014,6 +1033,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       // button. Only open for unmatched (open) orders on a chain where
       // escrow is deployed, and only when self-custody escrow is available.
       if (
+        evidence.state === "open" &&
         !matched &&
         tradeId &&
         !String(data?.fundingRef ?? "").startsWith("evm-order:1:") &&
@@ -1062,13 +1082,24 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       if (walletOrderbookAvailable) void refreshEvmBalances();
       setTimeout(() => setOrderResult(null), 10000);
 
-      if (data?.settlementPending) {
+      if (evidence.state === "pending_confirmation") {
         toast({
-          title: "Trade settlement confirming",
-          description: "The matched wallet orders are still reserved in Ethereum escrow. The trade status will update after confirmation.",
+          title: evidenceCopy.title,
+          description: data?.message ?? evidenceCopy.detail,
         });
-      } else if (matched && address) {
-        // Compute credited amount from fill payload — never from wallet diff
+        addNotification({
+          type: "order_filled",
+          title: `${ordSide === "sell" ? "SELL" : "BUY"} Order — ${evidenceCopy.title}`,
+          body: evidenceCopy.detail,
+          pair: symbol,
+          side: ordSide as "buy" | "sell",
+          txid: txid ?? undefined,
+          href: explorerUrl ?? undefined,
+        });
+      } else if (evidence.state !== "open" && address) {
+        // Compute amount from fill payload — never from wallet diff. Only a
+        // confirmed on-chain settlement may be described as received
+        // on-chain; other states name the amount without that claim.
         let receivedQty: string;
         let receivedTok: string;
         if (ordSide === "sell") {
@@ -1080,19 +1111,20 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
           receivedQty = filledQty > 0 ? filledQty.toFixed(6) : "0";
           receivedTok = ordBase;
         }
+        const amountLine = evidence.state === "confirmed_onchain"
+          ? `+${receivedQty} ${receivedTok} settled on-chain to your wallet`
+          : evidence.state === "local_record_only" || evidence.state === "ledger_recorded"
+            ? `+${receivedQty} ${receivedTok} credited to your OrahDEX balance`
+            : `${receivedQty} ${receivedTok} — ${evidenceCopy.detail}`;
 
         toast({
-          title: `✅ ${ordSide === "sell" ? "Sell" : "Buy"} Order Filled!`,
-          description: isEvm
-            ? `+${receivedQty} ${receivedTok} settled on-chain to your wallet`
-            : `+${receivedQty} ${receivedTok} credited to your OrahDEX balance`,
+          title: evidenceCopy.title,
+          description: amountLine,
         });
         addNotification({
           type: "order_filled",
-          title: `${ordSide === "sell" ? "SELL" : "BUY"} Order Filled ✓`,
-          body: isEvm
-            ? `+${receivedQty} ${receivedTok} settled on-chain to your wallet`
-            : `+${receivedQty} ${receivedTok} credited to your OrahDEX balance · withdraw anytime`,
+          title: `${ordSide === "sell" ? "SELL" : "BUY"} Order — ${evidenceCopy.title}`,
+          body: amountLine,
           pair: symbol,
           side: ordSide as "buy" | "sell",
           txid: txid ?? undefined,
@@ -1485,8 +1517,13 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   const totalNum = effectivePrice * amtNum;
   const total = totalNum > 0 ? fmt(totalNum) : "";
 
-  const FEE_RATE = 0.001;
-  const estFee  = amtNum > 0 && totalNum > 0 ? fmt(totalNum * FEE_RATE) + " " + quote : "--";
+  const FEE_RATE = orderFee.rate;
+  const estFeeAmount = estimateOrderFee(totalNum, orderFee);
+  const estFee  = amtNum > 0 && totalNum > 0
+    ? estFeeAmount === null
+      ? (orderFee.pending ? "checking…" : "unavailable")
+      : fmt(estFeeAmount) + " " + quote
+    : "--";
 
   // ── Canonical L2 chain awareness ──────────────────────────────────────────
   // Each L2 chain carries a canonical native asset that's 1:1 with its L1.
@@ -1632,6 +1669,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     if (available <= 0) return;
     if (side === "buy") {
       if (effectivePrice <= 0) return;
+      if (FEE_RATE === null) return;
       const maxQty = buyBalance / (effectivePrice * (1 + FEE_RATE));
       setAmount(formatAmountInput(maxQty));
     } else {
@@ -1649,6 +1687,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     if (available <= 0) return;
     if (side === "buy") {
       if (effectivePrice <= 0) return;
+      if (FEE_RATE === null) return;
       const maxQty = buyBalance / (effectivePrice * (1 + FEE_RATE));
       const minQty = Math.min(maxQty, MIN_QUICK_FILL_QTY);
       setAmount(formatAmountInput(minQty));
@@ -2663,9 +2702,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                           <span className="font-mono">#{String(o.id).slice(0, 10)}</span>
                           <span>{formatDateTime(o.updatedAt ?? o.createdAt)}</span>
                           {(() => {
-                            const fillQty = Number(o.filledQuantity ?? o.quantity);
-                            const fillPrice = Number(o.price ?? 0);
-                            const fee = fillQty * fillPrice * 0.001;
+                            const fee = Number(o.fee ?? 0);
                             if (fee > 0) return <span>Fee: {fee < 0.00001 ? fee.toExponential(2) : fee.toFixed(6)} {quote}</span>;
                             return null;
                           })()}
@@ -2981,7 +3018,8 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                         return;
                       }
                       if (side === "buy" && buyBalance > 0 && effectivePrice > 0) {
-                        const feeAdjustedBuy = buyBalance / (effectivePrice * (1 + (orderType === "market" ? FEE_RATE : 0)));
+                        if (orderType === "market" && FEE_RATE === null) return;
+                        const feeAdjustedBuy = buyBalance / (effectivePrice * (1 + (orderType === "market" ? (FEE_RATE ?? 0) : 0)));
                         setAmount(formatAmountInput(feeAdjustedBuy * p / 100));
                       } else if (side === "sell" && sellBalance > 0) {
                         setAmount(formatAmountInput(sellBalance * p / 100));
@@ -3376,63 +3414,73 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                 </span>
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-xs text-muted-foreground border-b border-dashed border-muted-foreground/40">Est. Trading Fee</span>
+                <span className="text-xs text-muted-foreground border-b border-dashed border-muted-foreground/40">Est. Trading Fee{orderFee.label ? ` (${orderFee.label})` : ""}</span>
                 <span className="text-xs text-foreground tabular-nums">{estFee}</span>
               </div>
             </div>
 
-            {/* Order result banner */}
-            {orderResult && (
+            {/* Order result banner — FE01 evidence state, not just matched */}
+            {orderResult && (() => {
+              const evidence = classifyOrderSettlement({
+                matched: orderResult.matched,
+                settlementTxid: orderResult.txid,
+                explorerUrl: orderResult.explorerUrl,
+                settlement: { evidenceState: orderResult.evidenceState },
+              });
+              const copy = settlementEvidenceCopy(evidence.state);
+              const confirmed = evidence.state === "confirmed_onchain";
+              const pending = ["pending_confirmation", "htlc_pending", "broadcast_unconfirmed"].includes(evidence.state);
+              return (
               <div className={cn(
                 "rounded-xl border p-3 space-y-1",
-                orderResult.matched
+                confirmed
                   ? "bg-green-500/10 border-green-500/25"
-                  : "bg-blue-500/10 border-blue-500/25"
-              )}>
+                  : pending
+                    ? "bg-amber-500/10 border-amber-500/25"
+                    : "bg-blue-500/10 border-blue-500/25"
+              )} role="status">
                 <div className={cn(
                   "flex items-center gap-2 text-sm font-bold",
-                  orderResult.matched ? "text-green-400" : "text-blue-300"
+                  confirmed ? "text-green-400" : pending ? "text-amber-300" : "text-blue-300"
                 )}>
                   <CheckCircle2 size={15} className="shrink-0" />
-                  {orderResult.matched
-                    ? `${orderResult.side === "sell" ? "Sell" : "Buy"} Order Filled!`
-                    : `${orderResult.side === "sell" ? "Sell" : "Buy"} Order Open`}
+                  {evidence.state === "open"
+                    ? `${orderResult.side === "sell" ? "Sell" : "Buy"} Order Open`
+                    : copy.title}
                 </div>
                 <p className="text-xs text-muted-foreground leading-relaxed">
-                  {orderResult.matched
-                    ? (() => {
+                  {evidence.state === "open"
+                    ? `${orderResult.filledQty > 0 ? String(orderResult.filledQty) : ""} ${orderResult.base} in order book — waiting for a matching ${orderResult.side === "sell" ? "buyer" : "seller"}.`
+                    : (() => {
                         // All values from API fill payload — no wallet diff, no user-input price
                         const gross = orderResult.filledQty * orderResult.avgFillPrice;
                         const net   = gross - orderResult.fee;
-                        if (orderResult.side === "sell") {
-                          const creditedQty = net > 0 ? net.toFixed(2) : gross.toFixed(2);
-                          return isEvm
-                            ? `+${creditedQty} ${orderResult.quoteSymbol} settled on-chain to your wallet`
-                            : `+${creditedQty} ${orderResult.quoteSymbol} credited to your OrahDEX balance`;
-                        } else {
-                          const creditedQty = orderResult.filledQty > 0 ? orderResult.filledQty.toFixed(6) : "0";
-                          return isEvm
-                            ? `+${creditedQty} ${orderResult.base} settled on-chain to your wallet`
-                            : `+${creditedQty} ${orderResult.base} credited to your OrahDEX balance`;
+                        const creditedQty = orderResult.side === "sell"
+                          ? (net > 0 ? net.toFixed(2) : gross.toFixed(2))
+                          : (orderResult.filledQty > 0 ? orderResult.filledQty.toFixed(6) : "0");
+                        const creditedTok = orderResult.side === "sell" ? orderResult.quoteSymbol : orderResult.base;
+                        if (confirmed) return `+${creditedQty} ${creditedTok} settled on-chain to your wallet`;
+                        if (evidence.state === "local_record_only" || evidence.state === "ledger_recorded") {
+                          return `+${creditedQty} ${creditedTok} credited to your OrahDEX balance. ${copy.detail}`;
                         }
+                        return `${creditedQty} ${creditedTok} — ${copy.detail}`;
                       })()
-                    : `${orderResult.filledQty > 0 ? String(orderResult.filledQty) : ""} ${orderResult.base} in order book — waiting for a matching ${orderResult.side === "sell" ? "buyer" : "seller"}.`
                   }
                 </p>
-                {orderResult.matched && orderResult.txid && orderResult.explorerUrl && (
+                {evidence.txid && evidence.explorerUrl && (
                   <a
-                    href={orderResult.explorerUrl}
+                    href={evidence.explorerUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 text-[11px] text-primary hover:text-primary/80 font-medium"
                   >
-                    View on chain <Link2 size={12} />
+                    View settlement transaction <Link2 size={12} />
                   </a>
                 )}
 
                 {/* On-chain escrow lock — only for open orders on chains where escrow is deployed,
                     and only when the token address is known (unlisted tokens use sig-only proof). */}
-                {!orderResult.matched && escrowAvailable && hasEscrow(walletChainId ?? 0) && orderResult.tradeId && !escrowTx && !!resolveEscrowAsset(
+                {evidence.state === "open" && !orderResult.matched && escrowAvailable && hasEscrow(walletChainId ?? 0) && orderResult.tradeId && !escrowTx && !!resolveEscrowAsset(
                   walletChainId ?? 0,
                   orderResult.side as "buy" | "sell",
                   orderResult.base,
@@ -3521,7 +3569,8 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   </div>
                 )}
               </div>
-            )}
+              );
+            })()}
 
             {/* Error banner */}
             {orderError && (

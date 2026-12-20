@@ -1913,7 +1913,7 @@ function MintSheet({ post, onClose, initialMode = "buy" }: { post: Post; onClose
   const [, navigate] = useLocation();
 
   async function doMint() {
-    if (!NFT_PAID_ACTIONS_AVAILABLE) { if (mintPrice > 0 && !pendingTx) { setError(NFT_PAID_ACTIONS_UNAVAILABLE_MESSAGE); return; } }
+    if (!NFT_PAID_ACTIONS_AVAILABLE && mintPrice > 0 && !pendingTx) { setError(NFT_PAID_ACTIONS_UNAVAILABLE_MESSAGE); return; }
     if (!address) { navigate("/settings"); return; }
     if (!actorAddress) return;
     if (insufficientFunds && !pendingTx) return;
@@ -2485,7 +2485,7 @@ function CreateTab({ onSuccess }: { onSuccess: () => void }) {
       };
       const signed = await signSocialMutation(
         { apiBase: API, sign: (a, m) => signWalletMessage(a, provider ?? undefined, m) },
-        { address: creatorAddress, action: "post", context: buildPostContext(fields), actionLabel: "Publishing a post" },
+        { address: creatorAddress, action: "post", context: buildPostContext(fields), actionLabel: "Publishing an off-chain social post" },
       );
       const res = await fetch(`${API}/social/posts`, {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -2507,7 +2507,7 @@ function CreateTab({ onSuccess }: { onSuccess: () => void }) {
   if (success) return (
     <div className="flex flex-col items-center justify-center h-full py-20">
       <div className="text-6xl mb-4">✨</div>
-      <h3 className="text-xl font-bold mb-2" style={{ color: "var(--color-text)" }}>Post published</h3>
+      <h3 className="text-xl font-bold mb-2" style={{ color: "var(--color-text)" }}>Off-chain post published</h3>
       <p className="text-sm text-center px-6" style={{ color: "var(--color-text-secondary)" }}>
         This social post is recorded off-chain. No on-chain inscription is verified, and paid minting is unavailable.
       </p>
@@ -2642,7 +2642,7 @@ function CreateTab({ onSuccess }: { onSuccess: () => void }) {
           </div>
           {form.chain && (
             <p className="text-[10px] mt-1.5" style={{ color: "var(--color-text-secondary)" }}>
-              Posting on <span style={{ color: CHAIN_COLOR[form.chain] ?? "inherit", fontWeight: 700 }}>{CHAIN_LABEL[form.chain] ?? form.chain}</span> · mint currency: <span style={{ fontWeight: 700, color: "var(--color-text)" }}>{form.mintCurrency}</span>
+              Chain label (metadata only): <span style={{ color: CHAIN_COLOR[form.chain] ?? "inherit", fontWeight: 700 }}>{CHAIN_LABEL[form.chain] ?? form.chain}</span> · displayed price currency: <span style={{ fontWeight: 700, color: "var(--color-text)" }}>{form.mintCurrency}</span> — this does not post or mint on that chain.
             </p>
           )}
         </div>
@@ -2679,7 +2679,7 @@ function CreateTab({ onSuccess }: { onSuccess: () => void }) {
 
         {/* Multichain info */}
         <div className="rounded-xl p-3" style={{ background: "rgba(0,255,136,0.06)", border: "1px solid rgba(0,255,136,0.15)" }}>
-          <div className="text-xs font-bold mb-2" style={{ color: "var(--color-accent)" }}>🌐 Supported Chains</div>
+          <div className="text-xs font-bold mb-2" style={{ color: "var(--color-accent)" }}>🌐 Chain labels (metadata only)</div>
           <div className="flex flex-wrap gap-1.5">
             {CHAINS.map(c => <span key={c} className="text-[10px] px-2 py-0.5 rounded-full font-bold" style={{ background: `${CHAIN_COLOR[c]}20`, color: CHAIN_COLOR[c] }}>{c}</span>)}
           </div>
@@ -2694,7 +2694,7 @@ function CreateTab({ onSuccess }: { onSuccess: () => void }) {
           <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs"
                style={{ background: "rgba(255,170,0,0.12)", color: "#ffaa00" }}>
             <Lock size={13} />
-            <span>Connect a wallet to publish — you can still generate AI images now.</span>
+            <span>Connect a wallet to publish an off-chain social post — you can still generate AI images now.</span>
           </div>
         )}
 
@@ -2704,8 +2704,8 @@ function CreateTab({ onSuccess }: { onSuccess: () => void }) {
           {loading
             ? <div className="w-4 h-4 border-2 border-black/40 border-t-black rounded-full animate-spin" />
             : !address
-              ? <><Lock size={15} /> Connect Wallet to Publish</>
-              : <><Zap size={15} /> Publish free post</>
+              ? <><Lock size={15} /> Connect Wallet to Publish Off-Chain Post</>
+              : <><Zap size={15} /> Publish free off-chain social post</>
           }
         </button>
       </div>
