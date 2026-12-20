@@ -1,0 +1,17 @@
+diff --git a/index.js b/index.js
+--- a/index.js
++++ b/index.js
+@@ -1,8 +1,11 @@
+ 'use strict';
+ 
+ const path = require('path');
+-const { promisify } = require('util');
+-const glob = promisify(require('glob'));
++// glob >= 9 removed the callback API; the override pins glob 14
++// (security fix), whose glob() already returns a promise.
++const globModule = require('glob');
++const glob = (pattern, options) => globModule.glob(pattern, options);
++glob.sync = globModule.sync;
+ const minimatch = require('minimatch');
+ const { defaults } = require('@istanbuljs/schema');
+ const isOutsideDir = require('./is-outside-dir');
