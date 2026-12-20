@@ -5,7 +5,10 @@
  * funded unseeded addresses instead of silently under-crediting them.
  *
  * Dry-run by default. Writes require --confirm-seed-evm-baseline plus
- * database identity arguments; both modes verify identity and key ownership.
+ * database identity arguments and an explicit --minimum-wallet-rows sanity
+ * floor over evm_deposit_addresses (0 allowed only when explicitly passed;
+ * the per-address assignment/key checks still apply); both modes verify
+ * identity and key ownership.
  * Validates exactly one address assignment and owner match; refuses to overwrite an existing seeded row with a different
  * amount. Prints no secret material. Never run against production without
  * operator approval and a completed reconciliation.
@@ -13,8 +16,10 @@
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import {
+  parseMinimumWalletRowsArgument,
   readBsvDatabaseIdentity,
   requireExpectedBsvDatabaseIdentity,
+  requireMinimumWalletRowsAllowZero,
 } from "./bsv-database-identity.mjs";
 
 import { parseScaledDecimal, verifyEvmDepositKey } from "./quarantine-duplicate-rows.mjs";
@@ -55,12 +60,14 @@ export async function seedEvmDepositBaseline({
   pool,
   confirmed = false,
   expectedIdentity,
+  minimumWalletRows,
   evmSecret,
   ...args
 }) {
   const seed = validateSeedArguments(args);
   if (!pool?.connect) throw new Error("A PostgreSQL pool is required.");
   const expected = requireExpectedBsvDatabaseIdentity(expectedIdentity);
+  const floor = requireMinimumWalletRowsAllowZero(minimumWalletRows);
   if (typeof evmSecret !== "string" || !evmSecret.trim()) {
     throw new Error("EVM_WALLET_SECRET is required for address verification.");
   }
@@ -74,6 +81,14 @@ export async function seedEvmDepositBaseline({
     // Serializes operator writes with each other and the watcher (which
     // takes SHARE on the assignment table). Do not lock in read-only mode.
     if (confirmed) await client.query("LOCK TABLE evm_deposit_addresses IN SHARE ROW EXCLUSIVE MODE");
+    const { rows: [countRow] } = await client.query(
+      "SELECT COUNT(*)::text AS c FROM evm_deposit_addresses",
+    );
+    const walletRows = Number(countRow?.c);
+    if (!Number.isFinite(walletRows) || walletRows < floor) {
+      throw new Error("Refusing seed: wallet-row sanity floor failed for evm_deposit_addresses.");
+    }
+    const floorReport = { walletRows, minimumWalletRows: floor, walletRowFloorPassed: true };
     const { rows: owners } = await client.query(
       `SELECT user_wallet, encrypted_key FROM evm_deposit_addresses
        WHERE lower(deposit_address) = lower($1)`,
@@ -111,11 +126,11 @@ export async function seedEvmDepositBaseline({
         throw new Error("Refusing seed: a different seeded baseline already exists for this address and asset; reconcile manually.");
       }
       await client.query("COMMIT");
-      return { dryRun: !confirmed, seeded: false, alreadySeeded: true };
+      return { dryRun: !confirmed, seeded: false, alreadySeeded: true, ...floorReport };
     }
     if (!confirmed) {
       await client.query("COMMIT");
-      return { dryRun: true, seeded: false, alreadySeeded: false };
+      return { dryRun: true, seeded: false, alreadySeeded: false, ...floorReport };
     }
     const inserted = await client.query(
       `INSERT INTO evm_deposits_verified (tx_hash, chain_id, user_wallet, asset, amount, deposit_address)
@@ -128,7 +143,7 @@ export async function seedEvmDepositBaseline({
       throw new Error("Refusing seed: seeded baseline appeared concurrently; re-run dry-run and reconcile.");
     }
     await client.query("COMMIT");
-    return { dryRun: false, seeded: true, alreadySeeded: false };
+    return { dryRun: false, seeded: true, alreadySeeded: false, ...floorReport };
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
     throw err;
@@ -155,6 +170,7 @@ async function main() {
       pool,
       confirmed,
       evmSecret: process.env.EVM_WALLET_SECRET,
+      minimumWalletRows: parseMinimumWalletRowsArgument(process.argv),
       chainId: Number(getArgumentValue("--chain-id")),
       address: getArgumentValue("--address"),
       userWallet: getArgumentValue("--user-wallet"),
@@ -169,7 +185,8 @@ async function main() {
       },
     });
     console.log(
-      `dryRun=${result.dryRun} seeded=${result.seeded} alreadySeeded=${result.alreadySeeded}`,
+      `dryRun=${result.dryRun} seeded=${result.seeded} alreadySeeded=${result.alreadySeeded} `
+      + `walletRows=${result.walletRows} minimumWalletRows=${result.minimumWalletRows}`,
     );
   } finally {
     await pool.end();

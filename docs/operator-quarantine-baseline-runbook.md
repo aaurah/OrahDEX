@@ -124,7 +124,11 @@ re-run JSON, Operator Gates 0/0/0, and the date.
 
 Reconcile each address's on-chain history yourself first; the baseline is
 the historical total already accounted for, in **satoshis**. One address
-per run.
+per run. `--minimum-wallet-rows` must be explicit; `0` is allowed only as
+an explicit value (e.g. after all internal wallet rows were quarantined)
+and never waives the per-address internal wallet-row/key checks — an
+external address with no internal row still refuses
+`wallet-row-not-unique`.
 
 ```bash
 # 1. Dry-run (read-only). Expect status would_seed (or already_seeded).
@@ -178,11 +182,13 @@ until all gates close and a final re-audit passes.
 
 ## EVM baseline identifier and verification (both modes)
 
-The EVM seed tool requires all five expected database identity arguments and
+The EVM seed tool requires all five expected database identity arguments, an
+explicit `--minimum-wallet-rows` floor over `evm_deposit_addresses` (`0`
+allowed only when explicitly passed; assignment/key checks still apply), and
 `EVM_WALLET_SECRET` locally in both dry-run and confirmed mode. Dry-run uses a
 read-only repeatable-read transaction. The stored encrypted key must derive the
 assigned EVM address, and the exact decimal amount must fit NUMERIC(36,18).
-CLI stdout contains only dryRun/seeded/alreadySeeded booleans; errors are
+CLI stdout contains only dryRun/seeded/alreadySeeded booleans and row counts; errors are
 sanitized. Never share credentials.
 
 New seed keys are `sweep-seeded:{chainId}:{lowercase-address}:{asset}`; new
@@ -202,7 +208,7 @@ Example (independently reconciled local arguments; no real database in tests):
 node scripts/seed-evm-deposit-baseline.mjs \\
   --chain-id "$CHAIN_ID" --address "$DEPOSIT_ADDRESS" \\
   --user-wallet "$OWNER_WALLET" --asset "$NATIVE_ASSET" \\
-  --baseline "$RECONCILED_BASELINE" "${DB_ARGS[@]}"
+  --baseline "$RECONCILED_BASELINE" --minimum-wallet-rows "$MINIMUM_WALLET_ROWS" "${DB_ARGS[@]}"
 ```
 
 A confirmed write still requires separate approval and the explicit
