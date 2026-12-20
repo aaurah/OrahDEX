@@ -201,6 +201,8 @@ router.post("/social/posts", async (req, res) => {
 // single-use, and claim + supply increment + mint row commit atomically.
 // Free posts (mint_price 0) need only the signed minter.
 router.post("/social/posts/:id/mint", async (req, res) => {
+  // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
   try {
     const { minter, tx_hash } = req.body as Record<string, string>;
     if (!minter) { res.status(400).json({ error: "minter is required" }); return; }

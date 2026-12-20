@@ -311,6 +311,8 @@ router.get("/genesis/quote", (req, res) => {
 const MAX_GENESIS_USD     = 1_000_000_000;   // $1B per swap
 const MAX_GENESIS_TOKENS  = 1e12;
 router.post("/genesis/swap", (req, res) => {
+  // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
   const body = (req.body ?? {}) as Record<string, unknown>;
   const symbol = typeof body.symbol === "string" ? body.symbol : "";
   const side   = body.side;

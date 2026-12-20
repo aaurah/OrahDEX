@@ -67,6 +67,8 @@ router.get("/chains", (_req, res) => {
 // ── POST /api/settlement/evm/session ──────────────────────────────────────────
 
 router.post("/session", requireInternalToken, async (req, res) => {
+  // Legacy HTLC sessions are outside this escrow-only pilot.
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "Legacy HTLC settlement is disabled for the spot-only pilot." }); return; }
   try {
     const body = req.body as Partial<EvmHtlcSessionParams>;
 
@@ -140,6 +142,8 @@ router.get("/trade/:tradeId", async (req, res) => {
 // ── POST /api/settlement/evm/confirm-lock ─────────────────────────────────────
 
 router.post("/confirm-lock", async (req, res) => {
+  // Legacy HTLC sessions are outside this escrow-only pilot.
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "Legacy HTLC settlement is disabled for the spot-only pilot." }); return; }
   try {
     const { sessionId, side, txHash } = req.body as {
       sessionId?: string;

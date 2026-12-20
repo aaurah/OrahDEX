@@ -1,3 +1,4 @@
+import { spotPilotDecision } from "./spotTradingFlags.mjs";
 import {
   createPublicClient,
   createWalletClient,
@@ -914,6 +915,8 @@ export async function settleEvmOrderFill(params: {
   baseAmount: string | number;
   grossQuoteAmount: string | number;
 }, retainProof: (txHash: Hex) => Promise<void>): Promise<{ txHash: Hex; alreadySettled: boolean; feeAmount: string }> {
+  const pilot = spotPilotDecision(process.env);
+  if (!pilot.allowed) throw new Error(pilot.code ?? "Spot pilot is disabled");
   const config = await getEvmOrderbookEscrowConfig();
   if (!config.available) throw new Error("Ethereum order escrow is not available");
   const client = publicClient();
@@ -948,10 +951,12 @@ export async function settleEvmOrderFill(params: {
         args: [params.settlementId, params.buyOrderKey, params.sellOrderKey, baseAmount, grossQuoteAmount],
       }),
     });
+    if (!spotPilotDecision(process.env).allowed) throw new Error("Spot pilot is disabled before signing");
     const signed = await wallet.signTransaction(request);
     const expectedHash = keccak256(signed);
     // A DB failure here prevents broadcast. A failure after this point retains
     // both claims, even when the RPC's send response is lost.
+    if (!spotPilotDecision(process.env).allowed) throw new Error("Spot pilot is disabled before broadcast preparation");
     await retainProof(expectedHash);
     const actualHash = await wallet.sendRawTransaction({ serializedTransaction: signed });
     if (actualHash.toLowerCase() !== expectedHash.toLowerCase()) throw new Error("Unexpected settlement transaction hash");
