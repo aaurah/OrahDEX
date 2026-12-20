@@ -33,7 +33,9 @@
  */
 
 export type SocialChallengeAction =
-  | "follow" | "post" | "like" | "comment" | "follow-official";
+  | "follow" | "post" | "like" | "comment" | "follow-official"
+  | "social-mint" | "nft-list" | "nft-cancel-listing" | "nft-bid"
+  | "nft-buy" | "nft-accept-bid";
 
 export type SignMessageFn = (address: string, message: string) => Promise<string>;
 
@@ -232,7 +234,229 @@ export async function signSocialMutation(
   );
 }
 
+/* ── NFT mint / marketplace contexts (re-audit 15 B1) ───────────────────── */
+// Field-for-field mirrors of the backend recomputation in
+// routes/socialNft.ts (social-mint) and routes/nft.ts (nft-*). Prices must
+// be the exact strings the API returned for the post/listing — the backend
+// recomputes from its stored row, so reformatting ("0.010" vs "0.01")
+// would mismatch and fail after payment.
+
+export function buildSocialMintContext(params: {
+  postId: string;
+  minter: string;
+  txHash?: string | null;
+  mintPrice: string | number;
+  mintCurrency: string;
+  chain: string;
+}) {
+  const isPaid = parseFloat(String(params.mintPrice)) > 0;
+  return {
+    postId: params.postId,
+    minter: params.minter.toLowerCase(),
+    tx_hash: isPaid && params.txHash ? params.txHash.toLowerCase() : null,
+    mint_price: String(params.mintPrice),
+    mint_currency: params.mintCurrency,
+    chain: params.chain,
+  };
+}
+
+export function buildNftListContext(params: {
+  seller: string; nftId: string; collectionId?: string | null;
+  chain: string; price: string; currency: string;
+}) {
+  return {
+    seller: params.seller.toLowerCase(),
+    nftId: params.nftId,
+    collectionId: params.collectionId ?? "uncategorized",
+    chain: params.chain.toUpperCase(),
+    price: String(params.price),
+    currency: params.currency.toUpperCase(),
+  };
+}
+
+export function buildNftCancelListingContext(params: { seller: string; listingId: string }) {
+  return { seller: params.seller.toLowerCase(), listingId: params.listingId };
+}
+
+export function buildNftBidContext(params: {
+  bidder: string; nftId: string; collectionId?: string | null;
+  chain: string; price: string; currency: string;
+}) {
+  return {
+    bidder: params.bidder.toLowerCase(),
+    nftId: params.nftId,
+    collectionId: params.collectionId ?? null,
+    chain: params.chain.toUpperCase(),
+    price: String(params.price),
+    currency: params.currency.toUpperCase(),
+  };
+}
+
+export function buildNftBuyContext(params: {
+  buyer: string; listingId: string; nftId: string; seller: string;
+  price: string; currency: string; chain: string; txHash: string;
+}) {
+  return {
+    buyer: params.buyer.toLowerCase(),
+    listingId: params.listingId,
+    nftId: params.nftId,
+    seller: params.seller.toLowerCase(),
+    price: String(params.price),
+    currency: params.currency,
+    chain: params.chain,
+    tx_hash: params.txHash.toLowerCase(),
+  };
+}
+
+export function buildNftAcceptBidContext(params: {
+  seller: string; bidId: string; nftId: string; bidder: string;
+  price: string; currency: string; chain: string; txHash: string;
+}) {
+  return {
+    seller: params.seller.toLowerCase(),
+    bidId: params.bidId,
+    nftId: params.nftId,
+    bidder: params.bidder.toLowerCase(),
+    price: String(params.price),
+    currency: params.currency,
+    chain: params.chain,
+    tx_hash: params.txHash.toLowerCase(),
+  };
+}
+
+/* ── Paid mint / buy support matrix ─────────────────────────────────────── */
+// The backend verifies only native-currency EVM payments (sender, recipient,
+// value, chainId, freshness, single-use claim). Anything else fails closed
+// there — so the UI must refuse BEFORE taking payment, never after (B1).
+
+export const NFT_EVM_CHAIN_IDS: Record<string, number> = {
+  ETH: 1, BASE: 8453, ARB: 42161, OP: 10, BNB: 56, MATIC: 137, POL: 137, AVAX: 43114,
+};
+
+export const NFT_NATIVE_CURRENCY: Record<string, string> = {
+  ETH: "ETH", BASE: "ETH", ARB: "ETH", OP: "ETH",
+  BNB: "BNB", MATIC: "MATIC", POL: "MATIC", AVAX: "AVAX",
+};
+
+/**
+ * NFT01 hard disable (mirror of backend PAID_NFT_DISABLED, no env
+ * re-enable): new paid mints/listings/bids/buys must not start in the UI
+ * until settlement is atomic with a verified on-chain registry.
+ * Recovery retry of an already-paid tx remains available.
+ */
+export const PAID_NFT_DISABLED = true;
+export const PAID_NFT_DISABLED_REASON =
+  "Paid minting and marketplace trading are disabled until settlement is atomic and backed by a verified on-chain asset registry. No payment will be taken.";
+
+/** Confirmations the backend requires before claiming a payment.
+ *  Counted as head - txBlock + 1 on both sides (NFT06). */
+export const NFT_REQUIRED_CONFIRMATIONS: Record<string, number> = {
+  ETH: 6, BASE: 12, ARB: 12, OP: 12, BNB: 15, MATIC: 30, POL: 30, AVAX: 6,
+};
+
+export function requiredConfirmations(chain: string | null | undefined): number {
+  return NFT_REQUIRED_CONFIRMATIONS[String(chain ?? "").toUpperCase()] ?? 6;
+}
+
+export interface PaidNftSupport {
+  ok: boolean;
+  chainId?: number;
+  nativeCurrency?: string;
+  reason?: string;
+}
+
+/** Can a paid mint/buy on this chain+currency be verified by the backend? */
+export function paidNftSupport(chain: string | null | undefined, currency: string | null | undefined): PaidNftSupport {
+  const c = String(chain ?? "").toUpperCase();
+  const cur = String(currency ?? "").toUpperCase();
+  const chainId = NFT_EVM_CHAIN_IDS[c];
+  const native = NFT_NATIVE_CURRENCY[c];
+  if (!chainId || !native) {
+    return {
+      ok: false,
+      reason: `Paid mints/purchases on ${c || "this chain"} are not supported yet — ` +
+        "payment cannot be verified, so no payment will be taken. " +
+        "Only native-currency EVM chains (ETH, BASE, ARB, OP, BNB, MATIC, AVAX) are supported.",
+    };
+  }
+  if (cur !== native) {
+    return {
+      ok: false,
+      reason: `Only native ${native} payments on ${c} can be verified; ${cur || "this currency"} ` +
+        "payments are not supported, so no payment will be taken.",
+    };
+  }
+  return { ok: true, chainId, nativeCurrency: native };
+}
+
+/** Exact decimal-string → wei. Null when malformed or >18dp (never float). */
+export function decimalToWeiExact(value: string | number): bigint | null {
+  const text = typeof value === "number" ? String(value) : String(value ?? "").trim();
+  const m = /^(\d+)(?:\.(\d{1,18}))?$/.exec(text);
+  if (!m) return null;
+  const frac = (m[2] ?? "").padEnd(18, "0");
+  return BigInt(m[1]) * 10n ** 18n + BigInt(frac || "0");
+}
+
+/**
+ * B2 mirror: seeded demo / social-post listings have no deliverable asset.
+ * The UI must not offer Buy/Bid/List for them (backend refuses too).
+ */
+export function undeliverableListingReason(listing: {
+  id?: string; nftId?: string; collectionId?: string; seller?: string;
+} | null | undefined): string | null {
+  if (!listing) return "Listing unavailable.";
+  if (listing.collectionId === "social-posts") {
+    return "Social-post listings are disabled: a post has no transferable NFT record, so a sale cannot deliver anything to the buyer. No payment will be taken.";
+  }
+  const mockCollections = new Set([
+    "col-bayc", "col-punk", "col-azuki", "col-milady",
+    "col-ordinals", "col-keeperrelic", "col-pudgy", "col-clonex",
+  ]);
+  if (
+    (listing.nftId ?? "").startsWith("nft-col-") ||
+    (listing.id ?? "").startsWith("lst-nft-col-") ||
+    mockCollections.has(listing.collectionId ?? "") ||
+    /^0x0{38}0[1-9a-cA-C]$/.test(listing.seller ?? "")
+  ) {
+    return "This is a seeded demo listing with no real asset behind it; it cannot be bought or sold. No payment will be taken.";
+  }
+  return null;
+}
+
 /* ── Creator profile update/delete ──────────────────────────────────────── */
+
+export interface CreatorProfileFields {
+  username?: string | null;
+  bio?: string | null;
+  avatar_url?: string | null;
+  cover_url?: string | null;
+  website?: string | null;
+  twitter?: string | null;
+  instagram?: string | null;
+}
+
+export const CREATOR_PROFILE_FIELD_KEYS = [
+  "username", "bio", "avatar_url", "cover_url", "website", "twitter", "instagram",
+] as const;
+
+/**
+ * Canonical signed context for a profile update — field-for-field mirror
+ * of creatorProfileUpdateContext() in the api-server. Absent (leave
+ * alone), null/"" (explicit clear) and values (SHA-256 + length) are
+ * distinguished exactly as the update handler treats them. Pass the exact
+ * field object the update request body will carry.
+ */
+export function buildCreatorProfileContext(fields: CreatorProfileFields) {
+  const context: Record<string, unknown> = {};
+  for (const key of CREATOR_PROFILE_FIELD_KEYS) {
+    const v = fields?.[key];
+    if (v === undefined) context[key] = "absent";
+    else if (v === null || v === "") context[key] = null;
+    else context[key] = { sha256: sha256Hex(String(v)), length: String(v).length };
+  }
+  return context;
+}
 
 export async function signCreatorProfileAction(
   deps: ChallengeDeps,
@@ -240,13 +464,27 @@ export async function signCreatorProfileAction(
     address: string | null | undefined;
     action: "update" | "delete";
     actionLabel: string;
+    /** Exact fields the update body will carry — required for update (B4). */
+    fields?: CreatorProfileFields;
+    /** Delete confirmation the delete body will carry. */
+    confirm?: string;
   },
 ): Promise<SignedChallenge> {
   assertEvmActor(params.address, params.actionLabel);
+  if (params.action === "update" && !params.fields) {
+    throw new SignedChallengeError(
+      "Profile update fields are required to sign the challenge.",
+      "PROFILE_FIELDS_REQUIRED",
+    );
+  }
   return requestAndSign(
     deps,
     `/social/creators/${encodeURIComponent(params.address)}/challenge`,
-    { action: params.action },
+    params.action === "update"
+      // NFT09: only hash+length bindings leave the device for the
+      // challenge — never the raw avatar/cover image data.
+      ? { action: params.action, context: buildCreatorProfileContext(params.fields!) }
+      : { action: params.action, confirm: params.confirm ?? null },
     params.address,
     params.actionLabel,
   );

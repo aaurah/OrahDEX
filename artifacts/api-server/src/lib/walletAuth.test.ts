@@ -115,18 +115,23 @@ test("API rejects altered intents and unfunded orders without recording a fill",
 
 test("creator profile challenges bind action and are single-use", async () => {
   const account = privateKeyToAccount(generatePrivateKey());
+  const context = { confirm: "DELETE" };
   const challenge = issueCreatorProfileChallenge({
-    walletAddress: account.address, action: "delete",
+    walletAddress: account.address, action: "delete", context,
   });
   const signature = await account.signMessage({ message: challenge.message });
   assert.throws(() => verifyCreatorProfileSignature({
-    walletAddress: account.address, nonce: challenge.nonce, signature, action: "update",
+    walletAddress: account.address, nonce: challenge.nonce, signature, action: "update", context,
   }), /issued for 'delete'/);
-  assert.doesNotThrow(() => verifyCreatorProfileSignature({
-    walletAddress: account.address, nonce: challenge.nonce, signature, action: "delete",
-  }));
   assert.throws(() => verifyCreatorProfileSignature({
     walletAddress: account.address, nonce: challenge.nonce, signature, action: "delete",
+    context: { confirm: "yes" },
+  }), /context mismatch/);
+  assert.doesNotThrow(() => verifyCreatorProfileSignature({
+    walletAddress: account.address, nonce: challenge.nonce, signature, action: "delete", context,
+  }));
+  assert.throws(() => verifyCreatorProfileSignature({
+    walletAddress: account.address, nonce: challenge.nonce, signature, action: "delete", context,
   }), /expired or not found/);
 });
 

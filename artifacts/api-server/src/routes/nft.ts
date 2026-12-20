@@ -3,12 +3,14 @@ import { db, pool } from "@workspace/db";
 import {
   nftCollectionsTable, nftsTable, nftListingsTable, nftBidsTable, nftActivityTable,
 } from "@workspace/db/schema";
-import { eq, and, desc, asc } from "drizzle-orm";
+import { eq, and, desc, asc, inArray } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
-import { FALLBACK_PRICES } from "../lib/priceUpdater.js";
 import { requireSocialMutationAuth } from "../lib/socialMutationAuth.js";
-import { verifyNativeEvmPayment } from "../lib/evmPaymentVerify.js";
-import { claimPaymentTx, ensurePaymentTxClaimTable } from "../lib/paymentTxClaim.js";
+import {
+  listingDeliveryBlockReason, nftTradeBlockReason, paidNftBlockReason,
+  verifiedOnChainRegistryBlockReason, isMockCollection, isMockNft,
+  isMockBid, isMockActivity, isSeededMockListing,
+} from "../lib/nftListingGuard.mjs";
 
 // Re-audit 14 F-1: marketplace mutations were unauthenticated — seller/
 // buyer/bidder came from the body and buy rewrote ownership with no
@@ -20,15 +22,31 @@ import { claimPaymentTx, ensurePaymentTxClaimTable } from "../lib/paymentTxClaim
 // transaction that moves ownership. No verified payment, no transfer.
 const VALID_TX_HASH = /^0x[0-9a-fA-F]{64}$/;
 
-const router: IRouter = Router();
-const USD_PEGGED_CURRENCIES = new Set(["USD", "USDT", "USDC", "USDB", "USDBC", "USDC.E", "USDBE", "BUSD", "TUSD", "USDD"]);
-
-const VALID_EVM_ADDR = /^0x[0-9a-fA-F]{40}$/;
-const VALID_BSV_ADDR = /^[1-9A-HJ-NP-Za-km-z]{25,34}$/;
-function isValidAddress(addr: string): boolean {
-  return VALID_EVM_ADDR.test(addr) || VALID_BSV_ADDR.test(addr);
+// PR #92 NFT01/NFT04/NFT05: paid marketplace settlement is hard-disabled
+// (no env re-enable) until it is atomic and backed by a verified
+// on-chain registry. Listing/bid creation (purchase intents), buys and
+// bid-accepts refuse before any payment; the only paid path left is
+// idempotent recovery returning the original result for an
+// already-recorded payment tx (NFT02). Cancelling a listing stays open.
+function sendPaidDisabled(res: any, kind: string) {
+  res.status(503).json({ error: paidNftBlockReason(kind), code: "PAID_NFT_DISABLED" });
 }
 
+const router: IRouter = Router();
+
+/**
+ * NFT10 asset integrity: the set of listing.nftId values that have an
+ * actual nfts row. Browse endpoints must pass real existence to
+ * listingDeliveryBlockReason — assuming `true` surfaces listings with
+ * no transferable asset behind them.
+ */
+async function existingNftIds(listings: Array<{ nftId: string }>): Promise<Set<string>> {
+  const ids = [...new Set(listings.map(l => l.nftId).filter(Boolean))];
+  if (ids.length === 0) return new Set();
+  const rows = await db.select({ id: nftsTable.id }).from(nftsTable)
+    .where(inArray(nftsTable.id, ids));
+  return new Set(rows.map(r => r.id));
+}
 // Scope the "not available" guard to /nft/* paths only.
 // A blanket router.use() without a path prefix intercepts every request that
 // reaches this router (e.g. /bsv-status, /staking/providers) because Express
@@ -41,209 +59,43 @@ router.use((req, res, next) => {
   return next();
 });
 
-function uid(): string {
-  return crypto.randomUUID();
-}
-
-/* ── Seed helpers ─────────────────────────────────────────────────────────── */
-
-const MOCK_COLLECTIONS = [
-  {
-    id: "col-bayc",     name: "Bored Ape Yacht Club",        slug: "bayc",           chain: "ETH",
-    contractAddress: "0xBC4CA0EdA7647A8aB7C2061c2E118A18a936f13D",
-    description: "10,000 unique Bored Apes on Ethereum. Club membership card, digital identity, and more.",
-    imageUrl: "https://i.seadn.io/gae/Ju9CkWtV-1Okvf45wo8UctR-M9He2PjILP0oOvxE89AyiPPGtrR3gysu1Zgy0hjd2xKIgjJJtWIc0ybj4Vd7wv8t3pxDgmCknF?w=500&auto=format",
-    bannerUrl: "https://i.seadn.io/gae/i5dYZRkVCUK97bfprQ3WXyrT9BnLSZtVKGJlKQ919uaUB0sxbngVCioaiyu9r5d5Ra1rcHRx3E-bn5eRFe7U3GA97wwNtna3iFbr?w=500&auto=format",
-    category: "pfp", floorPrice: "14.2", floorCurrency: "ETH", volume24h: "1820.4",
-    volumeTotal: "948200", totalSupply: 10000, holders: 5612, isVerified: true,
-  },
-  {
-    id: "col-punk",     name: "CryptoPunks",                 slug: "cryptopunks",    chain: "ETH",
-    contractAddress: "0xb47e3cd837dDF8e4c57F05d70Ab865de6e193BBB",
-    description: "10,000 uniquely generated characters. One of the earliest NFT projects on Ethereum.",
-    imageUrl: "https://i.seadn.io/gae/BdxvLseXcfl57BiuQcQYdJ64v-aI8din7WPk0Pgo3qQFhAUH-B6i-dCqqc_mCkRIzULmwzwecnohLhrcH8A9mpWIZqA7ygc52Sr81hE?w=500&auto=format",
-    bannerUrl: "https://i.seadn.io/gae/Uihslg5dkJvbijJy1cGJc1_uD51z_RkQV8yY_ULDiMlR2mXqGJDJ2bSIQaVZhJ14vu_nxqCzO6HXqU3n28mFT4IrWZMNi1u?w=500&auto=format",
-    category: "pfp", floorPrice: "46.5", floorCurrency: "ETH", volume24h: "3140",
-    volumeTotal: "2180000", totalSupply: 10000, holders: 3512, isVerified: true,
-  },
-  {
-    id: "col-azuki",    name: "Azuki",                       slug: "azuki",          chain: "ETH",
-    contractAddress: "0xED5AF388653567Af2F388E6224dC7C4b3241C544",
-    description: "A brand for the metaverse. Built by a small team with a big vision.",
-    imageUrl: "https://i.seadn.io/gae/H8jOCJuQokNqGBpkBN5wk1oZwO7LM8bNnrX6rfkQ69nCTCy3qhpHAeGqnlPvDfq0tDYmXBL3Lnb_Qx1GVMPkTD?w=500&auto=format",
-    bannerUrl: "https://i.seadn.io/gae/O0XkiR_Z2--OPa_RA6FhXrR16yBOgIJqed3zAYFsbl7GFM0rFjlVb4sqD7kSaZP4KWFOIHjjHpAQJjCTfH19xVr_7kHc3O-?w=500&auto=format",
-    category: "pfp", floorPrice: "3.82", floorCurrency: "ETH", volume24h: "412",
-    volumeTotal: "98700", totalSupply: 10000, holders: 4820, isVerified: true,
-  },
-  {
-    id: "col-milady",   name: "Milady Maker",                slug: "milady",         chain: "ETH",
-    contractAddress: "0x5Af0D9827E0c53E4799BB226655A1de152A425a5",
-    description: "Milady Maker is a collection of 10,000 generative pfpNFTs in the neochibi aesthetic.",
-    imageUrl: "https://i.seadn.io/gae/a_frplnavZA9g4vN3SboJ4NkD3cM8Wp18HMdhlq4Ao8LHnAcTCH7NN5l0e0X9Kb5bOl3EYcXvhJKWLT5hhDJnHFfT97Tl5-hC0?w=500&auto=format",
-    bannerUrl: "https://i.seadn.io/gae/7-USWLR9zzVKJOaxNLMVOULpI3vP6-aRJJ9MO9GGKhHBpSGS1MiU2NAtQAEZ0kOUZKL3TIiIUJXqU8g-rq5oJj7Zl9N_f0?w=500&auto=format",
-    category: "pfp", floorPrice: "1.24", floorCurrency: "ETH", volume24h: "180",
-    volumeTotal: "24600", totalSupply: 10000, holders: 3950, isVerified: true,
-  },
-  {
-    id: "col-ordinals", name: "Bitcoin Ordinals Genesis",    slug: "ordinals-genesis", chain: "BSV",
-    contractAddress: null,
-    description: "The first series of inscribed relics on BSV — proof-of-existence artifacts for the OrahDEX genesis epoch.",
-    imageUrl: "https://i.seadn.io/gae/yNi-XdGxsgQCPpqSio4o31ygAV6wURdIdInWRcFIl46UDNn5NVIT3gxvEL669OVmuORexPloJjKFLhr0a5jDqTl_bqXRXwm?w=500&auto=format",
-    bannerUrl: "https://i.seadn.io/gae/lHexKRMpw-aoSyB1WdFBff5yfANLReFxpYLoDl-KGSnMSmoXWijkMbZKSIQ1532MHf6DVbWObhH0yFdoVJLPT5yeBTZ?w=500&auto=format",
-    category: "relics", floorPrice: "0.24", floorCurrency: "BSV", volume24h: "18.4",
-    volumeTotal: "1240", totalSupply: 1000, holders: 420, isVerified: true,
-  },
-  {
-    id: "col-keeperrelic", name: "Keeper Relics",           slug: "keeper-relics",  chain: "BSV",
-    contractAddress: null,
-    description: "Mythic keeper identity tokens — evolve with on-chain actions, unlock AMM boosts and governance weight.",
-    imageUrl: "https://i.seadn.io/gae/Ju9CkWtV-1Okvf45wo8UctR-M9He2PjILP0oOvxE89AyiPPGtrR3gysu1Zgy0hjd2xKIgjJJtWIc0ybj4Vd7wv8t3pxDgmCknF?w=500&auto=format",
-    bannerUrl: "https://i.seadn.io/gae/i5dYZRkVCUK97bfprQ3WXyrT9BnLSZtVKGJlKQ919uaUB0sxbngVCioaiyu9r5d5Ra1rcHRx3E-bn5eRFe7U3GA97wwNtna3iFbr?w=500&auto=format",
-    category: "relics", floorPrice: "1.08", floorCurrency: "BSV", volume24h: "42",
-    volumeTotal: "3800", totalSupply: 500, holders: 210, isVerified: true,
-  },
-  {
-    id: "col-pudgy",    name: "Pudgy Penguins",              slug: "pudgy-penguins", chain: "ETH",
-    contractAddress: "0xBd3531dA5CF5857e7CfAA92426877b022e612cf8",
-    description: "A collection of 8,888 NFTs. Spreading good vibes through warmth and love.",
-    imageUrl: "https://i.seadn.io/gae/yNi-XdGxsgQCPpqSio4o31ygAV6wURdIdInWRcFIl46UDNn5NVIT3gxvEL669OVmuORexPloJjKFLhr0a5jDqTl_bqXRXwm?w=500&auto=format",
-    bannerUrl: "https://i.seadn.io/gae/lHexKRMpw-aoSyB1WdFBff5yfANLReFxpYLoDl-KGSnMSmoXWijkMbZKSIQ1532MHf6DVbWObhH0yFdoVJLPT5yeBTZ?w=500&auto=format",
-    category: "pfp", floorPrice: "8.45", floorCurrency: "ETH", volume24h: "892",
-    volumeTotal: "214000", totalSupply: 8888, holders: 4320, isVerified: true,
-  },
-  {
-    id: "col-clonex",   name: "Clone X",                    slug: "clone-x",        chain: "ETH",
-    contractAddress: "0x49cF6f5d44E70224e2E23fDcdd2C053F30aDA28B",
-    description: "20,000 next-gen Avatars, by RTFKT and Takashi Murakami.",
-    imageUrl: "https://i.seadn.io/gae/XN0XuD8Uh3jyRWNtPTFeXJg_ht8m5ofDx6aHhe0NjKActSH-kOuDDCFMtskgzQf2FcNkOiH9MKlazJPp2-e48bZfX0?w=500&auto=format",
-    bannerUrl: "https://i.seadn.io/gae/4jIPyFNR5e6xVDZBHUMrV0mUKQMg_V9QRGI7tkDXfD6ZT_cxA6Z9uT5vJk83wGT26R3zMF3P3E7k8_z4JjPvWJqy?w=500&auto=format",
-    category: "avatar", floorPrice: "1.98", floorCurrency: "ETH", volume24h: "340",
-    volumeTotal: "136000", totalSupply: 20000, holders: 9840, isVerified: true,
-  },
-];
-
-/* Seed NFT mock items for a given collection */
-function mockNftsForCollection(colId: string, chain: string, contract: string | null, n = 12) {
-  const seeds = [
-    { suffix: "#1", rare: "Legendary", rank: 1 },
-    { suffix: "#12", rare: "Epic", rank: 42 },
-    { suffix: "#88", rare: "Rare", rank: 180 },
-    { suffix: "#142", rare: "Uncommon", rank: 560 },
-    { suffix: "#303", rare: "Common", rank: 1200 },
-    { suffix: "#404", rare: "Common", rank: 2400 },
-    { suffix: "#500", rare: "Uncommon", rank: 780 },
-    { suffix: "#666", rare: "Rare", rank: 320 },
-    { suffix: "#777", rare: "Epic", rank: 65 },
-    { suffix: "#888", rare: "Rare", rank: 450 },
-    { suffix: "#999", rare: "Legendary", rank: 8 },
-    { suffix: "#1024", rare: "Common", rank: 3100 },
-  ];
-  const colInfo = MOCK_COLLECTIONS.find(c => c.id === colId);
-  const imageBase = colInfo?.imageUrl ?? "https://picsum.photos/seed/nft/400/400";
-
-  // Stable deterministic placeholder owners — not real addresses, clearly labelled
-  const PLACEHOLDER_OWNERS = [
-    "0x0000000000000000000000000000000000000001",
-    "0x0000000000000000000000000000000000000002",
-    "0x0000000000000000000000000000000000000003",
-    "0x0000000000000000000000000000000000000004",
-    "0x0000000000000000000000000000000000000005",
-    "0x0000000000000000000000000000000000000006",
-    "0x0000000000000000000000000000000000000007",
-    "0x0000000000000000000000000000000000000008",
-    "0x0000000000000000000000000000000000000009",
-    "0x000000000000000000000000000000000000000a",
-    "0x000000000000000000000000000000000000000b",
-    "0x000000000000000000000000000000000000000c",
-  ];
-  const LAST_SALE_MULTIPLIERS = [0.80, 0.85, 0.90, 0.95, 1.00, 1.05, 0.88, 0.92, 0.97, 1.02, 1.10, 1.15];
-
-  return seeds.slice(0, n).map((s, i) => ({
-    id: `nft-${colId}-${i}`,
-    collectionId: colId,
-    chain,
-    contractAddress: contract,
-    tokenId: s.suffix.replace("#", ""),
-    name: `${colInfo?.name ?? "NFT"} ${s.suffix}`,
-    description: `Unique piece from the ${colInfo?.name ?? "collection"} universe.`,
-    imageUrl: imageBase,
-    traits: JSON.stringify([
-      { trait_type: "Background", value: ["Blue", "Red", "Gold", "Purple", "Green"][i % 5] },
-      { trait_type: "Eyes", value: ["Laser", "Sleepy", "Wide", "Pixel", "X"][i % 5] },
-      { trait_type: "Mouth", value: ["Grin", "Frown", "Bored", "Gag", "Smile"][i % 5] },
-      { trait_type: "Hat", value: ["Crown", "Cap", "None", "Halo", "Helmet"][i % 5] },
-    ]),
-    rarity: s.rare,
-    rarityRank: s.rank,
-    lastSalePrice: String((parseFloat(colInfo?.floorPrice ?? "1") * LAST_SALE_MULTIPLIERS[i]!).toFixed(4)),
-    lastSaleCurrency: colInfo?.floorCurrency ?? "ETH",
-    isWrapped: false,
-    nativeChain: chain,
-    owner: PLACEHOLDER_OWNERS[i] ?? "0x0000000000000000000000000000000000000001",
-  }));
-}
-
-function mockListings(nfts: ReturnType<typeof mockNftsForCollection>, col: typeof MOCK_COLLECTIONS[0]) {
-  return nfts.slice(0, 6).map((nft, i) => ({
-    id: `lst-${nft.id}`,
-    nftId: nft.id,
-    collectionId: col.id,
-    seller: nft.owner!,
-    chain: col.chain,
-    price: String((parseFloat(col.floorPrice) * (1 + i * 0.05)).toFixed(4)),
-    currency: col.floorCurrency,
-    priceUsd: String((parseFloat(col.floorPrice) * (1 + i * 0.05) * 1800).toFixed(2)),
-    status: "active",
-  }));
-}
-
-function mockActivity(col: typeof MOCK_COLLECTIONS[0], n = 8) {
-  const types = ["sale", "listing", "bid", "transfer"];
-  const PRICE_MULTIPLIERS = [0.90, 0.95, 1.00, 1.05, 0.92, 0.98, 1.03, 1.10];
-  return Array.from({ length: n }, (_, i) => ({
-    id: `act-${col.id}-${i}`,
-    nftId: `nft-${col.id}-${i % 4}`,
-    collectionId: col.id,
-    type: types[i % types.length],
-    fromAddress: `0x000000000000000000000000000000000000000${(i + 1).toString(16)}`,
-    toAddress:   `0x00000000000000000000000000000000000000${((i + 5) % 16).toString(16).padStart(2, "0")}`,
-    price: String((parseFloat(col.floorPrice) * PRICE_MULTIPLIERS[i % PRICE_MULTIPLIERS.length]!).toFixed(4)),
-    currency: col.floorCurrency,
-    priceUsd: String((parseFloat(col.floorPrice) * 1800 * PRICE_MULTIPLIERS[i % PRICE_MULTIPLIERS.length]!).toFixed(2)),
-    txHash: null,  // mock activity — no real txhash
-    chain: col.chain,
-  }));
-}
-
-/* ── Ensure tables have seed data ─────────────────────────────────────────── */
 let seeded = false;
 
 async function ensureSeeded() {
-  if (seeded) return;
+  // Mock seed data is no longer created at all: seeded collections/NFTs
+  // presented fake floors/volumes/owners as a live marketplace, and
+  // seeded listings could be bought with real payment for no delivery.
+  // Existing seeded rows are display-only and their listings are purged
+  // by purgeUndeliverableListings(); a fresh database starts empty.
+  seeded = true;
+}
+
+let purgedUndeliverable = false;
+
+/**
+ * B2 purge: cancel every still-active seeded-mock / social-post listing
+ * (and bids on seeded NFTs) left in the database, once per process.
+ * Individual handlers also refuse these rows, so a failed purge never
+ * re-opens a sale — it only leaves dead rows visible until the next run.
+ */
+async function purgeUndeliverableListings(): Promise<void> {
+  if (purgedUndeliverable) return;
   try {
-    const existing = await db.select({ id: nftCollectionsTable.id }).from(nftCollectionsTable).limit(1);
-    if (existing.length > 0) { seeded = true; return; }
-
-    for (const col of MOCK_COLLECTIONS) {
-      await db.insert(nftCollectionsTable).values(col as any).onConflictDoNothing();
-
-      const nfts = mockNftsForCollection(col.id, col.chain, col.contractAddress);
-      for (const nft of nfts) {
-        await db.insert(nftsTable).values(nft as any).onConflictDoNothing();
-      }
-      const listings = mockListings(nfts, col);
-      for (const lst of listings) {
-        await db.insert(nftListingsTable).values(lst as any).onConflictDoNothing();
-      }
-      const activities = mockActivity(col);
-      for (const act of activities) {
-        await db.insert(nftActivityTable).values(act as any).onConflictDoNothing();
-      }
-    }
-    seeded = true;
-    logger.info("NFT collections seeded");
+    await pool.query(
+      `UPDATE nft_listings SET status = 'cancelled'
+        WHERE status = 'active'
+          AND (collection_id = 'social-posts'
+            OR nft_id LIKE 'nft-col-%'
+            OR id LIKE 'lst-nft-col-%'
+            OR seller ~ '^0x0{38}0[1-9a-cA-C]$')`,
+    );
+    await pool.query(
+      `UPDATE nft_bids SET status = 'cancelled'
+        WHERE status = 'active' AND nft_id LIKE 'nft-col-%'`,
+    );
+    purgedUndeliverable = true;
   } catch (err: any) {
-    logger.warn({ err: err?.message }, "NFT seed failed");
+    logger.warn({ err: err?.message }, "NFT undeliverable-listing purge failed");
   }
 }
 
@@ -255,6 +107,7 @@ router.get("/nft/collections", async (req, res) => {
   try {
     const { chain, category, q } = req.query as Record<string, string>;
     let rows = await db.select().from(nftCollectionsTable).orderBy(desc(nftCollectionsTable.volume24h)).limit(200);
+    rows = rows.filter(r => !isMockCollection(r)); // NFT10
 
     if (chain)    rows = rows.filter(r => r.chain.toUpperCase() === chain.toUpperCase());
     if (category) rows = rows.filter(r => r.category === category);
@@ -263,8 +116,8 @@ router.get("/nft/collections", async (req, res) => {
     res.json({
       collections: rows,
       total: rows.length,
-      dataSource: "seeded",
-      dataSourceNote: "Collection metadata is seeded from a curated static list. Prices, volumes, and floor values are illustrative and not live market data.",
+      dataSource: "registry",
+      dataSourceNote: "Only non-demo collections are listed. Paid marketplace trading is disabled until atomic settlement with a verified on-chain registry exists.",
     });
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });
@@ -277,22 +130,25 @@ router.get("/nft/collections/:slug", async (req, res) => {
   try {
     const [col] = await db.select().from(nftCollectionsTable)
       .where(eq(nftCollectionsTable.slug, req.params.slug));
-    if (!col) { res.status(404).json({ error: "Collection not found" }); return; }
+    if (!col || isMockCollection(col)) { res.status(404).json({ error: "Collection not found" }); return; }
 
-    const nfts = await db.select().from(nftsTable)
+    const nfts = (await db.select().from(nftsTable)
       .where(eq(nftsTable.collectionId, col.id))
       .orderBy(asc(nftsTable.rarityRank))
-      .limit(50);
+      .limit(50)).filter(r => !isMockNft(r));
 
-    const listings = await db.select().from(nftListingsTable)
+    const rawListings = await db.select().from(nftListingsTable)
       .where(and(eq(nftListingsTable.collectionId, col.id), eq(nftListingsTable.status, "active")))
       .orderBy(asc(nftListingsTable.price))
       .limit(20);
+    const colAssetIds = await existingNftIds(rawListings);
+    const listings = rawListings.filter(r =>
+      !isSeededMockListing(r) && !listingDeliveryBlockReason(r, colAssetIds.has(r.nftId)));
 
-    const activity = await db.select().from(nftActivityTable)
+    const activity = (await db.select().from(nftActivityTable)
       .where(eq(nftActivityTable.collectionId, col.id))
       .orderBy(desc(nftActivityTable.createdAt))
-      .limit(20);
+      .limit(20)).filter(r => !isMockActivity(r));
 
     res.json({ collection: col, nfts, listings, activity });
   } catch (err: any) {
@@ -309,6 +165,7 @@ router.get("/nft/items", async (req, res) => {
     let rows = await db.select().from(nftsTable)
       .orderBy(sort === "price" ? desc(nftsTable.lastSalePrice) : asc(nftsTable.rarityRank))
       .limit(100);
+    rows = rows.filter(r => !isMockNft(r)); // NFT10
 
     if (chain)        rows = rows.filter(r => r.chain.toUpperCase() === chain.toUpperCase());
     if (collectionId) rows = rows.filter(r => r.collectionId === collectionId);
@@ -325,27 +182,27 @@ router.get("/nft/items/:id", async (req, res) => {
   await ensureSeeded();
   try {
     const [nft] = await db.select().from(nftsTable).where(eq(nftsTable.id, req.params.id));
-    if (!nft) { res.status(404).json({ error: "NFT not found" }); return; }
+    if (!nft || isMockNft(nft)) { res.status(404).json({ error: "NFT not found" }); return; }
 
     const [col] = await db.select().from(nftCollectionsTable)
       .where(eq(nftCollectionsTable.id, nft.collectionId));
 
-    const listings = await db.select().from(nftListingsTable)
+    const listings = (await db.select().from(nftListingsTable)
       .where(and(eq(nftListingsTable.nftId, nft.id), eq(nftListingsTable.status, "active")))
       .orderBy(asc(nftListingsTable.price))
-      .limit(20);
+      .limit(20)).filter(r => !isSeededMockListing(r));
 
-    const bids = await db.select().from(nftBidsTable)
+    const bids = (await db.select().from(nftBidsTable)
       .where(and(eq(nftBidsTable.nftId, nft.id), eq(nftBidsTable.status, "active")))
       .orderBy(desc(nftBidsTable.price))
-      .limit(20);
+      .limit(20)).filter(r => !isMockBid(r));
 
-    const activity = await db.select().from(nftActivityTable)
+    const activity = (await db.select().from(nftActivityTable)
       .where(eq(nftActivityTable.nftId, nft.id))
       .orderBy(desc(nftActivityTable.createdAt))
-      .limit(20);
+      .limit(20)).filter(r => !isMockActivity(r));
 
-    res.json({ nft, collection: col ?? null, listings, bids, activity });
+    res.json({ nft, collection: col && !isMockCollection(col) ? col : null, listings, bids, activity });
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });
   }
@@ -354,6 +211,7 @@ router.get("/nft/items/:id", async (req, res) => {
 /* GET /nft/listings — active marketplace listings */
 router.get("/nft/listings", async (req, res) => {
   await ensureSeeded();
+  await purgeUndeliverableListings();
   try {
     const { chain, collectionId } = req.query as Record<string, string>;
     let rows = await db.select().from(nftListingsTable)
@@ -361,6 +219,10 @@ router.get("/nft/listings", async (req, res) => {
       .orderBy(asc(nftListingsTable.price))
       .limit(100);
 
+    // Belt-and-braces: never surface an undeliverable listing for sale,
+    // even if the purge above could not run.
+    const assetIds = await existingNftIds(rows);
+    rows = rows.filter(r => !listingDeliveryBlockReason(r, assetIds.has(r.nftId)));
     if (chain)        rows = rows.filter(r => r.chain.toUpperCase() === chain.toUpperCase());
     if (collectionId) rows = rows.filter(r => r.collectionId === collectionId);
 
@@ -370,80 +232,34 @@ router.get("/nft/listings", async (req, res) => {
   }
 });
 
-/* POST /nft/listings — create listing (signed seller, must own asset) */
+/* POST /nft/listings — NFT01/NFT05: listing creation is a purchase
+   intent for a paid trade that cannot settle atomically or deliver a
+   verified on-chain asset, so it is hard-disabled before signature or
+   payment. Undeliverable/unverified assets get their specific refusal. */
 router.post("/nft/listings", async (req, res) => {
   // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
   if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
   try {
-    const {
-      nftId, post_id, collectionId, seller, chain, price, price_bsv, currency, mint_currency,
-    } = req.body as Record<string, string>;
+    const { nftId, post_id, collectionId } = req.body as Record<string, string>;
     const normalizedNftId = nftId ?? post_id;
     const normalizedCollectionId = collectionId ?? (post_id ? "social-posts" : undefined);
-    const normalizedPrice = price ?? price_bsv;
-    const normalizedCurrency = (currency ?? mint_currency ?? "BSV").toUpperCase();
-    const normalizedChain = (chain ?? "BSV").toUpperCase();
-    if (!normalizedNftId || !seller || !normalizedPrice) {
-      res.status(400).json({ error: "seller plus (nftId or post_id) and (price or price_bsv) are required" }); return;
-    }
-    const parsedPrice = parseFloat(normalizedPrice);
-    if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) {
-      res.status(400).json({ error: "price must be a positive number" }); return;
-    }
-    if (!requireSocialMutationAuth(req, res, seller, "nft-list", {
-      seller: seller.toLowerCase(), nftId: normalizedNftId,
-      collectionId: normalizedCollectionId ?? "uncategorized",
-      chain: normalizedChain, price: String(normalizedPrice), currency: normalizedCurrency,
-    })) return;
-
-    // Seller must own the asset being listed (NFT row or social post).
-    const [nft] = await db.select().from(nftsTable).where(eq(nftsTable.id, normalizedNftId));
-    if (nft) {
-      if ((nft.owner ?? "").toLowerCase() !== seller.toLowerCase()) {
-        res.status(403).json({ error: "Only the NFT owner can list it" }); return;
-      }
-    } else {
-      const { rows: posts } = await pool.query(
-        "SELECT creator FROM social_posts WHERE id = $1", [normalizedNftId],
-      ).catch(() => ({ rows: [] as any[] }));
-      if (!posts.length) { res.status(404).json({ error: "NFT not found" }); return; }
-      if (String(posts[0].creator ?? "").toLowerCase() !== seller.toLowerCase()) {
-        res.status(403).json({ error: "Only the post creator can list it" }); return;
-      }
-    }
-
-    const quoteUsd = FALLBACK_PRICES[normalizedCurrency]
-      ?? (USD_PEGGED_CURRENCIES.has(normalizedCurrency) ? 1 : null);
-    if (!quoteUsd) {
-      res.status(400).json({ error: `Unsupported listing currency: ${normalizedCurrency}` }); return;
-    }
-    const priceUsd = String((parsedPrice * quoteUsd).toFixed(2));
-
-    const [listing] = await db.insert(nftListingsTable).values({
-      id: uid(),
-      nftId: normalizedNftId,
-      collectionId: normalizedCollectionId ?? "uncategorized",
-      seller: seller.toLowerCase(),
-      chain: normalizedChain,
-      price: String(normalizedPrice),
-      currency: normalizedCurrency,
-      priceUsd,
-      status: "active",
-    }).returning();
-
-    await db.insert(nftActivityTable).values({
-      id: uid(),
-      nftId: normalizedNftId,
-      collectionId: normalizedCollectionId ?? "uncategorized",
-      type: "listing",
-      fromAddress: seller.toLowerCase(),
-      price: String(normalizedPrice),
-      currency: normalizedCurrency,
-      priceUsd,
-      chain: normalizedChain,
+    const earlyBlock = nftTradeBlockReason({
+      nftId: normalizedNftId, collectionId: normalizedCollectionId,
     });
-
-    res.json({ success: true, listing });
+    if (earlyBlock) {
+      res.status(403).json({ error: earlyBlock, code: "UNDELIVERABLE_LISTING" }); return;
+    }
+    if (normalizedNftId) {
+      const [nft] = await db.select().from(nftsTable).where(eq(nftsTable.id, normalizedNftId));
+      const [col] = nft
+        ? await db.select().from(nftCollectionsTable).where(eq(nftCollectionsTable.id, nft.collectionId))
+        : [undefined];
+      const registryBlock = verifiedOnChainRegistryBlockReason(nft, col);
+      if (registryBlock) {
+        res.status(403).json({ error: registryBlock, code: "UNVERIFIED_REGISTRY" }); return;
+      }
+    }
+    sendPaidDisabled(res, "marketplace listing");
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });
   }
@@ -473,43 +289,29 @@ router.delete("/nft/listings/:id", async (req, res) => {
   }
 });
 
-/* POST /nft/bids — place bid (signed bidder; bid is an intent, accept
-   requires the bidder's verified payment tx — see accept handler) */
+/* POST /nft/bids — NFT05: a bid is a purchase intent; with paid
+   settlement hard-disabled it must not be created (accepting it could
+   never deliver). Refused before signature; no payment is taken. */
 router.post("/nft/bids", async (req, res) => {
   // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
   if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
   try {
-    const { nftId, collectionId, bidder, chain, price, currency } = req.body as Record<string, string>;
-    if (!nftId || !bidder || !price) {
-      res.status(400).json({ error: "nftId, bidder, price are required" }); return;
+    const { nftId, collectionId } = req.body as Record<string, string>;
+    const bidBlock = nftTradeBlockReason({ nftId, collectionId });
+    if (bidBlock) {
+      res.status(403).json({ error: bidBlock, code: "UNDELIVERABLE_LISTING" }); return;
     }
-    const parsedBidPrice = parseFloat(price);
-    if (!Number.isFinite(parsedBidPrice) || parsedBidPrice <= 0) {
-      res.status(400).json({ error: "price must be a positive number" }); return;
+    if (nftId) {
+      const [nft] = await db.select().from(nftsTable).where(eq(nftsTable.id, nftId));
+      const [col] = nft
+        ? await db.select().from(nftCollectionsTable).where(eq(nftCollectionsTable.id, nft.collectionId))
+        : [undefined];
+      const registryBlock = verifiedOnChainRegistryBlockReason(nft, col);
+      if (registryBlock) {
+        res.status(403).json({ error: registryBlock, code: "UNVERIFIED_REGISTRY" }); return;
+      }
     }
-    const normalizedCurrency = (currency ?? "ETH").toUpperCase();
-    const normalizedChain = (chain ?? "ETH").toUpperCase();
-    if (!requireSocialMutationAuth(req, res, bidder, "nft-bid", {
-      bidder: bidder.toLowerCase(), nftId, collectionId: collectionId ?? null,
-      chain: normalizedChain, price: String(price), currency: normalizedCurrency,
-    })) return;
-
-    const quoteUsd = FALLBACK_PRICES[normalizedCurrency]
-      ?? (USD_PEGGED_CURRENCIES.has(normalizedCurrency) ? 1 : null)
-      ?? 1;
-    const priceUsd = String((parsedBidPrice * quoteUsd).toFixed(2));
-
-    const [bid] = await db.insert(nftBidsTable).values({
-      id: uid(), nftId, collectionId, bidder: bidder.toLowerCase(), chain: normalizedChain,
-      price: String(price), currency: normalizedCurrency, priceUsd, status: "active",
-    }).returning();
-
-    await db.insert(nftActivityTable).values({
-      id: uid(), nftId, collectionId, type: "bid", fromAddress: bidder.toLowerCase(),
-      price: String(price), currency: normalizedCurrency, priceUsd, chain: normalizedChain,
-    });
-
-    res.json({ success: true, bid });
+    sendPaidDisabled(res, "marketplace bidding");
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });
   }
@@ -533,14 +335,21 @@ router.get("/nft/portfolio/:address", async (req, res) => {
       .where(and(eq(nftBidsTable.bidder, address.toLowerCase()), eq(nftBidsTable.status, "active")))
       .limit(50);
 
-    res.json({ owned, myListings, myBids });
+    res.json({
+      owned: owned.filter(r => !isMockNft(r)),
+      myListings: myListings.filter(r => !isSeededMockListing(r)),
+      myBids: myBids.filter(r => !isMockBid(r)),
+    }); // NFT10
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });
   }
 });
 
-/* POST /nft/listings/:id/buy — signed buyer + verified payment tx;
-   ownership moves only inside the claim transaction */
+/* POST /nft/listings/:id/buy — NFT01 hard-disable + NFT02 recovery.
+   A new paid buy refuses before payment verification. If this exact
+   payment tx already recorded the sale (response lost after commit),
+   a signed retry returns the original result idempotently instead of
+   "already used"/"already sold". */
 router.post("/nft/listings/:id/buy", async (req, res) => {
   // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
   if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
@@ -551,77 +360,44 @@ router.post("/nft/listings/:id/buy", async (req, res) => {
       res.status(400).json({ error: "tx_hash (payment transaction hash) is required" }); return;
     }
     const [listing] = await db.select().from(nftListingsTable)
-      .where(and(eq(nftListingsTable.id, req.params.id), eq(nftListingsTable.status, "active")));
-    if (!listing) { res.status(404).json({ error: "Listing not found or already sold" }); return; }
-    if (listing.seller.toLowerCase() === buyer.toLowerCase()) {
-      res.status(400).json({ error: "Cannot buy your own listing" }); return;
-    }
+      .where(eq(nftListingsTable.id, req.params.id));
+    if (!listing) { res.status(404).json({ error: "Listing not found" }); return; }
     if (!requireSocialMutationAuth(req, res, buyer, "nft-buy", {
       buyer: buyer.toLowerCase(), listingId: listing.id, nftId: listing.nftId,
       seller: listing.seller.toLowerCase(), price: String(listing.price),
       currency: listing.currency, chain: listing.chain, tx_hash: tx_hash.toLowerCase(),
     })) return;
-
-    const payment = await verifyNativeEvmPayment({
-      chain: listing.chain, currency: listing.currency, txHash: tx_hash,
-      expectedFrom: buyer, expectedTo: listing.seller, minAmount: String(listing.price),
-    });
-    if (!payment.ok) { res.status(402).json({ error: payment.reason }); return; }
-
-    await ensurePaymentTxClaimTable(pool as any);
-    const client = await pool.connect();
-    try {
-      await client.query("BEGIN");
-      if (!(await claimPaymentTx(client as any, tx_hash, "nft-buy"))) {
-        await client.query("ROLLBACK");
-        res.status(409).json({ error: "This payment transaction has already been used" }); return;
-      }
-      const sold = await client.query(
-        "UPDATE nft_listings SET status = 'sold' WHERE id = $1 AND status = 'active' RETURNING id",
-        [listing.id],
-      );
-      if (!sold.rows.length) {
-        await client.query("ROLLBACK");
-        res.status(409).json({ error: "Listing is no longer active" }); return;
-      }
-      // Transfer only if the seller still owns the NFT row; a social-post
-      // listing has no nfts row and records the sale without rewriting one.
-      const { rows: nftRows } = await client.query(
-        "SELECT owner FROM nfts WHERE id = $1 FOR UPDATE", [listing.nftId],
-      );
-      if (nftRows.length) {
-        if (String(nftRows[0].owner ?? "").toLowerCase() !== listing.seller.toLowerCase()) {
-          await client.query("ROLLBACK");
-          res.status(409).json({ error: "Seller no longer owns this NFT" }); return;
-        }
-        await client.query("UPDATE nfts SET owner = $1 WHERE id = $2",
-          [buyer.toLowerCase(), listing.nftId]);
-      }
-      await client.query(
-        `INSERT INTO nft_activity (id, nft_id, collection_id, type, from_address, to_address, price, currency, price_usd, tx_hash, chain)
-         VALUES ($1,$2,$3,'sale',$4,$5,$6,$7,$8,$9,$10)`,
-        [uid(), listing.nftId, listing.collectionId, listing.seller, buyer.toLowerCase(),
-         listing.price, listing.currency, listing.priceUsd ?? "0", tx_hash.toLowerCase(), listing.chain],
-      );
-      await client.query(
-        "UPDATE nft_bids SET status = 'cancelled' WHERE nft_id = $1 AND status = 'active'",
-        [listing.nftId],
-      );
-      await client.query("COMMIT");
-    } catch (err) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      throw err;
-    } finally {
-      client.release();
+    const { rows: sales } = await pool.query(
+      `SELECT id, price, currency, chain, created_at FROM nft_activity
+        WHERE type = 'sale' AND nft_id = $1
+          AND LOWER(to_address) = $2 AND LOWER(tx_hash) = $3
+        ORDER BY created_at ASC LIMIT 1`,
+      [listing.nftId, buyer.toLowerCase(), tx_hash.toLowerCase()],
+    ).catch(() => ({ rows: [] as any[] }));
+    if (sales.length) {
+      res.json({
+        success: true, idempotent: true, listing,
+        buyer: buyer.toLowerCase(), price: listing.price,
+        currency: listing.currency, tx_hash: tx_hash.toLowerCase(),
+      }); return;
     }
-    res.json({ success: true, listing, buyer: buyer.toLowerCase(), price: listing.price, currency: listing.currency, tx_hash: tx_hash.toLowerCase() });
+    const [buyNft] = await db.select().from(nftsTable).where(eq(nftsTable.id, listing.nftId));
+    const [buyCol] = buyNft
+      ? await db.select().from(nftCollectionsTable).where(eq(nftCollectionsTable.id, buyNft.collectionId))
+      : [undefined];
+    const registryBlock = verifiedOnChainRegistryBlockReason(buyNft, buyCol);
+    if (registryBlock) {
+      res.status(403).json({ error: registryBlock, code: "UNVERIFIED_REGISTRY" }); return;
+    }
+    sendPaidDisabled(res, "marketplace purchase");
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });
   }
 });
 
-/* POST /nft/bids/:id/accept — signed owner accepts; requires the
-   bidder's verified payment tx to the seller before ownership moves */
+/* POST /nft/bids/:id/accept — NFT01 hard-disable + NFT02 recovery,
+   mirroring buy: signed retry of an already-recorded sale returns the
+   original result; any new paid accept refuses before payment. */
 router.post("/nft/bids/:id/accept", async (req, res) => {
   // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
   if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
@@ -632,73 +408,37 @@ router.post("/nft/bids/:id/accept", async (req, res) => {
       res.status(400).json({ error: "tx_hash (bidder payment transaction hash) is required" }); return;
     }
     const [bid] = await db.select().from(nftBidsTable)
-      .where(and(eq(nftBidsTable.id, req.params.id), eq(nftBidsTable.status, "active")));
-    if (!bid) { res.status(404).json({ error: "Bid not found or no longer active" }); return; }
-    const [nft] = await db.select().from(nftsTable).where(eq(nftsTable.id, bid.nftId));
-    if (!nft) { res.status(404).json({ error: "NFT not found" }); return; }
-    if ((nft.owner ?? "").toLowerCase() !== seller.toLowerCase()) {
-      res.status(403).json({ error: "Only the NFT owner can accept bids" }); return;
-    }
+      .where(eq(nftBidsTable.id, req.params.id));
+    if (!bid) { res.status(404).json({ error: "Bid not found" }); return; }
     if (!requireSocialMutationAuth(req, res, seller, "nft-accept-bid", {
       seller: seller.toLowerCase(), bidId: bid.id, nftId: bid.nftId,
       bidder: bid.bidder.toLowerCase(), price: String(bid.price),
       currency: bid.currency, chain: bid.chain, tx_hash: tx_hash.toLowerCase(),
     })) return;
-
-    const payment = await verifyNativeEvmPayment({
-      chain: bid.chain, currency: bid.currency, txHash: tx_hash,
-      expectedFrom: bid.bidder, expectedTo: seller, minAmount: String(bid.price),
-    });
-    if (!payment.ok) { res.status(402).json({ error: payment.reason }); return; }
-
-    await ensurePaymentTxClaimTable(pool as any);
-    const client = await pool.connect();
-    try {
-      await client.query("BEGIN");
-      if (!(await claimPaymentTx(client as any, tx_hash, "nft-accept-bid"))) {
-        await client.query("ROLLBACK");
-        res.status(409).json({ error: "This payment transaction has already been used" }); return;
-      }
-      const { rows: nftRows } = await client.query(
-        "SELECT owner FROM nfts WHERE id = $1 FOR UPDATE", [bid.nftId],
-      );
-      if (!nftRows.length || String(nftRows[0].owner ?? "").toLowerCase() !== seller.toLowerCase()) {
-        await client.query("ROLLBACK");
-        res.status(409).json({ error: "Seller no longer owns this NFT" }); return;
-      }
-      const accepted = await client.query(
-        "UPDATE nft_bids SET status = 'accepted' WHERE id = $1 AND status = 'active' RETURNING id",
-        [bid.id],
-      );
-      if (!accepted.rows.length) {
-        await client.query("ROLLBACK");
-        res.status(409).json({ error: "Bid is no longer active" }); return;
-      }
-      await client.query(
-        "UPDATE nft_bids SET status = 'cancelled' WHERE nft_id = $1 AND status = 'active'",
-        [bid.nftId],
-      );
-      await client.query("UPDATE nfts SET owner = $1 WHERE id = $2",
-        [bid.bidder.toLowerCase(), bid.nftId]);
-      await client.query(
-        "UPDATE nft_listings SET status = 'sold' WHERE nft_id = $1 AND status = 'active'",
-        [bid.nftId],
-      );
-      await client.query(
-        `INSERT INTO nft_activity (id, nft_id, collection_id, type, from_address, to_address, price, currency, price_usd, tx_hash, chain)
-         VALUES ($1,$2,$3,'sale',$4,$5,$6,$7,$8,$9,$10)`,
-        [uid(), bid.nftId, bid.collectionId ?? "uncategorized", seller.toLowerCase(),
-         bid.bidder.toLowerCase(), bid.price, bid.currency, bid.priceUsd ?? "0",
-         tx_hash.toLowerCase(), bid.chain],
-      );
-      await client.query("COMMIT");
-    } catch (err) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      throw err;
-    } finally {
-      client.release();
+    const { rows: sales } = await pool.query(
+      `SELECT id FROM nft_activity
+        WHERE type = 'sale' AND nft_id = $1
+          AND LOWER(from_address) = $2 AND LOWER(to_address) = $3
+          AND LOWER(tx_hash) = $4
+        ORDER BY created_at ASC LIMIT 1`,
+      [bid.nftId, seller.toLowerCase(), bid.bidder.toLowerCase(), tx_hash.toLowerCase()],
+    ).catch(() => ({ rows: [] as any[] }));
+    if (sales.length) {
+      res.json({
+        success: true, idempotent: true, bid,
+        seller: seller.toLowerCase(), buyer: bid.bidder,
+        price: bid.price, currency: bid.currency, tx_hash: tx_hash.toLowerCase(),
+      }); return;
     }
-    res.json({ success: true, bid, seller: seller.toLowerCase(), buyer: bid.bidder, price: bid.price, currency: bid.currency, tx_hash: tx_hash.toLowerCase() });
+    const [nft] = await db.select().from(nftsTable).where(eq(nftsTable.id, bid.nftId));
+    const [col] = nft
+      ? await db.select().from(nftCollectionsTable).where(eq(nftCollectionsTable.id, nft.collectionId))
+      : [undefined];
+    const registryBlock = verifiedOnChainRegistryBlockReason(nft, col);
+    if (registryBlock) {
+      res.status(403).json({ error: registryBlock, code: "UNVERIFIED_REGISTRY" }); return;
+    }
+    sendPaidDisabled(res, "bid acceptance");
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });
   }
@@ -712,6 +452,7 @@ router.get("/nft/activity", async (req, res) => {
     let rows = await db.select().from(nftActivityTable)
       .orderBy(desc(nftActivityTable.createdAt))
       .limit(50);
+    rows = rows.filter(r => !isMockActivity(r)); // NFT10
 
     if (type)         rows = rows.filter(r => r.type === type);
     if (collectionId) rows = rows.filter(r => r.collectionId === collectionId);

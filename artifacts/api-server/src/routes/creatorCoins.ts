@@ -11,6 +11,10 @@ import { handleSocialChallenge, requireSocialMutationAuth } from "../lib/socialM
 import { calcBuy, calcSell, assertReserveInvariant, createKeyedMutex } from "../lib/creatorCoinReserve.mjs";
 import { validateImageUrl } from "../lib/socialPostValidation.mjs";
 import { rejectUnverifiedMoneyPath } from "../lib/unverifiedMoneyPaths.mjs";
+import {
+  creatorProfileFieldsError, creatorProfileUpdateContext, creatorProfileDeleteContext,
+  creatorProfileContextError,
+} from "../lib/creatorProfileContext.mjs";
 import rateLimit from "express-rate-limit";
 
 // Challenge issuance is unauthenticated; throttle it (re-audit 14 F-6).
@@ -144,15 +148,15 @@ router.get("/social/creators/:address", async (req, res) => {
         `SELECT cp.*, cc.symbol, cc.name as coin_name, cc.price_usd, cc.market_cap_usd, cc.ath_usd, cc.virtual_bsv, cc.virtual_tokens, cc.price_bsv, cc.holder_count, cc.circulating_supply, cc.total_supply
          FROM creator_profiles cp LEFT JOIN creator_coins cc ON LOWER(cp.address) = LOWER(cc.creator_address) WHERE LOWER(cp.address) = $1`, [address],
       );
-      const { rows: posts } = await pool.query("SELECT * FROM social_posts WHERE LOWER(creator) = $1 ORDER BY created_at DESC LIMIT 100", [address]);
+      const { rows: posts } = await pool.query("SELECT * FROM social_posts WHERE LOWER(creator) = $1 AND COALESCE(status,'active') <> 'deleted' ORDER BY created_at DESC LIMIT 100", [address]);
       const profile = newProfile[0] ?? null;
       if (profile) profile.post_count = posts.length;
-      res.json({ profile, posts, topHolders: [], trades: [] });
+      res.json({ profile, posts: posts.map((r: any) => { const { inscription_id, ...rest } = r; return rest; }), topHolders: [], trades: [] });
       return;
     }
 
     const [{ rows: posts }, { rows: topHolders }, { rows: trades }, { rows: nftStats }, { rows: nftHolders }, { rows: holdingsRows }] = await Promise.all([
-      pool.query("SELECT * FROM social_posts WHERE LOWER(creator) = $1 ORDER BY created_at DESC LIMIT 100", [address]),
+      pool.query("SELECT * FROM social_posts WHERE LOWER(creator) = $1 AND COALESCE(status,'active') <> 'deleted' ORDER BY created_at DESC LIMIT 100", [address]),
       pool.query(
         `SELECT ch.holder, ch.amount, cp.username, cp.avatar_url
          FROM coin_holdings ch
@@ -200,7 +204,7 @@ router.get("/social/creators/:address", async (req, res) => {
       holder_count: Math.max(realHolderCount, nftHolderCount),
       holding_count: holdingCount,
     };
-    res.json({ profile, posts, topHolders, trades, holdings: holdingsRows });
+    res.json({ profile, posts: posts.map((r: any) => { const { inscription_id, ...rest } = r; return rest; }), topHolders, trades, holdings: holdingsRows });
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });
   }
@@ -220,11 +224,30 @@ router.post("/social/creators/:address/challenge", challengeLimiter, (req, res) 
     res.status(400).json({ error: "action must be 'update' or 'delete'" });
     return;
   }
-  res.json(issueCreatorProfileChallenge({ walletAddress: address, action }));
+  // B4: the challenge binds the exact fields being updated (or the delete
+  // confirmation), so a signature cannot be replayed with other fields.
+  if (action === "update") {
+    // NFT09: challenge issuance takes only the hash+length context —
+    // raw avatar/cover data-URLs must not be uploaded to get a challenge.
+    if ((req.body as any)?.fields !== undefined) {
+      res.status(400).json({ error: "send context (sha256+length per field), not raw fields" }); return;
+    }
+    const contextError = creatorProfileContextError((req.body as any)?.context);
+    if (contextError) { res.status(400).json({ error: contextError }); return; }
+    res.json(issueCreatorProfileChallenge({
+      walletAddress: address, action,
+      context: (req.body as any).context,
+    }));
+    return;
+  }
+  res.json(issueCreatorProfileChallenge({
+    walletAddress: address, action,
+    context: creatorProfileDeleteContext((req.body as any)?.confirm),
+  }));
 });
 
 function requireCreatorProfileAuth(
-  req: any, res: any, address: string, action: "update" | "delete",
+  req: any, res: any, address: string, action: "update" | "delete", context: unknown,
 ): boolean {
   if (!isEvmAddress(address)) {
     res.status(403).json({
@@ -240,7 +263,7 @@ function requireCreatorProfileAuth(
     return false;
   }
   try {
-    verifyCreatorProfileSignature({ walletAddress: address, nonce, signature, action });
+    verifyCreatorProfileSignature({ walletAddress: address, nonce, signature, action, context });
     return true;
   } catch (e: any) {
     res.status(401).json({ error: e?.message ?? "Invalid signature" });
@@ -252,9 +275,14 @@ function requireCreatorProfileAuth(
 router.post("/social/creators/:address/update", async (req, res) => {
   try {
     const addr = (req.params.address ?? "").toLowerCase();
-    if (!addr) { res.status(400).json({ error: "address required" }); return; }
-    if (!requireCreatorProfileAuth(req, res, req.params.address ?? "", "update")) return;
+    if (!isEvmAddress(addr)) { res.status(400).json({ error: "valid EVM address required" }); return; }
     const body = req.body as Record<string, string | null | undefined>;
+    const fieldsError = creatorProfileFieldsError(body);
+    if (fieldsError) { res.status(400).json({ error: fieldsError }); return; }
+    // B4: recompute the signed context from the actual mutation fields.
+    if (!requireCreatorProfileAuth(
+      req, res, req.params.address ?? "", "update", creatorProfileUpdateContext(body),
+    )) return;
     // Treat undefined as "leave alone"; treat empty string / null as "explicit clear".
     const norm = (v: string | null | undefined) =>
       v === undefined ? undefined : (v === null || v === "" ? null : v);
@@ -750,7 +778,8 @@ router.get("/social/search", async (req, res) => {
       ),
       pool.query(
         `SELECT id, title, image_url, mint_price, mint_currency, creator_name, is_verified, mint_count
-         FROM social_posts WHERE title ILIKE $1 OR description ILIKE $1 OR creator_name ILIKE $1
+         FROM social_posts WHERE COALESCE(status,'active') <> 'deleted'
+           AND (title ILIKE $1 OR description ILIKE $1 OR creator_name ILIKE $1)
          ORDER BY mint_count DESC LIMIT 10`, [term],
       ),
     ]);
@@ -777,6 +806,11 @@ router.get("/social/trending-coins", async (req, res) => {
 });
 
 /* ── DELETE /social/creators/:address ────────────────────────────────────── */
+// NFT07: soft-delete only. Anonymize the profile and mark posts deleted;
+// never hard-delete rows other people rely on — post_mints (third-party
+// mint records), coin_holdings (third-party holdings), creator_coins,
+// comments/likes by others all survive. The creator's own active
+// listings/bids are cancelled so nothing remains purchasable.
 router.delete("/social/creators/:address", async (req, res) => {
   // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
   if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
@@ -785,52 +819,45 @@ router.delete("/social/creators/:address", async (req, res) => {
     client = await pool.connect() as SqlClient;
     const address = (req.params.address ?? "").toLowerCase();
     const { confirm } = req.body as Record<string, string>;
-    if (!requireCreatorProfileAuth(req, res, req.params.address ?? "", "delete")) return;
+    if (!requireCreatorProfileAuth(
+      req, res, req.params.address ?? "", "delete", creatorProfileDeleteContext(confirm),
+    )) return;
     if (confirm !== "DELETE") {
       res.status(400).json({ error: "Confirmation required — send { confirm: 'DELETE' }" });
       return;
     }
     await client.query("BEGIN");
-
+    await client.query(
+      `UPDATE creator_profiles
+          SET username = NULL, bio = NULL, avatar_url = NULL, cover_url = NULL,
+              website = NULL, twitter = NULL, instagram = NULL,
+              is_verified = FALSE, updated_at = NOW()
+        WHERE LOWER(address) = $1`,
+      [address],
+    );
     const postOwnerColumn = await resolveColumn(client, "social_posts", ["creator", "author"]);
-    const commentAuthorColumn = await resolveColumn(client, "post_comments", ["wallet_address", "author"]);
-
-    await client.query("DELETE FROM social_follows WHERE LOWER(follower) = $1 OR LOWER(following) = $1", [address]);
-    await client.query("DELETE FROM post_likes WHERE LOWER(wallet_address) = $1", [address]);
-    await client.query("DELETE FROM post_mints WHERE LOWER(minter) = $1", [address]);
-
-    if (commentAuthorColumn) {
-      if (commentAuthorColumn === "wallet_address") {
-        await client.query("DELETE FROM post_comments WHERE LOWER(wallet_address) = $1", [address]);
-      } else if (commentAuthorColumn === "author") {
-        await client.query("DELETE FROM post_comments WHERE LOWER(author) = $1", [address]);
-      }
-    }
-
     if (postOwnerColumn) {
-      const col = postOwnerColumn;
       await client.query(
-        `DELETE FROM post_likes WHERE post_id IN (SELECT id FROM social_posts WHERE LOWER(${col}) = $1)`,
+        `UPDATE social_posts SET status = 'deleted', updated_at = NOW()
+          WHERE LOWER(${postOwnerColumn}) = $1`,
         [address],
       );
-      await client.query(
-        `DELETE FROM post_mints WHERE post_id IN (SELECT id FROM social_posts WHERE LOWER(${col}) = $1)`,
-        [address],
-      );
-      await client.query(
-        `DELETE FROM post_comments WHERE post_id IN (SELECT id FROM social_posts WHERE LOWER(${col}) = $1)`,
-        [address],
-      );
-      await client.query(`DELETE FROM social_posts WHERE LOWER(${col}) = $1`, [address]);
     }
-
-    await client.query("DELETE FROM coin_holdings WHERE LOWER(holder) = $1 OR LOWER(coin_creator) = $1", [address]);
-    await client.query("DELETE FROM creator_coins WHERE LOWER(creator_address) = $1", [address]);
-    await client.query("DELETE FROM creator_profiles WHERE LOWER(address) = $1", [address]);
+    // NFT07 rollback: cancellation failures must abort the whole
+    // soft-delete (outer catch ROLLBACKs) — never commit a deleted
+    // profile while its listings/bids remain purchasable.
+    await client.query(
+      "UPDATE nft_listings SET status = 'cancelled' WHERE LOWER(seller) = $1 AND status = 'active'",
+      [address],
+    );
+    await client.query(
+      "UPDATE nft_bids SET status = 'cancelled' WHERE LOWER(bidder) = $1 AND status = 'active'",
+      [address],
+    );
     await client.query("COMMIT");
-    res.json({ ok: true });
+    res.json({ ok: true, softDeleted: true });
   } catch (err: any) {
-    if (client) await client.query("ROLLBACK");
+    if (client) await client.query("ROLLBACK").catch(() => undefined);
     logger.error({ err }, "delete creator profile failed");
     res.status(500).json({ error: "Internal server error" });
   } finally {

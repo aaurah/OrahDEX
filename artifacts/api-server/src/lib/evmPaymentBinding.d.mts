@@ -1,5 +1,10 @@
 export const EVM_CHAIN_NATIVE_CURRENCY: Record<string, string>;
+export const EVM_CHAIN_IDS: Record<string, number>;
+export const PAYMENT_TX_MAX_AGE_SECONDS: number;
+export const PAYMENT_CONFIRMATIONS_BY_CHAIN: Record<string, number>;
+export function requiredConfirmationsForChain(chain: unknown): number | null;
 export function nativeCurrencyForChain(chain: unknown): string | null;
+export function chainIdForChain(chain: unknown): number | null;
 export function decimalToWei(value: unknown): bigint | null;
 export function verifyEvmPaymentBinding(params: {
   tx?: unknown;
@@ -9,4 +14,10 @@ export function verifyEvmPaymentBinding(params: {
   expectedTo?: string;
   minValueWei?: bigint;
   minConfirmations?: number;
+  expectedChainId?: number | null;
+  rpcChainId?: number | null;
+  txBlockTimestamp?: number | null;
+  headBlockTimestamp?: number | null;
+  maxAgeSeconds?: number | null;
 }): { ok: boolean; reason?: string };
+export function confirmationCount(headBlock: unknown, txBlock: unknown): number | null;
