@@ -55,6 +55,8 @@ import {
   applyPrivilegedLedgerMutation,
   ensurePrivilegedLedgerAuditTable,
   insertPrivilegedLedgerAudit,
+  insertPrivilegedTreasuryAudit,
+  updatePrivilegedTreasuryAudit,
 } from "../lib/privilegedLedgerMutation.js";
 import { logger } from "../lib/logger.js";
 import { parseUnits, mulDiv, pow10 } from "../lib/money.js";
@@ -2367,9 +2369,12 @@ router.get("/bot-profit", async (_req, res) => {
   }
 });
 
-router.post("/bot-profit/withdraw", async (req, res) => {
+router.post("/bot-profit/withdraw", requireAdminToken, async (req, res) => {
   // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
   if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
+  const policy = requirePrivilegedLedgerPolicy(req, res);
+  if (!policy) return;
+  let treasuryAuditId: number | null = null;
   try {
     const { amount, address, network } = req.body as { amount: number; address: string; network: string };
     if (!amount || amount <= 0) { res.status(400).json({ error: "Invalid amount" }); return; }
@@ -2412,7 +2417,14 @@ router.post("/bot-profit/withdraw", async (req, res) => {
         return;
       }
 
+      treasuryAuditId = await insertPrivilegedTreasuryAudit(pool as any, {
+        route: "POST /admin/bot-profit/withdraw", asset: "BSV",
+        amount: (satoshis / 1e8).toFixed(8), destination: address,
+        reason: policy.reason!, reference: policy.reference,
+        principal: req.adminSession!.principal,
+      });
       const { txid } = await buildAndBroadcastBsvTx(address, satoshis, wallet, balance.utxos);
+      await updatePrivilegedTreasuryAudit(pool as any, treasuryAuditId, { status: "completed", txid }).catch(() => {});
 
       const newWithdrawn = withdrawn + amount;
       const historyRaw = await getBotSetting("bot_withdrawal_history");
@@ -2439,6 +2451,12 @@ router.post("/bot-profit/withdraw", async (req, res) => {
     const ethPriceUsd = parseFloat(ethMarket[0]?.lastPrice ?? "0") || 3200;
     const ethAmount   = parseFloat((amount / ethPriceUsd).toFixed(8));
 
+    treasuryAuditId = await insertPrivilegedTreasuryAudit(pool as any, {
+      route: "POST /admin/bot-profit/withdraw", asset: "ETH",
+      amount: ethAmount.toString(), destination: address,
+      reason: policy.reason!, reference: policy.reference,
+      principal: req.adminSession!.principal,
+    });
     // Insert into withdrawal_requests so it appears in the admin Withdrawals panel
     const wrId = crypto.randomUUID();
     await db.execute(
@@ -2449,6 +2467,7 @@ router.post("/bot-profit/withdraw", async (req, res) => {
              ${"evm"}, ${"Ethereum"}, ${address}, ${null}, ${"pending"}, now())`
     );
 
+    await updatePrivilegedTreasuryAudit(pool as any, treasuryAuditId, { status: "completed", txid: wrId }).catch(() => {});
     const newWithdrawn = withdrawn + amount;
     const historyRaw = await getBotSetting("bot_withdrawal_history");
     const history: any[] = historyRaw ? JSON.parse(historyRaw) : [];
@@ -2459,6 +2478,9 @@ router.post("/bot-profit/withdraw", async (req, res) => {
 
     res.json({ success: true, txid: wrId, ethAmount, ethPriceUsd, remaining: parseFloat((cumulative - newWithdrawn).toFixed(4)), message: "Withdrawal request created — go to Admin → Withdrawals to send it on-chain." });
   } catch (err: any) {
+    if (treasuryAuditId) {
+      await updatePrivilegedTreasuryAudit(pool as any, treasuryAuditId, { status: "uncertain", detail: "bot-profit withdraw outcome uncertain; reconcile before retrying" }).catch(() => {});
+    }
     res.status(500).json({ error: "Withdrawal failed" });
   }
 });
@@ -2726,6 +2748,9 @@ router.put("/site-settings", async (req, res) => {
 
 // ── POST /admin/bsv-wallet/send — send BSV directly from settlement wallet ───
 router.post("/bsv-wallet/send", requireAdminToken, async (req, res) => {
+  const policy = requirePrivilegedLedgerPolicy(req, res);
+  if (!policy) return;
+  let treasuryAuditId: number | null = null;
   try {
     const { toAddress, bsv: bsvAmount } = req.body as { toAddress: string; bsv: number };
     if (!toAddress)                             { res.status(400).json({ error: "Destination address required" }); return; }
@@ -2745,9 +2770,19 @@ router.post("/bsv-wallet/send", requireAdminToken, async (req, res) => {
       return;
     }
 
+    treasuryAuditId = await insertPrivilegedTreasuryAudit(pool as any, {
+      route: "POST /admin/bsv-wallet/send", asset: "BSV",
+      amount: (satoshis / 1e8).toFixed(8), destination: toAddress,
+      reason: policy.reason!, reference: policy.reference,
+      principal: req.adminSession!.principal,
+    });
     const { txid } = await buildAndBroadcastBsvTx(toAddress, satoshis, wallet, balance.utxos);
+    await updatePrivilegedTreasuryAudit(pool as any, treasuryAuditId, { status: "completed", txid }).catch(() => {});
     res.json({ success: true, txid, satoshis, toAddress });
   } catch (err: any) {
+    if (treasuryAuditId) {
+      await updatePrivilegedTreasuryAudit(pool as any, treasuryAuditId, { status: "uncertain", detail: "BSV send outcome uncertain; reconcile before retrying" }).catch(() => {});
+    }
     res.status(500).json({ error: "Send failed" });
   }
 });
@@ -3950,10 +3985,13 @@ router.get("/wallet-detail/:address", requireAdminToken, async (req, res) => {
 // Requires admin auth. Used when a user funded their internal EVM sub-wallet
 // directly and needs funds returned to their main wallet.
 router.post("/rescue-evm-wallet", requireAdminToken, async (req, res) => {
+  const policy = requirePrivilegedLedgerPolicy(req, res);
+  if (!policy) return;
+  let treasuryAuditId: number | null = null;
   const { toAddress, chainId: rawChainId } = req.body ?? {};
 
-  if (!toAddress?.startsWith("0x")) {
-    res.status(400).json({ error: "toAddress is required (must be 0x…)" });
+  if (!isAddress(toAddress ?? "")) {
+    res.status(400).json({ error: "toAddress is required (must be a valid 0x address)" });
     return;
   }
 
@@ -3993,6 +4031,13 @@ router.post("/rescue-evm-wallet", requireAdminToken, async (req, res) => {
       return;
     }
 
+    const ethSent = formatEther(sendAmount);
+    treasuryAuditId = await insertPrivilegedTreasuryAudit(pool as any, {
+      route: "POST /admin/rescue-evm-wallet", asset: "ETH",
+      amount: ethSent, destination: toAddress,
+      reason: policy.reason!, reference: policy.reference,
+      principal: req.adminSession!.principal,
+    });
     const walletClient = createWalletClient({ account, transport: viemHttp(rpcUrl) });
     const txHash = await walletClient.sendTransaction({
       to:       toAddress as `0x${string}`,
@@ -4001,11 +4046,14 @@ router.post("/rescue-evm-wallet", requireAdminToken, async (req, res) => {
       gasPrice,
     } as any);
 
-    const ethSent = formatEther(sendAmount);
+    await updatePrivilegedTreasuryAudit(pool as any, treasuryAuditId, { status: "completed", txid: txHash }).catch(() => {});
     req.log.info({ from: account.address, toAddress, txHash, ethSent, chainId }, "admin: rescue-evm-wallet sent");
 
     res.json({ success: true, txHash, from: account.address, to: toAddress, ethSent, gasCostEth: formatEther(gasCost), chainId });
   } catch (err: any) {
+    if (treasuryAuditId) {
+      await updatePrivilegedTreasuryAudit(pool as any, treasuryAuditId, { status: "uncertain", detail: "EVM rescue outcome uncertain; reconcile before retrying" }).catch(() => {});
+    }
     req.log.error({ err: err?.message }, "admin: rescue-evm-wallet failed");
     res.status(500).json({ error: "Rescue failed" });
   }
@@ -4017,6 +4065,9 @@ router.post("/rescue-evm-wallet", requireAdminToken, async (req, res) => {
 router.post("/retry-pending-withdrawals", requireAdminToken, async (req, res) => {
   const gate = spotGateDecision("withdrawals", process.env);
   if (!gate.allowed) { res.status(503).json(gate); return; }
+  const policy = requirePrivilegedLedgerPolicy(req, res);
+  if (!policy) return;
+  let treasuryAuditId: number | null = null;
   try {
     const { rows } = await pool.query<{
       id: string; asset: string; amount: string; network: string; recipient: string; wallet_address: string;
@@ -4033,6 +4084,12 @@ router.post("/retry-pending-withdrawals", requireAdminToken, async (req, res) =>
       return;
     }
 
+    treasuryAuditId = await insertPrivilegedTreasuryAudit(pool as any, {
+      route: "POST /admin/retry-pending-withdrawals", asset: "ALL",
+      amount: String(rows.length), destination: "pending-withdrawals",
+      reason: policy.reason!, reference: policy.reference,
+      principal: req.adminSession!.principal,
+    });
     let succeeded = 0;
     let failed = 0;
     const results: { id: string; status: string; txid?: string; error?: string }[] = [];
@@ -4101,9 +4158,16 @@ router.post("/retry-pending-withdrawals", requireAdminToken, async (req, res) =>
       }
     }
 
+    await updatePrivilegedTreasuryAudit(pool as any, treasuryAuditId, {
+      status: "completed",
+      detail: `processed=${rows.length} succeeded=${succeeded} failed=${failed}`,
+    }).catch(() => {});
     req.log.info({ total: rows.length, succeeded, failed }, "admin: retry-pending-withdrawals complete");
     res.json({ message: `Retried ${rows.length} withdrawal(s).`, processed: rows.length, succeeded, failed, results });
   } catch (err: any) {
+    if (treasuryAuditId) {
+      await updatePrivilegedTreasuryAudit(pool as any, treasuryAuditId, { status: "uncertain", detail: "bulk retry outcome uncertain; reconcile before retrying" }).catch(() => {});
+    }
     req.log.error({ err: err?.message }, "admin: retry-pending-withdrawals error");
     res.status(500).json({ error: "Retry failed" });
   }
@@ -4200,10 +4264,10 @@ router.get("/seeded-pool", requireAdminToken, async (req, res) => {
     }>(
       `SELECT
          asset_symbol,
-         SUM(available) AS total_available,
+         SUM(COALESCE(seeded, 0)) AS total_available,
          COUNT(*)       AS wallet_count
        FROM user_balances
-       WHERE available > 0
+       WHERE COALESCE(seeded, 0) > 0
        GROUP BY asset_symbol
        ORDER BY total_available::numeric DESC`,
     );
@@ -4226,9 +4290,9 @@ router.get("/seeded-pool/summary", requireAdminToken, async (req, res) => {
       `SELECT
          COUNT(DISTINCT wallet_address) AS total_wallets,
          COUNT(DISTINCT asset_symbol)   AS total_assets,
-         SUM(CASE WHEN asset_symbol IN ('USDT','USDC','DAI','BUSD') THEN available ELSE 0 END) AS total_available_usdt_equiv
+         SUM(CASE WHEN asset_symbol IN ('USDT','USDC','DAI','BUSD') THEN COALESCE(seeded, 0) ELSE 0 END) AS total_available_usdt_equiv
        FROM user_balances
-       WHERE available > 0`,
+       WHERE COALESCE(seeded, 0) > 0`,
     );
     res.json(rows[0] ?? { total_wallets: "0", total_assets: "0", total_available_usdt_equiv: "0" });
   } catch (err: any) {
@@ -4239,8 +4303,10 @@ router.get("/seeded-pool/summary", requireAdminToken, async (req, res) => {
 /* ── POST /admin/seeded-pool/reclaim ─────────────────────────────────────────
    Remove a specific seeded asset balance from all user wallets (platform
    reclaims). Supply { asset } to reclaim one asset, or leave blank for all.
-   This reduces available balance by the seeded amount and clears the seeded
-   column — effectively the platform pulling back its liquidity.
+   This reduces available by min(seeded, available) per row and reduces
+   the seeded claim by the same amount; any seeded residual above
+   available stays booked. Effectively the platform pulling back its
+   liquidity, with a per-asset audit row in the same transaction.
 ──────────────────────────────────────────────────────────────────────────────── */
 router.post("/seeded-pool/reclaim", requireAdminToken, async (req, res) => {
   const policy = requirePrivilegedLedgerPolicy(req, res);
@@ -4250,33 +4316,72 @@ router.post("/seeded-pool/reclaim", requireAdminToken, async (req, res) => {
     await client.query("BEGIN");
     await ensurePrivilegedLedgerAuditTable(client as any);
     const { asset } = req.body ?? {};
-    let result;
-    if (asset) {
-      const sym = (asset as string).toUpperCase();
-      result = await client.query(
-        `UPDATE user_balances
-            SET updated_at  = now()
-          WHERE asset_symbol = $1 AND available > 0`,
-        [sym],
-      );
-    } else {
-      result = await client.query(
-        `UPDATE user_balances
-            SET updated_at  = now()`,
-      );
+    const sym = asset ? String(asset).toUpperCase().slice(0, 20) : null;
+    // Reclaim only what is actually there: per row, take
+    // min(seeded, max(available, 0)) out of available and reduce the
+    // seeded claim by the same amount. Any seeded residual above
+    // available stays booked as seeded (it may be locked in orders)
+    // instead of being silently cleared, and available never goes
+    // negative. Previously this only touched updated_at while
+    // reporting success — no balance ever moved.
+    const result = await client.query<{ asset_symbol: string; rows_affected: string; total_reclaimed: string }>(
+      `WITH target AS (
+         SELECT wallet_address, asset_symbol,
+                LEAST(COALESCE(seeded, 0), GREATEST(available, 0)) AS reclaim
+           FROM user_balances
+          WHERE COALESCE(seeded, 0) > 0
+            AND ($1::text IS NULL OR asset_symbol = $1)
+          FOR UPDATE
+       ),
+       updated AS (
+         UPDATE user_balances ub
+            SET available  = ub.available - t.reclaim,
+                seeded     = COALESCE(ub.seeded, 0) - t.reclaim,
+                updated_at = now()
+           FROM target t
+          WHERE ub.wallet_address = t.wallet_address
+            AND ub.asset_symbol = t.asset_symbol
+         RETURNING ub.asset_symbol, t.reclaim
+       )
+       SELECT asset_symbol,
+              COUNT(*)::text AS rows_affected,
+              COALESCE(SUM(reclaim), 0)::text AS total_reclaimed
+         FROM updated
+        GROUP BY asset_symbol
+        ORDER BY asset_symbol`,
+      [sym],
+    );
+    const rowsAffected = result.rows.reduce((n, r) => n + Number(r.rows_affected), 0);
+    const reclaimed = result.rows.map((r) => ({
+      asset: r.asset_symbol,
+      rowsAffected: Number(r.rows_affected),
+      totalReclaimed: r.total_reclaimed,
+    }));
+    if (reclaimed.length === 0) {
+      await insertPrivilegedLedgerAudit(client as any, {
+        action: "burn",
+        asset: sym ?? "ALL",
+        amount: "0", walletAddress: "SEEDED_POOL",
+        route: "POST /admin/seeded-pool/reclaim",
+        reason: `${policy.reason!} (rowsAffected=0)`,
+        reference: policy.reference,
+        principal: req.adminSession!.principal,
+      });
     }
-    await insertPrivilegedLedgerAudit(client as any, {
-      action: "burn",
-      asset: asset ? String(asset).toUpperCase().slice(0, 20) : "ALL",
-      amount: "0", walletAddress: "SEEDED_POOL",
-      route: "POST /admin/seeded-pool/reclaim",
-      reason: `${policy.reason!} (rowsAffected=${result.rowCount ?? 0})`,
-      reference: policy.reference,
-      principal: req.adminSession!.principal,
-    });
+    for (const entry of reclaimed) {
+      await insertPrivilegedLedgerAudit(client as any, {
+        action: "burn",
+        asset: entry.asset.slice(0, 20),
+        amount: entry.totalReclaimed, walletAddress: "SEEDED_POOL",
+        route: "POST /admin/seeded-pool/reclaim",
+        reason: `${policy.reason!} (rowsAffected=${entry.rowsAffected})`,
+        reference: policy.reference,
+        principal: req.adminSession!.principal,
+      });
+    }
     await client.query("COMMIT");
-    req.log.info({ asset: asset ?? "ALL", rowsAffected: result.rowCount }, "admin: seeded pool reclaimed");
-    res.json({ success: true, rowsAffected: result.rowCount });
+    req.log.info({ asset: sym ?? "ALL", rowsAffected, reclaimed }, "admin: seeded pool reclaimed");
+    res.json({ success: true, rowsAffected, reclaimed });
   } catch (err: any) {
     await client.query("ROLLBACK").catch(() => {});
     res.status(500).json({ error: "Internal server error" });
