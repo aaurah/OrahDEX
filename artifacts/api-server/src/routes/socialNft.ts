@@ -228,13 +228,13 @@ router.post("/social/posts", async (req, res) => {
 // single-use, and claim + supply increment + mint row commit atomically.
 // Free posts (mint_price 0) need only the signed minter.
 router.post("/social/posts/:id/mint", async (req, res) => {
-  // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
-  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
+  // Re-audit 16 N3: no head hard stop here — the spot-only stop made
+  // signed idempotent recovery dead code, so a pre-disable payer could
+  // never retrieve the recorded mint result. Paid recovery retrieval
+  // (signer-bound, read-only) runs first below; a new paid mint still
+  // refuses 503 PAID_NFT_DISABLED and a new free mint still refuses
+  // 503 SPOT_ONLY_PRODUCT_DISABLED, so no new mint executes.
   try {
-    // The NFT disable flag must cover social mint too, not only /nft/*.
-    if (process.env.NFT_ENABLED === "false") {
-      res.status(503).json({ error: "NFT minting is currently disabled." }); return;
-    }
     const { minter, tx_hash } = req.body as Record<string, string>;
     if (!minter) { res.status(400).json({ error: "minter is required" }); return; }
 
@@ -253,9 +253,6 @@ router.post("/social/posts/:id/mint", async (req, res) => {
       mint_price: mintPrice, mint_currency: post.mint_currency, chain: post.chain,
     })) return;
 
-    if (post.status === "deleted") {
-      res.status(404).json({ error: "Post not found" }); return;
-    }
     if (isPaid) {
       // NFT02 recovery: an already-recorded paid mint returns its
       // original result idempotently (signed retry, no new payment).
@@ -277,6 +274,19 @@ router.post("/social/posts/:id/mint", async (req, res) => {
       // and settlement is not atomic. Refuse before any payment.
       res.status(503).json({ error: paidNftBlockReason("mint"), code: "PAID_NFT_DISABLED" }); return;
     }
+
+    // Free mint would execute a new mint: it stays disabled during the
+    // spot-only pilot (and under NFT_ENABLED=false). Only the signed
+    // recorded-result retrieval above is reachable; the execution path
+    // below stays dead until the pilot stop is lifted in a reviewed PR.
+    if (post.status === "deleted") {
+      res.status(404).json({ error: "Post not found" }); return;
+    }
+    // The NFT disable flag must cover social mint too, not only /nft/*.
+    if (process.env.NFT_ENABLED === "false") {
+      res.status(503).json({ error: "NFT minting is currently disabled." }); return;
+    }
+    if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
 
     const client = await pool.connect();
     let newMintCount: number;

@@ -10,7 +10,8 @@ const walletRequestAuth = read("../src/lib/walletRequestAuth.ts");
 const adminAuth = read("../src/middleware/adminAuth.ts");
 const adminRoutes = read("../src/routes/admin.ts");
 
-const ORIGIN = "https://wallet.orahdex.com";
+// N1: must be on the server-configured origin allowlist (production defaults).
+const ORIGIN = "https://orahdex.com";
 const CHALLENGE = Buffer.from("registration-challenge-0123456789").toString("base64url");
 
 // Minimal CBOR encoder for attestation fixtures.
@@ -104,9 +105,13 @@ test("AUTH-01/02/05 backup and transfer trust only registered/stored keys", () =
   assert.match(routes, /\/passkey\/register"/);
   assert.match(routes, /pk_reg:\$\{credentialId\}/);
   assert.match(routes, /This passkey is not registered for cloud backup/);
-  // Client-presented key is never an assertion candidate; no alternate appends.
+  // Client-presented key is never an assertion candidate on its own.
   assert.doesNotMatch(routes, /presentedKey/);
-  assert.doesNotMatch(routes, /alternates: \[\.\.\.alternates, entry\]/);
+  // N1: per-key backup entries may append for an already-registered key so a
+  // squatted fmt:"none" binding cannot block the legitimate owner, but the
+  // append goes through the merge policy that never overwrites an entry.
+  assert.match(routes, /mergePasskeyBackupEntry\(currentEntries, entry\)/);
+  assert.match(routes, /mergePasskeyRegistration\(/);
   // Transfer requires exact stored-entry match and verifies against stored key.
   assert.match(routes, /Transfer data does not match the registered cloud backup/);
   assert.match(routes, /spki: matchedEntry\.publicKeySpki/);

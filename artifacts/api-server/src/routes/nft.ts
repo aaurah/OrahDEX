@@ -28,6 +28,12 @@ const VALID_TX_HASH = /^0x[0-9a-fA-F]{64}$/;
 // bid-accepts refuse before any payment; the only paid path left is
 // idempotent recovery returning the original result for an
 // already-recorded payment tx (NFT02). Cancelling a listing stays open.
+// Re-audit 16 N3: the spot-only hard stop sat at the head of buy/accept
+// and made that recovery dead code — a pre-disable payer could never
+// retrieve the recorded result the docs promise. Buy/accept now run
+// signed recovery retrieval first (signer-bound, read-only, no payment
+// or transfer executes) and refuse 503 only when no recorded result
+// matches, i.e. anything that would be a new financial action.
 function sendPaidDisabled(res: any, kind: string) {
   res.status(503).json({ error: paidNftBlockReason(kind), code: "PAID_NFT_DISABLED" });
 }
@@ -52,8 +58,13 @@ async function existingNftIds(listings: Array<{ nftId: string }>): Promise<Set<s
 // reaches this router (e.g. /bsv-status, /staking/providers) because Express
 // walks sub-routers in registration order.
 router.use((req, res, next) => {
-  // NFT features are enabled by default; set NFT_ENABLED=false to disable
-  if (process.env.NFT_ENABLED === "false" && req.path.startsWith("/nft")) {
+  // NFT features are enabled by default; set NFT_ENABLED=false to disable.
+  // N3: signed idempotent-result retrieval (buy/accept recovery) is
+  // read-only and stays reachable even then — the handlers still refuse
+  // every new paid action with 503, so the exemption cannot settle a trade.
+  const isRecoveryRetrieval = req.method === "POST"
+    && /^\/nft\/(listings|bids)\/[^/]+\/(buy|accept)$/.test(req.path);
+  if (process.env.NFT_ENABLED === "false" && req.path.startsWith("/nft") && !isRecoveryRetrieval) {
     return res.status(503).json({ error: "NFT features are temporarily disabled." });
   }
   return next();
@@ -351,8 +362,10 @@ router.get("/nft/portfolio/:address", async (req, res) => {
    a signed retry returns the original result idempotently instead of
    "already used"/"already sold". */
 router.post("/nft/listings/:id/buy", async (req, res) => {
-  // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
-  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
+  // N3: no head hard stop here — signed recovery retrieval below must
+  // run first. A retry that matches a recorded sale returns that result
+  // without executing any payment/transfer; a non-matching (new) buy
+  // still refuses 503 PAID_NFT_DISABLED after the lookup.
   try {
     const { buyer, tx_hash } = req.body as Record<string, string>;
     if (!buyer) { res.status(400).json({ error: "buyer address required" }); return; }
@@ -381,14 +394,8 @@ router.post("/nft/listings/:id/buy", async (req, res) => {
         currency: listing.currency, tx_hash: tx_hash.toLowerCase(),
       }); return;
     }
-    const [buyNft] = await db.select().from(nftsTable).where(eq(nftsTable.id, listing.nftId));
-    const [buyCol] = buyNft
-      ? await db.select().from(nftCollectionsTable).where(eq(nftCollectionsTable.id, buyNft.collectionId))
-      : [undefined];
-    const registryBlock = verifiedOnChainRegistryBlockReason(buyNft, buyCol);
-    if (registryBlock) {
-      res.status(403).json({ error: registryBlock, code: "UNVERIFIED_REGISTRY" }); return;
-    }
+    // No recorded sale for this signer + tx: this would be a new paid
+    // purchase, which stays hard-disabled (503) before any payment.
     sendPaidDisabled(res, "marketplace purchase");
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });
@@ -399,8 +406,8 @@ router.post("/nft/listings/:id/buy", async (req, res) => {
    mirroring buy: signed retry of an already-recorded sale returns the
    original result; any new paid accept refuses before payment. */
 router.post("/nft/bids/:id/accept", async (req, res) => {
-  // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
-  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
+  // N3: signed recovery retrieval first (see buy); a non-matching
+  // (new) accept still refuses 503 PAID_NFT_DISABLED after the lookup.
   try {
     const { seller, tx_hash } = req.body as Record<string, string>;
     if (!seller) { res.status(400).json({ error: "seller address required" }); return; }
@@ -430,14 +437,7 @@ router.post("/nft/bids/:id/accept", async (req, res) => {
         price: bid.price, currency: bid.currency, tx_hash: tx_hash.toLowerCase(),
       }); return;
     }
-    const [nft] = await db.select().from(nftsTable).where(eq(nftsTable.id, bid.nftId));
-    const [col] = nft
-      ? await db.select().from(nftCollectionsTable).where(eq(nftCollectionsTable.id, nft.collectionId))
-      : [undefined];
-    const registryBlock = verifiedOnChainRegistryBlockReason(nft, col);
-    if (registryBlock) {
-      res.status(403).json({ error: registryBlock, code: "UNVERIFIED_REGISTRY" }); return;
-    }
+    // No recorded sale for this signer + tx: new paid accept, 503.
     sendPaidDisabled(res, "bid acceptance");
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });

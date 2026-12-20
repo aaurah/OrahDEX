@@ -376,7 +376,7 @@ test("F-7/F-9/F-12/F-13/F-14: source-level guards present", async () => {
   const secrets = await readSrc("../src/lib/platformSecrets.ts");
   assert.match(secrets, /Legacy plaintext platform secret .* is not usable until migrated/);
   const index = await readSrc("../src/routes/index.ts");
-  assert.match(index, /no new alternate entries are appended/); // AUTH-05 supersedes F-13 alternate appends
+  assert.match(index, /entries are per-key and never overwrite each other/); // N1: provisional per-key entries, no overwrite/DoS
   const aiImage = await readSrc("../src/routes/aiImage.ts");
   assert.match(aiImage, /410/);
   assert.match(aiImage, /AI_IMAGE_ENDPOINT_REMOVED/);

@@ -23,6 +23,61 @@ function decodeBase64Url(value: unknown, field: string): Buffer {
   return Buffer.from(value, "base64url");
 }
 
+/**
+ * N1: server-configured origin allowlist for WebAuthn clientData origins.
+ * Callers derive it from operator configuration (getAllowedOrigins in
+ * corsOrigins.ts: ALLOWED_ORIGINS, else the production defaults below, with
+ * localhost/development hosts only under the existing development CORS
+ * opt-in outside production) and pass it in. The default here is the
+ * production list, so a caller that forgets fails closed rather than
+ * reflecting the spoofable Origin header.
+ */
+export const DEFAULT_PASSKEY_ALLOWED_ORIGINS: readonly string[] = [
+  "https://orahdex.com",
+  "https://www.orahdex.com",
+];
+
+export function isAllowedPasskeyOrigin(
+  origin: string | undefined,
+  allowedOrigins: readonly (string | RegExp)[] = DEFAULT_PASSKEY_ALLOWED_ORIGINS,
+): boolean {
+  if (!origin) return false;
+  let url: URL;
+  try {
+    url = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (url.origin !== origin || url.username || url.password) return false;
+  const hostname = url.hostname.toLowerCase();
+  const isLoopback = hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
+  // Plain HTTP only for loopback development hosts the allowlist opted into.
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && isLoopback)) return false;
+  return allowedOrigins.some((entry) =>
+    typeof entry === "string" ? entry === origin : entry.test(origin),
+  );
+}
+
+/**
+ * The clientData origin must (a) match the request Origin header and
+ * (b) be on the server-configured allowlist. (a) alone was forgeable: a
+ * non-browser caller sets both values to any HTTPS origin it likes.
+ */
+function validatePasskeyOrigin(
+  clientDataOrigin: string | undefined,
+  requestOrigin: string | undefined,
+  allowedOrigins: readonly (string | RegExp)[],
+  kind: "assertion" | "registration",
+): URL {
+  if (!requestOrigin || clientDataOrigin !== requestOrigin) {
+    throw new Error(`Passkey ${kind} origin does not match the request.`);
+  }
+  if (!isAllowedPasskeyOrigin(clientDataOrigin, allowedOrigins)) {
+    throw new Error(`Passkey ${kind} origin is not allowed.`);
+  }
+  return new URL(clientDataOrigin);
+}
+
 function rpIdCandidatesForHostname(hostname: string): string[] {
   const normalized = hostname.trim().toLowerCase().replace(/\.$/, "");
   if (normalized === "orahdex.com" || normalized.endsWith(".orahdex.com")) {
@@ -49,6 +104,7 @@ export function verifyPasskeyAssertionSignature(
   expectedChallenge: string,
   requestOrigin: string | undefined,
   expectedPublicKey?: { spki: string; algorithm: number },
+  allowedOrigins: readonly (string | RegExp)[] = DEFAULT_PASSKEY_ALLOWED_ORIGINS,
 ): { publicKeySpki: string; algorithm: number } {
   const assertion = proof.assertion;
   if (!assertion || assertion.id !== proof.credentialId) {
@@ -74,19 +130,7 @@ export function verifyPasskeyAssertionSignature(
   ) {
     throw new Error("Passkey assertion challenge is invalid.");
   }
-  if (!requestOrigin || clientData.origin !== requestOrigin) {
-    throw new Error("Passkey assertion origin does not match the request.");
-  }
-
-  let origin: URL;
-  try {
-    origin = new URL(clientData.origin ?? "");
-  } catch {
-    throw new Error("Passkey assertion origin is invalid.");
-  }
-  if (origin.protocol !== "https:" && origin.hostname !== "localhost") {
-    throw new Error("Passkey assertion origin is invalid.");
-  }
+  const origin = validatePasskeyOrigin(clientData.origin, requestOrigin, allowedOrigins, "assertion");
 
   const authenticatorData = decodeBase64Url(assertion.authenticatorData, "authenticator data");
   if (authenticatorData.length < 37) throw new Error("Passkey authenticator data is invalid.");
@@ -234,12 +278,26 @@ function coseKeyToSpki(cose: Map<number | string, CborValue>): { publicKeySpki: 
  * AUTH-01: verify a WebAuthn registration (attestation "none") so the server
  * binds credentialId -> public key from authenticator-produced attested
  * credential data, never from a client-presented key in an assertion.
+ *
+ * N1 residual risk, stated plainly: fmt:"none" attestation is UNSIGNED.
+ * Challenge, UV/AT flags, RP-ID hash and the origin allowlist below are all
+ * self-asserted bytes that a non-browser attacker who knows a victim's
+ * (public) credentialId can fabricate for their own key, claiming an
+ * allowlisted origin. Nothing in a fmt:"none" object cryptographically
+ * distinguishes the real credential owner from such a squatter; only real
+ * attestation verification (packed/fido-u2f/android-key/apple cert chains,
+ * which synced passkey providers often do not offer) or an authenticated
+ * account binding could. The anti-squatting defence therefore lives in how
+ * the binding is stored: registration is NON-EXCLUSIVE and provisional
+ * (see passkeyRegistration.ts), so a squatted binding can never block the
+ * legitimate owner's later registration, backup or restore.
  */
 export function verifyPasskeyAttestation(
   credentialId: string,
   attestation: PasskeyAttestation,
   expectedChallenge: string,
   requestOrigin: string | undefined,
+  allowedOrigins: readonly (string | RegExp)[] = DEFAULT_PASSKEY_ALLOWED_ORIGINS,
 ): { publicKeySpki: string; algorithm: number } {
   if (!attestation || attestation.id !== credentialId) {
     throw new Error("Passkey credential did not match the registration.");
@@ -255,14 +313,7 @@ export function verifyPasskeyAttestation(
   if (clientData.type !== "webauthn.create" || clientData.challenge !== expectedChallenge || clientData.crossOrigin === true) {
     throw new Error("Passkey registration challenge is invalid.");
   }
-  if (!requestOrigin || clientData.origin !== requestOrigin) {
-    throw new Error("Passkey registration origin does not match the request.");
-  }
-  let origin: URL;
-  try { origin = new URL(clientData.origin ?? ""); } catch { throw new Error("Passkey registration origin is invalid."); }
-  if (origin.protocol !== "https:" && origin.hostname !== "localhost") {
-    throw new Error("Passkey registration origin is invalid.");
-  }
+  const origin = validatePasskeyOrigin(clientData.origin, requestOrigin, allowedOrigins, "registration");
 
   const attestationObject = decodeBase64Url(attestation.attestationObject, "attestation");
   if (attestationObject.length > 16_384) throw new Error("Passkey attestation is too large.");
@@ -273,6 +324,10 @@ export function verifyPasskeyAttestation(
   }
   if (decoded.get("fmt") !== "none") {
     throw new Error("Only unattested (fmt=none) passkey registration is accepted.");
+  }
+  const attStmt = decoded.get("attStmt");
+  if (!(attStmt instanceof Map) || attStmt.size !== 0) {
+    throw new Error("Passkey attestation statement is invalid.");
   }
   const authData = decoded.get("authData");
   if (!Buffer.isBuffer(authData) || authData.length < 55) {

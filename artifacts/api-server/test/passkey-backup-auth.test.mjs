@@ -3,7 +3,8 @@ import test from "node:test";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { verifyPasskeyAssertionSignature } from "../src/lib/passkeyAssertion.ts";
 
-const ORIGIN = "https://wallet.orahdex.com";
+// N1: must be on the server-configured origin allowlist (production defaults).
+const ORIGIN = "https://orahdex.com";
 const RP_ID = "orahdex.com";
 const CHALLENGE = Buffer.from("one-time-server-challenge").toString("base64url");
 

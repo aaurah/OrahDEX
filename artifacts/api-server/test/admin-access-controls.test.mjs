@@ -315,9 +315,6 @@ test("developer chain routes reject unsupported IDs instead of selecting Ethereu
   const cases = [
     ["GET /tokens/:chainId", { params: { chainId: "1junk" }, query: {} }],
     ["GET /quote", { params: {}, query: { chainId: "999", tokenIn: "BSV", tokenOut: "USDT", amount: "1" } }],
-    ["GET /allowance/target", { params: {}, query: { chainId: "999" } }],
-    ["POST /swap/build", { params: {}, query: {}, body: { chainId: 999, tokenIn: "USDT", tokenOut: "ETH", amount: 1 } }],
-    ["POST /swap/simulate", { params: {}, query: {}, body: { chainId: "999", tokenIn: "USDT", tokenOut: "ETH", amount: 1 } }],
   ];
   for (const [route, req] of cases) {
     const res = response();
@@ -326,11 +323,22 @@ test("developer chain routes reject unsupported IDs instead of selecting Ethereu
     assert.match(res.body.error, /chainId|chain/i, route);
   }
 
-  const defaultChain = response();
-  harness.routes.get("GET /allowance/target")({ query: {} }, defaultChain);
-  assert.equal(defaultChain.statusCode, 200);
-  assert.equal(defaultChain.body.chainId, 1);
-  assert.equal(defaultChain.body.routerAddress, "0x7a250d5630B4cF539739dF2C5dAcb4c659F2488");
+  // Re-audit 16 N2: swap build/simulate/allowance are hard-disabled for
+  // every chain (including valid ones) and issue no calldata/approval.
+  for (const [route, req] of [
+    ["GET /allowance/target", { params: {}, query: { chainId: "1" } }],
+    ["GET /allowance/target", { params: {}, query: {} }],
+    ["POST /swap/build", { params: {}, query: {}, body: { chainId: 1, tokenIn: "USDT", tokenOut: "ETH", amount: 1 } }],
+    ["POST /swap/simulate", { params: {}, query: {}, body: { chainId: 1, tokenIn: "USDT", tokenOut: "ETH", amount: 1 } }],
+  ]) {
+    const res = response();
+    await harness.routes.get(route)(req, res);
+    assert.equal(res.statusCode, 503, route);
+    assert.equal(res.body.code, "V1_SWAP_DISABLED", route);
+    assert.equal(res.body.data, undefined, route);
+    assert.equal(res.body.recommendedAllowance, undefined, route);
+    assert.equal(res.body.routerAddress, undefined, route);
+  }
 });
 
 test("admin and user route guards use normalized paths and cookie-only admin sessions", async () => {

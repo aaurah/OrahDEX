@@ -87,6 +87,17 @@ import {
   type PasskeyBackupAssertion,
 } from "../lib/passkeyBackupAuth.js";
 import {
+  mergePasskeyBackupEntry,
+  mergePasskeyRegistration,
+  parsePasskeyBackupEntries,
+  parsePasskeyRegistration,
+  passkeyKeyFingerprint,
+  PasskeyCapacityError,
+  serializePasskeyBackup,
+  serializePasskeyRegistration,
+  type PasskeyBackupEntry,
+} from "../lib/passkeyRegistration.js";
+import {
   connectSessionRequestContext,
   financialActionRequestContext,
   issueWalletRequestChallenge,
@@ -562,9 +573,17 @@ router.post("/passkey/register/challenge", passkeyBackupLimiter, async (_req, re
 });
 
 /**
- * AUTH-01: bind credentialId -> public key from verified WebAuthn attestation
- * at creation time. First-write assertions presenting their own key are never
- * accepted as registration evidence.
+ * AUTH-01 + N1: bind credentialId -> public key from verified WebAuthn
+ * attestation at creation time. First-write assertions presenting their own
+ * key are never accepted as registration evidence.
+ *
+ * N1: fmt:"none" attestation is unsigned, so this binding is provisional
+ * and NON-EXCLUSIVE. A squatter who fabricates a registration for a victim's
+ * public credentialId must not permanently block the victim: registering a
+ * different key appends a binding instead of 409ing, and backup/restore
+ * operate per-key (see passkeyRegistration.ts for the full rationale and
+ * residual cap-exhaustion risk). The origin must be on the server-configured
+ * allowlist, not merely match the spoofable Origin header.
  */
 router.post("/passkey/register", passkeyBackupLimiter, async (req, res) => {
   try {
@@ -582,24 +601,45 @@ router.post("/passkey/register", passkeyBackupLimiter, async (req, res) => {
       credentialId, challengeId, attestation, req.get("origin"),
     );
     const key = `pk_reg:${credentialId}`;
-    const value = JSON.stringify({ credentialId, ...registered, registeredAt: Date.now() });
-    await db.insert(platformSettingsTable)
-      .values({ key, value })
-      .onConflictDoNothing({ target: platformSettingsTable.key });
-    const [savedRow] = await db.select().from(platformSettingsTable).where(
-      drizzleSql`${platformSettingsTable.key} = ${key}`
-    );
-    if (!savedRow) {
-      res.status(500).json({ error: "Passkey registration could not be verified." });
-      return;
-    }
-    const saved = JSON.parse(savedRow.value) as { publicKeySpki?: string; algorithm?: number };
-    if (saved.publicKeySpki !== registered.publicKeySpki || saved.algorithm !== registered.algorithm) {
-      res.status(409).json({ error: "This credential ID is already registered to a different passkey." });
-      return;
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      // Serialize concurrent registrations/backups for this credential so
+      // the read-merge-write of the provisional key list cannot lose keys.
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [key]);
+      const { rows } = await client.query<{ key: string; value: string }>(
+        "SELECT key, value FROM platform_settings WHERE key = ANY($1)",
+        [[key, `pk_bk2:${credentialId}`]],
+      );
+      const existingRow = rows.find((row) => row.key === key);
+      const backupRow = rows.find((row) => row.key !== key);
+      const keysWithBackup = new Set(
+        (backupRow ? parsePasskeyBackupEntries(backupRow.value) : []).map(passkeyKeyFingerprint),
+      );
+      const merged = mergePasskeyRegistration(
+        existingRow ? parsePasskeyRegistration(existingRow.value) : [],
+        registered,
+        { keysWithBackup },
+      );
+      await client.query(
+        `INSERT INTO platform_settings (key, value, updated_at)
+         VALUES ($1, $2, NOW())
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+        [key, serializePasskeyRegistration(credentialId, merged.keys)],
+      );
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
     }
     res.json({ success: true });
   } catch (err: any) {
+    if (err instanceof PasskeyCapacityError) {
+      res.status(409).json({ error: err.message });
+      return;
+    }
     const status = /challenge|attestation|credential|signature|origin|verification|relying|passkey/i.test(err?.message ?? "") ? 401 : 500;
     res.status(status).json({ error: status === 401 ? err.message : "Passkey registration failed." });
   }
@@ -628,32 +668,14 @@ router.post("/passkey/backup", passkeyBackupLimiter, async (req, res) => {
     const [existing] = await db.select().from(platformSettingsTable).where(
       drizzleSql`${platformSettingsTable.key} = ${key}`
     );
-    type BackupEntry = {
-      publicKeySpki: string;
-      algorithm: number;
-      encryptedKey: string;
-      iv: string;
-      address: string;
-      label?: string;
-      savedAt?: number;
-    };
-    let existingBackup: {
-      publicKeySpki?: string;
-      algorithm?: number;
-      encryptedKey?: string;
-      iv?: string;
-      address?: string;
-      alternates?: BackupEntry[];
-    } | undefined;
+    let existingEntries: PasskeyBackupEntry[] = [];
     if (existing) {
-      const parsedExisting = JSON.parse(existing.value) as NonNullable<typeof existingBackup>;
-      existingBackup = parsedExisting;
-      if (!parsedExisting.publicKeySpki || !parsedExisting.algorithm) {
+      existingEntries = parsePasskeyBackupEntries(existing.value);
+      if (existingEntries.length === 0) {
         res.status(410).json({ error: "This backup needs a new passkey before it can be saved securely." });
         return;
       }
-    }
-    if (!existing) {
+    } else {
       const [legacyBackup] = await db.select().from(platformSettingsTable).where(
         drizzleSql`${platformSettingsTable.key} = ${`pk_bk:${credentialId}`}`
       );
@@ -664,42 +686,43 @@ router.post("/passkey/backup", passkeyBackupLimiter, async (req, res) => {
         return;
       }
     }
-    // AUTH-01/AUTH-05: assertions are verified only against keys the server
-    // already trusts — the attestation-registered key for a new backup, or
-    // the stored backup entries for an existing one. A client-presented key
-    // is never a candidate, and no new alternate entries are appended, so a
-    // first-write squatter cannot claim or dilute a credential ID.
-    let trustedKeys: Array<{ spki: string; algorithm: number }>;
-    if (existingBackup) {
-      trustedKeys = [existingBackup, ...(Array.isArray(existingBackup.alternates) ? existingBackup.alternates : [])]
-        .filter((item): item is typeof item & { publicKeySpki: string; algorithm: number } =>
-          typeof item.publicKeySpki === "string" && typeof item.algorithm === "number")
-        .map(item => ({ spki: item.publicKeySpki, algorithm: item.algorithm }));
-    } else {
-      const [registration] = await db.select().from(platformSettingsTable).where(
-        drizzleSql`${platformSettingsTable.key} = ${`pk_reg:${credentialId}`}`
+    const [registration] = await db.select().from(platformSettingsTable).where(
+      drizzleSql`${platformSettingsTable.key} = ${`pk_reg:${credentialId}`}`
+    );
+    const registeredKeys = registration ? parsePasskeyRegistration(registration.value) : [];
+    // AUTH-01/AUTH-05 + N1: assertions are verified only against keys the
+    // server already holds — provisional registration bindings and existing
+    // backup entries. A client-presented key is never a candidate on its
+    // own. Registration keys stay trusted even when a backup already
+    // exists, so a squatter's junk backup entry cannot block the
+    // legitimate owner (whose key registered later) from appending their
+    // own entry; entries are per-key and never overwrite each other.
+    const trustedByFingerprint = new Map<string, { spki: string; algorithm: number }>();
+    for (const candidate of [
+      ...registeredKeys.map((item) => ({ spki: item.publicKeySpki, algorithm: item.algorithm })),
+      ...existingEntries.map((item) => ({ spki: item.publicKeySpki, algorithm: item.algorithm })),
+    ]) {
+      trustedByFingerprint.set(
+        passkeyKeyFingerprint({ publicKeySpki: candidate.spki, algorithm: candidate.algorithm }),
+        candidate,
       );
-      if (!registration) {
-        res.status(403).json({
-          error: "This passkey is not registered for cloud backup. Create the wallet again so registration can be verified, or keep using the local wallet and recovery phrase.",
-        });
-        return;
-      }
-      const parsedRegistration = JSON.parse(registration.value) as {
-        publicKeySpki?: string; algorithm?: number;
-      };
-      if (!parsedRegistration.publicKeySpki || !parsedRegistration.algorithm) {
-        res.status(410).json({ error: "This passkey registration is invalid. Create a new passkey wallet." });
-        return;
-      }
-      trustedKeys = [{ spki: parsedRegistration.publicKeySpki, algorithm: parsedRegistration.algorithm }];
     }
+    if (trustedByFingerprint.size === 0) {
+      res.status(403).json({
+        error: "This passkey is not registered for cloud backup. Create the wallet again so registration can be verified, or keep using the local wallet and recovery phrase.",
+      });
+      return;
+    }
+    // Try the client-presented key first when it is one we already hold;
+    // this is only an ordering hint, never a trust decision.
+    const trustedKeys = [...trustedByFingerprint.values()].sort((a, b) =>
+      Number(b.spki === assertion.publicKeySpki) - Number(a.spki === assertion.publicKeySpki));
     const registeredKey = await verifyPasskeyBackupAssertionAgainstAny(
       { challengeId, credentialId, assertion },
       req.get("origin"),
       trustedKeys,
     );
-    const entry = {
+    const entry: PasskeyBackupEntry = {
       encryptedKey,
       iv,
       address,
@@ -708,41 +731,41 @@ router.post("/passkey/backup", passkeyBackupLimiter, async (req, res) => {
       algorithm: registeredKey.algorithm,
       savedAt: Date.now(),
     };
-    if (existing && existingBackup) {
-      const entries = [existingBackup, ...(Array.isArray(existingBackup.alternates) ? existingBackup.alternates : [])];
-      const matched = entries.find(item =>
-        item.publicKeySpki === registeredKey.publicKeySpki && item.algorithm === registeredKey.algorithm
+    const client = await pool.connect();
+    let alreadySaved = false;
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`pk_reg:${credentialId}`]);
+      const { rows } = await client.query<{ value: string }>(
+        "SELECT value FROM platform_settings WHERE key = $1",
+        [key],
       );
-      if (
-        matched &&
-        matched.encryptedKey === encryptedKey &&
-        matched.iv === iv &&
-        matched.address === address
-      ) {
-        res.json({ success: true, alreadySaved: true });
-        return;
+      // Re-merge against the freshest entries inside the lock so concurrent
+      // per-key appends (owner vs squatter) cannot clobber each other.
+      const currentEntries = rows[0] ? parsePasskeyBackupEntries(rows[0].value) : [];
+      const merged = mergePasskeyBackupEntry(currentEntries, entry);
+      alreadySaved = !merged.added;
+      if (merged.added) {
+        await client.query(
+          `INSERT INTO platform_settings (key, value, updated_at)
+           VALUES ($1, $2, NOW())
+           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+          [key, serializePasskeyBackup(credentialId, merged.entries)],
+        );
       }
-      res.status(409).json({ error: "A passkey backup already exists and cannot be overwritten." });
-      return;
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
     }
-    const value = JSON.stringify({ credentialId, ...entry });
-    await db.insert(platformSettingsTable)
-      .values({ key, value })
-      .onConflictDoNothing({ target: platformSettingsTable.key });
-    const [savedRow] = await db.select().from(platformSettingsTable).where(
-      drizzleSql`${platformSettingsTable.key} = ${key}`
-    );
-    if (!savedRow) {
-      res.status(500).json({ error: "Backup could not be verified." });
-      return;
-    }
-    const saved = JSON.parse(savedRow.value) as { encryptedKey?: string; iv?: string; address?: string };
-    if (saved.encryptedKey !== encryptedKey || saved.iv !== iv || saved.address !== address) {
-      res.status(409).json({ error: "A passkey backup already exists and cannot be overwritten." });
-      return;
-    }
-    res.json({ success: true });
+    res.json(alreadySaved ? { success: true, alreadySaved: true } : { success: true });
   } catch (err: any) {
+    if (err instanceof PasskeyCapacityError) {
+      res.status(409).json({ error: err.message });
+      return;
+    }
     const status = /challenge|assertion|credential|signature|origin|verification/i.test(err?.message ?? "") ? 401 : 500;
     res.status(status).json({ error: status === 401 ? err.message : "Backup failed." });
   }

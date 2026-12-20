@@ -190,18 +190,18 @@ const OPENAPI_SPEC = {
     "/v1/swap/build": {
       post: {
         security: [{ ApiKey: [] }],
-        tags: ["Quote"], summary: "Build EVM swap calldata", operationId: "buildSwap",
+        tags: ["Quote"], summary: "DISABLED (503 V1_SWAP_DISABLED): swap calldata is not issued", operationId: "buildSwap",
         requestBody: {
           required: true,
           content: { "application/json": { schema: { type: "object", required: ["from","to","amount","wallet"], properties: { from: { type: "string" }, to: { type: "string" }, amount: { type: "string" }, slippage: { type: "number", default: 0.005 }, wallet: { type: "string" }, chain: { type: "string" } } } } },
         },
-        responses: { "200": { description: "EVM transaction calldata", content: { "application/json": { schema: { type: "object" } } } } },
+        responses: { "503": { description: "Swap building hard-disabled; no calldata issued" } },
       },
     },
     "/v1/swap/simulate": {
       post: {
         security: [{ ApiKey: [] }],
-        tags: ["Quote"], summary: "Simulate a swap (revert check + MEV risk)", operationId: "simulateSwap",
+        tags: ["Quote"], summary: "DISABLED (503 V1_SWAP_DISABLED)", operationId: "simulateSwap",
         requestBody: { required: true, content: { "application/json": { schema: { type: "object" } } } },
         responses: { "200": { description: "Simulation result", content: { "application/json": { schema: { type: "object", properties: { success: { type: "boolean" }, gasUsed: { type: "string" } } } } } } },
       },

@@ -7,6 +7,21 @@ import {
   type PasskeyBackupAssertion,
   type PasskeyBackupProof,
 } from "./passkeyAssertion.js";
+import { getAllowedOrigins } from "./corsOrigins.js";
+
+/**
+ * N1: passkey origins come from server configuration (ALLOWED_ORIGINS /
+ * production defaults / explicit development opt-in, shared with CORS),
+ * never from reflecting the request Origin header. A misconfigured
+ * allowlist fails closed: no origin is trusted.
+ */
+function currentPasskeyAllowedOrigins(): (string | RegExp)[] {
+  try {
+    return getAllowedOrigins(process.env);
+  } catch {
+    return [];
+  }
+}
 
 export type { PasskeyAttestation, PasskeyBackupAssertion, PasskeyBackupProof } from "./passkeyAssertion.js";
 
@@ -57,7 +72,7 @@ export async function verifyPasskeyBackupAssertion(
   expectedPublicKey?: { spki: string; algorithm: number },
 ): Promise<{ publicKeySpki: string; algorithm: number }> {
   const challenge = await consumePasskeyBackupChallenge(proof.challengeId);
-  return verifyPasskeyAssertionSignature(proof, challenge, requestOrigin, expectedPublicKey);
+  return verifyPasskeyAssertionSignature(proof, challenge, requestOrigin, expectedPublicKey, currentPasskeyAllowedOrigins());
 }
 
 /** Verify one challenge against any of the stored keys for this credential. */
@@ -70,7 +85,7 @@ export async function verifyPasskeyBackupAssertionAgainstAny(
   let lastError: unknown;
   for (const candidate of candidates) {
     try {
-      return verifyPasskeyAssertionSignature(proof, challenge, requestOrigin, candidate);
+      return verifyPasskeyAssertionSignature(proof, challenge, requestOrigin, candidate, currentPasskeyAllowedOrigins());
     } catch (error) {
       lastError = error;
     }
@@ -87,5 +102,5 @@ export async function verifyPasskeyRegistration(
   requestOrigin: string | undefined,
 ): Promise<{ publicKeySpki: string; algorithm: number }> {
   const challenge = await consumePasskeyBackupChallenge(challengeId);
-  return verifyPasskeyAttestation(credentialId, attestation, challenge, requestOrigin);
+  return verifyPasskeyAttestation(credentialId, attestation, challenge, requestOrigin, currentPasskeyAllowedOrigins());
 }
