@@ -275,7 +275,7 @@ function requireCreatorProfileAuth(
 router.post("/social/creators/:address/update", async (req, res) => {
   try {
     const addr = (req.params.address ?? "").toLowerCase();
-    if (!addr) { res.status(400).json({ error: "address required" }); return; }
+    if (!isEvmAddress(addr)) { res.status(400).json({ error: "valid EVM address required" }); return; }
     const body = req.body as Record<string, string | null | undefined>;
     const fieldsError = creatorProfileFieldsError(body);
     if (fieldsError) { res.status(400).json({ error: fieldsError }); return; }

@@ -26,7 +26,7 @@ test("NFT01/NFT05: paid mint/marketplace hard-disabled, no env re-enable", async
   const nft = await readSrc("../src/routes/nft.ts");
   const social = await readSrc("../src/routes/socialNft.ts");
   for (const kind of ["marketplace listing", "marketplace bidding", "marketplace purchase", "bid acceptance"]) {
-    assert.match(nft, new RegExp(`sendPaidDisabled\\(res, "${kind}"\\)`), kind);
+    assert.ok(nft.includes(`sendPaidDisabled(res, "${kind}")`), kind);
   }
   assert.match(social, /paidMintEnabled: false/);
   assert.match(social, /marketplaceEnabled: false/);
@@ -92,7 +92,7 @@ test("NFT07: creator delete is soft-delete only, third-party rows survive", asyn
   assert.match(handler, /ROLLBACK/);
   // Explicitly: no deletion of mints/holdings/coins anywhere in handler.
   for (const t of ["post_mints", "coin_holdings", "creator_coins", "social_posts", "creator_profiles WHERE"]) {
-    assert.doesNotMatch(handler, new RegExp(`DELETE FROM ${t}`), t);
+    assert.ok(!handler.includes(`DELETE FROM ${t}`), t);
   }
 });
 
@@ -134,7 +134,7 @@ test("NFT10: mock filtering predicates cover every listing shape", async () => {
   // Every GET handler in nft.ts applies a mock filter.
   const src = await readSrc("../src/routes/nft.ts");
   for (const fn of ["isMockCollection", "isMockNft", "isMockBid", "isMockActivity", "isSeededMockListing"]) {
-    assert.ok((src.match(new RegExp(fn, "g")) ?? []).length >= 3, fn);
+    assert.ok(src.split(fn).length - 1 >= 3, fn);
   }
   // NFT10 asset integrity: browse endpoints verify an actual nfts row
   // exists instead of assuming delivery is possible.
