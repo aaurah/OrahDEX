@@ -63,3 +63,4 @@ export function planExecutionCappedFill(
   limit: string | null;
   headroomNotional: string;
 };
+export function spotPilotDecision(env?: Record<string, string | undefined>): { allowed: boolean; code: string | null; error: string | null };

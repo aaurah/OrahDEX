@@ -372,6 +372,8 @@ router.get("/nft/listings", async (req, res) => {
 
 /* POST /nft/listings — create listing (signed seller, must own asset) */
 router.post("/nft/listings", async (req, res) => {
+  // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
   try {
     const {
       nftId, post_id, collectionId, seller, chain, price, price_bsv, currency, mint_currency,
@@ -474,6 +476,8 @@ router.delete("/nft/listings/:id", async (req, res) => {
 /* POST /nft/bids — place bid (signed bidder; bid is an intent, accept
    requires the bidder's verified payment tx — see accept handler) */
 router.post("/nft/bids", async (req, res) => {
+  // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
   try {
     const { nftId, collectionId, bidder, chain, price, currency } = req.body as Record<string, string>;
     if (!nftId || !bidder || !price) {
@@ -538,6 +542,8 @@ router.get("/nft/portfolio/:address", async (req, res) => {
 /* POST /nft/listings/:id/buy — signed buyer + verified payment tx;
    ownership moves only inside the claim transaction */
 router.post("/nft/listings/:id/buy", async (req, res) => {
+  // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
   try {
     const { buyer, tx_hash } = req.body as Record<string, string>;
     if (!buyer) { res.status(400).json({ error: "buyer address required" }); return; }
@@ -617,6 +623,8 @@ router.post("/nft/listings/:id/buy", async (req, res) => {
 /* POST /nft/bids/:id/accept — signed owner accepts; requires the
    bidder's verified payment tx to the seller before ownership moves */
 router.post("/nft/bids/:id/accept", async (req, res) => {
+  // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
   try {
     const { seller, tx_hash } = req.body as Record<string, string>;
     if (!seller) { res.status(400).json({ error: "seller address required" }); return; }

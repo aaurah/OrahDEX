@@ -54,14 +54,14 @@ test("MOCK: incomplete setup reports all public blockers without probing any RPC
   assert.equal(calls, 0);
 });
 
-test("MOCK: passing read-only probes preserves the existing A8/ETH readiness contract", async () => {
+test("MOCK: passing read-only probes cannot activate the independent Cloudflare matcher", async () => {
   const { env, calls } = fixture();
   const config = await getOrderbookConfig(env);
-  assert.equal(config.available, true);
+  assert.equal(config.available, false);
   assert.equal(config.chainId, 1);
   assert.equal(config.backend, "cloudflare-orderbook");
-  assert.deepEqual(config.supportedPairs, ["A8/ETH"]);
-  assert.deepEqual(config.blockers, []);
+  assert.deepEqual(config.supportedPairs, []);
+  assert.equal(config.blockers[0]?.code, "matching_disabled");
   assert.ok(calls.includes("eth_chainId"));
 });
 

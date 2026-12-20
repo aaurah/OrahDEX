@@ -192,3 +192,11 @@ test("MOCK: native depth retains exact 18-decimal prices and quantities", async 
   assert.deepEqual(book.bidsExact, [["0.000000157591234567", "374.079999999999984084"]]);
   assert.equal(book.provider, "cloudflare-native-orderbook");
 });
+
+ test("spot-only rollout never activates the independent Worker matcher even when its legacy flags are true", async () => {
+  const env = { ...disabledEnv(), EVM_ORDERBOOK_ESCROW_ENABLED: "true", EVM_ORDERBOOK_MATCHING_ENABLED: "true", EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED: "true" };
+  const cfg = await getOrderbookConfig(env);
+  assert.equal(cfg.available, false);
+  const response = await handleOrderRequest(new Request("https://example.test/api/orders", { method: "POST", body: "{}" }), env);
+  assert.equal(response?.status, 503);
+});

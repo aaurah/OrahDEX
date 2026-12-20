@@ -90,6 +90,7 @@ async function loadDepositAddressHelpers() {
       if (name === "@workspace/db") return { pool: {} };
       if (name === "./reservedLedgerIdentity.mjs") return reservedLedgerIdentity;
       if (name === "./canonicalCredit.js") return { creditBalanceCanonical: async () => {} };
+      if (name === "./spotTradingFlags.mjs") return spotTradingFlags;
       return nodeRequire(name);
     },
   });
@@ -617,4 +618,9 @@ test("a misbound deposit row whose key does not control the address cannot credi
     /stored key does not control/,
   );
   assert.equal(db.state.balances.size, 0);
+});
+
+ test("direct canonical deposit helper refuses credit before any DB access while crediting is off", async () => {
+  const helpers = await loadDepositAddressHelpers();
+  await assert.rejects(helpers.recordAndCreditDeposit({ txHash:"0x" + "a".repeat(64), chainId:1, userWallet:USER_A,asset:"ETH",amount:"1" }), /DEPOSIT_CREDITING_DISABLED/);
 });

@@ -1,3 +1,4 @@
+import { spotGateDecision } from "../lib/spotTradingFlags.mjs";
 import { Router } from "express";
 import crypto from "node:crypto";
 import { BoundedMap } from "../lib/boundedMap.js";
@@ -2359,6 +2360,8 @@ router.get("/bot-profit", async (_req, res) => {
 });
 
 router.post("/bot-profit/withdraw", async (req, res) => {
+  // Hard stop for the wallet-to-wallet spot-only pilot; no environment override.
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "This financial product is disabled during spot-only rollout." }); return; }
   try {
     const { amount, address, network } = req.body as { amount: number; address: string; network: string };
     if (!amount || amount <= 0) { res.status(400).json({ error: "Invalid amount" }); return; }
@@ -3131,12 +3134,14 @@ router.get("/liquidity/config", (_req, res) => {
 });
 
 router.post("/liquidity/config", (req, res) => {
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "Financial engine configuration is disabled during spot-only rollout." }); return; }
   const updates = req.body ?? {};
   liquidityConfig = { ...liquidityConfig, ...updates };
   res.json({ success: true, config: liquidityConfig });
 });
 
 router.post("/liquidity/reset", (_req, res) => {
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "Financial engine configuration is disabled during spot-only rollout." }); return; }
   liquidityConfig = { ...DEFAULT_LIQUIDITY_CONFIG };
   res.json({ success: true, config: liquidityConfig });
 });
@@ -4002,6 +4007,8 @@ router.post("/rescue-evm-wallet", requireAdminToken, async (req, res) => {
    Retry all pending withdrawal requests. Useful after funding the hot wallet.
 ──────────────────────────────────────────────────────────────────────────────── */
 router.post("/retry-pending-withdrawals", requireAdminToken, async (req, res) => {
+  const gate = spotGateDecision("withdrawals", process.env);
+  if (!gate.allowed) { res.status(503).json(gate); return; }
   try {
     const { rows } = await pool.query<{
       id: string; asset: string; amount: string; network: string; recipient: string; wallet_address: string;
@@ -4130,6 +4137,7 @@ router.get("/arb-bot", requireAdminToken, async (req, res) => {
    Enable or disable the arbitrage bot.
 ──────────────────────────────────────────────────────────────────────────────── */
 router.post("/arb-bot/toggle", requireAdminToken, async (req, res) => {
+  if (true as boolean) { res.status(503).json({ code: "SPOT_ONLY_PRODUCT_DISABLED", error: "Financial engine configuration is disabled during spot-only rollout." }); return; }
   try {
     const { enabled } = req.body ?? {};
     const val = enabled ? "true" : "false";

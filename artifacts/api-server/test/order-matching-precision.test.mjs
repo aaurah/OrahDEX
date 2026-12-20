@@ -1,3 +1,4 @@
+import { evaluateOrderLimits } from "../src/lib/spotTradingFlags.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
@@ -251,17 +252,17 @@ test("actual route plans both directions before deriving settlement and accounti
     const counter = side === "buy" ? "374.08020941" : "374.08";
     const incoming = side === "buy" ? "374.08" : "374.08020941";
     const context = {
-      ...money, planEvmOrderbookFill, orderPriceAllowsFill, planExecutionCappedFill, side,
-      symbol: "BSV/USDT", id: "incoming-order",
+      ...money, planEvmOrderbookFill, orderPriceAllowsFill, planExecutionCappedFill, evaluateOrderLimits, side,
+      symbol: "BSV/USDT", id: "incoming-order", quantityText: incoming,
       body: { walletAddress: "0xincoming" },
       match: {
         id: "maker-order", walletAddress: "0xmaker", filledQuantity: "0", total: "0",
-        remainingQuantity: counter, price: "0.00000105", fundingRef: "funded",
+        remainingQuantity: counter, quantity: counter, price: "0.00000105", fundingRef: "funded",
       },
       totalFillValueRaw: 0n,
       BOT_ADDRESS: "BOT_LIQUIDITY_ENGINE",
       req: { log: { warn() {} } },
-      process: { env: {} },
+      process: { env: { SPOT_MAX_ORDER_NOTIONAL: "50" } },
       parseEvmOrderbookFundingRef: () => ({ escrowAddress: "0xabc" }),
       incomingOrderbookFunding: { escrowAddress: "0xabc" },
       result: null,
