@@ -61,6 +61,7 @@ import { appendTradeExecutionEvent, orderStatusEvent } from "./tradeExecution.js
 import {
   spotGateDecision,
   spotPilotDecision,
+  escrowPilotAdmission,
   evaluatePricedPair,
   evaluateOrderLimits,
   planExecutionCappedFill,
@@ -633,12 +634,15 @@ router.post("/orders", async (req, res) => {
       return;
     }
     // No internal ledger, unsigned balance assertions, or non-Ethereum route in the pilot.
-    // type/chainId/lock-hash are order parameters, not credentials: admission
-    // still requires the signed order and on-chain escrow lock verification
-    // below, so supplying them cannot bypass authentication.
-    // codeql[js/user-controlled-bypass] order-parameter admission check; signature + escrow lock verified server-side below
-    if (isExplicitOrahLedgerOrder || !isEvmAddress || type !== "limit" || Number(body.chainId) !== 1 || !body.orderbookLockTxHash) {
-      res.status(503).json({ code: "SPOT_ESCROW_ONLY", error: "Only signed Ethereum mainnet escrow-backed limit orders are available in this pilot." }); return;
+    const admission = escrowPilotAdmission({
+      walletSourceClaim: body.walletSource,
+      isEvmAddress,
+      orderType: type,
+      chainId: body.chainId,
+      hasLockTxHash: Boolean(body.orderbookLockTxHash),
+    });
+    if (!admission.allowed) {
+      res.status(503).json({ code: admission.code, error: admission.error }); return;
     }
     if (isExplicitOrahLedgerOrder && body.utxoRef != null) {
       res.status(400).json({

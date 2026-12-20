@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
-import { spotPilotDecision, evaluateOrderLimits } from "../src/lib/spotTradingFlags.mjs";
+import { spotPilotDecision, evaluateOrderLimits, escrowPilotAdmission } from "../src/lib/spotTradingFlags.mjs";
 
 const wallet = "0x" + "1".repeat(40);
 const approved = {
@@ -23,6 +23,12 @@ test("spot pilot requires explicit approval, finite cap, both allowlists and no 
   ].map(override => ({...approved, ...override}))]) assert.equal(spotPilotDecision(env).allowed, false);
   assert.equal(evaluateOrderLimits({symbol:"A8/ETH",walletAddress:wallet,quantity:"51",price:"1"},approved).allowed,false);
   assert.equal(evaluateOrderLimits({symbol:"A8/ETH",walletAddress:"other",quantity:"1",price:"1"},approved).allowed,false);
+});
+test("escrow pilot admission requires EVM limit order on chain 1 with lock hash", () => {
+  const ok = { walletSourceClaim: "external", isEvmAddress: true, orderType: "limit", chainId: 1, hasLockTxHash: true };
+  assert.equal(escrowPilotAdmission(ok).allowed, true);
+  for (const bad of [{walletSourceClaim:"orah"},{isEvmAddress:false},{orderType:"market"},{chainId:56},{hasLockTxHash:false}])
+    assert.equal(escrowPilotAdmission({...ok,...bad}).allowed, false);
 });
 const read = p => readFile(new URL(p, import.meta.url), "utf8");
 test("non-spot handler guards execute before legacy financial code", async () => {
