@@ -81,7 +81,8 @@ function harness() {
   });
   const client = {
     getChainId: async () => setup.chainId,
-    readContract: async () => setup.wasSettled,
+    readContract: async ({ functionName }) =>
+      functionName === "settledFillHashes" ? `0x${"00".repeat(32)}` : setup.wasSettled,
     async waitForTransactionReceipt() {
       setup.calls.push(["wait"]);
       if (setup.waitingFails) throw Error("Receipt timeout");
@@ -135,6 +136,8 @@ function harness() {
     getRelayerAccount: () => ({ address: address("5") }),
     getEthRpcUrl: () => "https://stub.invalid", http: () => ({}), mainnet: {},
     keccak256: viem.keccak256, encodeFunctionData: viem.encodeFunctionData,
+    encodeAbiParameters: viem.encodeAbiParameters, formatUnits: viem.formatUnits,
+    parseAbiParameters: viem.parseAbiParameters,
     serializedSettlementSubmission: queue.serializedSettlementSubmission,
     createWalletClient: () => ({
       prepareTransactionRequest: async request => request,
@@ -146,7 +149,7 @@ function harness() {
         return txHash;
       },
     }),
-    MIN_CONFIRMATIONS: 3n,
+    MIN_CONFIRMATIONS: 3n, ZERO_BYTES32: `0x${"00".repeat(32)}`,
   }).settleEvmOrderFill;
   const params = { settlementId, buyOrderKey: buyKey, sellOrderKey: sellKey,
     base: "A8", quote: "ETH", baseAmount: "374.08", grossQuoteAmount: "0.000392784" };

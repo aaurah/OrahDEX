@@ -37,7 +37,9 @@ function harness(source = authSource) {
   assert.ok(context.sweep);
   return {
     api: context.exports,
-    sweep: () => vm.runInContext("sweep()", context, { timeout: 100 }),
+    // 1s still proves termination (the regression case loops forever) without
+    // flaking on the 10k-entry sweep under parallel test-runner CPU load.
+    sweep: () => vm.runInContext("sweep()", context, { timeout: 1000 }),
     advance: ms => { now += ms; },
     nowSeconds: () => Math.floor(now / 1000),
   };

@@ -36,7 +36,7 @@ test("E05 historical proof does not require current relayer", () => {
 test("E06 bytecode hash, fee recipient and exact fee pinned", () => {
   assert.match(escrow, /EVM_ORDERBOOK_ESCROW_RUNTIME_CODE_HASH/);
   assert.match(escrow, /EVM_ORDERBOOK_FEE_RECIPIENT/);
-  assert.match(escrow, /feeBps !== 10n/);
+  assert.match(escrow, /BigInt\(feeBps\) !== 10n/);
 });
 
 test("E07 escrow deploys paused", () => {
