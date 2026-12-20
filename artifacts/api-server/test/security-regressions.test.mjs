@@ -497,7 +497,7 @@ test("Ethereum orderbook orders require confirmed escrow proof and settlement pa
   assert.match(ordersSrc, /verifyEvmOrderbookCancelTx\(\{/);
   assert.match(escrowSrc, /MIN_CONFIRMATIONS/);
   assert.match(escrowSrc, /OrderOpened/);
-  assert.match(escrowSrc, /configuredEscrow\.toLowerCase\(\) !== params\.escrowAddress\.toLowerCase\(\)/);
+  assert.match(escrowSrc, /!approved\.includes\(params\.escrowAddress\.toLowerCase\(\)\)/);
 });
 
 test("EVM relayer preflight is production-only and never returns private keys", async () => {
