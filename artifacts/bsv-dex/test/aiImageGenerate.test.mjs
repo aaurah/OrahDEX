@@ -10,8 +10,8 @@ import {
   validateAiPrompt, buildAiGenerateContext, buildAiGenerateBody,
   pickDefaultProvider, readAiProviderAvailability, buildAiPollHeaders,
   aiPhaseLabel, aiWaitHint,
-  parseAiStatus, extractPollToken, aiPollHeaders,
 } from "../src/lib/aiImageGenerate.ts";
+import { parseAiStatus, extractPollToken, aiPollHeaders } from "../src/lib/aiImageGenerate.ts";
 import { readFile } from "node:fs/promises";
 
 const ADDR = "0xAbC0000000000000000000000000000000000001";
