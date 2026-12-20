@@ -10,7 +10,11 @@ payments made **before** the disable, or sent despite it.
 1. **Recorded payment, lost response** — the mint/sale row exists.
    The signed recovery retry returns the original result idempotently
    (`idempotent: true`); no second payment is taken and no new funds
-   are required to retry.
+   are required to retry. Retrieval is signer-bound (the challenge
+   binds actor + payment tx hash, and the recorded row must name that
+   actor) and runs ahead of the paid/spot-only hard stops, since it is
+   read-only; a retry with no matching recorded row is a new paid
+   action and still refuses `503 PAID_NFT_DISABLED`.
 2. **Unrecorded payment** — funds moved on-chain but no mint/sale row
    was committed (crash, sold-out race, signature rejection after
    payment). There is **no automatic delivery or refund**: the payment

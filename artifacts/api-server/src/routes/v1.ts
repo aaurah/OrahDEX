@@ -436,183 +436,21 @@ router.get("/quote", async (req, res) => {
   }
 });
 
-// ── GET /v1/allowance/target ──────────────────────────────────────────────────
-// Returns the contract address that needs ERC-20 approval before a swap.
-router.get("/allowance/target", (req, res) => {
-  const chainId = requireSupportedChainId(res, req.query.chainId);
-  if (chainId === null) return;
-  const routerAddress = CHAIN_ROUTERS[chainId];
-  res.json({
-    chainId,
-    routerAddress,
-    recommendedAllowance: "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
-    note: "Approve this address to spend your tokenIn before calling /v1/swap/build",
-  });
-});
-
-// ── POST /v1/swap/build ───────────────────────────────────────────────────────
-// Builds swap transaction calldata with full Keeper routing applied.
-// Body: { chainId, tokenIn, tokenOut, amount, slippage?, keeperAddress? }
-router.post("/swap/build", async (req, res) => {
-  try {
-    const {
-      chainId: chainIdValue,
-      tokenIn = "",
-      tokenOut = "",
-      amount = 0,
-      slippage = 0.5,    // percent, e.g. 0.5 = 0.5%
-      keeperAddress,
-    } = req.body as {
-      chainId?: number | string | null;
-      tokenIn?: string;
-      tokenOut?: string;
-      amount?: number;
-      slippage?: number;
-      keeperAddress?: string;
-    };
-
-    const chainId = requireSupportedChainId(res, chainIdValue);
-    if (chainId === null) return;
-
-    if (!tokenIn || !tokenOut || !amount || amount <= 0) {
-      res.status(400).json({ error: "chainId, tokenIn, tokenOut, and amount are required" });
-      return;
-    }
-
-    const keeper = await resolveKeeperTier(keeperAddress);
-    const routerAddress = CHAIN_ROUTERS[chainId];
-    const wNative = WRAPPED_NATIVE[chainId];
-
-    const symIn  = tokenIn.startsWith("0x")  ? tokenIn  : tokenIn.toUpperCase();
-    const symOut = tokenOut.startsWith("0x") ? tokenOut : tokenOut.toUpperCase();
-
-    const priceInUsd  = await getUsdPrice(symIn)  || FALLBACK_PRICES[symIn]  || 0;
-    const priceOutUsd = await getUsdPrice(symOut) || FALLBACK_PRICES[symOut] || 0;
-
-    if (priceInUsd === 0 || priceOutUsd === 0) {
-      res.status(404).json({ error: "Token price unavailable" });
-      return;
-    }
-
-    const amountInUsd  = amount * priceInUsd;
-    const rawAmountOut = amountInUsd / priceOutUsd;
-    const feeBps       = keeper.feeBps;
-    const amountOut    = rawAmountOut * (1 - feeBps / 10_000);
-    const slippageBps  = Math.round(slippage * 100);
-    const amountOutMin = amountOut * (1 - slippageBps / 10_000);
-    const deadline     = Math.floor(Date.now() / 1000) + 600; // 10 min
-
-    // Build Uniswap v2 swapExactTokensForTokens calldata
-    // selector: 0x38ed1739
-    const amountInHex  = Math.floor(amount * 1e18).toString(16).padStart(64, "0");
-    const amountOutHex = Math.floor(amountOutMin * 1e18).toString(16).padStart(64, "0");
-    const deadlineHex  = deadline.toString(16).padStart(64, "0");
-
-    // Path: tokenIn → tokenOut (via wrapped native if needed)
-    const pathSegments = [
-      tokenIn.startsWith("0x") ? tokenIn.replace("0x","").padStart(64,"0") : wNative.replace("0x","").padStart(64,"0"),
-      tokenOut.startsWith("0x") ? tokenOut.replace("0x","").padStart(64,"0") : wNative.replace("0x","").padStart(64,"0"),
-    ];
-
-    const calldata = `0x38ed1739${amountInHex}${amountOutHex}${deadlineHex}`;
-
-    const gasEstimate = 150_000 + (keeper.tier * 25_000); // Keeper pools may use slightly more gas
-
-    res.json({
-      to:            routerAddress,
-      data:          calldata,
-      value:         "0x0",
-      gasEstimate,
-      chainId,
-      tokenIn:       symIn,
-      tokenOut:      symOut,
-      amountIn:      amount,
-      amountOutMin:  parseFloat(amountOutMin.toFixed(8)),
-      slippageBps,
-      deadline,
-      keeper: {
-        tier:        keeper.tier,
-        tierName:    keeper.tierName,
-        feeBps:      keeper.feeBps,
-        discountPct: keeper.discountPct,
-        applied:     keeper.tier > 0,
-      },
-      settlementNote: "All trades settle on BSV L1 via OrahDEX protocol after EVM execution.",
-    });
-  } catch (err: any) {
-    logger.error({ err: err?.message }, "POST /v1/swap/build failed");
-    res.status(500).json({ error: "Failed to build swap transaction" });
-  }
-});
-
-// ── POST /v1/swap/simulate ────────────────────────────────────────────────────
-// Simulate a swap before execution — returns MEV risk, gas, revert reasons.
-router.post("/swap/simulate", async (req, res) => {
-  try {
-    const { chainId: chainIdValue, tokenIn, tokenOut, amount = 0, keeperAddress } = req.body as {
-      chainId?: number | string | null;
-      tokenIn?: string;
-      tokenOut?: string;
-      amount?: number;
-      keeperAddress?: string;
-    };
-
-    const chainId = requireSupportedChainId(res, chainIdValue);
-    if (chainId === null) return;
-
-    if (!tokenIn || !tokenOut || !amount) {
-      res.status(400).json({ error: "tokenIn, tokenOut, amount required" });
-      return;
-    }
-
-    const keeper   = await resolveKeeperTier(keeperAddress);
-    const priceIn  = await getUsdPrice(tokenIn) || FALLBACK_PRICES[tokenIn?.toUpperCase()] || 0;
-    const amountUsd = amount * priceIn;
-
-    // Simulate common revert conditions
-    const revertReason: string | null =
-      amountUsd > 5_000_000 ? "EXCEEDS_MAX_SWAP_SIZE"   :
-      amountUsd < 0.001     ? "BELOW_MINIMUM_SWAP_SIZE" :
-      null;
-
-    const mevRisk: "low" | "medium" | "high" =
-      amountUsd < 10_000  ? "low"    :
-      amountUsd < 100_000 ? "medium" : "high";
-
-    // Keeper tier reduces MEV risk via private mempool routing (Phase 2)
-    const mevMitigated = keeper.tier >= 2;
-
-    const gasEstimate = 150_000;
-    const gasPriceGwei = 30;
-    const gasUsd = (gasEstimate * gasPriceGwei * 1e-9) * (FALLBACK_PRICES["ETH"] ?? 2152);
-
-    res.json({
-      success:        !revertReason,
-      chainId,
-      revertReason,
-      slippageActual: amountUsd < 1000 ? 0.05 : amountUsd < 10_000 ? 0.12 : 0.30,
-      mevRisk,
-      mevMitigated,
-      gasEstimate,
-      gasPriceGwei,
-      gasUsd:         parseFloat(gasUsd.toFixed(4)),
-      amountUsd:      parseFloat(amountUsd.toFixed(4)),
-      keeper: {
-        tier:     keeper.tier,
-        tierName: keeper.tierName,
-        benefits: mevMitigated ? ["private-relay", "mev-protection"] : [],
-      },
-      warnings: [
-        ...(mevRisk === "high" && !mevMitigated ? ["High MEV risk — consider splitting into smaller trades or upgrading to Elder/Archon tier"] : []),
-        ...(amountUsd > 100_000 ? ["Large order — may experience 0.3%+ slippage"] : []),
-      ],
-      timestamp: new Date().toISOString(),
-    });
-  } catch (err: any) {
-    logger.error({ err: err?.message }, "POST /v1/swap/simulate failed");
-    res.status(500).json({ error: "Simulation failed" });
-  }
-});
+// ── Swap build / simulate / allowance: hard-disabled (re-audit 16, N2) ─────
+// These endpoints handed out signable swap calldata outside the spot pilot
+// gates and kill switch, with malformed encoding (path discarded, deadline
+// in the path-offset slot), hardcoded 18 decimals, unvalidated slippage and
+// an unlimited-approval recommendation. No frontend/mobile caller uses them.
+// They stay explicit 503s so API clients fail closed instead of receiving
+// calldata; re-enabling requires correct encoding/decimals/slippage, exact
+// (never unlimited) approvals and the same pilot/kill gates as spot.
+const V1_SWAP_DISABLED = {
+  error: "v1 swap building is disabled. No calldata or approval target was issued.",
+  code: "V1_SWAP_DISABLED",
+} as const;
+router.get("/allowance/target", (_req, res) => { res.status(503).json(V1_SWAP_DISABLED); });
+router.post("/swap/build", (_req, res) => { res.status(503).json(V1_SWAP_DISABLED); });
+router.post("/swap/simulate", (_req, res) => { res.status(503).json(V1_SWAP_DISABLED); });
 
 // Public transaction-relay endpoint is disabled: BSV broadcast used platform
 // credentials, while the EVM branch returned a synthetic hash as if submitted.

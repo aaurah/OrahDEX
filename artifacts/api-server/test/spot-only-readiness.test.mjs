@@ -41,9 +41,18 @@ test("non-spot handler guards execute before legacy financial code", async () =>
     creatorCoins:[["delete","/social/creators/:address"]],
     prediction:[["get","/prediction/rounds/:symbol"]],
     copyTrading:["/copy/vaults"],
-    nft:["/nft/listings","/nft/bids","/nft/listings/:id/buy","/nft/bids/:id/accept"],
-    socialNft:["/social/posts/:id/mint"],
+    nft:["/nft/listings","/nft/bids"],
     admin:["/bot-profit/withdraw"],
+  };
+  // Re-audit 16 N3: buy/accept/social-mint are recovery-first, not
+  // head-hard-stopped — signed recorded-result retrieval (read-only)
+  // must run ahead of the stop, and every non-matching (new) action
+  // still refuses 503 inside the handler. Behaviour is covered by
+  // nft-idempotent-recovery-n3.test.mjs; here we pin the ordering:
+  // auth -> idempotent result -> 503 refusal, no head hard stop.
+  const recoveryFirst = {
+    nft:["/nft/listings/:id/buy","/nft/bids/:id/accept"],
+    socialNft:["/social/posts/:id/mint"],
   };
   const unverified = {
     creatorCoins:["/social/creators/:address/trade"],
@@ -70,6 +79,19 @@ test("non-spot handler guards execute before legacy financial code", async () =>
     for (const path of paths) assert.match(await handlerHead(file, path), /rejectUnverifiedMoneyPath/, file + " " + path);
   for (const [file, paths] of Object.entries(privileged))
     for (const path of paths) assert.match(await handlerHead(file, path), /requirePrivilegedLedgerPolicy/, file + " " + path);
+  for (const [file, paths] of Object.entries(recoveryFirst)) {
+    const src = await read("../src/routes/" + file + ".ts");
+    for (const path of paths) {
+      assert.doesNotMatch(await handlerHead(file, path), /SPOT_ONLY_PRODUCT_DISABLED/, file + " " + path);
+      const handler = src.slice(src.indexOf('router.post("' + path + '"'));
+      const auth = handler.indexOf("requireSocialMutationAuth");
+      const idempotent = handler.indexOf("idempotent: true");
+      const refusalMatch = handler.slice(idempotent).search(/PAID_NFT_DISABLED|sendPaidDisabled\(res,/);
+      const refusal = refusalMatch < 0 ? -1 : idempotent + refusalMatch;
+      assert.ok(auth >= 0 && auth < idempotent, file + " " + path + " auth before recovery");
+      assert.ok(idempotent >= 0 && refusal > idempotent, file + " " + path + " recovery before 503 refusal");
+    }
+  }
   // Preserved verified exits: no hard stop / unverified guard at handler head.
   for (const [file, path] of [["liquidity",["delete","/liquidity/:positionId"]],["options","/options/cancel/:orderId"]]) {
     const head = await handlerHead(file, path);
