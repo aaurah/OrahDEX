@@ -154,7 +154,7 @@ function fakePool(state, { identity = {}, balanceHasSeeded = true, optionalPrese
           if (q.includes("to_regclass")) {
             const present = optionalPresent ? "present" : null;
             if (q.includes("evm_verified")) {
-              return rows([{ credited: present, pending: present, evm_verified: present }]);
+              return rows([{ evm_deposit_addresses: present, credited: present, pending: present, evm_verified: present }]);
             }
             return rows([{ pending: present }]);
           }
@@ -515,4 +515,20 @@ test("BSV seed identity mismatch and floor failure exit 3", async () => {
   assert.equal(floorFail.status, "wallet_row_sanity_floor_failed");
   assert.equal(seedExitCode(floorFail), 3);
   assert.equal(state.credited.length, 0);
+});
+
+test("quarantine dry-run works when EVM deposit tables are missing", async () => {
+  const state = baseState();
+  state.bsvWallets = [state.bsvWallets[0], state.bsvWallets[2]];
+  state.balances = [state.balances[2]];
+  const pool = fakePool(state, { optionalPresent: false });
+  const dry = await quarantineDuplicateRows(quarantineArgs(pool, false));
+  assert.equal(dry.status, "clean");
+  assert.equal(dry.optionalTablesPresent.evm_deposit_addresses, false);
+  assert.equal(dry.optionalTablesPresent.evm_deposits_verified, false);
+  assert.equal(dry.tableRows.evmDepositAddresses, 0);
+  assert.ok(!pool.queries.some((q) => q.includes("from evm_deposit_addresses")));
+  const confirmed = await quarantineDuplicateRows(quarantineArgs(pool, true));
+  assert.equal(confirmed.status, "clean");
+  assert.ok(!pool.queries.some((q) => q.startsWith("lock table") && q.includes("evm_deposit_addresses")));
 });

@@ -330,7 +330,7 @@ export function quarantineExitCode(report) {
   return 0;
 }
 
-const OPTIONAL_TABLES = ["bsv_deposits_credited", "bsv_pending_deposits", "evm_deposits_verified"];
+const OPTIONAL_TABLES = ["evm_deposit_addresses", "bsv_deposits_credited", "bsv_pending_deposits", "evm_deposits_verified"];
 
 async function loadState(client) {
   const { rows: [seededColumn] } = await client.query(
@@ -340,11 +340,13 @@ async function loadState(client) {
   );
   const balanceHasSeeded = Boolean(seededColumn);
   const { rows: [presence] } = await client.query(
-    `SELECT to_regclass('bsv_deposits_credited') AS credited,
+    `SELECT to_regclass('evm_deposit_addresses') AS evm_deposit_addresses,
+            to_regclass('bsv_deposits_credited') AS credited,
             to_regclass('bsv_pending_deposits') AS pending,
             to_regclass('evm_deposits_verified') AS evm_verified`,
   );
   const present = {
+    evm_deposit_addresses: Boolean(presence?.evm_deposit_addresses),
     bsv_deposits_credited: Boolean(presence?.credited),
     bsv_pending_deposits: Boolean(presence?.pending),
     evm_deposits_verified: Boolean(presence?.evm_verified),
@@ -352,9 +354,13 @@ async function loadState(client) {
   const bsvWallets = (await client.query(
     "SELECT evm_address, bsv_address, encrypted_key FROM internal_bsv_wallets",
   )).rows;
-  const evmDepositAddresses = (await client.query(
-    "SELECT user_wallet, deposit_address, encrypted_key FROM evm_deposit_addresses",
-  )).rows;
+  // Production may not have runtime-created EVM deposit tables yet; absent
+  // means zero rows (reported in optionalTablesPresent), not a failure.
+  const evmDepositAddresses = present.evm_deposit_addresses
+    ? (await client.query(
+      "SELECT user_wallet, deposit_address, encrypted_key FROM evm_deposit_addresses",
+    )).rows
+    : [];
   const balanceRows = (await client.query(
     `SELECT id::text AS id, wallet_address, asset_symbol,
             available::text AS available, locked::text AS locked,
@@ -405,7 +411,7 @@ async function archiveAndDelete(client, { sourceTable, sourceKey, reason, where,
   }
 }
 
-async function applyPlan(client, plan, balanceHasSeeded) {
+async function applyPlan(client, plan, balanceHasSeeded, present = {}) {
   await client.query(
     `CREATE TABLE IF NOT EXISTS operator_quarantined_rows (
        id BIGSERIAL PRIMARY KEY,
@@ -477,9 +483,9 @@ async function applyPlan(client, plan, balanceHasSeeded) {
        (SELECT COUNT(*) FROM (SELECT bsv_address FROM internal_bsv_wallets
           WHERE bsv_address IS NOT NULL AND bsv_address <> ''
           GROUP BY bsv_address HAVING COUNT(*) > 1) d) AS bsv_groups,
-       (SELECT COUNT(*) FROM (SELECT LOWER(deposit_address) AS a FROM evm_deposit_addresses
+       ${present.evm_deposit_addresses ? `(SELECT COUNT(*) FROM (SELECT LOWER(deposit_address) AS a FROM evm_deposit_addresses
           WHERE deposit_address IS NOT NULL AND deposit_address <> ''
-          GROUP BY LOWER(deposit_address) HAVING COUNT(*) > 1) d) AS evm_groups,
+          GROUP BY LOWER(deposit_address) HAVING COUNT(*) > 1) d)` : "0"} AS evm_groups,
        (SELECT COUNT(*) FROM (SELECT LOWER(wallet_address) AS a, asset_symbol FROM user_balances
           GROUP BY LOWER(wallet_address), asset_symbol HAVING COUNT(*) > 1) d) AS balance_groups`,
   );
@@ -523,18 +529,21 @@ export async function quarantineDuplicateRows({
       // are off during the operator window. Optional tables lock only when
       // present, in a fixed order.
       await client.query(
-        "LOCK TABLE internal_bsv_wallets, evm_deposit_addresses, user_balances IN EXCLUSIVE MODE",
+        "LOCK TABLE internal_bsv_wallets, user_balances IN EXCLUSIVE MODE",
       );
       const { rows: [presence] } = await client.query(
-        `SELECT to_regclass('bsv_deposits_credited') AS credited,
+        `SELECT to_regclass('evm_deposit_addresses') AS evm_deposit_addresses,
+                to_regclass('bsv_deposits_credited') AS credited,
                 to_regclass('bsv_pending_deposits') AS pending,
                 to_regclass('evm_deposits_verified') AS evm_verified`,
       );
-      const presentOptional = OPTIONAL_TABLES.filter((table) => {
-        if (table === "bsv_deposits_credited") return presence?.credited;
-        if (table === "bsv_pending_deposits") return presence?.pending;
-        return presence?.evm_verified;
-      });
+      const presenceByTable = {
+        evm_deposit_addresses: presence?.evm_deposit_addresses,
+        bsv_deposits_credited: presence?.credited,
+        bsv_pending_deposits: presence?.pending,
+        evm_deposits_verified: presence?.evm_verified,
+      };
+      const presentOptional = OPTIONAL_TABLES.filter((table) => presenceByTable[table]);
       if (presentOptional.length) {
         await client.query(
           `LOCK TABLE ${presentOptional.join(", ")} IN EXCLUSIVE MODE`,
@@ -579,7 +588,7 @@ export async function quarantineDuplicateRows({
       await client.query("COMMIT");
       return { ...summary, status: "clean" };
     }
-    summary.quarantinedRows = await applyPlan(client, plan, state.balanceHasSeeded);
+    summary.quarantinedRows = await applyPlan(client, plan, state.balanceHasSeeded, state.present);
     await client.query("COMMIT");
     return { ...summary, status: "quarantined" };
   } catch (error) {
