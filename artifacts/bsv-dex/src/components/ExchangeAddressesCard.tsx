@@ -11,6 +11,8 @@ import {
   Wallet, ChevronDown, ChevronUp, Copy, Check,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useWalletStore } from "@/store/useWalletStore";
+import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -61,6 +63,9 @@ export function ExchangeAddressesCard({ walletAddress, defaultOpen = false }: Pr
   const [bsvAddr,   setBsvAddr]   = useState<string | null>(null);
   const [loading,   setLoading]   = useState(false);
   const [copiedEvm, setCopiedEvm] = useState(false);
+  const connectedAddress = useWalletStore(s => s.address);
+  const connectedNetwork = useWalletStore(s => s.network);
+  const connectedProvider = useWalletStore(s => s.provider);
   const [copiedBsv, setCopiedBsv] = useState(false);
 
   useEffect(() => {
@@ -68,18 +73,36 @@ export function ExchangeAddressesCard({ walletAddress, defaultOpen = false }: Pr
     setEvmAddr(walletAddress);
     if (bsvAddr) return;
     setLoading(true);
-    fetch(`${BASE}/api/user/bsv-wallet`, {
-      method:  "POST",
-      headers: { "Content-Type": "application/json" },
-      body:    JSON.stringify({ evmAddress: walletAddress }),
-    }).then(r => r.ok ? r.json() : null)
+    // AUTH-04: only the connected owner can provision/fetch its BSV wallet.
+    const provision = async () => {
+      if (
+        connectedNetwork !== "evm" ||
+        !connectedAddress ||
+        connectedAddress.toLowerCase() !== walletAddress.toLowerCase()
+      ) return null;
+      const authHeaders = await walletRequestAuthHeaders({
+        address: walletAddress,
+        network: "evm",
+        provider: connectedProvider ?? undefined,
+        resource: "internal-wallet",
+        method: "POST",
+        resourceId: "bsv",
+      });
+      const r = await fetch(`${BASE}/api/user/bsv-wallet`, {
+        method:  "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body:    JSON.stringify({ evmAddress: walletAddress }),
+      });
+      return r.ok ? r.json() : null;
+    };
+    provision().then(d => d)
       .then(d => d?.bsvAddress ?? null)
       .catch(() => null)
       .then((bsv) => {
       setBsvAddr(bsv);
       setLoading(false);
     });
-  }, [expanded, walletAddress, bsvAddr]);
+  }, [expanded, walletAddress, bsvAddr, connectedAddress, connectedNetwork, connectedProvider]);
 
   const copyEvm = () => {
     if (!evmAddr) return;

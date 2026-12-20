@@ -12,6 +12,7 @@
 
 import type { Account } from "viem";
 import {
+  findEvmAddressForDerivedAddress,
   getImportedWallet,
   unlockWithPin,
   unlockWithPasskey,
@@ -252,7 +253,12 @@ export async function signBsvChallengeFromAddress(
   evmAddress: string,
   message:    string,
 ): Promise<string> {
-  const secret = await getSecretForAddress(evmAddress, {
+  // Callers may pass the BSV address itself; secrets are stored under the
+  // EVM identity address, so resolve through the derived-address map.
+  const identityAddress = /^0x[0-9a-fA-F]{40}$/.test(evmAddress)
+    ? evmAddress
+    : findEvmAddressForDerivedAddress(evmAddress) ?? evmAddress;
+  const secret = await getSecretForAddress(identityAddress, {
     title:    "Confirm BSV Withdrawal",
     subtitle: "Enter your PIN to sign the BSV withdrawal challenge.",
   });

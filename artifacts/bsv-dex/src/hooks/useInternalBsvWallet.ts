@@ -15,11 +15,21 @@
 import { useEffect, useRef } from "react";
 import { useWalletStore } from "@/store/useWalletStore";
 import { API_BASE } from "@/lib/api";
+import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
 
-async function persistToServer(evmAddress: string) {
+async function persistToServer(evmAddress: string, provider?: string) {
+  // AUTH-04: provisioning requires a signed ownership proof for the EVM address.
+  const authHeaders = await walletRequestAuthHeaders({
+    address: evmAddress,
+    network: "evm",
+    provider,
+    resource: "internal-wallet",
+    method: "POST",
+    resourceId: "bsv",
+  });
   const r = await fetch(`${API_BASE}/user/bsv-wallet`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...authHeaders },
     body: JSON.stringify({ evmAddress }),
   });
   if (!r.ok) throw r.status;
@@ -29,6 +39,7 @@ async function persistToServer(evmAddress: string) {
 export function useInternalBsvWallet() {
   const address            = useWalletStore(s => s.address);
   const network            = useWalletStore(s => s.network);
+  const provider           = useWalletStore(s => s.provider);
   const setInternalBsv     = useWalletStore(s => s.setInternalBsvAddress);
   const setInternalBch     = useWalletStore(s => s.setInternalBchAddress);
   const setInternalBtc     = useWalletStore(s => s.setInternalBtcAddress);
@@ -55,7 +66,7 @@ export function useInternalBsvWallet() {
       if (allPresent) return;
 
       try {
-        const data = await persistToServer(address);
+        const data = await persistToServer(address, provider ?? undefined);
         if (cancelled) return;
         setInternalBsv(data.bsvAddress);
         setInternalBtc(data.btcAddress);

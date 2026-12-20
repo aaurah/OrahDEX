@@ -515,7 +515,15 @@ router.post("/auth/wallet", async (req, res) => {
  */
 router.post("/auth/logout", requireAdminToken, async (req, res) => {
   const cookieToken = (req.cookies as Record<string, string> | undefined)?.[ADMIN_COOKIE_NAME] ?? "";
-  if (cookieToken) await revokeAdminToken(cookieToken);
+  try {
+    if (cookieToken) await revokeAdminToken(cookieToken);
+  } catch (err: any) {
+    // AUTH-06: do not claim a complete logout when persistent revocation
+    // failed; clear the local cookie but tell the client to retry.
+    res.clearCookie(ADMIN_COOKIE_NAME, { path: "/", secure: ADMIN_COOKIE_OPTS.secure, sameSite: ADMIN_COOKIE_OPTS.sameSite });
+    res.status(503).json({ error: err?.message ?? "Admin session revocation could not be confirmed. Please retry logout." });
+    return;
+  }
   // Clear the HttpOnly session cookie on the client as well
   res.clearCookie(ADMIN_COOKIE_NAME, { path: "/", secure: ADMIN_COOKIE_OPTS.secure, sameSite: ADMIN_COOKIE_OPTS.sameSite });
   res.json({ success: true });

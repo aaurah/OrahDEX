@@ -82,9 +82,12 @@ import {
   issuePasskeyBackupChallenge,
   verifyPasskeyBackupAssertion,
   verifyPasskeyBackupAssertionAgainstAny,
+  verifyPasskeyRegistration,
+  type PasskeyAttestation,
   type PasskeyBackupAssertion,
 } from "../lib/passkeyBackupAuth.js";
 import {
+  connectSessionRequestContext,
   financialActionRequestContext,
   issueWalletRequestChallenge,
   verifyWalletRequestProof,
@@ -548,6 +551,60 @@ router.post("/passkey/backup/challenge", passkeyBackupLimiter, async (_req, res)
   }
 });
 
+router.post("/passkey/register/challenge", passkeyBackupLimiter, async (_req, res) => {
+  try {
+    const challenge = await issuePasskeyBackupChallenge();
+    res.setHeader("Cache-Control", "no-store");
+    res.json(challenge);
+  } catch {
+    res.status(500).json({ error: "Could not start passkey registration." });
+  }
+});
+
+/**
+ * AUTH-01: bind credentialId -> public key from verified WebAuthn attestation
+ * at creation time. First-write assertions presenting their own key are never
+ * accepted as registration evidence.
+ */
+router.post("/passkey/register", passkeyBackupLimiter, async (req, res) => {
+  try {
+    const { credentialId, challengeId, attestation } = req.body as {
+      credentialId: string; challengeId: string; attestation: PasskeyAttestation;
+    };
+    if (
+      typeof credentialId !== "string" || credentialId.length === 0 || credentialId.length > 512 ||
+      typeof challengeId !== "string" || !attestation
+    ) {
+      res.status(400).json({ error: "Passkey registration attestation is required." });
+      return;
+    }
+    const registered = await verifyPasskeyRegistration(
+      credentialId, challengeId, attestation, req.get("origin"),
+    );
+    const key = `pk_reg:${credentialId}`;
+    const value = JSON.stringify({ credentialId, ...registered, registeredAt: Date.now() });
+    await db.insert(platformSettingsTable)
+      .values({ key, value })
+      .onConflictDoNothing({ target: platformSettingsTable.key });
+    const [savedRow] = await db.select().from(platformSettingsTable).where(
+      drizzleSql`${platformSettingsTable.key} = ${key}`
+    );
+    if (!savedRow) {
+      res.status(500).json({ error: "Passkey registration could not be verified." });
+      return;
+    }
+    const saved = JSON.parse(savedRow.value) as { publicKeySpki?: string; algorithm?: number };
+    if (saved.publicKeySpki !== registered.publicKeySpki || saved.algorithm !== registered.algorithm) {
+      res.status(409).json({ error: "This credential ID is already registered to a different passkey." });
+      return;
+    }
+    res.json({ success: true });
+  } catch (err: any) {
+    const status = /challenge|attestation|credential|signature|origin|verification|relying|passkey/i.test(err?.message ?? "") ? 401 : 500;
+    res.status(status).json({ error: status === 401 ? err.message : "Passkey registration failed." });
+  }
+});
+
 router.post("/passkey/backup", passkeyBackupLimiter, async (req, res) => {
   try {
     const { credentialId, encryptedKey, iv, address, label, challengeId, assertion } = req.body as {
@@ -607,21 +664,40 @@ router.post("/passkey/backup", passkeyBackupLimiter, async (req, res) => {
         return;
       }
     }
-    const presentedKey =
-      assertion && typeof assertion.publicKeySpki === "string" && typeof assertion.algorithm === "number"
-        ? { spki: assertion.publicKeySpki, algorithm: assertion.algorithm }
-        : undefined;
-    const existingKey = existingBackup?.publicKeySpki && existingBackup.algorithm
-      ? { spki: existingBackup.publicKeySpki, algorithm: existingBackup.algorithm }
-      : undefined;
-    const candidates = [existingKey, presentedKey].filter(
-      (candidate, index, list): candidate is { spki: string; algorithm: number } =>
-        Boolean(candidate) && list.findIndex(item => item?.spki === candidate!.spki && item.algorithm === candidate!.algorithm) === index,
-    );
+    // AUTH-01/AUTH-05: assertions are verified only against keys the server
+    // already trusts — the attestation-registered key for a new backup, or
+    // the stored backup entries for an existing one. A client-presented key
+    // is never a candidate, and no new alternate entries are appended, so a
+    // first-write squatter cannot claim or dilute a credential ID.
+    let trustedKeys: Array<{ spki: string; algorithm: number }>;
+    if (existingBackup) {
+      trustedKeys = [existingBackup, ...(Array.isArray(existingBackup.alternates) ? existingBackup.alternates : [])]
+        .filter((item): item is typeof item & { publicKeySpki: string; algorithm: number } =>
+          typeof item.publicKeySpki === "string" && typeof item.algorithm === "number")
+        .map(item => ({ spki: item.publicKeySpki, algorithm: item.algorithm }));
+    } else {
+      const [registration] = await db.select().from(platformSettingsTable).where(
+        drizzleSql`${platformSettingsTable.key} = ${`pk_reg:${credentialId}`}`
+      );
+      if (!registration) {
+        res.status(403).json({
+          error: "This passkey is not registered for cloud backup. Create the wallet again so registration can be verified, or keep using the local wallet and recovery phrase.",
+        });
+        return;
+      }
+      const parsedRegistration = JSON.parse(registration.value) as {
+        publicKeySpki?: string; algorithm?: number;
+      };
+      if (!parsedRegistration.publicKeySpki || !parsedRegistration.algorithm) {
+        res.status(410).json({ error: "This passkey registration is invalid. Create a new passkey wallet." });
+        return;
+      }
+      trustedKeys = [{ spki: parsedRegistration.publicKeySpki, algorithm: parsedRegistration.algorithm }];
+    }
     const registeredKey = await verifyPasskeyBackupAssertionAgainstAny(
       { challengeId, credentialId, assertion },
       req.get("origin"),
-      candidates,
+      trustedKeys,
     );
     const entry = {
       encryptedKey,
@@ -633,77 +709,20 @@ router.post("/passkey/backup", passkeyBackupLimiter, async (req, res) => {
       savedAt: Date.now(),
     };
     if (existing && existingBackup) {
-      const sameKey =
-        existingBackup.publicKeySpki === registeredKey.publicKeySpki &&
-        existingBackup.algorithm === registeredKey.algorithm;
-      if (sameKey) {
-        if (
-          existingBackup.encryptedKey === encryptedKey &&
-          existingBackup.iv === iv &&
-          existingBackup.address === address
-        ) {
-          res.json({ success: true, alreadySaved: true });
-          return;
-        }
-        res.status(409).json({ error: "A passkey backup already exists and cannot be overwritten." });
+      const entries = [existingBackup, ...(Array.isArray(existingBackup.alternates) ? existingBackup.alternates : [])];
+      const matched = entries.find(item =>
+        item.publicKeySpki === registeredKey.publicKeySpki && item.algorithm === registeredKey.algorithm
+      );
+      if (
+        matched &&
+        matched.encryptedKey === encryptedKey &&
+        matched.iv === iv &&
+        matched.address === address
+      ) {
+        res.json({ success: true, alreadySaved: true });
         return;
       }
-      // A different key owns the primary slot (for example, a first-write
-      // squatter). Keep the primary entry and append this verified entry so
-      // the real credential holder can still save and restore.
-      // Serialize alternate appends with a row lock so two concurrent saves
-      // cannot drop each other's verified entry.
-      const client = await pool.connect();
-      try {
-        await client.query("BEGIN");
-        const locked = await client.query<{ value: string }>(
-          "SELECT value FROM platform_settings WHERE key = $1 FOR UPDATE",
-          [key],
-        );
-        const current = locked.rows[0]
-          ? JSON.parse(locked.rows[0].value) as NonNullable<typeof existingBackup>
-          : existingBackup;
-        const alternates = Array.isArray(current.alternates) ? current.alternates : [];
-        // Cap alternates (C-5): uncapped appends let verified-key holders
-        // bloat a single backup row without bound.
-        const MAX_BACKUP_ALTERNATES = 8;
-        const duplicate = alternates.some(item =>
-          item.publicKeySpki === registeredKey.publicKeySpki &&
-          item.algorithm === registeredKey.algorithm &&
-          item.encryptedKey === encryptedKey &&
-          item.iv === iv &&
-          item.address === address
-        );
-        // One alternate per key (F-13): filling the cap now needs that
-        // many distinct verified keys, not repeated saves from one.
-        const sameKeyAlternate = alternates.some(item =>
-          item.publicKeySpki === registeredKey.publicKeySpki &&
-          item.algorithm === registeredKey.algorithm
-        );
-        if (!duplicate && sameKeyAlternate) {
-          await client.query("ROLLBACK").catch(() => undefined);
-          res.status(409).json({ error: "An alternate backup for this passkey already exists." });
-          return;
-        }
-        if (!duplicate && alternates.length >= MAX_BACKUP_ALTERNATES) {
-          await client.query("ROLLBACK").catch(() => undefined);
-          res.status(409).json({ error: "This passkey backup already has the maximum number of alternate entries." });
-          return;
-        }
-        if (!duplicate) {
-          await client.query(
-            "UPDATE platform_settings SET value = $1, updated_at = NOW() WHERE key = $2",
-            [JSON.stringify({ ...current, alternates: [...alternates, entry] }), key],
-          );
-        }
-        await client.query("COMMIT");
-      } catch (writeErr) {
-        await client.query("ROLLBACK").catch(() => undefined);
-        throw writeErr;
-      } finally {
-        client.release();
-      }
-      res.json({ success: true });
+      res.status(409).json({ error: "A passkey backup already exists and cannot be overwritten." });
       return;
     }
     const value = JSON.stringify({ credentialId, ...entry });
@@ -844,10 +863,37 @@ router.post("/passkey/transfer", passkeyBackupLimiter, async (req, res) => {
       res.status(400).json({ error: "Only PRF-encrypted wallets can create transfer codes." });
       return;
     }
+    // AUTH-02: transfer codes are issued only for the exact stored backup
+    // entry, verified against its stored key. Client-supplied key/encrypted
+    // data that does not match a stored entry is rejected outright.
+    const [backupRow] = await db.select().from(platformSettingsTable).where(
+      drizzleSql`${platformSettingsTable.key} = ${`pk_bk2:${credentialId}`}`
+    );
+    if (!backupRow) {
+      res.status(403).json({ error: "No registered cloud backup exists for this passkey, so a transfer code cannot be created." });
+      return;
+    }
+    const storedBackup = JSON.parse(backupRow.value) as {
+      publicKeySpki?: string; algorithm?: number; encryptedKey?: string; iv?: string;
+      address?: string; label?: string;
+      alternates?: Array<{ publicKeySpki?: string; algorithm?: number; encryptedKey?: string; iv?: string; address?: string; label?: string }>;
+    };
+    const storedEntries = [storedBackup, ...(Array.isArray(storedBackup.alternates) ? storedBackup.alternates : [])];
+    const matchedEntry = storedEntries.find(item =>
+      item.publicKeySpki === publicKeySpki &&
+      item.algorithm === algorithm &&
+      item.encryptedKey === encryptedKey &&
+      item.iv === iv &&
+      item.address === address
+    );
+    if (!matchedEntry?.publicKeySpki || !matchedEntry.algorithm) {
+      res.status(403).json({ error: "Transfer data does not match the registered cloud backup for this passkey." });
+      return;
+    }
     await verifyPasskeyBackupAssertion(
       { challengeId, credentialId, assertion },
       req.get("origin"),
-      { spki: publicKeySpki, algorithm },
+      { spki: matchedEntry.publicKeySpki, algorithm: matchedEntry.algorithm },
     );
     // Generate a 12-char alphanumeric code using rejection sampling (no modulo bias).
     // Only its SHA-256 digest is stored; the plaintext is returned once.
@@ -863,7 +909,7 @@ router.post("/passkey/transfer", passkeyBackupLimiter, async (req, res) => {
     const codeHash = crypto.createHash("sha256").update(code).digest("hex");
     const key = `pk_tc:${codeHash}`;
     const value = JSON.stringify({
-      credentialId, encryptedKey, iv, address, label: label ?? "Passkey Wallet",
+      credentialId, encryptedKey, iv, address, label: matchedEntry.label ?? label ?? "Passkey Wallet",
       publicKeySpki, algorithm, expiresAt: Date.now() + 2 * 60 * 1000,
     });
     await pool.query(
@@ -1115,7 +1161,7 @@ router.post("/wallet-request/challenge", walletRequestChallengeLimiter, async (r
     const { walletAddress, resource, method, resourceId, context } = req.body ?? {};
     if (
       typeof walletAddress !== "string" ||
-      !["withdrawal-history", "notifications", "social-notifications", "personal-api-keys", "trade-execution-events", "financial-action"].includes(resource)
+      !["withdrawal-history", "notifications", "social-notifications", "personal-api-keys", "trade-execution-events", "financial-action", "connect-session", "internal-wallet"].includes(resource)
     ) {
       res.status(400).json({ error: "walletAddress and a supported resource are required." });
       return;
@@ -1125,6 +1171,8 @@ router.post("/wallet-request/challenge", walletRequestChallengeLimiter, async (r
       ? personalApiKeyRequestContext(context)
       : resource === "financial-action" && normalizedMethod === "POST"
         ? financialActionRequestContext(context)
+      : resource === "connect-session" && normalizedMethod === "PUT"
+        ? connectSessionRequestContext(context)
       : undefined;
     const challenge = await issueWalletRequestChallenge({
       walletAddress,
@@ -1308,6 +1356,24 @@ router.delete("/user/api-keys/:id", async (req, res) => {
   }
 });
 
+/** AUTH-03/AUTH-04: verify a single-use wallet signature proof, or throw. */
+async function requireWalletProof(
+  req: { header(name: string): string | undefined },
+  params: {
+    walletAddress: string;
+    resource: WalletRequestResource;
+    method: string;
+    resourceId?: string;
+    context?: string;
+  },
+): Promise<void> {
+  await verifyWalletRequestProof({
+    ...params,
+    challengeId: req.header("x-wallet-auth-challenge"),
+    signature: req.header("x-wallet-auth-signature"),
+  });
+}
+
 /* ─── INTERNAL EVM WALLET (auto-provisioned for BSV users) ──────────────────
  *
  *  GET  /api/user/evm-wallet?bsvAddress=<addr>   — fetch existing address
@@ -1320,6 +1386,12 @@ router.delete("/user/api-keys/:id", async (req, res) => {
 router.get("/user/evm-wallet", async (req, res) => {
   const bsvAddress = (req.query.bsvAddress as string ?? "").trim();
   if (!bsvAddress) { res.status(400).json({ error: "bsvAddress required" }); return; }
+  try {
+    await requireWalletProof(req, { walletAddress: bsvAddress, resource: "internal-wallet", method: "GET", resourceId: "evm" });
+  } catch (err: any) {
+    res.status(401).json({ error: err?.message ?? "Wallet authorization failed." });
+    return;
+  }
   try {
     const evmAddress = await getEvmWallet(bsvAddress);
     if (!evmAddress) { res.status(404).json({ error: "No internal EVM wallet provisioned yet" }); return; }
@@ -1334,6 +1406,12 @@ router.post("/user/evm-wallet", async (req, res) => {
   const { bsvAddress } = req.body as { bsvAddress?: string };
   if (!bsvAddress || typeof bsvAddress !== "string" || !bsvAddress.trim()) {
     res.status(400).json({ error: "bsvAddress required" });
+    return;
+  }
+  try {
+    await requireWalletProof(req, { walletAddress: bsvAddress.trim(), resource: "internal-wallet", method: "POST", resourceId: "evm" });
+  } catch (err: any) {
+    res.status(401).json({ error: err?.message ?? "Wallet authorization failed." });
     return;
   }
   try {
@@ -1358,6 +1436,12 @@ router.get("/user/bsv-wallet", async (req, res) => {
   const evmAddress = (req.query.evmAddress as string ?? "").trim();
   if (!evmAddress) { res.status(400).json({ error: "evmAddress required" }); return; }
   try {
+    await requireWalletProof(req, { walletAddress: evmAddress, resource: "internal-wallet", method: "GET", resourceId: "bsv" });
+  } catch (err: any) {
+    res.status(401).json({ error: err?.message ?? "Wallet authorization failed." });
+    return;
+  }
+  try {
     const result = await getBsvWallet(evmAddress);
     if (!result) { res.status(404).json({ error: "No internal BSV wallet provisioned yet" }); return; }
     res.json(result);
@@ -1380,6 +1464,12 @@ router.post("/user/bsv-wallet", async (req, res) => {
     res.status(400).json({
       error: "External BSV/BTC address binding is disabled. Use the server-provisioned custodial address.",
     });
+    return;
+  }
+  try {
+    await requireWalletProof(req, { walletAddress: evmAddress.trim(), resource: "internal-wallet", method: "POST", resourceId: "bsv" });
+  } catch (err: any) {
+    res.status(401).json({ error: err?.message ?? "Wallet authorization failed." });
     return;
   }
   try {
@@ -1409,18 +1499,47 @@ router.get("/connect-session/:token", (req, res) => {
   res.json({ status: session.status, address: session.address, chain: session.chain, walletType: session.walletType });
 });
 
-/** PUT /api/connect-session/:token — mobile submits wallet address */
-router.put("/connect-session/:token", (req, res) => {
+/** PUT /api/connect-session/:token — mobile submits a signed wallet pairing (AUTH-03) */
+router.put("/connect-session/:token", async (req, res) => {
   const session = connectSessions.get(req.params.token);
   if (!session || session.expiresAt < Date.now()) {
     res.status(404).json({ error: "Session not found or expired" }); return;
   }
+  if (session.status === "connected") {
+    res.status(409).json({ error: "Session is already connected" }); return;
+  }
   const { address, chain, walletType } = req.body as { address?: string; chain?: string; walletType?: string };
-  if (!address) { res.status(400).json({ error: "address is required" }); return; }
+  if (!address || typeof address !== "string") { res.status(400).json({ error: "address is required" }); return; }
+  let context: string;
+  try {
+    context = connectSessionRequestContext({ chain: chain ?? "BSV", walletType: walletType ?? "unknown" });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message ?? "Invalid connect-session details." });
+    return;
+  }
+  try {
+    // Possession of the QR token alone is not wallet ownership: require a
+    // single-use signature over this session token, chain and wallet type.
+    await requireWalletProof(req, {
+      walletAddress: address,
+      resource: "connect-session",
+      method: "PUT",
+      resourceId: req.params.token,
+      context,
+    });
+  } catch (err: any) {
+    res.status(401).json({ error: err?.message ?? "Wallet authorization failed." });
+    return;
+  }
+  const currentSession = connectSessions.get(req.params.token);
+  if (!currentSession || currentSession.status === "connected" || currentSession.expiresAt < Date.now()) {
+    res.status(409).json({ error: "Session is already connected or expired" }); return;
+  }
+  const parsedContext = JSON.parse(context) as { chain: string; walletType: string };
   session.status = "connected";
   session.address = address;
-  session.chain = chain ?? "BSV";
-  session.walletType = walletType ?? "unknown";
+  session.chain = parsedContext.chain;
+  session.walletType = parsedContext.walletType;
   res.json({ success: true });
 });
 

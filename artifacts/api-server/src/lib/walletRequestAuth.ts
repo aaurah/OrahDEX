@@ -12,7 +12,9 @@ export type WalletRequestResource =
   | "social-notifications"
   | "personal-api-keys"
   | "trade-execution-events"
-  | "financial-action";
+  | "financial-action"
+  | "connect-session"
+  | "internal-wallet";
 
 const FINANCIAL_ACTIONS = new Set([
   "options.order",
@@ -28,7 +30,7 @@ const FINANCIAL_ACTIONS = new Set([
   "orders.activate-recovered-evm",
 ]);
 
-type WalletRequestMethod = "GET" | "POST" | "DELETE";
+type WalletRequestMethod = "GET" | "POST" | "PUT" | "DELETE";
 
 interface StoredWalletRequestChallenge {
   wallet: string;
@@ -69,12 +71,24 @@ function targetPath(resource: WalletRequestResource, wallet: string, resourceId?
       return `/trade-execution/${resourceId}`;
     case "financial-action":
       return "/financial-action";
+    case "connect-session":
+      if (!resourceId || !/^[a-f0-9]{64}$/.test(resourceId)) {
+        throw new Error("A valid connect-session token is required.");
+      }
+      return `/connect-session/${resourceId}`;
+    case "internal-wallet":
+      if (resourceId !== "evm" && resourceId !== "bsv") {
+        throw new Error("A valid internal wallet kind is required.");
+      }
+      return `/user/${resourceId}-wallet`;
   }
 }
 
 function isAllowedMethod(resource: WalletRequestResource, method: string, resourceId?: string): method is WalletRequestMethod {
   if (resource === "withdrawal-history") return method === "GET";
   if (resource === "financial-action") return method === "POST" && !resourceId;
+  if (resource === "connect-session") return method === "PUT" && typeof resourceId === "string" && /^[a-f0-9]{64}$/.test(resourceId);
+  if (resource === "internal-wallet") return (method === "GET" || method === "POST") && (resourceId === "evm" || resourceId === "bsv");
   if (resource === "personal-api-keys") {
     if (method === "DELETE") return typeof resourceId === "string" && /^uak_[a-f0-9]{32}$/.test(resourceId);
     return (method === "GET" || method === "POST") && !resourceId;
@@ -84,6 +98,21 @@ function isAllowedMethod(resource: WalletRequestResource, method: string, resour
   }
   if (resourceId) return false;
   return method === "GET" || method === "DELETE";
+}
+
+/** AUTH-03: canonical context binding a QR pairing to chain + wallet type. */
+export function connectSessionRequestContext(input: unknown): string {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new Error("Connect-session details are required.");
+  }
+  const { chain, walletType } = input as Record<string, unknown>;
+  if (typeof chain !== "string" || !/^(BSV|EVM|ETH|SOL)$/.test(chain)) {
+    throw new Error("Connect-session chain is invalid.");
+  }
+  if (typeof walletType !== "string" || !/^[a-zA-Z0-9_-]{1,40}$/.test(walletType)) {
+    throw new Error("Connect-session wallet type is invalid.");
+  }
+  return JSON.stringify({ chain, walletType });
 }
 
 /** Stable, bounded request context used for wallet-signed financial actions. */
@@ -143,6 +172,10 @@ export async function issueWalletRequestChallenge(params: {
   } else if (params.resource === "financial-action") {
     if (!params.context || params.context.length > 1_000) {
       throw new Error("Financial action details are required.");
+    }
+  } else if (params.resource === "connect-session") {
+    if (!params.context || params.context.length > 300) {
+      throw new Error("Connect-session details are required for wallet authorization.");
     }
   } else if (params.context !== undefined) {
     throw new Error("Unexpected wallet authorization context.");
@@ -212,6 +245,10 @@ export async function verifyWalletRequestProof(params: {
   } else if (params.resource === "financial-action") {
     if (!params.context || params.context.length > 1_000) {
       throw new Error("Financial action details are required.");
+    }
+  } else if (params.resource === "connect-session") {
+    if (!params.context || params.context.length > 300) {
+      throw new Error("Connect-session details are required for wallet authorization.");
     }
   } else if (params.context !== undefined) {
     throw new Error("Unexpected wallet authorization context.");

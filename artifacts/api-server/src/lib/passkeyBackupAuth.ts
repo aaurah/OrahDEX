@@ -2,11 +2,13 @@ import { randomBytes } from "node:crypto";
 import { pool } from "@workspace/db";
 import {
   verifyPasskeyAssertionSignature,
+  verifyPasskeyAttestation,
+  type PasskeyAttestation,
   type PasskeyBackupAssertion,
   type PasskeyBackupProof,
 } from "./passkeyAssertion.js";
 
-export type { PasskeyBackupAssertion, PasskeyBackupProof } from "./passkeyAssertion.js";
+export type { PasskeyAttestation, PasskeyBackupAssertion, PasskeyBackupProof } from "./passkeyAssertion.js";
 
 const CHALLENGE_TTL_MS = 5 * 60_000;
 
@@ -75,4 +77,15 @@ export async function verifyPasskeyBackupAssertionAgainstAny(
   }
   if (lastError instanceof Error) throw lastError;
   throw new Error("Passkey backup has no registered public key.");
+}
+
+/** AUTH-01: consume a one-time challenge and verify registration attestation. */
+export async function verifyPasskeyRegistration(
+  credentialId: string,
+  challengeId: string,
+  attestation: PasskeyAttestation,
+  requestOrigin: string | undefined,
+): Promise<{ publicKeySpki: string; algorithm: number }> {
+  const challenge = await consumePasskeyBackupChallenge(challengeId);
+  return verifyPasskeyAttestation(credentialId, attestation, challenge, requestOrigin);
 }

@@ -8,9 +8,11 @@ export type WalletRequestResource =
   | "social-notifications"
   | "personal-api-keys"
   | "trade-execution-events"
-  | "financial-action";
+  | "financial-action"
+  | "connect-session"
+  | "internal-wallet";
 
-export type WalletRequestMethod = "GET" | "POST" | "DELETE";
+export type WalletRequestMethod = "GET" | "POST" | "PUT" | "DELETE";
 
 async function signMessage(
   address: string,

@@ -92,7 +92,14 @@ export async function hydrateAdminTokens(): Promise<void> {
           }
         }
       } catch (parseErr: any) {
-        logger.warn({ key: row.key, err: parseErr?.message }, "adminAuth: malformed admin session row — skipping");
+        // AUTH-07: malformed persisted sessions are deleted, not skipped, so
+        // hydration and per-request verification cannot disagree about them.
+        logger.warn({ key: row.key, err: parseErr?.message }, "adminAuth: malformed admin session row — deleting");
+        await db.delete(platformSettingsTable).where(eq(platformSettingsTable.key, row.key))
+          .catch((err: unknown) => {
+            logger.warn({ err, key: row.key }, "adminAuth: failed to delete malformed admin session row");
+          });
+        expired++;
       }
     }
     logger.info({ sessions: adminTokens.size, expired, overLimit }, "adminAuth: hydrated admin sessions from DB");
@@ -145,11 +152,17 @@ export async function revokeAdminToken(token: string): Promise<void> {
   const tokenHash = hashToken(token);
   adminTokens.delete(tokenHash);
   adminTokenExpirations.delete(tokenHash);
+  // AUTH-06: the DB row is authoritative across instances, so a failed
+  // persistent deletion must surface — never report a complete logout while
+  // the session may still validate elsewhere.
   try {
     await db
       .delete(platformSettingsTable)
       .where(eq(platformSettingsTable.key, `${TOKEN_PREFIX}${tokenHash}`));
-  } catch { /* best-effort */ }
+  } catch (err) {
+    logger.warn({ err }, "adminAuth: failed to revoke admin session in DB");
+    throw new Error("Admin session revocation could not be confirmed. Please retry logout.");
+  }
 }
 
 export async function revokeAllAdminTokens(): Promise<void> {
