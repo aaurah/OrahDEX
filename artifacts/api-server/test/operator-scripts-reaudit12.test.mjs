@@ -132,7 +132,7 @@ function walletFixture() {
 const wallet = walletFixture();
 const owner = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const identity = { databaseName: "fixture", schemaName: "public", serverAddress: "127.0.0.1", serverPort: 5432, databaseUser: "fixture" };
-const args = { expectedIdentity: identity, evmSecret: fixtureSecret, chainId: 1, address: wallet.address, userWallet: owner, asset: "ETH", baseline: "2" };
+const args = { expectedIdentity: identity, minimumWalletRows: 1, evmSecret: fixtureSecret, chainId: 1, address: wallet.address, userWallet: owner, asset: "ETH", baseline: "2" };
 const legacy = `sweep-seeded:1:${wallet.address}`;
 const scoped = `${legacy}:ETH`;
 function baselinePool({ records = [], assignments = [{ user_wallet: owner, encrypted_key: wallet.encrypted_key }], identityMatches = true } = {}) {
@@ -146,6 +146,7 @@ function baselinePool({ records = [], assignments = [{ user_wallet: owner, encry
         database_name: identityMatches ? "fixture" : "wrong", schema_name: "public",
         server_address: "127.0.0.1", server_port: 5432, database_user: "fixture",
       }] };
+      if (q.startsWith("select count(*)")) return { rows: [{ c: String(assignments.length) }] };
       if (q.includes("from evm_deposit_addresses")) return { rows: assignments };
       if (q.includes("from evm_deposits_verified")) return { rows: records.filter(r => params.slice(1).includes(r.tx_hash)) };
       if (q.startsWith("insert into evm_deposits_verified")) {
@@ -161,7 +162,7 @@ const record = (tx_hash, asset = "ETH", amount = "2") => ({ tx_hash, user_wallet
 
 test("dry-run checks identity in a read-only transaction, verifies real fixture key, writes nothing", async () => {
   const pool = baselinePool();
-  assert.deepEqual(await seedEvmDepositBaseline({ pool, ...args }), { dryRun: true, seeded: false, alreadySeeded: false });
+  assert.deepEqual(await seedEvmDepositBaseline({ pool, ...args }), { dryRun: true, seeded: false, alreadySeeded: false, walletRows: 1, minimumWalletRows: 1, walletRowFloorPassed: true });
   assert.equal(pool.queries[0], "begin isolation level repeatable read read only");
   assert.equal(pool.queries.at(-1), "commit");
   assert.equal(pool.writes.length, 0);
@@ -223,6 +224,30 @@ test("scoped record with inconsistent asset or address refuses", async () => {
   for (const row of [record(scoped, "USDC"), { ...record(scoped), deposit_address: "0x" + "d".repeat(40) }]) {
     const pool = baselinePool({ records: [row] });
     await assert.rejects(seedEvmDepositBaseline({ pool, ...args, confirmed: true }), /inconsistent/);
+    assert.equal(pool.writes.length, 0);
+  }
+});
+
+test("EVM seed explicit zero floor reaches assignment refusal; missing floor fails closed", async () => {
+  const empty = baselinePool({ assignments: [] });
+  await assert.rejects(
+    seedEvmDepositBaseline({ pool: empty, ...args, minimumWalletRows: 0 }),
+    /assignment is missing/,
+  );
+  assert.equal(empty.writes.length, 0);
+  const floored = baselinePool({ assignments: [] });
+  await assert.rejects(
+    seedEvmDepositBaseline({ pool: floored, ...args, minimumWalletRows: 1 }),
+    /sanity floor/,
+  );
+  assert.equal(floored.writes.length, 0);
+  for (const bad of [undefined, -1, 1.5, "0"]) {
+    const pool = baselinePool();
+    await assert.rejects(
+      seedEvmDepositBaseline({ pool, ...args, minimumWalletRows: bad }),
+      /minimum-wallet-rows/,
+    );
+    assert.equal(pool.queries.length, 0);
     assert.equal(pool.writes.length, 0);
   }
 });

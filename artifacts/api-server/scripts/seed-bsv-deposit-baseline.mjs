@@ -10,7 +10,9 @@
  *
  * Dry-run by default, in a READ ONLY transaction. Writes require
  * --confirm-seed-bsv-baseline. Both modes require the five --expected-*
- * database identity flags, a --minimum-wallet-rows sanity floor, and the
+ * database identity flags, an explicit --minimum-wallet-rows sanity floor
+ * (0 allowed only when explicitly passed, e.g. after all internal wallet
+ * rows were quarantined; the per-address row/key checks still apply), and the
  * current BSV_WALLET_SECRET (staged secrets are not used), mirroring
  * audit-bsv-wallet-integrity.mjs.
  *
@@ -40,7 +42,8 @@ import {
   getOperatorArgumentValue,
   readBsvDatabaseIdentity,
   requireExpectedBsvDatabaseIdentity,
-  requireMinimumWalletRows,
+  parseMinimumWalletRowsArgument,
+  requireMinimumWalletRowsAllowZero,
 } from "./bsv-database-identity.mjs";
 
 export const CONFIRMATION_FLAG = "--confirm-seed-bsv-baseline";
@@ -118,7 +121,7 @@ export async function seedBsvDepositBaseline({
     throw new Error("The current BSV wallet secret is required; staged secrets are not used.");
   }
   const expected = requireExpectedBsvDatabaseIdentity(expectedIdentity);
-  const floor = requireMinimumWalletRows(minimumWalletRows);
+  const floor = requireMinimumWalletRowsAllowZero(minimumWalletRows);
   const client = await pool.connect();
   const base = {
     dryRun: !confirmed,
@@ -274,9 +277,7 @@ async function main() {
   const currentSecret = process.env.BSV_WALLET_SECRET?.trim();
   if (!currentSecret) throw new Error("BSV_WALLET_SECRET is required; staged secrets are not used.");
   const expectedIdentity = expectedIdentityFromArguments(process.argv);
-  const minimumWalletRows = requireMinimumWalletRows(
-    Number(getOperatorArgumentValue(process.argv, "--minimum-wallet-rows")),
-  );
+  const minimumWalletRows = parseMinimumWalletRowsArgument(process.argv);
   const { default: pg } = await import("pg");
   const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
   try {

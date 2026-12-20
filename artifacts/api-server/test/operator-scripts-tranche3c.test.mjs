@@ -22,6 +22,7 @@ import {
   seedExitCode,
   validateSeedArguments,
 } from "../scripts/seed-bsv-deposit-baseline.mjs";
+import { parseMinimumWalletRowsArgument } from "../scripts/bsv-database-identity.mjs";
 
 const BSV_SECRET = "tranche3c-bsv-secret-material";
 const EVM_SECRET = "tranche3c-evm-secret-material";
@@ -515,6 +516,38 @@ test("BSV seed identity mismatch and floor failure exit 3", async () => {
   assert.equal(floorFail.status, "wallet_row_sanity_floor_failed");
   assert.equal(seedExitCode(floorFail), 3);
   assert.equal(state.credited.length, 0);
+});
+
+test("BSV seed explicit zero floor reaches per-address refusal on empty table", async () => {
+  const state = baseState();
+  state.bsvWallets = [];
+  const pool = fakePool(state);
+  const report = await seedBsvDepositBaseline(
+    seedArgs(pool, false, { minimumWalletRows: 0 }),
+  );
+  assert.equal(report.status, "refused");
+  assert.equal(report.reason, "wallet-row-not-unique");
+  assert.equal(report.walletRowFloorPassed, true);
+  assert.equal(report.walletRows, 0);
+  assert.equal(seedExitCode(report), 2);
+  assert.equal(pool.writes.length, 0);
+  assert.equal(state.credited.length, 0);
+  for (const bad of [undefined, -1, 1.5, "0"]) {
+    await assert.rejects(
+      seedBsvDepositBaseline(seedArgs(fakePool(state), false, { minimumWalletRows: bad })),
+      /minimum-wallet-rows/,
+    );
+  }
+});
+
+test("minimum-wallet-rows CLI parsing requires explicit canonical value", () => {
+  assert.equal(parseMinimumWalletRowsArgument(["--minimum-wallet-rows", "0"]), 0);
+  assert.equal(parseMinimumWalletRowsArgument(["--minimum-wallet-rows=3"]), 3);
+  for (const argv of [[], ["--minimum-wallet-rows"], ["--minimum-wallet-rows", ""],
+    ["--minimum-wallet-rows", "00"], ["--minimum-wallet-rows", "-1"],
+    ["--minimum-wallet-rows", "1.5"], ["--minimum-wallet-rows= 0"]]) {
+    assert.throws(() => parseMinimumWalletRowsArgument(argv), /minimum-wallet-rows/);
+  }
 });
 
 test("quarantine dry-run works when EVM deposit tables are missing", async () => {
