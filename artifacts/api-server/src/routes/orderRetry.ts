@@ -97,9 +97,15 @@ router.post("/orders/:id/retry-sync", async (req, res) => {
     if (events.length !== 1) throw new Error("Expected one verified orderbook settlement event.");
     const event = events[0]!;
     const transaction = await client.getTransaction({ hash: txHash as Hex });
+    const senderIsMaker = [event.buyer, event.seller]
+      .some(owner => owner.toLowerCase() === transaction.from.toLowerCase());
+    const senderIsRelayer = !senderIsMaker && await client.readContract({
+      address: config.address, abi: ORDERBOOK_ESCROW_ABI,
+      functionName: "isRelayer", args: [transaction.from],
+    }).catch(() => false);
     if (transaction.to?.toLowerCase() !== config.address.toLowerCase() ||
-        ![event.buyer, event.seller].some(owner => owner.toLowerCase() === transaction.from.toLowerCase())) {
-      throw new Error("This proof must be a settlement sent by one of the order's wallets.");
+        (!senderIsMaker && !senderIsRelayer)) {
+      throw new Error("This proof must be a settlement sent by an authorised relayer or one of the order's wallets.");
     }
     if (![event.buyer, event.seller].some(owner => owner.toLowerCase() === walletAddress.toLowerCase())) {
       throw new Error("Settlement does not belong to the connected wallet.");

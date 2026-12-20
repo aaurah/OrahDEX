@@ -10,10 +10,18 @@ import "@openzeppelin/contracts/utils/math/Math.sol";
  * @title OrahDEXOrderbookEscrow
  * @notice Self-custody order escrow with atomic, price-bounded EVM fills.
  *
- * Makers lock the spend asset when opening an order. Anyone may settle a
- * compatible buy/sell pair, but the contract fixes recipients to the order
- * makers and checks both signed-on-chain price limits before moving funds.
- * A fill and both asset transfers occur in one transaction or all revert.
+ * Makers lock the spend asset when opening an order. Only an owner-authorised
+ * relayer may settle a compatible buy/sell pair, so direct contract calls
+ * cannot bypass the controlled matcher's allowlists, caps or kill switch.
+ * The contract fixes recipients to the order makers and checks both
+ * signed-on-chain price limits before moving funds. A fill and both asset
+ * transfers occur in one transaction or all revert.
+ *
+ * The owner (the deployer) can rotate/revoke relayers and pause opening and
+ * settlement in an emergency. The owner cannot redirect escrowed funds:
+ * cancellation and expiry refunds to the maker remain available while paused.
+ * Order IDs are derived from chain, contract, maker and a caller nonce, so
+ * another account cannot squat a maker's order ID.
  *
  * limitPriceX18 is quote smallest-units per base smallest-unit, scaled by 1e18.
  * The client must account for each token's decimals when encoding it.
@@ -24,6 +32,10 @@ contract OrahDEXOrderbookEscrow is ReentrancyGuard {
     uint256 private constant PRICE_SCALE = 1e18;
     uint16 public immutable feeBps;
     address public immutable feeRecipient;
+    address public owner;
+    address public pendingOwner;
+    bool public paused;
+    mapping(address => bool) public isRelayer;
 
     enum Side {
         Buy,
@@ -44,7 +56,8 @@ contract OrahDEXOrderbookEscrow is ReentrancyGuard {
     }
 
     mapping(bytes32 => Order) public orders;
-    mapping(bytes32 => bool) public settledFills;
+    /// @notice Hash of the exact fill parameters bound to each settlement ID.
+    mapping(bytes32 => bytes32) public settledFillHashes;
 
     event OrderOpened(
         bytes32 indexed orderId,
@@ -68,10 +81,18 @@ contract OrahDEXOrderbookEscrow is ReentrancyGuard {
         uint256 feeAmount
     );
     event OrderCancelled(bytes32 indexed orderId, address indexed maker, uint256 refundAmount);
+    event RelayerUpdated(address indexed relayer, bool authorised);
+    event Paused(address indexed account);
+    event Unpaused(address indexed account);
+    event OwnershipTransferStarted(address indexed currentOwner, address indexed pendingOwner);
+    event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
 
     error InvalidOrder();
     error InvalidFill();
     error Unauthorized();
+    error InvalidAddress();
+    error ContractPaused();
+    error SettlementIdConflict();
     error OrderUnavailable();
     error PriceNotCrossed();
     error InsufficientEscrow();
@@ -79,21 +100,82 @@ contract OrahDEXOrderbookEscrow is ReentrancyGuard {
     error UnsupportedTokenTransfer();
     error TransferFailed();
 
-    constructor(address feeRecipient_, uint16 feeBps_) {
-        if (feeBps_ > 200 || (feeBps_ > 0 && feeRecipient_ == address(0))) {
+    modifier onlyOwner() {
+        if (msg.sender != owner) revert Unauthorized();
+        _;
+    }
+
+    constructor(address feeRecipient_, uint16 feeBps_, address initialRelayer_) {
+        if (
+            feeBps_ > 200 ||
+            (feeBps_ > 0 && feeRecipient_ == address(0)) ||
+            initialRelayer_ == address(0)
+        ) {
             revert InvalidOrder();
         }
         feeRecipient = feeRecipient_;
         feeBps = feeBps_;
+        owner = msg.sender;
+        isRelayer[initialRelayer_] = true;
+        emit OwnershipTransferred(address(0), msg.sender);
+        emit RelayerUpdated(initialRelayer_, true);
+    }
+
+    /// @notice Authorise or revoke a settlement relayer. Revocation takes
+    /// effect immediately, including for settlement-ID retries.
+    function setRelayer(address relayer, bool authorised) external onlyOwner {
+        if (relayer == address(0)) revert InvalidAddress();
+        isRelayer[relayer] = authorised;
+        emit RelayerUpdated(relayer, authorised);
+    }
+
+    /// @notice Emergency halt for opening and settlement. Cancellation and
+    /// expiry refunds to makers are deliberately not paused.
+    function pause() external onlyOwner {
+        paused = true;
+        emit Paused(msg.sender);
+    }
+
+    function unpause() external onlyOwner {
+        paused = false;
+        emit Unpaused(msg.sender);
+    }
+
+    /// @notice Start a two-step ownership transfer. The pending owner must
+    /// accept, so a mistyped address cannot strand relayer/pause control.
+    function transferOwnership(address newOwner) external onlyOwner {
+        if (newOwner == address(0)) revert InvalidAddress();
+        pendingOwner = newOwner;
+        emit OwnershipTransferStarted(owner, newOwner);
+    }
+
+    function acceptOwnership() external {
+        if (msg.sender != pendingOwner) revert Unauthorized();
+        address previousOwner = owner;
+        owner = msg.sender;
+        pendingOwner = address(0);
+        emit OwnershipTransferred(previousOwner, msg.sender);
+    }
+
+    /// @notice The maker-bound order ID for a caller-chosen nonce.
+    function deriveOrderId(address maker, bytes32 nonce) public view returns (bytes32) {
+        return keccak256(abi.encode(block.chainid, address(this), maker, nonce));
+    }
+
+    /// @notice Compatibility getter: whether a settlement ID has been used.
+    function settledFills(bytes32 settlementId) external view returns (bool) {
+        return settledFillHashes[settlementId] != bytes32(0);
     }
 
     /**
      * @notice Open and collateralize a limit order in one wallet transaction.
+     * The stored order ID is deriveOrderId(msg.sender, nonce); the same nonce
+     * used by another maker, chain or escrow deployment is a different order.
      * Buy orders lock quoteAmount; sell orders lock baseAmount.
      * Sell orders must pass quoteAmount = 0.
      */
     function openOrder(
-        bytes32 orderId,
+        bytes32 nonce,
         Side side,
         address baseToken,
         address quoteToken,
@@ -102,8 +184,10 @@ contract OrahDEXOrderbookEscrow is ReentrancyGuard {
         uint256 limitPriceX18,
         uint64 expiresAt
     ) external payable nonReentrant {
+        if (paused) revert ContractPaused();
+        bytes32 orderId = deriveOrderId(msg.sender, nonce);
         if (
-            orderId == bytes32(0) ||
+            nonce == bytes32(0) ||
             baseToken == quoteToken ||
             baseAmount == 0 ||
             limitPriceX18 == 0 ||
@@ -150,8 +234,11 @@ contract OrahDEXOrderbookEscrow is ReentrancyGuard {
 
     /**
      * @notice Fill a buy and sell order atomically at gross quote amount.
-     * The fee is deducted from gross quote; the seller receives net quote.
-     * Any failed validation or transfer reverts both legs and fill accounting.
+     * Authorised relayers only. The settlement ID is bound to the exact fill
+     * parameters: an identical retry is idempotent, reusing the ID for a
+     * different fill reverts. The fee is deducted from gross quote; the seller
+     * receives net quote. Any failed validation or transfer reverts both legs
+     * and fill accounting.
      */
     function settle(
         bytes32 settlementId,
@@ -160,10 +247,19 @@ contract OrahDEXOrderbookEscrow is ReentrancyGuard {
         uint256 baseAmount,
         uint256 grossQuoteAmount
     ) external nonReentrant {
+        if (paused) revert ContractPaused();
+        if (!isRelayer[msg.sender]) revert Unauthorized();
         if (settlementId == bytes32(0) || baseAmount == 0 || grossQuoteAmount == 0) {
             revert InvalidFill();
         }
-        if (settledFills[settlementId]) return;
+        bytes32 fillHash = keccak256(
+            abi.encode(settlementId, buyOrderId, sellOrderId, baseAmount, grossQuoteAmount)
+        );
+        bytes32 existingFillHash = settledFillHashes[settlementId];
+        if (existingFillHash != bytes32(0)) {
+            if (existingFillHash == fillHash) return;
+            revert SettlementIdConflict();
+        }
 
         Order storage buy = orders[buyOrderId];
         Order storage sell = orders[sellOrderId];
@@ -199,7 +295,7 @@ contract OrahDEXOrderbookEscrow is ReentrancyGuard {
         buy.remainingEscrowAmount -= grossQuoteAmount;
         sell.remainingBaseAmount -= baseAmount;
         sell.remainingEscrowAmount -= baseAmount;
-        settledFills[settlementId] = true;
+        settledFillHashes[settlementId] = fillHash;
 
         address buyer = buy.maker;
         address seller = sell.maker;
@@ -225,8 +321,8 @@ contract OrahDEXOrderbookEscrow is ReentrancyGuard {
 
     /**
      * @notice Cancel an open order and return its unfilled escrow to its maker.
-     * The filled portion cannot be refunded. Anyone may trigger expiry cleanup,
-     * but the refund always goes to the original maker.
+     * Available while paused. The filled portion cannot be refunded. Anyone
+     * may trigger expiry cleanup, but the refund always goes to the maker.
      */
     function cancel(bytes32 orderId) external nonReentrant {
         Order storage order = orders[orderId];

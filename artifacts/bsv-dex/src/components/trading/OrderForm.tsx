@@ -36,8 +36,7 @@ import {
   CHAIN_DISPLAY, ADDRESS_PLACEHOLDERS,
   getAssetNativeChain, walletCanReceive,
 } from "@/lib/crossChain";
-import { cancelOrderbookOrder, lockOrderbookOrder } from "@/lib/escrow";
-import { keccak256, toBytes } from "viem";
+import { cancelOrderbookOrder, lockOrderbookOrder, orderbookOrderKey } from "@/lib/escrow";
 import {
   decimalToUnits,
   floorOrderQuantity,
@@ -1277,7 +1276,10 @@ export function OrderForm({
           try {
             await cancelOrderbookOrder({
               escrowAddress: evmOrderbookConfigQuery.data.address,
-              orderKey: keccak256(toBytes(orderNonce)),
+              orderKey: orderbookOrderKey({
+                nonce: orderNonce, maker: address,
+                escrowAddress: evmOrderbookConfigQuery.data.address,
+              }),
               from: address,
               chainId: 1,
               isOrahWallet,
@@ -1500,7 +1502,10 @@ export function OrderForm({
                       setEscrowStage("Canceling the orphaned escrow lock…");
                       await cancelOrderbookOrder({
                         escrowAddress: submittedOrderbookTx.escrowAddress!,
-                        orderKey: keccak256(toBytes(submittedOrderbookTx.nonce!)),
+                        orderKey: orderbookOrderKey({
+                          nonce: submittedOrderbookTx.nonce!, maker: address,
+                          escrowAddress: submittedOrderbookTx.escrowAddress!,
+                        }),
                         from: address,
                         chainId: 1,
                         isOrahWallet,

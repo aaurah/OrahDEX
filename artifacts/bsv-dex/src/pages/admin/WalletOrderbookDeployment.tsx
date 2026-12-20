@@ -52,6 +52,7 @@ export function WalletOrderbookDeployment() {
     },
   });
   const [chainId, setChainId] = useState<number>(56);
+  const [initialRelayer, setInitialRelayer] = useState("");
   const [acknowledged, setAcknowledged] = useState(false);
   const [deploymentHash, setDeploymentHash] = useState("");
   const [deployedAddress, setDeployedAddress] = useState("");
@@ -63,10 +64,13 @@ export function WalletOrderbookDeployment() {
   const alreadyRecorded = registryQuery.data?.records.some((record) =>
     record.chainId === chainId && record.contractType === "orderbook-escrow" && Boolean(record.address),
   ) ?? false;
-  const canDeploy = Boolean(registryQuery.isSuccess && wallet.data && hasRequestedWallet && isCorrectChain && acknowledged && !deploying && !alreadyRecorded);
+  const relayerValid = /^0x[a-fA-F0-9]{40}$/.test(initialRelayer.trim()) &&
+    !/^0x0{40}$/i.test(initialRelayer.trim()) &&
+    initialRelayer.trim().toLowerCase() !== FEE_WALLET.toLowerCase();
+  const canDeploy = Boolean(registryQuery.isSuccess && wallet.data && hasRequestedWallet && isCorrectChain && acknowledged && relayerValid && !deploying && !alreadyRecorded);
 
   const deploy = async () => {
-    if (!wallet.data || !account.address || !hasRequestedWallet || !isCorrectChain || !acknowledged) return;
+    if (!wallet.data || !account.address || !hasRequestedWallet || !isCorrectChain || !acknowledged || !relayerValid) return;
     setError("");
     setDeploymentHash("");
     setDeployedAddress("");
@@ -75,7 +79,7 @@ export function WalletOrderbookDeployment() {
       const hash = await wallet.data.deployContract({
         abi: orderbookEscrowArtifact.abi as Abi,
         bytecode: orderbookEscrowArtifact.bytecode as Hex,
-        args: [FEE_WALLET, ORDERBOOK_FEE_BPS],
+        args: [FEE_WALLET, ORDERBOOK_FEE_BPS, initialRelayer.trim()],
         account: account.address,
       });
       setDeploymentHash(hash);
@@ -144,7 +148,7 @@ export function WalletOrderbookDeployment() {
             <h4 className="font-semibold">Wallet-signed EVM orderbook deployment</h4>
           </div>
           <p className="mt-1 max-w-3xl text-xs leading-5 text-muted-foreground">
-            Deploys only when the connected wallet is the requested fee wallet. The browser asks that wallet to sign; no private key is sent to the server. A successful deployment is saved here but does not enable trading.
+            Deploys only when the connected wallet is the requested fee wallet, which becomes contract owner. Enter the public address of the separate settlement relayer: only authorised relayers can settle, and the owner can pause settlement or rotate relayers without touching escrowed funds. No private key is sent to the server. A successful deployment is saved here but does not enable trading.
           </p>
         </div>
         <button onClick={downloadArtifact} className="inline-flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-xs hover:bg-white/5">
@@ -163,6 +167,20 @@ export function WalletOrderbookDeployment() {
           <div className="text-[11px] text-muted-foreground">Fixed fee recipient · {ORDERBOOK_FEE_BPS} bps</div>
           <div className="mt-1 break-all font-mono text-xs">{FEE_WALLET}</div>
         </div>
+        <label className="block space-y-1.5">
+          <span className="text-xs text-muted-foreground">Initial settlement relayer (public address)</span>
+          <input
+            value={initialRelayer}
+            onChange={(event) => { setInitialRelayer(event.target.value); setAcknowledged(false); }}
+            placeholder="0x…"
+            className="w-full rounded-lg border border-border bg-card px-3 py-2 font-mono text-xs"
+          />
+          {initialRelayer.trim() && !relayerValid && (
+            <span className="block text-xs text-amber-300">
+              Enter a non-zero relayer address distinct from the owner/fee wallet.
+            </span>
+          )}
+        </label>
         <button
           onClick={() => void deploy()}
           disabled={!canDeploy}

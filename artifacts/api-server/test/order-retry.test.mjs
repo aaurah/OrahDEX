@@ -24,11 +24,12 @@ const money = await load("../src/lib/money.ts");
 const amounts = await load("../src/lib/orderMatchingAmounts.ts", { "./money.js": money });
 const addr = digit => `0x${digit.repeat(40)}`;
 const hash = digit => `0x${digit.repeat(64)}`;
-const escrow = addr("1"), buyer = addr("2"), seller = addr("3"), token = addr("4");
+const escrow = addr("1"), buyer = addr("2"), seller = addr("3"), token = addr("4"), relayer = addr("7");
 const buyKey = hash("a"), sellKey = hash("b"), txHash = hash("c"), settlementId = hash("d");
 const abi = viem.parseAbi([
   "function orders(bytes32) view returns (address maker,address baseToken,address quoteToken,uint256 originalBaseAmount,uint256 remainingBaseAmount,uint256 remainingEscrowAmount,uint256 limitPriceX18,uint64 expiresAt,uint8 side,bool active)",
   "function settle(bytes32 settlementId,bytes32 buyOrderId,bytes32 sellOrderId,uint256 baseAmount,uint256 grossQuoteAmount)",
+  "function isRelayer(address) view returns (bool)",
   "event OrderSettled(bytes32 indexed settlementId,bytes32 indexed buyOrderId,bytes32 indexed sellOrderId,address buyer,address seller,uint256 baseAmount,uint256 grossQuoteAmount,uint256 feeAmount)",
 ]);
 const quantity = viem.parseUnits("374.08", 18);
@@ -66,7 +67,8 @@ async function harness() {
   const client = {
     getBlock: async () => ({ number: 100n, timestamp: 1800000000n }),
     getBlockNumber: async () => 99n + setup.confirmations,
-    readContract: async ({ args }) => states.get(args[0]),
+    readContract: async ({ functionName, args }) =>
+      functionName === "isRelayer" ? args[0].toLowerCase() === relayer : states.get(args[0]),
     simulateContract: async request => { setup.simulations.push(request); },
     getTransactionReceipt: async () => ({
       blockNumber: 100n, status: setup.receiptStatus,
@@ -79,6 +81,9 @@ async function harness() {
     viem,
     "./evmOrderbookEscrow.js": {
       getDeployedOrderbookEscrowConfig: async () => ({ available: true, address: escrow, feeBps: 25 }),
+      getEvmOrderbookEscrowConfig: async () => ({
+        available: true, address: escrow, feeBps: 25, relayerAddress: relayer,
+      }),
       ORDERBOOK_ESCROW_ABI: abi, publicClient: () => client,
     },
     "./orderMatchingAmounts.js": amounts, "./money.js": money,
@@ -152,7 +157,7 @@ test("prepares the real legacy quantities from chain state without sending or ch
   assert.equal(result.payload.quoteAmount, "0.000392784");
   assert.equal(h.calls.length, 0);
   assert.equal(h.simulations.length, 1);
-  assert.equal(h.simulations[0].account, buyer);
+  assert.equal(h.simulations[0].account, relayer, "simulation is as the authorised relayer, never the user");
   const decoded = viem.decodeFunctionData({ abi, data: result.payload.data });
   assert.equal(decoded.functionName, "settle");
   assert.equal(decoded.args[3], quantity);
@@ -194,6 +199,14 @@ test("confirmed retry repairs exact counters for both wallets and records one tr
   assert.equal(h.rows[1].remaining_quantity, "0.00020941");
   assert.equal(h.trades.size, 1);
   assert.equal((await h.sync()).code, 200);
+  assert.equal(h.trades.size, 1);
+});
+
+test("a settlement sent by the authorised relayer syncs for either maker", async () => {
+  const h = await harness(); h.confirmChain(); h.sender = relayer;
+  const result = await h.sync();
+  assert.equal(result.code, 200);
+  assert.equal(h.rows[0].status, "filled");
   assert.equal(h.trades.size, 1);
 });
 
@@ -249,44 +262,42 @@ async function browserHarness() {
       h.fetched++;
       return { ok: !h.failSync, json: async () => h.failSync ? { error: "RPC is lagging" } : { confirmed: true } };
     },
-    require: () => ({ submitOrderbookRetry: async params => {
-      h.sent++;
-      if (h.rejected) throw Object.assign(new Error("User rejected"), { code: 4001 });
-      params.onSubmitted(txHash);
-      return txHash;
-    } }),
+    require: () => { throw new Error("orderRetry must not import a wallet settle path"); },
   });
   h.api = exports;
   h.params = { plan: pending, walletAddress: buyer, isOrahWallet: false };
   return h;
 }
 
-test("wallet/API failure retains the original hash and retry syncs without another transaction", async () => {
-  const h = await browserHarness(); h.failSync = true;
+test("confirm without a saved hash refuses relayer-only settlement and sends nothing", async () => {
+  const h = await browserHarness();
+  await assert.rejects(() => h.api.confirmOrderRetry(h.params), /relayer-only/);
+  assert.equal(h.sent, 0);
+  assert.equal(h.api.pendingRetry("buy-id", buyer), null, "no submission marker is written");
+});
+
+test("a saved settlement hash syncs without another transaction", async () => {
+  const h = await browserHarness();
+  h.storage.set(`orahdex:order-retry:v1:${buyer}:buy-id`,
+    JSON.stringify({ settlementId, txHash }));
+  h.failSync = true;
   await assert.rejects(() => h.api.confirmOrderRetry(h.params), /RPC is lagging/);
   assert.equal(h.api.pendingRetry("buy-id", buyer).txHash, txHash);
   h.failSync = false;
   await h.api.confirmOrderRetry(h.params);
-  assert.equal(h.sent, 1);
-  assert.equal(h.api.pendingRetry("buy-id", buyer), null);
-});
-
-test("failed storage never opens the wallet, and wallet rejection leaves no submission marker", async () => {
-  const h = await browserHarness(); h.storageBlocked = true;
-  await assert.rejects(() => h.api.confirmOrderRetry(h.params), /Storage blocked/);
   assert.equal(h.sent, 0);
-  h.storageBlocked = false; h.rejected = true;
-  await assert.rejects(() => h.api.confirmOrderRetry(h.params), /User rejected/);
   assert.equal(h.api.pendingRetry("buy-id", buyer), null);
 });
 
-test("double clicks send once, and a submitted proof cannot be overwritten or cleared", async () => {
+test("double clicks sync once, and a submitted proof cannot be overwritten or cleared", async () => {
   const h = await browserHarness(); h.failSync = true;
+  h.storage.set(`orahdex:order-retry:v1:${buyer}:buy-id`,
+    JSON.stringify({ settlementId, txHash }));
   const results = await Promise.allSettled([
     h.api.confirmOrderRetry(h.params), h.api.confirmOrderRetry(h.params),
   ]);
   assert.ok(results.every(result => result.status === "rejected"));
-  assert.equal(h.sent, 1);
+  assert.equal(h.sent, 0);
   await assert.rejects(() => h.api.syncOrderRetry("buy-id", buyer, hash("e")), /different hash/);
   assert.throws(() => h.api.clearUnsentRetry("buy-id", buyer), /must be synced/);
 });

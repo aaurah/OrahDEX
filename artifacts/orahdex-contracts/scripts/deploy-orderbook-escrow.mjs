@@ -58,6 +58,13 @@ async function main() {
   if (feeRecipient.toLowerCase() !== REQUIRED_WALLET.toLowerCase()) {
     throw new Error("Orderbook deployment is restricted to the configured wallet fee recipient.");
   }
+  const initialRelayer = process.env.EVM_ORDERBOOK_RELAYER_ADDRESS?.trim();
+  if (!initialRelayer || !isAddress(initialRelayer) || initialRelayer.toLowerCase() === ZeroAddress) {
+    throw new Error("EVM_ORDERBOOK_RELAYER_ADDRESS must be the non-zero public address of the settlement relayer.");
+  }
+  if (initialRelayer.toLowerCase() === REQUIRED_WALLET.toLowerCase()) {
+    throw new Error("The settlement relayer must be distinct from the owner/fee wallet; never put the owner key on a server.");
+  }
   if (fs.existsSync(outputPath)) {
     throw new Error(`Deployment record already exists at ${outputPath}; refusing a second mainnet deployment.`);
   }
@@ -70,7 +77,7 @@ async function main() {
   }
   const iface = new Interface(artifact.abi);
   const factory = new ContractFactory(artifact.abi, artifact.bytecode, wallet);
-  const deployRequest = await factory.getDeployTransaction(feeRecipient, FEE_BPS);
+  const deployRequest = await factory.getDeployTransaction(feeRecipient, FEE_BPS, initialRelayer);
   const deployData = String(deployRequest.data);
   const [nonceHex, balanceHex, gasPriceHex, estimatedGasHex] = await Promise.all([
     rpc("eth_getTransactionCount", [wallet.address, "pending"]),
@@ -91,6 +98,8 @@ async function main() {
 
   console.log("Network: Ethereum mainnet (chain 1)");
   console.log(`Fee recipient: ${feeRecipient}`);
+  console.log(`Owner: ${wallet.address}`);
+  console.log(`Initial relayer: ${initialRelayer}`);
   console.log(`Fee: ${FEE_BPS} bps (0.1%)`);
   console.log(`Estimated gas limit: ${gasLimit.toString()}`);
   console.log(`Estimated max gas cost: ${formatEther(maxExpectedCost)} ETH`);
@@ -123,13 +132,25 @@ async function main() {
   const address = receipt.contractAddress;
   const deployedCode = await rpc("eth_getCode", [address, "latest"]);
   if (!deployedCode || deployedCode === "0x") throw new Error("Deployment receipt exists, but the address has no contract code.");
-  const [feeBpsResult, feeRecipientResult] = await Promise.all([
+  const [feeBpsResult, feeRecipientResult, ownerResult, pausedResult, relayerResult] = await Promise.all([
     rpc("eth_call", [{ to: address, data: iface.encodeFunctionData("feeBps") }, "latest"]),
     rpc("eth_call", [{ to: address, data: iface.encodeFunctionData("feeRecipient") }, "latest"]),
+    rpc("eth_call", [{ to: address, data: iface.encodeFunctionData("owner") }, "latest"]),
+    rpc("eth_call", [{ to: address, data: iface.encodeFunctionData("paused") }, "latest"]),
+    rpc("eth_call", [{ to: address, data: iface.encodeFunctionData("isRelayer", [initialRelayer]) }, "latest"]),
   ]);
   const deployedFeeBps = Number(iface.decodeFunctionResult("feeBps", feeBpsResult)[0]);
   const deployedFeeRecipient = iface.decodeFunctionResult("feeRecipient", feeRecipientResult)[0];
-  if (deployedFeeBps !== FEE_BPS || deployedFeeRecipient.toLowerCase() !== feeRecipient.toLowerCase()) {
+  const deployedOwner = iface.decodeFunctionResult("owner", ownerResult)[0];
+  const deployedPaused = iface.decodeFunctionResult("paused", pausedResult)[0];
+  const deployedRelayerAuthorised = iface.decodeFunctionResult("isRelayer", relayerResult)[0];
+  if (
+    deployedFeeBps !== FEE_BPS ||
+    deployedFeeRecipient.toLowerCase() !== feeRecipient.toLowerCase() ||
+    deployedOwner.toLowerCase() !== wallet.address.toLowerCase() ||
+    deployedPaused !== false ||
+    deployedRelayerAuthorised !== true
+  ) {
     throw new Error(`Deployed contract configuration mismatch; address: ${address}`);
   }
 
@@ -139,6 +160,9 @@ async function main() {
     address,
     feeRecipient,
     feeBps: FEE_BPS,
+    owner: wallet.address,
+    initialRelayer,
+    paused: false,
     deploymentTxHash: txHash,
     deploymentBlock: Number(BigInt(receipt.blockNumber)),
     confirmations: 3,

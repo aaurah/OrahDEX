@@ -14,8 +14,18 @@ export const ESCROW_ABI = parseAbi([
 ]);
 
 export const ORDERBOOK_ESCROW_ABI = parseAbi([
-  "function openOrder(bytes32 orderId,uint8 side,address baseToken,address quoteToken,uint256 baseAmount,uint256 quoteAmount,uint256 limitPriceX18,uint64 expiresAt) payable",
+  "function owner() view returns (address)",
+  "function paused() view returns (bool)",
+  "function isRelayer(address) view returns (bool)",
+  "function deriveOrderId(address maker,bytes32 nonce) view returns (bytes32)",
+  "function settledFills(bytes32) view returns (bool)",
+  "function settledFillHashes(bytes32) view returns (bytes32)",
+  "function openOrder(bytes32 nonce,uint8 side,address baseToken,address quoteToken,uint256 baseAmount,uint256 quoteAmount,uint256 limitPriceX18,uint64 expiresAt) payable",
+  "function settle(bytes32 settlementId,bytes32 buyOrderId,bytes32 sellOrderId,uint256 baseAmount,uint256 grossQuoteAmount)",
   "function cancel(bytes32 orderId)",
+  "function setRelayer(address relayer,bool authorised)",
+  "function pause()",
+  "function unpause()",
   "function orders(bytes32) view returns (address maker,address baseToken,address quoteToken,uint256 originalBaseAmount,uint256 remainingBaseAmount,uint256 remainingEscrowAmount,uint256 limitPriceX18,uint64 expiresAt,uint8 side,bool active)",
 ]);
 

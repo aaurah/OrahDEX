@@ -7,7 +7,7 @@
  * Contract:  OrahDEXEscrow @ Sepolia 0x4deb6023abD9E1C640aDa35201be8ff591d21cF2
  */
 
-import { encodeFunctionData, keccak256, toBytes, erc20Abi, createWalletClient, createPublicClient, fallback, http, parseUnits } from "viem";
+import { encodeAbiParameters, encodeFunctionData, keccak256, toBytes, erc20Abi, createWalletClient, createPublicClient, fallback, http, parseUnits } from "viem";
 import {
   switchChain as wagmiSwitchChain,
   getAccount as wagmiGetAccount,
@@ -26,6 +26,25 @@ import { assertTradingApiReady } from "./tradingApiReady";
 /** Convert a string orderId (UUID) to the bytes32 used in the contract */
 export function orderIdToBytes32(orderId: string): `0x${string}` {
   return keccak256(toBytes(orderId));
+}
+
+/**
+ * Maker-bound on-chain order ID, mirroring
+ * OrahDEXOrderbookEscrow.deriveOrderId(maker, keccak256(nonce)) on Ethereum.
+ */
+export function orderbookOrderKey(params: {
+  nonce: string;
+  maker: string;
+  escrowAddress: string;
+}): `0x${string}` {
+  return keccak256(encodeAbiParameters(
+    [
+      { type: "uint256" }, { type: "address" },
+      { type: "address" }, { type: "bytes32" },
+    ],
+    [1n, params.escrowAddress as `0x${string}`, params.maker as `0x${string}`,
+      keccak256(toBytes(params.nonce))],
+  ));
 }
 
 /** Returns the escrow contract address for the given chainId, or null */
@@ -925,12 +944,14 @@ export async function lockOrderbookOrder(params: {
     }
   }
 
-  const orderKey = keccak256(toBytes(params.nonce));
+  const orderKey = orderbookOrderKey({
+    nonce: params.nonce, maker: from, escrowAddress: escrow,
+  });
   const data = encodeFunctionData({
     abi: ORDERBOOK_ESCROW_ABI,
     functionName: "openOrder",
     args: [
-      orderKey,
+      keccak256(toBytes(params.nonce)),
       params.side === "buy" ? 0 : 1,
       baseAsset.address,
       quoteAsset.address,
@@ -990,39 +1011,23 @@ export async function cancelOrderbookOrder(params: {
   return { txHash, explorerUrl: `https://etherscan.io/tx/${txHash}` };
 }
 
-/** Send only after the user reviews the existing escrow match. No new lock. */
-export async function submitOrderbookRetry(params: {
+/**
+ * Settlement is relayer-only on-chain. A user wallet can no longer submit
+ * settle() directly; this entry point is retained only to fail clearly
+ * before any wallet prompt. Syncing an existing settlement hash remains
+ * available through the order-retry sync flow.
+ */
+export async function submitOrderbookRetry(_params: {
   escrowAddress: string; settlementId: `0x${string}`;
   buyOrderKey: `0x${string}`; sellOrderKey: `0x${string}`;
   baseAmountRaw: string; quoteAmountRaw: string;
   from: string; isOrahWallet: boolean;
   onSubmitted: (hash: `0x${string}`) => void;
 }): Promise<`0x${string}`> {
-  if (!/^0x[a-f\d]{40}$/i.test(params.escrowAddress) ||
-      ![params.settlementId, params.buyOrderKey, params.sellOrderKey].every(key => /^0x[a-f\d]{64}$/i.test(key)) ||
-      !/^[1-9]\d*$/.test(params.baseAmountRaw) || !/^[1-9]\d*$/.test(params.quoteAmountRaw)) {
-    throw new Error("Invalid settlement details. No transaction was sent.");
-  }
-  await assertTradingApiReady();
-  const data = encodeFunctionData({
-    abi: [{
-      type: "function", name: "settle", stateMutability: "nonpayable",
-      inputs: [
-        { name: "settlementId", type: "bytes32" }, { name: "buyOrderId", type: "bytes32" },
-        { name: "sellOrderId", type: "bytes32" }, { name: "baseAmount", type: "uint256" },
-        { name: "grossQuoteAmount", type: "uint256" },
-      ], outputs: [],
-    }],
-    functionName: "settle",
-    args: [params.settlementId, params.buyOrderKey, params.sellOrderKey, BigInt(params.baseAmountRaw), BigInt(params.quoteAmountRaw)],
-  });
-  // Preflight is read-only and uses the same calldata the wallet will receive.
-  await getPublicClient(1).call({ account: params.from as `0x${string}`, to: params.escrowAddress as `0x${string}`, data });
-  return sendOrderbookWalletTx({
-    from: params.from, to: params.escrowAddress, data, chainId: 1,
-    isOrahWallet: params.isOrahWallet, confirmations: 3, onSubmitted: params.onSubmitted,
-    authorization: { title: "Confirm matched trade", subtitle: "Settle existing escrow directly to the buyer and seller. No additional deposit." },
-  });
+  throw new Error(
+    "Ethereum escrow settlement is relayer-only. No wallet transaction was sent; " +
+    "the authorised relayer settles matched orders, and cancellation remains available.",
+  );
 }
 
 /**

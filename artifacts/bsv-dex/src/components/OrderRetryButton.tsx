@@ -47,7 +47,7 @@ export function OrderRetryButton({ order }: { order: Order }) {
         setStage("Verifying the existing transaction. No new transaction will be sent.");
         await syncOrderRetry(id, wallet, hash);
       } else if (plan) {
-        setStage("Review and confirm the settlement in your wallet.");
+        setStage("Checking settlement status…");
         await confirmOrderRetry({
           plan, walletAddress: wallet, isOrahWallet: provider === "orah-wallet",
           onSubmitted: txHash => {
@@ -83,7 +83,7 @@ export function OrderRetryButton({ order }: { order: Order }) {
           className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-border bg-background p-5 text-foreground shadow-xl">
           <h2 className="text-lg font-semibold">Complete matched trade</h2>
           <p className="mt-2 text-sm text-muted-foreground">
-            Settle assets already locked on Ethereum directly to the buyer and seller. No new deposit or token approval is needed.
+            Assets already locked on Ethereum settle directly to the buyer and seller. Settlement is relayer-only: your wallet cannot submit it, but you can sync an existing settlement transaction hash here.
           </p>
           {plan && !hasRequest && <dl className="my-4 space-y-3 text-sm">
             <div className="flex justify-between gap-3"><dt>Buyer receives</dt><dd>{plan.baseAmount} {base}</dd></div>
@@ -95,7 +95,7 @@ export function OrderRetryButton({ order }: { order: Order }) {
             <div><dt className="text-muted-foreground">Settlement contract</dt><dd className="break-all text-xs">{plan.escrowAddress}</dd></div>
           </dl>}
           {!hasRequest && plan && <p className="mb-3 text-xs text-amber-400">
-            Your wallet pays Ethereum network gas separately. A tiny unfillable remainder may stay open. Closing this page does not cancel a submitted transaction.
+            The authorised relayer settles matched orders. No wallet transaction will be requested here; cancellation remains available from My Orders.
           </p>}
           {hasRequest && <p className="my-3 text-sm text-amber-400">
             An earlier wallet request exists. Sync its transaction hash instead of sending again.
@@ -114,7 +114,7 @@ export function OrderRetryButton({ order }: { order: Order }) {
               className="rounded-lg border border-border px-3 py-2 text-sm disabled:opacity-50">Close</button>
             <button type="button" disabled={busy || (!hash && (!plan || hasRequest))} onClick={confirm}
               className="flex-1 rounded-lg bg-primary px-3 py-2 text-sm font-semibold text-primary-foreground disabled:opacity-50">
-              {busy ? "Please wait…" : hash ? "Sync submitted trade" : "Review in wallet"}
+              {busy ? "Please wait…" : hash ? "Sync submitted trade" : "Relayer-only settlement"}
             </button>
           </div>
           {hasRequest && !hash && !busy && <button type="button" className="mt-4 text-xs text-muted-foreground underline"

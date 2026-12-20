@@ -2,6 +2,7 @@ import {
   createPublicClient,
   createWalletClient,
   decodeEventLog,
+  encodeAbiParameters,
   formatUnits,
   http,
   isAddress,
@@ -86,9 +87,16 @@ const MAX_ORDER_EXPIRY_SECONDS = 7 * 24 * 60 * 60 + 60;
 
 export const ORDERBOOK_ESCROW_ABI = parseAbi([
   "function feeBps() view returns (uint16)",
+  "function owner() view returns (address)",
+  "function paused() view returns (bool)",
+  "function isRelayer(address) view returns (bool)",
+  "function deriveOrderId(address maker,bytes32 nonce) view returns (bytes32)",
   "function orders(bytes32) view returns (address maker,address baseToken,address quoteToken,uint256 originalBaseAmount,uint256 remainingBaseAmount,uint256 remainingEscrowAmount,uint256 limitPriceX18,uint64 expiresAt,uint8 side,bool active)",
   "function settledFills(bytes32) view returns (bool)",
+  "function settledFillHashes(bytes32) view returns (bytes32)",
+  "function openOrder(bytes32 nonce,uint8 side,address baseToken,address quoteToken,uint256 baseAmount,uint256 quoteAmount,uint256 limitPriceX18,uint64 expiresAt) payable",
   "function settle(bytes32 settlementId,bytes32 buyOrderId,bytes32 sellOrderId,uint256 baseAmount,uint256 grossQuoteAmount)",
+  "function cancel(bytes32 orderId)",
   "event OrderOpened(bytes32 indexed orderId,address indexed maker,uint8 side,address baseToken,address quoteToken,uint256 baseAmount,uint256 escrowAmount,uint256 limitPriceX18,uint64 expiresAt)",
   "event OrderSettled(bytes32 indexed settlementId,bytes32 indexed buyOrderId,bytes32 indexed sellOrderId,address buyer,address seller,uint256 baseAmount,uint256 grossQuoteAmount,uint256 feeAmount)",
   "event OrderCancelled(bytes32 indexed orderId,address indexed maker,uint256 refundAmount)",
@@ -139,8 +147,16 @@ export function toUnits(raw: unknown, decimals = 18, roundUp = false): bigint {
   return value;
 }
 
-function orderKeyFromNonce(nonce: string): Hex {
-  return keccak256(toBytes(nonce));
+/** Maker-bound order ID, mirroring deriveOrderId(maker, keccak256(nonce)). */
+function orderKeyFromNonce(nonce: string, maker: string, escrowAddress: string): Hex {
+  return keccak256(encodeAbiParameters(
+    [
+      { type: "uint256" }, { type: "address" },
+      { type: "address" }, { type: "bytes32" },
+    ],
+    [BigInt(CHAIN_ID), escrowAddress as Address, maker as Address,
+      keccak256(toBytes(nonce))],
+  ));
 }
 
 export function orderMessage(body: Record<string, unknown>): string {
@@ -233,7 +249,7 @@ export async function getOrderbookConfig(env: OrderbookEnv): Promise<OrderbookCo
     if (await client.getChainId() !== CHAIN_ID) {
       return unavailable([{ code: "rpc_wrong_chain", message: "The RPC is not connected to Ethereum mainnet (chain 1)." }]);
     }
-    const [code, feeBps, gasPrice] = await Promise.all([
+    const [code, feeBps, gasPrice, paused, owner, relayerAuthorised] = await Promise.all([
       client.getBytecode({ address: escrow as Address }),
       client.readContract({
         address: escrow as Address,
@@ -241,12 +257,37 @@ export async function getOrderbookConfig(env: OrderbookEnv): Promise<OrderbookCo
         functionName: "feeBps",
       }),
       client.getGasPrice(),
+      client.readContract({
+        address: escrow as Address,
+        abi: ORDERBOOK_ESCROW_ABI,
+        functionName: "paused",
+      }),
+      client.readContract({
+        address: escrow as Address,
+        abi: ORDERBOOK_ESCROW_ABI,
+        functionName: "owner",
+      }),
+      client.readContract({
+        address: escrow as Address,
+        abi: ORDERBOOK_ESCROW_ABI,
+        functionName: "isRelayer",
+        args: [relayer.address],
+      }),
     ]);
     if (!code || code === "0x") {
       return unavailable([{ code: "escrow_code_missing", message: "No contract code was found at the configured escrow address." }]);
     }
     if (feeBps > 200n) {
       return unavailable([{ code: "escrow_fee_unsupported", message: "The escrow fee exceeds the supported limit." }]);
+    }
+    if (owner === ZERO_ADDRESS) {
+      return unavailable([{ code: "escrow_owner_missing", message: "The escrow contract owner could not be verified." }]);
+    }
+    if (paused) {
+      return unavailable([{ code: "escrow_paused", message: "Ethereum escrow settlement is paused by the contract owner. Cancellation remains available." }]);
+    }
+    if (!relayerAuthorised) {
+      return unavailable([{ code: "relayer_not_authorised", message: "The settlement relayer is not authorised on the escrow contract." }]);
     }
     const balance = await client.getBalance({ address: relayer.address });
     if (balance < gasPrice * 2_000_000n) {
@@ -319,7 +360,7 @@ async function verifyOpenedOrder(
     orderExpiry > now + MAX_ORDER_EXPIRY_SECONDS
   ) throw new SafeOrderError("Escrow expiry is outside the allowed range");
 
-  const orderKey = orderKeyFromNonce(nonce);
+  const orderKey = orderKeyFromNonce(nonce, walletAddress, config.address);
   const terms = termsForOrder(body);
   const client = publicClient(env);
   let receipt;
