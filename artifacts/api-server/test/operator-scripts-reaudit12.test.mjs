@@ -93,6 +93,19 @@ test("sweep dry-run writes nothing; confirmed sweep refuses without DB identity"
   assert.equal(pool.writes.length, 0);
 });
 
+test("platform secret rotation rejects identical current and previous keys", async () => {
+  await assert.rejects(
+    sweepPlatformSecrets({
+      pool: fakePool([]),
+      currentSecret: CURRENT,
+      nextSecret: CURRENT,
+      confirmed: false,
+      allowlist: [],
+    }),
+    /must be different/i,
+  );
+});
+
 test("seed baseline argument validation rejects malformed input", () => {
   const ok = validateSeedArguments({
     chainId: 1,
