@@ -1,4 +1,4 @@
-import { spotPilotDecision } from "./spotTradingFlags.mjs";
+import { spotPilotDecision, evaluateOrderLimits, planExecutionCappedFill } from "./spotTradingFlags.mjs";
 import {
   createPublicClient,
   createWalletClient,
@@ -382,6 +382,19 @@ export async function getEvmOrderbookEscrowConfig() {
   if (!deployed.available) {
     return { chainId: CHAIN_ID, available: false as const, relayerStatus: "not_checked" as const, reason: "escrow_not_verified" as const };
   }
+  // E06: identity pins are MANDATORY for matching/settlement readiness.
+  // Read/recovery paths may inspect an unpinned deployment, but no new
+  // settlement may be signed unless runtime bytecode hash, fee recipient
+  // and owner are explicitly configured and match (checked in
+  // getDeployedOrderbookEscrowConfig when present; absence fails here).
+  const pinnedHash = process.env.EVM_ORDERBOOK_ESCROW_RUNTIME_CODE_HASH?.trim().toLowerCase() ?? "";
+  const expectedRecipient = process.env.EVM_ORDERBOOK_FEE_RECIPIENT?.trim() ?? "";
+  const expectedOwner = process.env.EVM_ORDERBOOK_ESCROW_OWNER?.trim() ?? "";
+  if (!/^0x[0-9a-f]{64}$/.test(pinnedHash) || !isAddress(expectedRecipient) ||
+      !isAddress(expectedOwner) ||
+      deployed.owner.toLowerCase() !== expectedOwner.toLowerCase()) {
+    return { chainId: CHAIN_ID, available: false as const, relayerStatus: "not_checked" as const, reason: "escrow_identity_unpinned" as const };
+  }
   if (deployed.paused) {
     return { chainId: CHAIN_ID, available: false as const, relayerStatus: "not_checked" as const, reason: "escrow_paused" as const };
   }
@@ -512,8 +525,14 @@ export async function verifyEvmOrderbookCancelTx(params: {
   // refund here but can never enter matching (config resolves only the
   // current escrow). List them in EVM_ORDERBOOK_LEGACY_ESCROW_ADDRESSES.
   const configuredEscrow = getEscrowAddress();
-  const legacyEscrows = (process.env.EVM_ORDERBOOK_LEGACY_ESCROW_ADDRESSES ?? "")
-    .split(",").map(v => v.trim()).filter(v => isAddress(v));
+  const legacyEntries = (process.env.EVM_ORDERBOOK_LEGACY_ESCROW_ADDRESSES ?? "")
+    .split(",").map(v => v.trim()).filter(Boolean);
+  // E08: a malformed legacy entry is an operator error — fail closed
+  // instead of silently dropping it from the cancellation-only registry.
+  if (legacyEntries.some(v => !isAddress(v))) {
+    throw new Error("Legacy escrow registry contains a malformed address");
+  }
+  const legacyEscrows = legacyEntries;
   const approved = [configuredEscrow, ...legacyEscrows]
     .filter(Boolean).map(v => String(v).toLowerCase());
   if (!approved.includes(params.escrowAddress.toLowerCase())) {
@@ -985,6 +1004,51 @@ export async function getEvmOrderbookLockReadinessDiagnostic() {
   };
 }
 
+export interface SettlementPolicyContext {
+  symbol: string;
+  buyerAddress: string;
+  sellerAddress: string;
+  fillPrice: string;
+  buyerPriorExecutedNotional: string;
+  sellerPriorExecutedNotional: string;
+  buyerAggregatePriorNotional: string;
+  sellerAggregatePriorNotional: string;
+  systemAggregatePriorNotional: string;
+}
+
+/** E01: revalidate full application policy at the signing boundary. */
+function assertSettlementPolicy(params: {
+  baseAmount: string | number;
+  context?: SettlementPolicyContext;
+}): void {
+  const pilot = spotPilotDecision(process.env);
+  if (!pilot.allowed) throw new Error(pilot.code ?? "Spot pilot is disabled");
+  const ctx = params.context;
+  if (!ctx) throw new Error("Settlement policy context is required");
+  for (const walletAddress of [ctx.buyerAddress, ctx.sellerAddress]) {
+    const limits = evaluateOrderLimits(
+      { symbol: ctx.symbol, walletAddress, quantity: params.baseAmount, price: ctx.fillPrice },
+      process.env,
+    );
+    if (!limits.allowed) throw new Error(limits.code ?? "Settlement exceeds order limits");
+  }
+  const plan = planExecutionCappedFill({
+    symbol: ctx.symbol,
+    systemAggregatePriorNotional: ctx.systemAggregatePriorNotional,
+    parties: [
+      { walletAddress: ctx.buyerAddress, priorExecutedNotional: ctx.buyerPriorExecutedNotional, aggregatePriorNotional: ctx.buyerAggregatePriorNotional },
+      { walletAddress: ctx.sellerAddress, priorExecutedNotional: ctx.sellerPriorExecutedNotional, aggregatePriorNotional: ctx.sellerAggregatePriorNotional },
+    ],
+    fillQuantity: params.baseAmount,
+    fillPrice: ctx.fillPrice,
+  }, process.env);
+  // The exact planned fill must fit; a capped (truncated) plan at the
+  // signer means matcher and signer disagree — refuse, never re-price.
+  if (!plan.allowed || plan.capped) {
+    throw new Error(plan.code ?? "Settlement exceeds execution/aggregate caps");
+  }
+}
+
 export async function settleEvmOrderFill(params: {
   settlementId: Hex;
   buyOrderKey: Hex;
@@ -993,9 +1057,9 @@ export async function settleEvmOrderFill(params: {
   quote: string;
   baseAmount: string | number;
   grossQuoteAmount: string | number;
+  context: SettlementPolicyContext;
 }, retainProof: (txHash: Hex) => Promise<void>): Promise<{ txHash: Hex; alreadySettled: boolean; feeAmount: string }> {
-  const pilot = spotPilotDecision(process.env);
-  if (!pilot.allowed) throw new Error(pilot.code ?? "Spot pilot is disabled");
+  assertSettlementPolicy(params);
   const config = await getEvmOrderbookEscrowConfig();
   if (!config.available) throw new Error("Ethereum order escrow is not available");
   const baseAsset = assetDetails(params.base);
@@ -1042,12 +1106,12 @@ export async function settleEvmOrderFill(params: {
         args: [params.settlementId, params.buyOrderKey, params.sellOrderKey, baseAmount, grossQuoteAmount],
       }),
     });
-    if (!spotPilotDecision(process.env).allowed) throw new Error("Spot pilot is disabled before signing");
+    assertSettlementPolicy(params); // before signing
     const signed = await wallet.signTransaction(request);
     const expectedHash = keccak256(signed);
     // A DB failure here prevents broadcast. A failure after this point retains
     // both claims, even when the RPC's send response is lost.
-    if (!spotPilotDecision(process.env).allowed) throw new Error("Spot pilot is disabled before broadcast preparation");
+    assertSettlementPolicy(params); // before broadcast preparation
     await retainProof(expectedHash);
     const actualHash = await wallet.sendRawTransaction({ serializedTransaction: signed });
     if (actualHash.toLowerCase() !== expectedHash.toLowerCase()) throw new Error("Unexpected settlement transaction hash");

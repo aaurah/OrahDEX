@@ -49,7 +49,8 @@ export function evaluateOrderLimits(
 export function planExecutionCappedFill(
   fill: {
     symbol?: unknown;
-    parties?: Array<{ walletAddress?: unknown; priorExecutedNotional?: unknown }>;
+    parties?: Array<{ walletAddress?: unknown; priorExecutedNotional?: unknown; aggregatePriorNotional?: unknown }>;
+    systemAggregatePriorNotional?: unknown;
     fillQuantity?: unknown;
     fillPrice?: unknown;
   },

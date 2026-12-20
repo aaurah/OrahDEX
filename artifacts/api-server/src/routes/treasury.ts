@@ -4,6 +4,7 @@ import { resolveTreasurySweepMode } from "../lib/treasurySweepCore.js";
 import { logger } from "../lib/logger.js";
 import { requireAdminToken } from "../middleware/adminAuth.js";
 import { canAdminSessionAccess, requiredAdminPermission } from "../middleware/adminPolicy.mjs";
+import { spotKillSwitchActive } from "../lib/spotTradingFlags.mjs";
 
 const router: IRouter = Router();
 
@@ -29,6 +30,13 @@ router.post("/admin/treasury/sweep", requireAdminToken, requireTreasuryOwner, as
     const mode = resolveTreasurySweepMode(dryRunRequested, executeRequested);
     if (mode === "invalid") {
       res.status(400).json({ error: "Choose either dry-run or execution, not both." });
+      return;
+    }
+    if (mode === "execute" && spotKillSwitchActive(process.env)) {
+      res.status(503).json({
+        error: "Treasury sweep execution is halted by the trading kill switch. Dry-run remains available.",
+        code: "SPOT_KILL_SWITCH_ACTIVE",
+      });
       return;
     }
     res.json(await sweepTreasury(mode === "dry-run"));

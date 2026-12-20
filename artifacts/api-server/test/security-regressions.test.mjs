@@ -497,7 +497,10 @@ test("Ethereum orderbook orders require confirmed escrow proof and settlement pa
   assert.match(ordersSrc, /verifyEvmOrderbookCancelTx\(\{/);
   assert.match(escrowSrc, /MIN_CONFIRMATIONS/);
   assert.match(escrowSrc, /OrderOpened/);
+  // E08: cancel proof only for configured/legacy-registered escrows;
+  // a malformed legacy registry entry fails closed.
   assert.match(escrowSrc, /!approved\.includes\(params\.escrowAddress\.toLowerCase\(\)\)/);
+  assert.match(escrowSrc, /Legacy escrow registry contains a malformed address/);
 });
 
 test("EVM relayer preflight is production-only and never returns private keys", async () => {

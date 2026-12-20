@@ -7,7 +7,8 @@ const wallet = "0x" + "1".repeat(40);
 const approved = {
   TRADING_ENABLED: "true", TRADING_KILL_SWITCH: "false",
   EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED: "true",
-  SPOT_MAX_ORDER_NOTIONAL: "50", SPOT_TRADING_PAIR_ALLOWLIST: "A8/ETH",
+  SPOT_MAX_ORDER_NOTIONAL: "50", SPOT_MAX_WALLET_AGGREGATE_NOTIONAL: "200",
+  SPOT_MAX_SYSTEM_AGGREGATE_NOTIONAL: "1000", SPOT_TRADING_PAIR_ALLOWLIST: "A8/ETH",
   SPOT_TRADING_USER_ALLOWLIST: wallet,
 };
 test("spot pilot requires explicit approval, finite cap, both allowlists and no ledger flags", () => {
@@ -84,7 +85,7 @@ test("preflight and fill apply pilot gates and escrow proof, including maker lim
   assert.match(orders,/walletAddress: match\.walletAddress, quantity: match\.quantity/);
   assert.match(orders,/router\.post\("\/orders\/spot-pilot-preflight"/);
   const escrow = await read("../src/lib/evmOrderbookEscrow.ts");
-  assert.match(escrow,/spotPilotDecision\(process\.env\).*before broadcast preparation/);
+  assert.match(escrow,/assertSettlementPolicy\(params\); \/\/ before broadcast preparation/);
   assert.match(escrow,/waitForTransactionReceipt/);
 });
 test("mobile mint hard stops before wallet payment and both spot clients preflight before lock", async () => {

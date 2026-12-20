@@ -11,8 +11,8 @@ const deploy = read("../../orahdex-contracts/scripts/deploy-orderbook-escrow.mjs
 
 test("E01/E02 relayer settlement revalidates pilot; cloud matcher isolated", () => {
   assert.match(escrow, /spotPilotDecision\(process\.env\)/);
-  assert.match(escrow, /disabled before signing/);
-  assert.match(escrow, /disabled before broadcast/);
+  assert.match(escrow, /assertSettlementPolicy\(params\); \/\/ before signing/);
+  assert.match(escrow, /assertSettlementPolicy\(params\); \/\/ before broadcast preparation/);
   assert.match(cloud, /Cloudflare matching is disabled for the API-only spot pilot/);
 });
 
