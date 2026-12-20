@@ -1,0 +1,16 @@
+diff --git a/rimraf.js b/rimraf.js
+--- a/rimraf.js
++++ b/rimraf.js
+@@ -110,7 +110,11 @@ const rimraf = (p, options, cb) => {
+     if (!er)
+       return afterGlob(null, [p])
+ 
+-    glob(p, options.glob, afterGlob)
++    // glob >= 9 removed the callback API; the override pins glob 14
++    // (security fix), so use its promise API. hasMagic/sync remain.
++    glob.glob(p, options.glob).then(
++      results => afterGlob(null, results),
++      er => afterGlob(er))
+   })
+ 
+ }
