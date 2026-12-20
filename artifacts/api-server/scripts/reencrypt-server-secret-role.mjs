@@ -19,6 +19,7 @@ import {
   SERVER_SECRET_ROTATION_ROLES,
   sweepServerSecretRole,
 } from "../src/lib/serverSecretRotation.mjs";
+import { createOperatorPgPool } from "./postgresPool.mjs";
 
 export const CONFIRMATION_FLAG = "--confirm-server-secret-reencryption";
 export const ROLE_FLAG = "--role";
@@ -90,10 +91,9 @@ export async function runServerSecretRotationCli({
 
 const invokedPath = process.argv[1] ? resolve(process.argv[1]) : "";
 if (invokedPath && pathToFileURL(invokedPath).href === import.meta.url) {
-  import("@workspace/db")
-    .then(({ pool }) => runServerSecretRotationCli({ createPool: () => pool }))
-    .catch((error) => {
-      console.error(error instanceof Error ? error.message : String(error));
-      process.exitCode = 1;
-    });
+  runServerSecretRotationCli({ createPool: ({ connectionString }) =>
+    createOperatorPgPool(connectionString) }).catch((error) => {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  });
 }

@@ -13,6 +13,7 @@
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { createOperatorPgPool } from "./postgresPool.mjs";
 import {
   readBsvDatabaseIdentity,
   requireExpectedBsvDatabaseIdentity,
@@ -142,6 +143,12 @@ export async function sweepPlatformSecrets({
   if (typeof currentSecret !== "string" || currentSecret.trim().length < 32) {
     throw new Error("PLATFORM_SECRETS_ENCRYPTION_KEY (current, >=32 bytes) is required.");
   }
+  if (
+    typeof nextSecret === "string" && nextSecret.trim() !== "" &&
+    nextSecret.trim() === currentSecret.trim()
+  ) {
+    throw new Error("Current and previous platform encryption keys must be different.");
+  }
   if (!pool?.connect) throw new Error("A PostgreSQL pool is required.");
   const expected = confirmed ? requireExpectedBsvDatabaseIdentity(expectedIdentity) : null;
   const client = await pool.connect();
@@ -204,8 +211,7 @@ function getArgumentValue(name) {
 async function main() {
   const confirmed = process.argv.includes(CONFIRMATION_FLAG);
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required.");
-  const { default: pg } = await import("pg");
-  const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+  const pool = createOperatorPgPool(process.env.DATABASE_URL);
   try {
     const report = await sweepPlatformSecrets({
       pool,
