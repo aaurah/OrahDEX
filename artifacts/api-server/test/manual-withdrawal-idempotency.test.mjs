@@ -30,138 +30,45 @@ async function loadTypeScript(relativePath, dependencies) {
   return exports;
 }
 
-function createDatabase(money) {
-  const state = {
-    available: "0.02",
-    withdrawals: [],
-    connectCount: 0,
-    rollbackCount: 0,
-  };
-  const client = {
-    async query(sql, params = []) {
-      const query = sql.replace(/\s+/g, " ").trim();
-      if (["BEGIN", "COMMIT"].includes(query)) return { rows: [], rowCount: 0 };
-      if (query === "ROLLBACK") {
-        state.rollbackCount++;
-        return { rows: [], rowCount: 0 };
-      }
-      if (query.startsWith("SELECT available FROM user_balances")) {
-        return { rows: [{ available: state.available }], rowCount: 1 };
-      }
-      if (query.startsWith("SELECT id, status, txid FROM withdrawal_requests")) {
-        const [id, wallet, asset, amount, network, recipient] = params;
-        const existing = state.withdrawals.find((row) =>
-          row.id === id ||
-          (row.wallet_address === wallet &&
-            row.asset === asset &&
-            money.parseUnits(row.amount, 18) === money.parseUnits(amount, 18) &&
-            row.network === network &&
-            row.recipient === recipient),
-        );
-        return { rows: existing ? [{ ...existing }] : [], rowCount: existing ? 1 : 0 };
-      }
-      if (query.startsWith("UPDATE user_balances SET available = available -")) {
-        const amount = money.parseUnits(params[0], 18);
-        state.available = money.formatUnits(money.parseUnits(state.available, 18) - amount, 18);
-        return { rows: [], rowCount: 1 };
-      }
-      if (query.startsWith("INSERT INTO withdrawal_requests")) {
-        const [id, wallet_address, asset, amount, network, network_label, recipient, note] = params;
-        state.withdrawals.push({
-          id, wallet_address, asset, amount, network, network_label, recipient,
-          status: "processing", note, txid: null,
-        });
-        return { rows: [], rowCount: 1 };
-      }
-      throw new Error(`Unexpected transaction query: ${query}`);
-    },
-    release() {},
-  };
-
-  const database = {
-    async connect() {
-      state.connectCount++;
-      return client;
-    },
-    async query(sql, params = []) {
-      const query = sql.replace(/\s+/g, " ").trim();
-      if (query.startsWith("UPDATE withdrawal_requests SET status='completed'")) {
-        const [txid, id] = params;
-        const row = state.withdrawals.find((item) => item.id === id);
-        if (row && row.status === "processing") {
-          row.status = "completed";
-          row.txid = txid;
-        }
-        return { rows: [], rowCount: row ? 1 : 0 };
-      }
-      throw new Error(`Unexpected database query: ${query}`);
-    },
-    async end() {},
-  };
-
-  return { database, state };
-}
-
-test("manual restoration double-run debits and broadcasts only once", async () => {
-  const money = await loadTypeScript("../src/lib/money.ts", {});
-  const script = await loadTypeScript("../scripts/manual-withdrawal.ts", {
-    "@workspace/db": { pool: { async end() {} } },
-    "../src/lib/withdrawalProcessor.js": {
-      async processWithdrawal() { throw new Error("injected processor must be supplied"); },
-    },
-    "../src/lib/money.js": money,
-  });
-  const { database, state } = createDatabase(money);
-  let broadcasts = 0;
-  const withdrawalProcessor = async () => {
-    broadcasts++;
-    return { status: "completed", txid: "base-tx-1", explorer: "https://example.invalid/tx/base-tx-1" };
-  };
-
-  const first = await script.runManualRestoration({
-    database,
-    withdrawalProcessor,
-    parseAmount: money.parseUnits,
-    confirmed: true,
-  });
-  await assert.rejects(
-    script.runManualRestoration({
-      database,
-      withdrawalProcessor,
-      parseAmount: money.parseUnits,
-      confirmed: true,
-    }),
-    /This manual restoration already exists/,
-  );
-
-  assert.equal(first.status, "completed");
-  assert.equal(state.withdrawals.length, 1);
-  assert.equal(state.withdrawals[0].status, "completed");
-  assert.equal(state.withdrawals[0].txid, "base-tx-1");
-  assert.equal(state.withdrawals[0].note, "Manual restoration of un-credited Base ETH deposit");
-  assert.equal(state.withdrawals[0].id, "manual-base-eth-restoration-2026-12-18-v1");
-  assert.equal(state.available, "0.0107");
-  assert.equal(broadcasts, 1);
-  assert.equal(state.rollbackCount, 1);
-});
-
-test("manual restoration confirmation is required before opening a transaction", async () => {
-  const money = await loadTypeScript("../src/lib/money.ts", {});
-  const script = await loadTypeScript("../scripts/manual-withdrawal.ts", {
-    "@workspace/db": { pool: { async end() {} } },
-    "../src/lib/withdrawalProcessor.js": { async processWithdrawal() {} },
-    "../src/lib/money.js": money,
-  });
+// Wallet rotation (2026-12-20): the one-off manual restoration targeted
+// the compromised former treasury, so the script is hard-disabled. No
+// confirmation, injected dependency, or retry may debit or broadcast.
+test("manual restoration is hard-disabled even when confirmed with injected dependencies", async () => {
+  const script = await loadTypeScript("../scripts/manual-withdrawal.ts", {});
   let connected = false;
+  let broadcasts = 0;
 
-  await assert.rejects(
-    script.runManualRestoration({
-      database: { async connect() { connected = true; } },
-      parseAmount: money.parseUnits,
-      confirmed: false,
-    }),
-    /--confirm-manual-base-eth-restoration/,
-  );
+  for (const confirmed of [true, false, undefined]) {
+    await assert.rejects(
+      script.runManualRestoration({
+        database: {
+          async connect() {
+            connected = true;
+            throw new Error("database must not be opened");
+          },
+        },
+        withdrawalProcessor: async () => {
+          broadcasts++;
+          return { status: "completed", txid: "must-not-happen" };
+        },
+        parseAmount: () => 0n,
+        confirmed,
+      }),
+      /DISABLED: manual-withdrawal\.ts is hard-disabled/,
+    );
+  }
 
   assert.equal(connected, false);
+  assert.equal(broadcasts, 0);
+});
+
+test("manual restoration stub carries no database, processor, or wallet wiring", async () => {
+  const source = await readFile(
+    new URL("../scripts/manual-withdrawal.ts", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(source, /from "@workspace\/db"|withdrawalProcessor\.js|processWithdrawal\(/);
+  assert.doesNotMatch(source, /user_balances|withdrawal_requests|DATABASE_URL/);
+  assert.doesNotMatch(source, /0x[0-9a-fA-F]{40}/);
+  assert.match(source, /hard-disabled after the treasury/);
 });

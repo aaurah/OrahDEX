@@ -6,7 +6,7 @@ const { ethers } = require("hardhat");
 
 const E18 = 10n ** 18n;
 const amount = (n) => BigInt(n) * E18;
-const FEE_RECIPIENT = "0x67C7f23eE49B6417661748F23F743C0B274039e2";
+const FEE_RECIPIENT = "0xEEEB1f1e14532E81151BF01355ef237AFAD47F15";
 const DAY = 24 * 60 * 60;
 
 async function setup({ fundRewards = true } = {}) {

@@ -24,7 +24,7 @@ contract OrahNativeStaking is Ownable, ReentrancyGuard {
     uint256 public constant YEAR_DAYS = 365;
 
     address public constant FEE_RECIPIENT =
-        0x67C7f23eE49B6417661748F23F743C0B274039e2;
+        0xEEEB1f1e14532E81151BF01355ef237AFAD47F15;
 
     struct PoolConfig {
         uint16 annualRateBps;
