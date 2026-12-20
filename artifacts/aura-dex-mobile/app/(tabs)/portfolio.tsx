@@ -18,17 +18,6 @@ import { Colors } from "@/constants/colors";
 
 const C = Colors.dark;
 
-const MOCK_ORDERS = [
-  { id: "1", symbol: "BSV/USDT", side: "buy", type: "limit", price: 54.00, qty: 10, status: "open", time: "09:15" },
-  { id: "2", symbol: "BTC/USDT", side: "sell", type: "market", price: 65400, qty: 0.01, status: "filled", time: "08:42" },
-  { id: "3", symbol: "ETH/USDT", side: "buy", type: "limit", price: 3150, qty: 0.5, status: "cancelled", time: "07:30" },
-];
-
-const STATUS_COLORS: Record<string, string> = {
-  open: C.primary,
-  filled: C.buy,
-  cancelled: C.textMuted,
-};
 
 export default function PortfolioScreen() {
   const insets = useSafeAreaInsets();
@@ -191,26 +180,10 @@ export default function PortfolioScreen() {
           )}
         </View>
 
-        {/* Open Orders */}
+        {/* Orders: no verified native order feed yet (M07) — never show mock trades. */}
         <Text style={styles.sectionTitle}>Orders</Text>
         <View style={styles.card}>
-          {MOCK_ORDERS.map((o, idx) => (
-            <View key={o.id} style={[styles.orderRow, idx === MOCK_ORDERS.length - 1 && { borderBottomWidth: 0 }]}>
-              <View style={{ flex: 1 }}>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                  <Text style={styles.orderSymbol}>{o.symbol}</Text>
-                  <View style={[styles.sidePill, { backgroundColor: o.side === "buy" ? C.buyBg : C.sellBg }]}>
-                    <Text style={[styles.sidePillText, { color: o.side === "buy" ? C.buy : C.sell }]}>{o.side.toUpperCase()}</Text>
-                  </View>
-                </View>
-                <Text style={styles.orderDetail}>{o.type} · {o.qty} @ ${o.price.toLocaleString()}</Text>
-              </View>
-              <View style={{ alignItems: "flex-end" }}>
-                <Text style={[styles.orderStatus, { color: STATUS_COLORS[o.status] }]}>{o.status}</Text>
-                <Text style={styles.orderTime}>{o.time}</Text>
-              </View>
-            </View>
-          ))}
+          <Text style={styles.orderDetail}>Order history is available on the OrahDEX website. No orders are shown here until a verified feed is connected.</Text>
         </View>
 
         <View style={{ height: 100 }} />

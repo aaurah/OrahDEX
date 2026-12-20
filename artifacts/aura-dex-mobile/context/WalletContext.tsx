@@ -22,6 +22,9 @@ export interface ConnectedWallet {
   provider: string;
   network: WalletNetwork;
   balance?: string;
+  /** M06: restored/persisted addresses are watch-only until ownership is
+   *  re-verified in-session. Never authorise spending from this state. */
+  watchOnly?: boolean;
 }
 
 export interface ExchangeBalance {
@@ -240,8 +243,9 @@ export function WalletProvider({ children }: { children: ReactNode }) {
             setWallet(null);
             walletRef.current = null;
           } else {
-            setWallet(w);
-            walletRef.current = w;
+            const restored = { ...w, watchOnly: true };
+            setWallet(restored);
+            walletRef.current = restored;
           }
         } catch {
           // corrupted storage — ignore

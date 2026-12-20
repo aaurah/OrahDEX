@@ -1965,12 +1965,19 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
           await verifyCloudflareOrderbookBeforeLock(`${BASE}/api`, symbol, walletChainId, evmOrderbookConfig!);
         }
         orderbookExpiresAt = Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60;
-        const pilotPreflight = await fetch(`${BASE}/api/orders/spot-pilot-preflight`, {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ symbol, walletAddress: address, quantity: orderAmountText, price: usePrice, chainId: 1, type: "limit" }),
-        });
-        const pilotResult = await pilotPreflight.json().catch(() => null);
-        if (!pilotPreflight.ok || pilotResult?.ok !== true) throw new Error(pilotResult?.error ?? "Spot pilot preflight failed; no escrow lock was sent.");
+        const runPilotPreflight = async () => {
+          // M03: signed intent must still be valid when funds lock.
+          if (!orderExpiry || Number(orderExpiry) <= Math.floor(Date.now() / 1000) + 60) {
+            throw new Error("Order signature expired before escrow lock. No funds were locked; sign again.");
+          }
+          const pilotPreflight = await fetch(`${BASE}/api/orders/spot-pilot-preflight`, {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ symbol, walletAddress: address, quantity: orderAmountText, price: usePrice, chainId: 1, type: "limit" }),
+          });
+          const pilotResult = await pilotPreflight.json().catch(() => null);
+          if (!pilotPreflight.ok || pilotResult?.ok !== true) throw new Error(pilotResult?.error ?? "Spot pilot preflight failed; no escrow lock was sent.");
+        };
+        await runPilotPreflight();
         const lock = await lockOrderbookOrder({
           escrowAddress,
           nonce: orderNonce,
@@ -1984,6 +1991,20 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
           chainId: 1,
           isOrahWallet,
           onStage: setSubmissionStage,
+          beforeLock: runPilotPreflight,
+          // M02: persist the lock hash the moment it is broadcast, before
+          // confirmations, so a closed/killed browser cannot orphan it or
+          // double-lock on retry.
+          onSubmitted: ({ hash, kind }) => {
+            if (kind !== "lock") return;
+            try {
+              localStorage.setItem(`orahdex:escrow-lock:v1:${address!.toLowerCase()}:${orderNonce}`, JSON.stringify({
+                txHash: hash, nonce: orderNonce, escrowAddress, chainId: 1,
+                symbol, side, quantity: orderAmountText, price: String(usePrice),
+                expiresAt: orderbookExpiresAt, wallet: address, submittedAt: Date.now(),
+              }));
+            } catch { /* storage unavailable: hash still returned to caller */ }
+          },
         });
         orderbookLockTxHash = lock.txHash;
       } catch (lockError: any) {
