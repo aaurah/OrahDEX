@@ -115,7 +115,7 @@ async function getCompiled(): Promise<{ abi: object[]; bytecode: `0x${string}` }
 async function deploy() {
   console.log(`\n🔗 OrahDEX HTLC Deployer`);
   console.log(`   Chain:   ${chain.name} (${CHAIN_ID})`);
-  console.log(`   RPC:     ${RPC_URL}`);
+  // Never print RPC_URL: it may embed an API key (R18-3).
 
   const account = privateKeyToAccount(PRIVATE_KEY);
 
@@ -124,6 +124,18 @@ async function deploy() {
     chain,
     transport: http(RPC_URL),
   }).extend(publicActions);
+
+  const rpcChainId = await client.getChainId();
+  if (rpcChainId !== CHAIN_ID) {
+    console.error(`❌  RPC chainId ${rpcChainId} does not match CHAIN_ID ${CHAIN_ID} — refusing to deploy`);
+    process.exit(1);
+  }
+  // Re-audit 18 (R18-3): dry-run by default, no deploy on invocation.
+  if (process.env.ORAHDEX_CONFIRM_DEPLOY_CHAIN_ID !== String(CHAIN_ID)) {
+    console.log(`\nDRY-RUN: would deploy OrahDEXHTLC on chainId ${CHAIN_ID} from ${account.address}.`);
+    console.log(`Re-run with ORAHDEX_CONFIRM_DEPLOY_CHAIN_ID=${CHAIN_ID} to deploy. Nothing deployed.`);
+    return;
+  }
 
   const balance = await client.getBalance({ address: account.address });
   const balanceEth = Number(balance) / 1e18;

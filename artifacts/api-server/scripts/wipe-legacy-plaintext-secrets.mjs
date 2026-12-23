@@ -28,6 +28,16 @@
  * Do not run against production without operator approval. Wiping an
  * active funded lock's secret is irreversible — inventory funded locks
  * (fundedPlaintext count) and settle/refund them first.
+ *
+ * Re-audit 18 (R18-2): a funded row in a refund-pending terminal status
+ * (expired/cancelled) may still need its redeem_script as the only refund
+ * material, so a confirmed wipe BLOCKS on fundedRefundablePlaintext > 0.
+ * The operator must settle/refund those locks first (status moves on /
+ * funding cleared), or attest settled/zero balance with
+ * --acknowledge-funded-terminal plus --expected-funded-terminal with the
+ * exact dry-run count. Funded active rows under --include-active block
+ * the same way. Complete/claimed rows are settled by definition and do
+ * not block.
  */
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
@@ -40,6 +50,7 @@ import {
 export const CONFIRMATION_FLAG = "--confirm-plaintext-secret-wipe";
 export const INCLUDE_ACTIVE_FLAG = "--include-active";
 export const ACKNOWLEDGE_ABSENT_FLAG = "--acknowledge-absent-tables";
+export const ACKNOWLEDGE_FUNDED_FLAG = "--acknowledge-funded-terminal";
 
 // Terminal statuses per lib/db/src/schema/bridge.ts and
 // lib/db/src/schema/bsvIntentSessions.ts. Any other status — including an
@@ -50,10 +61,14 @@ export const PLAINTEXT_SECRET_TABLES = [
   {
     table: "htlc_locks",
     terminalStatuses: ["complete", "refunded", "expired"],
+    // Funded + expired = refund may still be owed; redeem_script is the
+    // only refund material. Complete/refunded are settled.
+    refundableStatuses: ["expired"],
   },
   {
     table: "bsv_intent_sessions",
     terminalStatuses: ["CLAIMED", "EXPIRED", "REFUNDED", "CANCELLED"],
+    refundableStatuses: ["EXPIRED", "CANCELLED"],
   },
 ];
 
@@ -61,6 +76,7 @@ const BEARS_PLAINTEXT =
   "(length(coalesce(secret, '')) > 0 OR length(coalesce(redeem_script, '')) > 0)";
 
 function countsSql(table) {
+  // $1 = terminal statuses, $2 = refundable (funded-block) statuses
   return `SELECT
       count(*)::int AS total_rows,
       count(*) FILTER (WHERE length(coalesce(secret, '')) > 0)::int AS secret_rows,
@@ -68,7 +84,9 @@ function countsSql(table) {
       count(*) FILTER (WHERE ${BEARS_PLAINTEXT})::int AS plaintext_rows,
       count(*) FILTER (WHERE ${BEARS_PLAINTEXT} AND status = ANY($1))::int AS terminal_plaintext,
       count(*) FILTER (WHERE ${BEARS_PLAINTEXT} AND NOT (status = ANY($1)))::int AS active_plaintext,
-      count(*) FILTER (WHERE ${BEARS_PLAINTEXT} AND funding_txid IS NOT NULL)::int AS funded_plaintext
+      count(*) FILTER (WHERE ${BEARS_PLAINTEXT} AND funding_txid IS NOT NULL)::int AS funded_plaintext,
+      count(*) FILTER (WHERE ${BEARS_PLAINTEXT} AND funding_txid IS NOT NULL AND status = ANY($2))::int AS funded_refundable_plaintext,
+      count(*) FILTER (WHERE ${BEARS_PLAINTEXT} AND funding_txid IS NOT NULL AND NOT (status = ANY($1)))::int AS funded_active_plaintext
     FROM ${table}`;
 }
 
@@ -78,11 +96,14 @@ export function formatWipeReport(report) {
     + `secretRows=${t.secretRows} redeemRows=${t.redeemRows} `
     + `plaintextRows=${t.plaintextRows} terminalPlaintext=${t.terminalPlaintext} `
     + `activePlaintext=${t.activePlaintext} fundedPlaintext=${t.fundedPlaintext} `
+    + `fundedRefundablePlaintext=${t.fundedRefundablePlaintext} fundedActivePlaintext=${t.fundedActivePlaintext} `
     + `wiped=${t.wiped}`);
   lines.push(
     `dryRun=${report.dryRun} committed=${report.committed} total=${report.total} `
     + `terminalPlaintext=${report.terminalPlaintext} activePlaintext=${report.activePlaintext} `
-    + `fundedPlaintext=${report.fundedPlaintext} wouldWipe=${report.wouldWipe} `
+    + `fundedPlaintext=${report.fundedPlaintext} fundedRefundablePlaintext=${report.fundedRefundablePlaintext} `
+    + `fundedActivePlaintext=${report.fundedActivePlaintext} fundedBlocked=${report.fundedBlocked} `
+    + `expectedFundedMismatch=${report.expectedFundedMismatch} wouldWipe=${report.wouldWipe} `
     + `wiped=${report.wiped} expectedTotalMismatch=${report.expectedTotalMismatch} `
     + `expectedActiveMismatch=${report.expectedActiveMismatch} `
     + `activeBlocked=${report.activeBlocked} absentBlocked=${report.absentBlocked} `
@@ -98,6 +119,8 @@ export async function wipeLegacyPlaintextSecrets({
   includeActive = false,
   expectedActive,
   acknowledgeAbsentTables = false,
+  acknowledgeFundedTerminal = false,
+  expectedFundedTerminal,
   expectedIdentity,
 }) {
   if (!pool?.connect) throw new Error("A PostgreSQL pool is required.");
@@ -109,6 +132,12 @@ export async function wipeLegacyPlaintextSecrets({
   }
   if (!includeActive && expectedActive !== undefined) {
     throw new Error("--expected-active is only valid together with --include-active.");
+  }
+  if (acknowledgeFundedTerminal && (!Number.isSafeInteger(expectedFundedTerminal) || expectedFundedTerminal < 0)) {
+    throw new Error("--acknowledge-funded-terminal requires --expected-funded-terminal with the exact dry-run funded count.");
+  }
+  if (!acknowledgeFundedTerminal && expectedFundedTerminal !== undefined) {
+    throw new Error("--expected-funded-terminal is only valid together with --acknowledge-funded-terminal.");
   }
   // Identity is mandatory for a confirmed wipe and verified on a dry-run
   // whenever the operator supplies it, so a dry-run cannot false-clean
@@ -125,6 +154,10 @@ export async function wipeLegacyPlaintextSecrets({
     terminalPlaintext: 0,
     activePlaintext: 0,
     fundedPlaintext: 0,
+    fundedRefundablePlaintext: 0,
+    fundedActivePlaintext: 0,
+    fundedBlocked: 0,
+    expectedFundedMismatch: 0,
     wouldWipe: 0,
     wiped: 0,
     expectedTotalMismatch: 0,
@@ -158,7 +191,7 @@ export async function wipeLegacyPlaintextSecrets({
         }
       }
     }
-    for (const { table, terminalStatuses } of PLAINTEXT_SECRET_TABLES) {
+    for (const { table, terminalStatuses, refundableStatuses } of PLAINTEXT_SECRET_TABLES) {
       const entry = {
         table,
         tableAbsent: !present.get(table),
@@ -169,10 +202,12 @@ export async function wipeLegacyPlaintextSecrets({
         terminalPlaintext: 0,
         activePlaintext: 0,
         fundedPlaintext: 0,
+        fundedRefundablePlaintext: 0,
+        fundedActivePlaintext: 0,
         wiped: 0,
       };
       if (present.get(table)) {
-        const { rows } = await client.query(countsSql(table), [terminalStatuses]);
+        const { rows } = await client.query(countsSql(table), [terminalStatuses, refundableStatuses]);
         const row = rows[0] ?? {};
         entry.totalRows = Number(row.total_rows ?? 0);
         entry.secretRows = Number(row.secret_rows ?? 0);
@@ -181,12 +216,16 @@ export async function wipeLegacyPlaintextSecrets({
         entry.terminalPlaintext = Number(row.terminal_plaintext ?? 0);
         entry.activePlaintext = Number(row.active_plaintext ?? 0);
         entry.fundedPlaintext = Number(row.funded_plaintext ?? 0);
+        entry.fundedRefundablePlaintext = Number(row.funded_refundable_plaintext ?? 0);
+        entry.fundedActivePlaintext = Number(row.funded_active_plaintext ?? 0);
       }
       report.tables.push(entry);
       report.total += entry.plaintextRows;
       report.terminalPlaintext += entry.terminalPlaintext;
       report.activePlaintext += entry.activePlaintext;
       report.fundedPlaintext += entry.fundedPlaintext;
+      report.fundedRefundablePlaintext += entry.fundedRefundablePlaintext;
+      report.fundedActivePlaintext += entry.fundedActivePlaintext;
     }
     report.wouldWipe = includeActive ? report.total : report.terminalPlaintext;
     if (confirmed && report.total !== expectedTotal) report.expectedTotalMismatch++;
@@ -197,8 +236,18 @@ export async function wipeLegacyPlaintextSecrets({
     if (!acknowledgeAbsentTables && report.tables.some((t) => t.tableAbsent)) {
       report.absentBlocked++;
     }
+    // R18-2: funded refund-pending terminal rows (and funded active rows
+    // when wiping active) block unless the operator attests settled/zero
+    // with the exact dry-run funded count.
+    const fundedAtRisk = report.fundedRefundablePlaintext
+      + (includeActive ? report.fundedActivePlaintext : 0);
+    if (acknowledgeFundedTerminal && fundedAtRisk !== expectedFundedTerminal) {
+      report.expectedFundedMismatch++;
+    }
+    if (!acknowledgeFundedTerminal && fundedAtRisk > 0) report.fundedBlocked++;
     const blocked = report.expectedTotalMismatch + report.expectedActiveMismatch
-      + report.activeBlocked + report.absentBlocked;
+      + report.activeBlocked + report.absentBlocked
+      + report.fundedBlocked + report.expectedFundedMismatch;
     if (!confirmed) {
       await client.query("ROLLBACK");
       inTransaction = false;
@@ -266,6 +315,7 @@ export async function runWipeCli({
   const includeActive = argv.includes(INCLUDE_ACTIVE_FLAG);
   const expectedTotal = parseCountArgument(argv, "--expected-total");
   const expectedActive = parseCountArgument(argv, "--expected-active");
+  const expectedFundedTerminal = parseCountArgument(argv, "--expected-funded-terminal");
   if (confirmed && expectedTotal === undefined) {
     throw new Error("Pass --expected-total with the exact dry-run total for a confirmed wipe.");
   }
@@ -290,11 +340,14 @@ export async function runWipeCli({
       includeActive,
       expectedActive,
       acknowledgeAbsentTables: argv.includes(ACKNOWLEDGE_ABSENT_FLAG),
+      acknowledgeFundedTerminal: argv.includes(ACKNOWLEDGE_FUNDED_FLAG),
+      expectedFundedTerminal,
       expectedIdentity: confirmed || identitySupplied ? identityArgs : undefined,
     });
     console.log(formatWipeReport(report));
     if (
       report.expectedTotalMismatch > 0 || report.expectedActiveMismatch > 0
+      || report.fundedBlocked > 0 || report.expectedFundedMismatch > 0
       || report.conflicts > 0
       || (confirmed && !report.committed)
     ) {

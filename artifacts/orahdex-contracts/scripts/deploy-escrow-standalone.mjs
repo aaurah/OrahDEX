@@ -1,8 +1,11 @@
 /**
  * Standalone OrahDEXEscrow deployer — chain-agnostic.
  *
- *   node scripts/deploy-escrow-standalone.mjs --chain <key>
- *   node scripts/deploy-escrow-standalone.mjs               # defaults to sepolia
+ *   Dry-run (default, deploys nothing):
+ *     node scripts/deploy-escrow-standalone.mjs --chain <key>
+ *   Confirmed deploy (re-audit 18, R18-3):
+ *     node scripts/deploy-escrow-standalone.mjs --chain <key> \
+ *       --confirm-deploy --expected-chain-id <chainId>
  *
  * Requires env: DEPLOYER_PRIVATE_KEY (must be funded on the target chain).
  *
@@ -51,30 +54,46 @@ const CHAINS = {
 };
 
 // ── CLI parsing ───────────────────────────────────────────────────────────────
-function parseArgs() {
-  const args = process.argv.slice(2);
-  let chainKey = "sepolia";
-  for (let i = 0; i < args.length; i++) {
-    if ((args[i] === "--chain" || args[i] === "-c") && args[i + 1]) {
-      chainKey = args[i + 1];
+export function parseArgs(argv = process.argv.slice(2)) {
+  let chainKey = null, confirm = false, expectedChainId;
+  for (let i = 0; i < argv.length; i++) {
+    if ((argv[i] === "--chain" || argv[i] === "-c") && argv[i + 1]) {
+      chainKey = argv[i + 1];
       i++;
-    } else if (args[i].startsWith("--chain=")) {
-      chainKey = args[i].slice("--chain=".length);
+    } else if (argv[i].startsWith("--chain=")) {
+      chainKey = argv[i].slice("--chain=".length);
+    } else if (argv[i] === "--confirm-deploy") {
+      confirm = true;
+    } else if (argv[i] === "--expected-chain-id") {
+      expectedChainId = Number(argv[++i]);
+    } else {
+      throw new Error(`Unknown argument ${argv[i]}`);
     }
   }
-  return { chainKey };
+  if (!chainKey) throw new Error("--chain <key> is required (no default chain)");
+  if (confirm && (!Number.isSafeInteger(expectedChainId) || expectedChainId <= 0)) {
+    throw new Error("--confirm-deploy requires --expected-chain-id with the exact target chainId");
+  }
+  if (!confirm && expectedChainId !== undefined) {
+    throw new Error("--expected-chain-id is only valid with --confirm-deploy");
+  }
+  return { chainKey, confirm, expectedChainId };
 }
 
-const { chainKey } = parseArgs();
+const { chainKey, confirm, expectedChainId } = parseArgs();
 const CHAIN = CHAINS[chainKey];
 if (!CHAIN) {
   console.error(`Unknown --chain "${chainKey}". Valid keys:\n  ${Object.keys(CHAINS).join(", ")}`);
   process.exit(1);
 }
 
+if (confirm && expectedChainId !== CHAIN.chainId) {
+  console.error(`--expected-chain-id ${expectedChainId} does not match --chain ${chainKey} (chainId ${CHAIN.chainId}). Refusing.`);
+  process.exit(1);
+}
 const DEPLOYER_PRIVATE_KEY = process.env.DEPLOYER_PRIVATE_KEY;
-if (!DEPLOYER_PRIVATE_KEY) {
-  console.error("DEPLOYER_PRIVATE_KEY env var is required (and the wallet must be funded on the target chain).");
+if (confirm && !DEPLOYER_PRIVATE_KEY) {
+  console.error("DEPLOYER_PRIVATE_KEY env var is required for --confirm-deploy (wallet must be funded on the target chain).");
   process.exit(1);
 }
 
@@ -90,7 +109,7 @@ const { abi, bytecode } = JSON.parse(readFileSync(artifactPath, "utf8"));
 async function makeProvider() {
   for (const rpcUrl of CHAIN.rpcs) {
     try {
-      console.log(`Trying RPC: ${rpcUrl} ...`);
+      // Never print the RPC URL: it may embed an API key (R18-3).
       const provider = new ethers.JsonRpcProvider(rpcUrl, CHAIN.chainId, { staticNetwork: true });
       const block = await Promise.race([
         provider.getBlockNumber(),
@@ -180,6 +199,11 @@ export function isEscrowSupported(chainId: number): boolean {
 // ── Main ──────────────────────────────────────────────────────────────────────
 async function main() {
   console.log(`\n=== OrahDEXEscrow Deployment — ${CHAIN.label} (chainId ${CHAIN.chainId}) ===`);
+  if (!confirm) {
+    console.log(`DRY-RUN: would deploy OrahDEXEscrow on ${CHAIN.label} (chainId ${CHAIN.chainId}) and merge its address into escrowConfig.ts.`);
+    console.log(`Re-run with --confirm-deploy --expected-chain-id ${CHAIN.chainId} to deploy. Nothing deployed.`);
+    return;
+  }
 
   const provider = await makeProvider();
   const wallet   = new ethers.Wallet(DEPLOYER_PRIVATE_KEY, provider);
@@ -235,4 +259,7 @@ async function main() {
   console.log(`\nNext: set EVM_HTLC_CONTRACT_${chainKey.toUpperCase().replace(/-/g, "_")}=${escrowAddr} in your API server env if you also want HTLC settlement on this chain.`);
 }
 
-main().catch(err => { console.error(err); process.exit(1); });
+import { pathToFileURL } from "node:url";
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  main().catch(err => { console.error(err.message ?? err); process.exit(1); });
+}

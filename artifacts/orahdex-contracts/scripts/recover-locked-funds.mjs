@@ -3,8 +3,13 @@
  * refund them. Called by the relayer (which has cancel authority per the
  * OrahDEXEscrow contract).
  *
- *   DEPLOYER_PRIVATE_KEY=0x... node scripts/recover-locked-funds.mjs \
- *     --chain ethereum --depositor 0x67C7...
+ *   Dry-run (default, lists unreleased deposits, cancels NOTHING):
+ *     node scripts/recover-locked-funds.mjs --chain ethereum --depositor 0x...
+ *   Confirmed cancel-all (re-audit 18, R18-3 — no mainnet default, no
+ *   cancel on invocation):
+ *     DEPLOYER_PRIVATE_KEY=0x... node scripts/recover-locked-funds.mjs \
+ *       --chain ethereum --depositor 0x... \
+ *       --confirm-cancel-all --expected-count <dry-run unreleased count>
  */
 
 import { ethers } from "ethers";
@@ -36,15 +41,26 @@ const ABI = [
   "function relayer() external view returns (address)",
 ];
 
-function parseArgs() {
-  const args = process.argv.slice(2);
-  let chain = "ethereum", depositor = null;
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--chain") chain = args[++i];
-    else if (args[i] === "--depositor") depositor = args[++i];
+export function parseArgs(argv = process.argv.slice(2)) {
+  let chain = null, depositor = null, confirm = false, expectedCount;
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "--chain") chain = argv[++i];
+    else if (argv[i] === "--depositor") depositor = argv[++i];
+    else if (argv[i] === "--confirm-cancel-all") confirm = true;
+    else if (argv[i] === "--expected-count") expectedCount = Number(argv[++i]);
+    else throw new Error(`Unknown argument ${argv[i]}`);
   }
-  if (!depositor) throw new Error("--depositor 0x... required");
-  return { chain, depositor };
+  if (!chain) throw new Error("--chain is required (no mainnet default)");
+  if (!depositor || !/^0x[0-9a-fA-F]{40}$/.test(depositor)) {
+    throw new Error("--depositor 0x... (valid address) required");
+  }
+  if (confirm && (!Number.isSafeInteger(expectedCount) || expectedCount < 0)) {
+    throw new Error("--confirm-cancel-all requires --expected-count with the exact dry-run unreleased count");
+  }
+  if (!confirm && expectedCount !== undefined) {
+    throw new Error("--expected-count is only valid with --confirm-cancel-all");
+  }
+  return { chain, depositor, confirm, expectedCount };
 }
 
 async function getProvider(rpcs, chainId) {
@@ -62,36 +78,48 @@ async function getProvider(rpcs, chainId) {
 }
 
 async function main() {
-  const { chain, depositor } = parseArgs();
+  const { chain, depositor, confirm, expectedCount } = parseArgs();
   const cfg = CHAINS[chain];
   if (!cfg) throw new Error(`Unknown chain ${chain}`);
 
-  const pk = process.env.DEPLOYER_PRIVATE_KEY;
-  if (!pk) throw new Error("DEPLOYER_PRIVATE_KEY not set");
-
   const provider = await getProvider(cfg.rpcs, cfg.chainId);
-  const relayerWallet = new ethers.Wallet(
-    pk.startsWith("0x") ? pk : "0x" + pk,
-    provider,
-  );
-  const escrow = new ethers.Contract(cfg.escrow, ABI, relayerWallet);
+  let relayerWallet = null;
+  if (confirm) {
+    const pk = process.env.DEPLOYER_PRIVATE_KEY;
+    if (!pk) throw new Error("DEPLOYER_PRIVATE_KEY not set (required only for --confirm-cancel-all)");
+    relayerWallet = new ethers.Wallet(pk.startsWith("0x") ? pk : "0x" + pk, provider);
+  }
+  const escrow = new ethers.Contract(cfg.escrow, ABI, relayerWallet ?? provider);
 
   const onChainRelayer = await escrow.relayer();
   console.log(`Contract relayer: ${onChainRelayer}`);
-  console.log(`Our wallet:       ${relayerWallet.address}`);
-  if (onChainRelayer.toLowerCase() !== relayerWallet.address.toLowerCase()) {
-    throw new Error("Wallet is not the contract relayer — cannot cancel.");
+  if (confirm) {
+    console.log(`Our wallet:       ${relayerWallet.address}`);
+    if (onChainRelayer.toLowerCase() !== relayerWallet.address.toLowerCase()) {
+      throw new Error("Wallet is not the contract relayer — cannot cancel.");
+    }
+  } else {
+    console.log("DRY-RUN: listing only, nothing will be cancelled. Re-run with --confirm-cancel-all --expected-count <unreleased> to cancel.");
   }
 
   console.log(`\nLooking up locked orders for ${depositor} on ${chain}...`);
   const orderIds = await escrow.getDepositorOrders(depositor);
   console.log(`Found ${orderIds.length} order(s) ever locked by this depositor.`);
 
+  // Inventory first: the confirmed run must match the dry-run count
+  // exactly, or it cancels nothing.
+  const deposits = [];
+  for (const oid of orderIds) deposits.push([oid, await escrow.getDeposit(oid)]);
+  const unreleased = deposits.filter(([, d]) => !(d.released ?? d[4]));
+  console.log(`Unreleased: ${unreleased.length}`);
+  if (confirm && unreleased.length !== expectedCount) {
+    throw new Error(`Expected-count mismatch: dry-run said ${expectedCount}, chain now shows ${unreleased.length} unreleased. Cancelling nothing; re-run dry-run.`);
+  }
+
   let recoveredCount = 0;
   let totalEthRecovered = 0n;
 
-  for (const oid of orderIds) {
-    const dep = await escrow.getDeposit(oid);
+  for (const [oid, dep] of deposits) {
     const released = dep.released ?? dep[4];
     const amount   = dep.amount   ?? dep[2];
     const token    = dep.token    ?? dep[1];
@@ -103,6 +131,10 @@ async function main() {
     const isEth = token === ethers.ZeroAddress;
     console.log(`  → ${oid}  amount=${amount.toString()}  token=${isEth ? "ETH" : token}`);
 
+    if (!confirm) {
+      console.log("    dry-run: would cancel");
+      continue;
+    }
     try {
       const tx = await escrow.cancel(oid);
       console.log(`    tx: ${tx.hash}`);
@@ -121,4 +153,7 @@ async function main() {
   }
 }
 
-main().catch((e) => { console.error(e); process.exit(1); });
+import { pathToFileURL } from "node:url";
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  main().catch((e) => { console.error(e.message ?? e); process.exit(1); });
+}
