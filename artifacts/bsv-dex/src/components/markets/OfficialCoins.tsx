@@ -113,6 +113,16 @@ export function OfficialCoins() {
                   Trade on Zora <ExternalLink className="h-3 w-3" />
                 </a>
               )}
+              {coin.chain === "base" && (
+                <button
+                  type="button"
+                  disabled
+                  title="Swap routing on OrahDEX is gated off pending audit"
+                  className="inline-flex cursor-not-allowed items-center gap-1 rounded-lg bg-secondary/60 px-2 py-1 text-muted-foreground opacity-60"
+                >
+                  Swap on OrahDEX — gated off
+                </button>
+              )}
               <a
                 href={coin.explorerUrl}
                 target="_blank"
