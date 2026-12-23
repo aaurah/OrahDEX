@@ -225,6 +225,38 @@ export async function getOrCreateEvmHotWallet(): Promise<HotWalletInfo> {
   return { privKeyHex, address, source: wallet.source };
 }
 
+/**
+ * Address controlled by an existing stored (encrypted) hot-wallet key.
+ * Read-only: never generates, persists, or returns key material. Throws
+ * a generic error when the stored value cannot be decrypted, so callers
+ * refuse instead of replacing the key (re-audit 17, R17-8).
+ */
+export function hotWalletAddressFromStoredKey(stored: string): string {
+  let privateKeyHex: string;
+  try {
+    privateKeyHex = decrypt(stored);
+  } catch (error) {
+    throw new Error("Stored exchange hot wallet could not be decrypted; refusing to replace it.", { cause: error });
+  }
+  const raw = privateKeyHex.startsWith("0x") ? privateKeyHex.slice(2) : privateKeyHex;
+  if (!/^[0-9a-fA-F]{64}$/.test(raw)) {
+    throw new Error("Stored exchange hot wallet could not be decrypted; refusing to replace it.");
+  }
+  const pub = secp.getPublicKey(Buffer.from(raw, "hex"), false);
+  const hash = keccak_256(pub.slice(1));
+  return checksumAddress(Buffer.from(hash.slice(-20)).toString("hex"));
+}
+
+/**
+ * Fresh hot-wallet key material for the explicitly guarded operator
+ * generation path only: returns the address and the encrypted key to
+ * persist. The plaintext key never leaves this module.
+ */
+export function createEncryptedEvmHotWalletKey(): { address: string; encryptedKey: string } {
+  const candidate = generateEvmKeypair();
+  return { address: candidate.address, encryptedKey: encrypt(candidate.privKeyHex) };
+}
+
 /** Returns just the address (no key) — safe to expose to admin UI */
 export async function getEvmHotWalletAddress(): Promise<string> {
   // Always go through the full loader so the swap-tolerant env logic applies.

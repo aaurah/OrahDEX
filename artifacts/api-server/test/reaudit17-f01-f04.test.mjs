@@ -41,8 +41,9 @@ test("F-02 NFT recovery binds immutable sale fields, returns historical price", 
   assert.doesNotMatch(src, /price: bid\.price, currency: bid\.currency/);
 });
 
-test("F-01 passkey capacity evicts oldest instead of blocking owner", async () => {
+test("F-01/R17-4 passkey capacity never evicts backed-up entries for provisional churn", async () => {
   const src = await read("../src/lib/passkeyRegistration.ts");
-  assert.match(src, /F-01: never capacity-block/);
-  assert.match(src, /F-01: evict oldest provisional entry/);
+  assert.match(src, /R17-4 eviction/);
+  assert.match(src, /evict a backed-up or owner-bound/);
+  assert.doesNotMatch(src, /evict oldest provisional entry instead of blocking/);
 });

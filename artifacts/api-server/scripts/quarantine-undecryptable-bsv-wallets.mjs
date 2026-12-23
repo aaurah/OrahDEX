@@ -16,15 +16,30 @@
  *
  * Dry-run by default, in a READ ONLY transaction, counts only — no
  * addresses, key material, or secrets are ever printed. Writes require
- * --confirm-quarantine-undecryptable-bsv AND --expected-fail-both <n>
- * exactly matching the dry-run count. Both modes require the five
- * --expected-* database identity flags and a --minimum-wallet-rows sanity
- * floor, mirroring quarantine-duplicate-rows.mjs.
+ * --confirm-quarantine-undecryptable-bsv AND the exact dry-run
+ * composition: --expected-fail-both, --expected-total,
+ * --expected-verified-current and --expected-verified-next-only, so a
+ * BSV_WALLET_SECRET_NEXT changed between dry-run and confirm changes the
+ * composition and is refused instead of silently re-encrypting survivors
+ * under an unreviewed secret (re-audit 17, R17-7). Both modes require
+ * the five --expected-* database identity flags and a
+ * --minimum-wallet-rows sanity floor, mirroring
+ * quarantine-duplicate-rows.mjs.
+ *
+ * Absent credited/pending reference tables are reported per table
+ * (tableAbsent) in both modes; a confirmed run refuses while either is
+ * absent unless the operator passes --acknowledge-absent-tables, because
+ * a dropped/renamed table must not silently read as zero references
+ * (R17-6). Present reference tables are locked EXCLUSIVE together with
+ * internal_bsv_wallets in the confirmed transaction, closing the insert
+ * race. Survivors already in bsv2 format under the staged secret are
+ * detected and skipped, so a confirmed re-run is idempotent and does not
+ * churn ciphertext.
  *
  * Fail closed on ambiguity: a confirmed run writes nothing (single
  * transaction, rolled back) if any fail-both row is referenced by a
  * credited baseline or pending deposit, if BSV/EVM addresses are
- * duplicated, or if the exact-count guard mismatches. Post-condition:
+ * duplicated, or if any exact-count guard mismatches. Post-condition:
  * every remaining row verifies under the staged secret.
  *
  * Exit codes: 0 clean / quarantined, 2 fail-both rows found in dry-run or
@@ -35,6 +50,7 @@
  */
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
+import { createHash } from "node:crypto";
 import {
   decryptBsvWalletKey,
   encryptBsvWalletKey,
@@ -49,7 +65,9 @@ import {
 } from "./bsv-database-identity.mjs";
 
 export const CONFIRMATION_FLAG = "--confirm-quarantine-undecryptable-bsv";
+export const ACKNOWLEDGE_ABSENT_TABLES_FLAG = "--acknowledge-absent-tables";
 export const QUARANTINE_REASON = "undecryptable-both-secrets";
+const REFERENCE_TABLES = ["bsv_deposits_credited", "bsv_pending_deposits"];
 
 export function quarantineExitCode(report) {
   if (report.status === "database_identity_mismatch"
@@ -92,17 +110,38 @@ export function classifyBsvWalletRows(rows, currentSecret, nextSecret) {
   return { verifiedCurrent, verifiedNextOnly, failBoth, duplicateRows };
 }
 
-async function loadReferences(client, failBoth) {
-  if (failBoth.length === 0) return { creditedReferences: 0, pendingReferences: 0 };
+/**
+ * A survivor is already current when it is in the versioned bsv2 format
+ * whose embedded key id matches the staged secret and it verifies under
+ * that secret. Such rows are skipped, never re-encrypted again, so a
+ * confirmed re-run leaves ciphertext untouched.
+ */
+export function isAlreadyCurrentBsvRow(row, nextSecret) {
+  const next = typeof nextSecret === "string" ? nextSecret.trim() : "";
+  if (!next || typeof row?.encrypted_key !== "string") return false;
+  const [version, keyId] = row.encrypted_key.split(":");
+  if (version !== "bsv2") return false;
+  const expectedKeyId = createHash("sha256").update(next, "utf8").digest("hex").slice(0, 16);
+  return keyId === expectedKeyId && verifiesUnder(row, next);
+}
+
+async function referenceTablePresence(client) {
   const { rows: [presence] } = await client.query(
     `SELECT to_regclass('bsv_deposits_credited') AS credited,
             to_regclass('bsv_pending_deposits') AS pending`,
   );
+  return {
+    bsv_deposits_credited: Boolean(presence?.credited),
+    bsv_pending_deposits: Boolean(presence?.pending),
+  };
+}
+
+async function loadReferences(client, failBoth, present) {
   const addresses = failBoth.map((row) => row.bsv_address);
   const owners = failBoth.map((row) => String(row.evm_address ?? "").toLowerCase());
   let creditedReferences = 0;
   let pendingReferences = 0;
-  if (presence?.credited) {
+  if (failBoth.length > 0 && present.bsv_deposits_credited) {
     const { rows: [row] } = await client.query(
       `SELECT COUNT(*)::int AS c FROM bsv_deposits_credited
        WHERE bsv_address = ANY($1) OR lower(user_wallet) = ANY($2)`,
@@ -110,7 +149,7 @@ async function loadReferences(client, failBoth) {
     );
     creditedReferences = Number(row?.c ?? 0);
   }
-  if (presence?.pending) {
+  if (failBoth.length > 0 && present.bsv_pending_deposits) {
     const { rows: [row] } = await client.query(
       `SELECT COUNT(*)::int AS c FROM bsv_pending_deposits
        WHERE bsv_address = ANY($1) OR lower(user_wallet) = ANY($2)`,
@@ -127,6 +166,10 @@ export async function quarantineUndecryptableBsvWallets({
   expectedIdentity,
   minimumWalletRows,
   expectedFailBoth = null,
+  expectedTotal = null,
+  expectedVerifiedCurrent = null,
+  expectedVerifiedNextOnly = null,
+  acknowledgeAbsentTables = false,
   currentSecret,
   nextSecret,
 }) {
@@ -144,6 +187,20 @@ export async function quarantineUndecryptableBsvWallets({
   if (confirmed && (!Number.isSafeInteger(expectedFailBoth) || expectedFailBoth < 0)) {
     throw new Error("--expected-fail-both must be the exact dry-run count for a confirmed run.");
   }
+  if (confirmed) {
+    for (const [flag, value] of [
+      ["--expected-total", expectedTotal],
+      ["--expected-verified-current", expectedVerifiedCurrent],
+      ["--expected-verified-next-only", expectedVerifiedNextOnly],
+    ]) {
+      if (!Number.isSafeInteger(value) || value < 0) {
+        throw new Error(`${flag} must be the exact dry-run count for a confirmed run.`);
+      }
+    }
+    if (expectedTotal !== expectedFailBoth + expectedVerifiedCurrent + expectedVerifiedNextOnly) {
+      throw new Error("--expected-total must equal --expected-fail-both + --expected-verified-current + --expected-verified-next-only.");
+    }
+  }
   const client = await pool.connect();
   try {
     await client.query(
@@ -160,14 +217,37 @@ export async function quarantineUndecryptableBsvWallets({
         minimumWalletRows: floor,
       };
     }
+    // Reference-table presence is always checked and reported, even with
+    // zero fail-both rows: absent is never silently zero references.
+    let present = await referenceTablePresence(client);
     if (confirmed) {
-      await client.query("LOCK TABLE internal_bsv_wallets IN EXCLUSIVE MODE");
+      // Lock the wallet table and every present reference table in one
+      // statement so no credited/pending row can be inserted between the
+      // reference check and the writes.
+      const lockTables = [
+        "internal_bsv_wallets",
+        ...REFERENCE_TABLES.filter((table) => present[table]),
+      ];
+      await client.query(`LOCK TABLE ${lockTables.join(", ")} IN EXCLUSIVE MODE`);
+      // A reference table created between the presence check and the lock
+      // would not be locked; re-check and lock any newcomer too.
+      const rechecked = await referenceTablePresence(client);
+      const newcomers = REFERENCE_TABLES.filter(
+        (table) => rechecked[table] && !present[table],
+      );
+      if (newcomers.length) {
+        await client.query(`LOCK TABLE ${newcomers.join(", ")} IN EXCLUSIVE MODE`);
+      }
+      present = rechecked;
     }
     const { rows } = await client.query(
       "SELECT evm_address, bsv_address, encrypted_key FROM internal_bsv_wallets",
     );
     const classified = classifyBsvWalletRows(rows, current, next);
-    const references = await loadReferences(client, classified.failBoth);
+    const references = await loadReferences(client, classified.failBoth, present);
+    const alreadyCurrentRows = classified.verifiedNextOnly.filter(
+      (row) => isAlreadyCurrentBsvRow(row, next),
+    ).length;
     const walletRowFloorPassed = rows.length >= floor;
     const blocked = {
       duplicateRows: classified.duplicateRows,
@@ -185,6 +265,16 @@ export async function quarantineUndecryptableBsvWallets({
       verifiedCurrent: classified.verifiedCurrent.length,
       verifiedNextOnly: classified.verifiedNextOnly.length,
       failBoth: classified.failBoth.length,
+      alreadyCurrentRows,
+      tableAbsent: Object.fromEntries(
+        REFERENCE_TABLES.map((table) => [table, !present[table]]),
+      ),
+      absentTables: REFERENCE_TABLES.filter((table) => !present[table]),
+      acknowledgeAbsentTables: Boolean(acknowledgeAbsentTables),
+      expectedFailBoth: confirmed ? expectedFailBoth : null,
+      expectedTotal: confirmed ? expectedTotal : null,
+      expectedVerifiedCurrent: confirmed ? expectedVerifiedCurrent : null,
+      expectedVerifiedNextOnly: confirmed ? expectedVerifiedNextOnly : null,
       blocked,
       quarantinedRows: 0,
       reencryptedRows: 0,
@@ -202,30 +292,42 @@ export async function quarantineUndecryptableBsvWallets({
           : blockedTotal > 0 ? "blocked" : "fail_both_found",
       };
     }
+    if (report.absentTables.length > 0 && !acknowledgeAbsentTables) {
+      await client.query("ROLLBACK");
+      return { ...report, status: "absent_tables_not_acknowledged" };
+    }
     if (blockedTotal > 0) {
       await client.query("ROLLBACK");
       return { ...report, status: "blocked" };
     }
-    if (report.failBoth !== expectedFailBoth) {
+    if (report.failBoth !== expectedFailBoth
+      || report.walletRows !== expectedTotal
+      || report.verifiedCurrent !== expectedVerifiedCurrent
+      || report.verifiedNextOnly !== expectedVerifiedNextOnly) {
       await client.query("ROLLBACK");
-      return { ...report, status: "expected_count_mismatch", expectedFailBoth };
+      return { ...report, status: "expected_count_mismatch" };
     }
-    if (report.failBoth === 0 && classified.verifiedNextOnly.length === 0
-      && classified.verifiedCurrent.length === 0) {
+    // Idempotent re-run: nothing to quarantine and every survivor is
+    // already bsv2 under the staged secret, so write nothing at all.
+    const survivorsToReencrypt = classified.verifiedCurrent.length
+      + classified.verifiedNextOnly.length - alreadyCurrentRows;
+    if (report.failBoth === 0 && survivorsToReencrypt === 0) {
       await client.query("COMMIT");
-      return { ...report, status: "clean" };
+      return { ...report, status: "clean", remainingRows: rows.length };
     }
-    await client.query(
-      `CREATE TABLE IF NOT EXISTS operator_quarantined_rows (
-         id BIGSERIAL PRIMARY KEY,
-         source_table TEXT NOT NULL,
-         source_key TEXT NOT NULL,
-         reason TEXT NOT NULL,
-         row_snapshot JSONB NOT NULL,
-         quarantined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-         UNIQUE (source_table, source_key)
-       )`,
-    );
+    if (report.failBoth > 0) {
+      await client.query(
+        `CREATE TABLE IF NOT EXISTS operator_quarantined_rows (
+           id BIGSERIAL PRIMARY KEY,
+           source_table TEXT NOT NULL,
+           source_key TEXT NOT NULL,
+           reason TEXT NOT NULL,
+           row_snapshot JSONB NOT NULL,
+           quarantined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+           UNIQUE (source_table, source_key)
+         )`,
+      );
+    }
     let quarantined = 0;
     for (const row of classified.failBoth) {
       const archived = await client.query(
@@ -249,11 +351,13 @@ export async function quarantineUndecryptableBsvWallets({
       }
       quarantined++;
     }
-    // Re-encrypt every surviving row under the staged secret (versioned
-    // format), whichever secret it verified under, so promoting
+    // Re-encrypt every surviving row that is not already bsv2 under the
+    // staged secret, whichever secret it verified under, so promoting
     // BSV_WALLET_SECRET_NEXT to current leaves no legacy ciphertext.
+    // Already-current rows are skipped untouched (idempotent re-run).
     let reencrypted = 0;
     for (const row of [...classified.verifiedCurrent, ...classified.verifiedNextOnly]) {
+      if (isAlreadyCurrentBsvRow(row, next)) continue;
       const secret = verifiesUnder(row, next) ? next : current;
       const privateKeyHex = decryptBsvWalletKey(row.encrypted_key, secret);
       const encryptedKey = encryptBsvWalletKey(privateKeyHex, next);
@@ -294,6 +398,15 @@ export async function quarantineUndecryptableBsvWallets({
   }
 }
 
+function parseExpectedCountArgument(argv, flag) {
+  const raw = getOperatorArgumentValue(argv, flag);
+  if (raw === undefined) return null;
+  if (!/^(0|[1-9]\d*)$/.test(raw)) {
+    throw new Error(`${flag} must be the exact dry-run count (a non-negative integer).`);
+  }
+  return Number(raw);
+}
+
 async function main() {
   const confirmed = process.argv.includes(CONFIRMATION_FLAG);
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required.");
@@ -301,8 +414,11 @@ async function main() {
   const minimumWalletRows = requireMinimumWalletRows(
     Number(getOperatorArgumentValue(process.argv, "--minimum-wallet-rows")),
   );
-  const expectedRaw = getOperatorArgumentValue(process.argv, "--expected-fail-both");
-  const expectedFailBoth = expectedRaw === undefined ? null : Number(expectedRaw);
+  const expectedFailBoth = parseExpectedCountArgument(process.argv, "--expected-fail-both");
+  const expectedTotal = parseExpectedCountArgument(process.argv, "--expected-total");
+  const expectedVerifiedCurrent = parseExpectedCountArgument(process.argv, "--expected-verified-current");
+  const expectedVerifiedNextOnly = parseExpectedCountArgument(process.argv, "--expected-verified-next-only");
+  const acknowledgeAbsentTables = process.argv.includes(ACKNOWLEDGE_ABSENT_TABLES_FLAG);
   const { default: pg } = await import("pg");
   const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
   try {
@@ -312,6 +428,10 @@ async function main() {
       expectedIdentity,
       minimumWalletRows,
       expectedFailBoth,
+      expectedTotal,
+      expectedVerifiedCurrent,
+      expectedVerifiedNextOnly,
+      acknowledgeAbsentTables,
       currentSecret: process.env.BSV_WALLET_SECRET,
       nextSecret: process.env.BSV_WALLET_SECRET_NEXT,
     });

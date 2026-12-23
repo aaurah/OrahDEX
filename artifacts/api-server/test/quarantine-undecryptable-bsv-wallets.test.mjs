@@ -168,32 +168,62 @@ test("dry-run reports counts only and writes nothing", async () => {
   }
 });
 
-test("confirmed run quarantines exactly the 2 and re-encrypts survivors under NEXT", async () => {
+const COMPOSITION = {
+  expectedFailBoth: 2,
+  expectedTotal: 5,
+  expectedVerifiedCurrent: 0,
+  expectedVerifiedNextOnly: 3,
+};
+
+test("confirmed run quarantines exactly the 2 and skips already-current survivors", async () => {
   const state = baseState();
-  const report = await run(state, { args: { confirmed: true, expectedFailBoth: 2 } });
+  const survivorCiphertext = state.wallets.slice(0, 3).map((r) => r.encrypted_key);
+  const report = await run(state, { args: { confirmed: true, ...COMPOSITION } });
   assert.equal(report.status, "quarantined");
   assert.equal(report.quarantinedRows, 2);
-  assert.equal(report.reencryptedRows, 3);
+  // R17-7: survivors are already bsv2 under NEXT, so they are detected
+  // and skipped instead of being re-encrypted (ciphertext untouched).
+  assert.equal(report.alreadyCurrentRows, 3);
+  assert.equal(report.reencryptedRows, 0);
   assert.equal(report.remainingRows, 3);
   assert.equal(quarantineExitCode(report), 0);
   assert.equal(state.quarantined.length, 2);
   assert.ok(state.quarantined.every((x) => x.reason === "undecryptable-both-secrets"));
+  assert.deepEqual(state.wallets.map((r) => r.encrypted_key), survivorCiphertext);
   for (const row of state.wallets) {
     const pk = decryptBsvWalletKey(row.encrypted_key, NEXT);
     assert.ok(privateKeyMatchesBsvAddress(pk, row.bsv_address));
     assert.ok(row.encrypted_key.startsWith("bsv2:"));
   }
   const again = await run(state, {
-    args: { confirmed: true, expectedFailBoth: 0, minimumWalletRows: 3 },
+    args: {
+      confirmed: true,
+      expectedFailBoth: 0,
+      expectedTotal: 3,
+      expectedVerifiedCurrent: 0,
+      expectedVerifiedNextOnly: 3,
+      minimumWalletRows: 3,
+    },
   });
+  assert.equal(again.status, "clean");
   assert.equal(again.failBoth, 0);
   assert.equal(again.quarantinedRows, 0);
+  assert.equal(again.reencryptedRows, 0);
+  assert.deepEqual(state.wallets.map((r) => r.encrypted_key), survivorCiphertext);
   assert.equal(state.wallets.length, 3);
 });
 
 test("confirmed run refuses on expected-count mismatch", async () => {
   const state = baseState();
-  const report = await run(state, { args: { confirmed: true, expectedFailBoth: 1 } });
+  const report = await run(state, {
+    args: {
+      confirmed: true,
+      expectedFailBoth: 1,
+      expectedTotal: 5,
+      expectedVerifiedCurrent: 1,
+      expectedVerifiedNextOnly: 3,
+    },
+  });
   assert.equal(report.status, "expected_count_mismatch");
   assert.equal(state.wallets.length, 5);
   assert.equal(state.quarantined.length, 0);
@@ -205,7 +235,7 @@ test("credited/pending references to fail-both rows block confirmed run", async 
   const dry = await run(state);
   assert.equal(dry.status, "blocked");
   assert.equal(dry.blocked.pendingReferences, 1);
-  const report = await run(state, { args: { confirmed: true, expectedFailBoth: 2 } });
+  const report = await run(state, { args: { confirmed: true, ...COMPOSITION } });
   assert.equal(report.status, "blocked");
   assert.equal(state.wallets.length, 5);
   assert.equal(state.quarantined.length, 0);

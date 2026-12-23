@@ -248,13 +248,17 @@ function fakePool(state, { identity = {}, balanceHasSeeded = true, optionalPrese
   };
 }
 
-const quarantineArgs = (pool, confirmed) => ({
+const quarantineArgs = (pool, confirmed, overrides = {}) => ({
   pool,
   confirmed,
   expectedIdentity: IDENTITY,
   minimumWalletRows: 2,
+  // R17-7: confirmed runs require the exact dry-run group count
+  // (baseState has 3 duplicate groups).
+  expectedGroups: confirmed ? 3 : null,
   bsvSecret: BSV_SECRET,
   evmSecret: EVM_SECRET,
+  ...overrides,
 });
 
 test("decimal parse/format is exact and rejects malformed amounts", () => {
@@ -364,7 +368,9 @@ test("confirmed quarantine archives verbatim, merges balances, idempotent re-run
   assert.equal(archivedBsv.row_snapshot.encrypted_key, "phantom-native");
   assert.equal(archivedBsv.reason, "duplicate-bsv-address");
 
-  const again = await quarantineDuplicateRows(quarantineArgs(pool, true));
+  const again = await quarantineDuplicateRows(
+    quarantineArgs(pool, true, { expectedGroups: 0 }),
+  );
   assert.equal(again.status, "clean");
   assert.equal(again.quarantinedRows, 0);
   assert.equal(state.quarantine.length, 3);
@@ -561,7 +567,19 @@ test("quarantine dry-run works when EVM deposit tables are missing", async () =>
   assert.equal(dry.optionalTablesPresent.evm_deposits_verified, false);
   assert.equal(dry.tableRows.evmDepositAddresses, 0);
   assert.ok(!pool.queries.some((q) => q.includes("from evm_deposit_addresses")));
-  const confirmed = await quarantineDuplicateRows(quarantineArgs(pool, true));
+  // R17-6: absent tables are reported per table and a confirmed run
+  // refuses without explicit acknowledgement.
+  assert.equal(dry.tableAbsent.evm_deposit_addresses, true);
+  assert.equal(dry.tableAbsent.bsv_deposits_credited, true);
+  const unacknowledged = await quarantineDuplicateRows(
+    quarantineArgs(pool, true, { expectedGroups: 0 }),
+  );
+  assert.equal(unacknowledged.status, "absent_tables_not_acknowledged");
+  assert.equal(quarantineExitCode(unacknowledged), 2);
+  const confirmed = await quarantineDuplicateRows(quarantineArgs(pool, true, {
+    expectedGroups: 0,
+    acknowledgeAbsentTables: true,
+  }));
   assert.equal(confirmed.status, "clean");
   assert.ok(!pool.queries.some((q) => q.startsWith("lock table") && q.includes("evm_deposit_addresses")));
 });
