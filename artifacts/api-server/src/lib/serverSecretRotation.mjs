@@ -323,6 +323,8 @@ function makeReport(role, dryRun) {
     legacyCiphertext: 0,
     absent: 0,
     tableAbsent: false,
+    absentTableNotAcknowledged: 0,
+    identityChecked: false,
     expectedTotalMismatch: 0,
     unreadable: 0,
     invalid: 0,
@@ -336,9 +338,16 @@ function makeReport(role, dryRun) {
 /**
  * Re-encrypt one secret role under its CURRENT key.
  *
- * Dry-run is read-only. A confirmed sweep is one transaction guarded by an
- * expected database identity; any invalid row or compare-and-swap conflict
- * rolls back the entire role. Output is limited to counts and status names.
+ * Dry-run runs in a READ ONLY transaction and verifies the expected
+ * database identity whenever the operator supplies it, so a dry-run
+ * cannot false-clean against the wrong database (re-audit 17, R17-7);
+ * the report carries identityChecked. A confirmed sweep is one
+ * transaction guarded by an expected database identity and an EXCLUSIVE
+ * table lock (closing the concurrent-insert race); any invalid row or
+ * compare-and-swap conflict rolls back the entire role. A confirmed
+ * sweep against an absent role table refuses unless the operator
+ * explicitly acknowledges the absent table. Output is limited to counts
+ * and status names.
  */
 export async function sweepServerSecretRole({
   pool,
@@ -347,26 +356,32 @@ export async function sweepServerSecretRole({
   confirmed = false,
   expectedTotal,
   expectedIdentity,
+  acknowledgeAbsentTables = false,
   readDatabaseIdentity,
   requireExpectedIdentity,
 }) {
   const { config, keys } = loadRoleKeys(role, env);
   if (!pool?.connect) throw new Error("A PostgreSQL pool is required.");
-  if (confirmed && (!readDatabaseIdentity || !requireExpectedIdentity)) {
+  if ((confirmed || expectedIdentity) && (!readDatabaseIdentity || !requireExpectedIdentity)) {
     throw new Error("Database identity validation helpers are required for confirmed sweeps.");
   }
   if (confirmed && (!Number.isSafeInteger(expectedTotal) || expectedTotal < 0)) {
     throw new Error("An exact --expected-total from the dry-run is required for confirmed sweeps.");
   }
-  const expected = confirmed ? requireExpectedIdentity(expectedIdentity) : null;
+  const expected = confirmed || expectedIdentity
+    ? requireExpectedIdentity(expectedIdentity)
+    : null;
   const client = await pool.connect();
   const report = makeReport(role, !confirmed);
   let inTransaction = false;
   try {
-    if (confirmed) {
-      await client.query("BEGIN");
-      inTransaction = true;
+    await client.query(
+      confirmed ? "BEGIN" : "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+    );
+    inTransaction = true;
+    if (expected) {
       const { matches } = await readDatabaseIdentity(client, expected);
+      report.identityChecked = true;
       if (!matches) throw new Error("Refusing sweep: database identity does not match the expected target.");
     }
 
@@ -378,9 +393,16 @@ export async function sweepServerSecretRole({
     );
     let rows = [];
     if (tableCheck.rows[0]?.reg) {
+      if (confirmed) {
+        // config.table comes from the internal role allowlist only.
+        await client.query(`LOCK TABLE ${config.table} IN EXCLUSIVE MODE`);
+      }
       ({ rows } = await readRoleRows(client, role, confirmed));
     } else {
       report.tableAbsent = true;
+      if (confirmed && !acknowledgeAbsentTables) {
+        report.absentTableNotAcknowledged++;
+      }
     }
     const records = buildRecords(role, rows);
     if (records.length === 0) report.absent++;
@@ -428,8 +450,11 @@ export async function sweepServerSecretRole({
     }
 
     if (confirmed && report.total !== expectedTotal) report.expectedTotalMismatch++;
-    const blocked = report.unreadable + report.invalid + report.identityMismatch + report.conflicts + report.expectedTotalMismatch;
-    if (confirmed && blocked > 0) {
+    const blocked = report.unreadable + report.invalid + report.identityMismatch + report.conflicts + report.expectedTotalMismatch + report.absentTableNotAcknowledged;
+    if (!confirmed) {
+      await client.query("ROLLBACK");
+      inTransaction = false;
+    } else if (blocked > 0) {
       await client.query("ROLLBACK");
       inTransaction = false;
       report.migrated = 0;

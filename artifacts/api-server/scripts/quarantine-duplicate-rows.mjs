@@ -6,10 +6,20 @@
  *   3. case-variant user_balances groups (lower(wallet_address), asset).
  *
  * Dry-run by default, in a READ ONLY transaction. Writes require
- * --confirm-quarantine-duplicates. Both modes require the five
- * --expected-* database identity flags and a --minimum-wallet-rows sanity
- * floor, mirroring audit-bsv-wallet-integrity.mjs, so a run against the
- * wrong (e.g. dev) database fails closed instead of reporting false-clean.
+ * --confirm-quarantine-duplicates and --expected-groups with the exact
+ * dry-run totalGroups count, so drift between dry-run and confirm cannot
+ * quarantine unreviewed groups (re-audit 17, R17-7). Both modes require
+ * the five --expected-* database identity flags and a
+ * --minimum-wallet-rows sanity floor, mirroring
+ * audit-bsv-wallet-integrity.mjs, so a run against the wrong (e.g. dev)
+ * database fails closed instead of reporting false-clean.
+ *
+ * Absent optional/blocker tables are reported per table (tableAbsent) in
+ * both modes; a confirmed run refuses while any of them is absent unless
+ * the operator passes --acknowledge-absent-tables, because a
+ * dropped/renamed reference table must not silently read as zero
+ * references (R17-6). Present reference tables are locked EXCLUSIVE in
+ * the confirmed transaction, closing the insert race.
  *
  * Nothing is destroyed: quarantined wallet/deposit/balance rows are copied
  * verbatim (to_jsonb snapshot, including the encrypted_key exactly as stored
@@ -31,7 +41,8 @@
  * writes nothing at all (single transaction, rolled back).
  *
  * Exit codes: 0 clean / quarantined, 2 duplicates remain (actionable in
- * dry-run, or blocked groups), 3 database identity or wallet-row floor
+ * dry-run, or blocked groups), absent tables unacknowledged, or
+ * expected-groups mismatch, 3 database identity or wallet-row floor
  * mismatch, 1 run failed. Idempotent: a re-run after a successful
  * quarantine reports zero groups and writes nothing. Never run against
  * production without operator approval; this does not re-enable any
@@ -52,6 +63,7 @@ import {
 } from "./bsv-database-identity.mjs";
 
 export const CONFIRMATION_FLAG = "--confirm-quarantine-duplicates";
+export const ACKNOWLEDGE_ABSENT_TABLES_FLAG = "--acknowledge-absent-tables";
 
 const RESERVED_IDENTITIES = new Set([
   "bot_liquidity_engine",
@@ -326,7 +338,9 @@ export function summarizeQuarantinePlan(plan, extra = {}) {
 export function quarantineExitCode(report) {
   if (!report || report.status === "database_identity_mismatch"
     || report.status === "wallet_row_sanity_floor_failed") return 3;
-  if (report.status === "blocked" || report.status === "duplicates_found") return 2;
+  if (report.status === "blocked" || report.status === "duplicates_found"
+    || report.status === "absent_tables_not_acknowledged"
+    || report.status === "expected_groups_mismatch") return 2;
   return 0;
 }
 
@@ -502,12 +516,17 @@ export async function quarantineDuplicateRows({
   confirmed = false,
   expectedIdentity,
   minimumWalletRows,
+  expectedGroups = null,
+  acknowledgeAbsentTables = false,
   bsvSecret = "",
   evmSecret = "",
 }) {
   if (!pool?.connect) throw new Error("A PostgreSQL pool is required.");
   const expected = requireExpectedBsvDatabaseIdentity(expectedIdentity);
   const floor = requireMinimumWalletRows(minimumWalletRows);
+  if (confirmed && (!Number.isSafeInteger(expectedGroups) || expectedGroups < 0)) {
+    throw new Error("--expected-groups must be the exact dry-run totalGroups count for a confirmed run.");
+  }
   const client = await pool.connect();
   try {
     await client.query(
@@ -524,6 +543,7 @@ export async function quarantineDuplicateRows({
         minimumWalletRows: floor,
       };
     }
+    const lockedOptional = new Set();
     if (confirmed) {
       // Exclusive locks keep the plan and the writes consistent; money paths
       // are off during the operator window. Optional tables lock only when
@@ -548,9 +568,21 @@ export async function quarantineDuplicateRows({
         await client.query(
           `LOCK TABLE ${presentOptional.join(", ")} IN EXCLUSIVE MODE`,
         );
+        for (const table of presentOptional) lockedOptional.add(table);
       }
     }
-    const state = await loadState(client);
+    let state = await loadState(client);
+    if (confirmed) {
+      // An optional table created between the presence check and the load
+      // would be read unlocked; lock any newcomer and reload under lock.
+      const newcomers = OPTIONAL_TABLES.filter(
+        (table) => state.present[table] && !lockedOptional.has(table),
+      );
+      if (newcomers.length) {
+        await client.query(`LOCK TABLE ${newcomers.join(", ")} IN EXCLUSIVE MODE`);
+        state = await loadState(client);
+      }
+    }
     const walletRowFloorPassed = state.bsvWallets.length >= floor;
     const plan = planQuarantine({ ...state, bsvSecret, evmSecret });
     const summary = summarizeQuarantinePlan(plan, {
@@ -564,6 +596,14 @@ export async function quarantineDuplicateRows({
         userBalances: state.balanceRows.length,
       },
       optionalTablesPresent: state.present,
+      // Per-table absence, reported in both modes: an absent blocker /
+      // reference table is never silently read as zero references.
+      tableAbsent: Object.fromEntries(
+        OPTIONAL_TABLES.map((table) => [table, !state.present[table]]),
+      ),
+      absentTables: OPTIONAL_TABLES.filter((table) => !state.present[table]),
+      acknowledgeAbsentTables: Boolean(acknowledgeAbsentTables),
+      expectedGroups: confirmed ? expectedGroups : null,
       balanceHasSeededColumn: state.balanceHasSeeded,
       quarantinedRows: 0,
     });
@@ -579,6 +619,14 @@ export async function quarantineDuplicateRows({
           ? "clean"
           : summary.blockedGroups > 0 ? "blocked" : "duplicates_found",
       };
+    }
+    if (summary.absentTables.length > 0 && !acknowledgeAbsentTables) {
+      await client.query("ROLLBACK");
+      return { ...summary, status: "absent_tables_not_acknowledged" };
+    }
+    if (summary.totalGroups !== expectedGroups) {
+      await client.query("ROLLBACK");
+      return { ...summary, status: "expected_groups_mismatch" };
     }
     if (summary.blockedGroups > 0) {
       await client.query("ROLLBACK");
@@ -599,6 +647,15 @@ export async function quarantineDuplicateRows({
   }
 }
 
+function parseExpectedCountArgument(argv, flag) {
+  const raw = getOperatorArgumentValue(argv, flag);
+  if (raw === undefined) return null;
+  if (!/^(0|[1-9]\d*)$/.test(raw)) {
+    throw new Error(`${flag} must be the exact dry-run count (a non-negative integer).`);
+  }
+  return Number(raw);
+}
+
 async function main() {
   const confirmed = process.argv.includes(CONFIRMATION_FLAG);
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required.");
@@ -606,6 +663,8 @@ async function main() {
   const minimumWalletRows = requireMinimumWalletRows(
     Number(getOperatorArgumentValue(process.argv, "--minimum-wallet-rows")),
   );
+  const expectedGroups = parseExpectedCountArgument(process.argv, "--expected-groups");
+  const acknowledgeAbsentTables = process.argv.includes(ACKNOWLEDGE_ABSENT_TABLES_FLAG);
   const { default: pg } = await import("pg");
   const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
   try {
@@ -614,6 +673,8 @@ async function main() {
       confirmed,
       expectedIdentity,
       minimumWalletRows,
+      expectedGroups,
+      acknowledgeAbsentTables,
       bsvSecret: process.env.BSV_WALLET_SECRET?.trim() ?? "",
       evmSecret: process.env.EVM_WALLET_SECRET?.trim() ?? "",
     });

@@ -94,6 +94,7 @@ function fakePool(rows, { tableAbsent = false } = {}) {
             snapshot = new Map(state);
             return { rows: [], rowCount: 0 };
           }
+          if (q.startsWith("lock table")) return { rows: [], rowCount: 0 };
           if (q === "commit") { snapshot = null; return { rows: [], rowCount: 0 }; }
           if (q === "rollback") {
             if (snapshot) {

@@ -94,9 +94,13 @@ node scripts/quarantine-duplicate-rows.mjs \
   --expected-database-user '<user-from-DATABASE_URL>'
 echo "EXIT=$?"
 
-# 2. Only if blockedGroups is 0: confirmed run (same command + flag).
+# 2. Only if blockedGroups is 0: confirmed run. --expected-groups must be
+#    the exact totalGroups from the dry-run. If the dry-run reported any
+#    absentTables, add --acknowledge-absent-tables only after confirming
+#    those tables were never created (dropped/renamed is not the same).
 node scripts/quarantine-duplicate-rows.mjs \
   --confirm-quarantine-duplicates \
+  --expected-groups '<totalGroups-from-dry-run>' \
   --minimum-wallet-rows 10 \
   --expected-database-name '<db-name>' \
   --expected-schema-name public \

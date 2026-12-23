@@ -24,6 +24,23 @@ import {
 } from "./bsv-database-identity.mjs";
 
 export const CONFIRMATION_FLAG = "--confirm-platform-secret-reencryption";
+export const ACKNOWLEDGE_ABSENT_TABLES_FLAG = "--acknowledge-absent-tables";
+
+/**
+ * Only known-safe operator messages reach stderr; anything else (driver
+ * errors can embed connection strings, hostnames, or row values) is
+ * replaced with a generic failure line.
+ */
+export function sanitiseRotationCliError(error) {
+  const message = error instanceof Error ? error.message : "";
+  if (/required|must be|must differ|must be different|at least 32 bytes/.test(message)
+    || message.startsWith("Pass --")
+    || message.startsWith("Refusing sweep: database identity")) {
+    return message;
+  }
+  return "Rotation sweep failed; nothing was confirmed written. "
+    + "Check identity flags, connectivity, and required tables/keys.";
+}
 
 // Allowlist mirrors SECRET_INTEGRATION_KEYS in src/routes/admin.ts plus the
 // other platform-secret rows read through decryptPlatformSecret. Public
@@ -143,6 +160,7 @@ export async function sweepPlatformSecrets({
   confirmed = false,
   expectedTotal,
   expectedIdentity,
+  acknowledgeAbsentTables = false,
   allowlist = PLATFORM_SECRET_ALLOWLIST,
 }) {
   if (typeof currentSecret !== "string" || currentSecret.trim().length < 32) {
@@ -169,6 +187,8 @@ export async function sweepPlatformSecrets({
     dryRun: !confirmed,
     committed: false,
     tableAbsent: false,
+    absentTableNotAcknowledged: 0,
+    identityChecked: false,
     total: 0,
     rows: [],
     migrated: 0,
@@ -183,6 +203,7 @@ export async function sweepPlatformSecrets({
     inTransaction = true;
     if (expected) {
       const { matches } = await readBsvDatabaseIdentity(client, expected);
+      report.identityChecked = true;
       if (!matches) {
         throw new Error("Refusing sweep: database identity does not match the expected database, schema, server, and user.");
       }
@@ -193,6 +214,9 @@ export async function sweepPlatformSecrets({
     const tableCheck = await client.query("SELECT to_regclass($1) AS reg", ["platform_settings"]);
     let rows = [];
     if (tableCheck.rows[0]?.reg) {
+      if (confirmed) {
+        await client.query("LOCK TABLE platform_settings IN EXCLUSIVE MODE");
+      }
       ({ rows } = await client.query(
         "SELECT key, value FROM platform_settings WHERE key = ANY($1)"
           + (confirmed ? " FOR UPDATE" : ""),
@@ -200,6 +224,11 @@ export async function sweepPlatformSecrets({
       ));
     } else {
       report.tableAbsent = true;
+      // A confirmed sweep against an absent table refuses unless the
+      // operator explicitly acknowledges it (re-audit 17, R17-7).
+      if (confirmed && !acknowledgeAbsentTables) {
+        report.absentTableNotAcknowledged++;
+      }
     }
     const byKey = new Map(rows.map((row) => [row.key, row.value]));
     for (const key of allowlist) {
@@ -232,7 +261,8 @@ export async function sweepPlatformSecrets({
       else report.conflicts++;
     }
     if (confirmed && report.total !== expectedTotal) report.expectedTotalMismatch++;
-    const blocked = report.undecryptable + report.conflicts + report.expectedTotalMismatch;
+    const blocked = report.undecryptable + report.conflicts + report.expectedTotalMismatch
+      + report.absentTableNotAcknowledged;
     if (!confirmed) {
       await client.query("ROLLBACK");
       inTransaction = false;
@@ -292,17 +322,22 @@ async function main() {
       confirmed,
       expectedTotal,
       expectedIdentity: confirmed || identitySupplied ? identityArgs : undefined,
+      acknowledgeAbsentTables: process.argv.includes(ACKNOWLEDGE_ABSENT_TABLES_FLAG),
     });
     for (const row of report.rows) console.log(`${row.key}: ${row.status}`);
     console.log(
       `dryRun=${report.dryRun} committed=${report.committed} tableAbsent=${report.tableAbsent} `
+      + `absentTableNotAcknowledged=${report.absentTableNotAcknowledged} `
+      + `identityChecked=${report.identityChecked} `
       + `total=${report.total} wouldMigrate=${report.wouldMigrate} migrated=${report.migrated} `
       + `conflicts=${report.conflicts} undecryptable=${report.undecryptable} `
       + `expectedTotalMismatch=${report.expectedTotalMismatch}`,
     );
     if (
       report.conflicts > 0 || report.undecryptable > 0
-      || report.expectedTotalMismatch > 0 || (confirmed && !report.committed)
+      || report.expectedTotalMismatch > 0
+      || report.absentTableNotAcknowledged > 0
+      || (confirmed && !report.committed)
     ) process.exitCode = 2;
   } finally {
     await pool.end();
@@ -312,7 +347,7 @@ async function main() {
 const invokedPath = process.argv[1] ? resolve(process.argv[1]) : "";
 if (invokedPath && pathToFileURL(invokedPath).href === import.meta.url) {
   main().catch((err) => {
-    console.error(err instanceof Error ? err.message : String(err));
+    console.error(sanitiseRotationCliError(err));
     process.exitCode = 1;
   });
 }

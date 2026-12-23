@@ -105,8 +105,11 @@ function makePool(state, { forceConflict = false } = {}) {
   const client = {
     async query(sql, params = []) {
       const normalized = sql.replace(/\s+/g, " ").trim().toLowerCase();
-      if (normalized === "begin") {
+      if (normalized.startsWith("begin")) {
         snapshot = clone(state);
+        return { rows: [], rowCount: null };
+      }
+      if (normalized.startsWith("lock table")) {
         return { rows: [], rowCount: null };
       }
       if (normalized === "commit") {
