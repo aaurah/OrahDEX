@@ -23,6 +23,7 @@ import { useGeckoTerminalPools } from "@/hooks/useGeckoTerminalPools";
 import { useBaseTokenList } from "@/hooks/useBaseTokenList";
 import { useBaseTokenPrices } from "@/hooks/useBaseTokenPrices";
 import { TopMovers } from "@/components/markets/TopMovers";
+import { OfficialCoins } from "@/components/markets/OfficialCoins";
 import { MarketChangeValue } from "@/components/markets/MarketChangeValue";
 import { parsePercentChange, resolvePairPercentChange } from "@/lib/marketChange";
 
@@ -816,6 +817,8 @@ export function Markets() {
       </div>
 
       {!search && <TopMovers markets={filtered} loading={marketsLoading} limit={3} />}
+
+      {!search && <OfficialCoins />}
 
       {/* Table */}
       <div className="flex-1 overflow-auto">
