@@ -2,6 +2,7 @@
  * tokens.ts — API routes for GitHub-sourced token metadata
  *
  * GET /api/tokens                     → list all known symbols (paginated)
+ * GET /api/tokens/official            → official OrahDEX coins (display only)
  * GET /api/tokens/logo/:symbol        → 302 redirect to best logo URL
  * GET /api/tokens/metadata/:symbol    → JSON { symbol, logoUrl, chains }
  */
@@ -10,6 +11,7 @@ import { Router } from "express";
 import { pool } from "@workspace/db";
 import { getCachedLogoUrl, getCachedTokenMeta, getAllCachedSymbols, nativeLogoUrl } from "../services/githubTokenSeeder.js";
 import { logger } from "../lib/logger.js";
+import { listOfficialCoins, OFFICIAL_COINS_DISCLAIMER } from "../lib/officialCoins.mjs";
 
 const router = Router();
 const TRUSTED_LOGO_HOSTS = new Set([
@@ -38,6 +40,19 @@ function trustedLogoUrl(value: string | null | undefined): string | null {
     return null;
   }
 }
+
+/* ── GET /api/tokens/official ───────────────────────────────────────────────
+ * Official OrahDEX coins (Solana mint + Base/Zora coins), display and
+ * external-link only: not tradable, depositable or creditable here.
+ * Static registry — no DB, no price, no ledger involvement. */
+router.get("/tokens/official", (_req, res) => {
+  res.set("Cache-Control", "public, max-age=3600");
+  res.json({
+    coins: listOfficialCoins(),
+    disclaimer: OFFICIAL_COINS_DISCLAIMER,
+    tradableOnOrahdex: false,
+  });
+});
 
 /* ── GET /api/tokens/logo/:symbol ─────────────────────────────────────────── */
 router.get("/tokens/logo/:symbol", (req, res) => {
