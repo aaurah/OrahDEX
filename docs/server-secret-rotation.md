@@ -54,9 +54,14 @@ If those are unavailable, the sweep fails visibly and leaves all rows unchanged.
 ## Platform integration secrets
 
 `reencrypt-platform-secrets.mjs` handles the allowlisted encrypted integration
-settings. It has its own dry-run default, confirmation flag, database identity
-check, compare-and-swap writes, and status-only output. Run it separately from
-the wallet/HTLC role sweeps.
+settings. It has its own read-only dry-run default (pass the identity arguments
+to verify the target on a dry-run too), confirmation flag
+`--confirm-platform-secret-reencryption`, database identity check,
+`--expected-total` with the exact dry-run total, compare-and-swap writes in a
+single all-or-nothing transaction, and status-only output. Any undecryptable
+row, conflict or total mismatch rolls the whole sweep back — keep `_NEXT`
+until a confirmed run reports `committed=true`. Run it separately from the
+wallet/HTLC role sweeps.
 
 Do not run confirmed sweeps against production until the operator has reviewed
 the dry-run results and explicitly approved the database write. Never run a

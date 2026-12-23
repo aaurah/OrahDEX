@@ -6,14 +6,12 @@
  * POST /trade/wallet         — validate & return on-chain routing params (no server-side signing)
  * POST /trade/exchange/quote — internal AMM quote
  * POST /trade/exchange       — settle internal ledger trade (proxies /swap)
- * POST /trade/wallet/settle  — record confirmed on-chain swap & credit balance (EVM wallets only)
+ * POST /trade/wallet/settle  — deleted (R17-1); explicit 503, no ledger credit
  *
  * Withdrawal endpoints (/withdraw, /withdraw/challenge) live in withdrawals.ts.
  */
 
 import { Router, type IRouter } from "express";
-import { creditBalanceCanonical } from "../lib/canonicalCredit.js";
-import { createPublicClient, http } from "viem";
 import { db } from "@workspace/db";
 import { assertLedgerIdentityAllowed } from "../lib/reservedLedgerIdentity.mjs";
 import { marketsTable, tradesTable } from "@workspace/db/schema";
@@ -35,20 +33,9 @@ import { requirePrivilegedLedgerPolicy } from "../lib/privilegedLedgerPolicy.mjs
 import { applyPrivilegedLedgerMutation } from "../lib/privilegedLedgerMutation.js";
 import {
   buildExchangeAuthMessage,
-  verifyEvmSignature,
   issueExchangeChallenge,
   verifyExchangeSignature,
 } from "../lib/walletAuth.js";
-
-const VERIFY_RPC: Record<number, string> = {
-  1:      process.env.ETH_RPC_URL      ?? "https://ethereum-rpc.publicnode.com",
-  56:     process.env.BSC_RPC_URL      ?? "https://bsc-dataseed.binance.org",
-  137:    process.env.POLYGON_RPC_URL  ?? "https://polygon-bor-rpc.publicnode.com",
-  8453:   process.env.BASE_RPC_URL     ?? "https://mainnet.base.org",
-  42161:  process.env.ARB_RPC_URL      ?? "https://arb1.arbitrum.io/rpc",
-  10:     process.env.OP_RPC_URL       ?? "https://mainnet.optimism.io",
-  43114:  process.env.AVAX_RPC_URL     ?? "https://api.avax.network/ext/bc/C/rpc",
-};
 
 const EVM_EXPLORERS: Record<number, string> = {
   1: "https://etherscan.io",
@@ -70,7 +57,6 @@ function tradeExplorerUrl(txid: string | null | undefined, chainId?: number | nu
   return `${BSV_NET.explorer}/tx/${txid}`;
 }
 
-import { TOKEN_REGISTRY } from "../lib/tokenRegistry.js";
 
 const router: IRouter = Router();
 const FEE_PCT = 0.003;
@@ -229,183 +215,19 @@ router.post("/trade/wallet", (_req, res) => {
   });
 });
 
-// ── POST /trade/wallet/settle — record confirmed on-chain swap & credit balance ──
-/**
- * Called by the frontend AFTER the user's on-chain swap transaction is confirmed.
- * 1. Verifies the EVM wallet signature to prove the caller owns walletAddress.
- * 2. Fetches the tx receipt from the chain to verify success.
- * 3. Inserts a record in the trades table (with txid).
- * 4. Credits the user's internal exchange balance with the received assetOut amount,
- *    so tokens are immediately available for exchange-mode trading or withdrawal.
- *
- * Body: { txHash, chainId, walletAddress, assetIn, assetOut, amountIn, amountOut, walletSignature }
- */
+// ── POST /trade/wallet/settle — deleted (re-audit 17, R17-1) ───────────────
+// The dead handler that credited internal balances from on-chain Transfer
+// logs was removed entirely: it skipped the contract check for unknown
+// assets, never debited/verified the input leg, and had no unique-txid
+// claim, so any self-transfer could mint unbacked ledger balance if the
+// gates were ever lifted. The path stays an explicit 503 so clients fail
+// closed; re-adding settlement requires registry-only assets, verified
+// input to custody, exact decimals and an atomic unique-txid claim.
 router.use("/trade/wallet/settle", (_req, res) => {
   res.status(503).json({
-    error: "On-chain swap settlement is temporarily unavailable. Wallet swaps must not be credited to the internal ledger without verified input and output transfers.",
+    code: "WALLET_SETTLE_DISABLED",
+    error: "On-chain swap settlement is disabled. Wallet swaps must not be credited to the internal ledger without verified input and output transfers.",
   });
-});
-
-router.post("/trade/wallet/settle", async (req, res) => {
-  const { txHash, chainId, walletAddress, assetIn, assetOut, amountIn, amountOut, walletSignature } = req.body ?? {};
-
-  if (!txHash || !chainId || !walletAddress || !assetIn || !assetOut || !amountIn || !amountOut) {
-    res.status(400).json({ error: "txHash, chainId, walletAddress, assetIn, assetOut, amountIn, amountOut are required" });
-    return;
-  }
-
-  if (!/^0x[0-9a-fA-F]{40}$/.test(String(walletAddress))) {
-    res.status(400).json({ error: "walletAddress must be an EVM address (0x...) for /trade/wallet/settle." });
-    return;
-  }
-  const ledgerWalletAddress = normalizeLedgerAddress(walletAddress);
-
-  if (!walletSignature) {
-    res.status(401).json({
-      error: "walletSignature is required. Sign the settlement auth message with your EVM wallet before calling this endpoint.",
-      code: "WALLET_SIGNATURE_REQUIRED",
-    });
-    return;
-  }
-
-  const authMsg = [
-    "Authorize OrahDEX on-chain swap settlement",
-    `Wallet: ${walletAddress}`,
-    `TxHash: ${txHash}`,
-    `AssetIn: ${assetIn}`,
-    `AssetOut: ${assetOut}`,
-  ].join("\n");
-  try {
-    verifyEvmSignature(walletAddress, authMsg, walletSignature);
-  } catch {
-    res.status(401).json({ error: "Invalid wallet signature for settlement.", code: "SIGNATURE_MISMATCH" });
-    return;
-  }
-
-  const numChain = parseInt(String(chainId), 10);
-  if (isNaN(numChain) || !VERIFY_RPC[numChain]) {
-    res.status(422).json({ error: `Unsupported chainId ${chainId}` });
-    return;
-  }
-
-  const existing = await db.select({ id: tradesTable.id }).from(tradesTable).where(eq(tradesTable.txid, txHash)).limit(1);
-  if (existing.length > 0) {
-    res.status(409).json({ error: "Transaction already settled", tradeId: existing[0].id });
-    return;
-  }
-
-  try {
-    const client = createPublicClient({ transport: http(VERIFY_RPC[numChain]) });
-    let receipt: { status: string; logs: { topics: string[]; data: string; address: string }[]; blockNumber: bigint } | null = null;
-    try {
-      receipt = await client.getTransactionReceipt({ hash: txHash as `0x${string}` }) as any;
-    } catch (rpcErr: any) {
-      logger.warn({ txHash, chainId, err: rpcErr?.message }, "RPC receipt fetch failed");
-      res.status(503).json({ error: "Could not verify transaction on-chain. Please try again later." });
-      return;
-    }
-
-    if (!receipt) {
-      res.status(404).json({ error: "Transaction not found on-chain. It may still be pending.", txHash });
-      return;
-    }
-    if (receipt.status !== "success") {
-      res.status(422).json({ error: "Transaction reverted on-chain", txHash });
-      return;
-    }
-
-    const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
-    const walletLower    = walletAddress.toLowerCase();
-    const assetOutUpper  = assetOut.toUpperCase();
-    const tokenInfo = TOKEN_REGISTRY[numChain]?.[assetOutUpper];
-
-    let rawTransferAmount = 0n;
-    for (const log of (receipt.logs ?? [])) {
-      if (
-        log.topics[0]?.toLowerCase() !== TRANSFER_TOPIC ||
-        log.topics.length < 3 ||
-        log.topics[2]?.slice(-40).toLowerCase() !== walletLower.replace("0x", "")
-      ) continue;
-
-      if (tokenInfo && log.address?.toLowerCase() !== tokenInfo.address) continue;
-      rawTransferAmount += BigInt(log.data || "0x0");
-    }
-
-    const tokenDecimals   = tokenInfo?.decimals ?? 18;
-    let   verifiedAmount  = Number(rawTransferAmount) / 10 ** tokenDecimals;
-
-    if (verifiedAmount <= 0) {
-      const NATIVE_SYMBOLS: Record<number, string> = { 1:"ETH", 56:"BNB", 137:"MATIC", 8453:"ETH", 42161:"ETH", 10:"ETH", 43114:"AVAX" };
-      if (assetOutUpper === (NATIVE_SYMBOLS[numChain] ?? "") && receipt.blockNumber > 0n) {
-        try {
-          const [balBefore, balAfter] = await Promise.all([
-            client.getBalance({ address: walletAddress as `0x${string}`, blockNumber: receipt.blockNumber - 1n }),
-            client.getBalance({ address: walletAddress as `0x${string}`, blockNumber: receipt.blockNumber }),
-          ]);
-          const delta = balAfter > balBefore ? balAfter - balBefore : 0n;
-          verifiedAmount = Number(delta) / 1e18;
-        } catch (balErr: any) {
-          logger.warn({ txHash, err: balErr?.message }, "Native balance delta query failed");
-        }
-      }
-      if (verifiedAmount <= 0) {
-        res.status(422).json({ error: "Could not verify received amount from on-chain logs. Settlement rejected.", txHash });
-        return;
-      }
-    }
-
-    const amtIn  = parseFloat(amountIn);
-    const amtOut = verifiedAmount;
-    const fee    = amtIn * FEE_PCT;
-    const price  = amtIn > 0 ? amtOut / amtIn : 0;
-    const symbol = `${assetIn.toUpperCase()}/${assetOutUpper}`;
-
-    const tradeId = crypto.randomUUID();
-
-    assertLedgerIdentityAllowed(ledgerWalletAddress);
-    const dbClient = await pool.connect();
-    try {
-      await dbClient.query("BEGIN");
-
-      await dbClient.query(
-        `INSERT INTO trades
-           (id, symbol, side, price, quantity, total, fee, fee_asset, wallet_address, txid)
-         VALUES ($1,$2,'buy',$3,$4,$5,$6,$7,$8,$9)`,
-        [
-          tradeId, symbol, price.toFixed(18), amtIn.toFixed(18),
-          amtOut.toFixed(18), fee.toFixed(18), assetIn.toUpperCase(),
-          ledgerWalletAddress, txHash,
-        ],
-      );
-
-      await creditBalanceCanonical(dbClient, ledgerWalletAddress, assetOutUpper, amtOut.toFixed(8));
-
-      await dbClient.query("COMMIT");
-    } catch (err) {
-      await dbClient.query("ROLLBACK");
-      throw err;
-    } finally {
-      dbClient.release();
-    }
-
-    logger.info({ tradeId, txHash, walletAddress, assetOut, amtOut }, "On-chain swap settled");
-
-    res.json({
-      settled:   true,
-      tradeId,
-      txHash,
-      chainId:   numChain,
-      assetIn:   assetIn.toUpperCase(),
-      assetOut:  assetOutUpper,
-      amountIn:  amtIn.toFixed(8),
-      amountOut: amtOut.toFixed(8),
-      fee:       fee.toFixed(8),
-      message:   `${amtOut.toFixed(6)} ${assetOutUpper} credited to your exchange balance`,
-    });
-  } catch (err: any) {
-    logger.error({ err: err?.message }, "trade/wallet/settle failed");
-    res.status(500).json({ error: "Settlement failed" });
-  }
 });
 
 router.get("/trade/settlements/:walletAddress", async (req, res) => {

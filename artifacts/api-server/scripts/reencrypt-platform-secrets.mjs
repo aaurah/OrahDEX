@@ -2,11 +2,15 @@
  * Operator sweep: re-encrypt allowlisted platform_settings secret rows under
  * the CURRENT PLATFORM_SECRETS_ENCRYPTION_KEY.
  *
- * Dry-run by default: reports per-key status counts only, never values.
- * Writes require --confirm-platform-secret-reencryption plus database
- * identity arguments. Each write is CAS-guarded on the exact old value;
- * conflicts and undecryptable rows are fail-visible (exit 2), never silently
- * skipped. Run during key rotation: promote new key to CURRENT, old key to
+ * Dry-run by default: read-only transaction, reports per-key status counts
+ * only, never values; pass the database identity arguments to also verify
+ * the target on a dry-run. Writes require
+ * --confirm-platform-secret-reencryption, database identity arguments and
+ * --expected-total with the exact dry-run total. A confirmed sweep is one
+ * transaction (rows locked FOR UPDATE, each write CAS-guarded on the exact
+ * old value): any undecryptable row, conflict or total mismatch rolls back
+ * the whole sweep — never a partial commit (re-audit 17, R17-5). Run during
+ * key rotation: promote new key to CURRENT, old key to
  * PLATFORM_SECRETS_ENCRYPTION_KEY_NEXT, sweep, verify clean, then drop _NEXT.
  * Do not run against production without operator approval.
  */
@@ -137,6 +141,7 @@ export async function sweepPlatformSecrets({
   currentSecret,
   nextSecret = "",
   confirmed = false,
+  expectedTotal,
   expectedIdentity,
   allowlist = PLATFORM_SECRET_ALLOWLIST,
 }) {
@@ -150,38 +155,74 @@ export async function sweepPlatformSecrets({
     throw new Error("Current and previous platform encryption keys must be different.");
   }
   if (!pool?.connect) throw new Error("A PostgreSQL pool is required.");
-  const expected = confirmed ? requireExpectedBsvDatabaseIdentity(expectedIdentity) : null;
+  if (confirmed && (!Number.isSafeInteger(expectedTotal) || expectedTotal < 0)) {
+    throw new Error("An exact --expected-total from the dry-run is required for confirmed sweeps.");
+  }
+  // Identity is mandatory for a confirmed sweep and verified on a dry-run
+  // whenever the operator supplies it, so a dry-run cannot false-clean
+  // against the wrong database.
+  const expected = confirmed || expectedIdentity
+    ? requireExpectedBsvDatabaseIdentity(expectedIdentity)
+    : null;
   const client = await pool.connect();
-  const report = { dryRun: !confirmed, rows: [], migrated: 0, conflicts: 0, undecryptable: 0 };
+  const report = {
+    dryRun: !confirmed,
+    committed: false,
+    tableAbsent: false,
+    total: 0,
+    rows: [],
+    migrated: 0,
+    wouldMigrate: 0,
+    conflicts: 0,
+    undecryptable: 0,
+    expectedTotalMismatch: 0,
+  };
+  let inTransaction = false;
   try {
-    if (confirmed) {
-      await client.query("BEGIN");
+    await client.query(confirmed ? "BEGIN" : "BEGIN READ ONLY");
+    inTransaction = true;
+    if (expected) {
       const { matches } = await readBsvDatabaseIdentity(client, expected);
       if (!matches) {
         throw new Error("Refusing sweep: database identity does not match the expected database, schema, server, and user.");
       }
     }
-    const { rows } = await client.query(
-      "SELECT key, value FROM platform_settings WHERE key = ANY($1)",
-      [allowlist],
-    );
+    // Runtime-created table may not exist yet; report that explicitly
+    // instead of treating it as zero rows. Check first: a 42P01 inside
+    // the transaction would abort it.
+    const tableCheck = await client.query("SELECT to_regclass($1) AS reg", ["platform_settings"]);
+    let rows = [];
+    if (tableCheck.rows[0]?.reg) {
+      ({ rows } = await client.query(
+        "SELECT key, value FROM platform_settings WHERE key = ANY($1)"
+          + (confirmed ? " FOR UPDATE" : ""),
+        [allowlist],
+      ));
+    } else {
+      report.tableAbsent = true;
+    }
     const byKey = new Map(rows.map((row) => [row.key, row.value]));
     for (const key of allowlist) {
       if (!byKey.has(key)) {
         report.rows.push({ key, status: "absent" });
         continue;
       }
+      report.total++;
       const value = byKey.get(key);
       const status = classifyPlatformSecretRow(key, value, currentSecret.trim(), nextSecret?.trim());
       report.rows.push({ key, status });
-      if (status === "undecryptable") report.undecryptable++;
-      if (!confirmed) continue;
+      if (status === "undecryptable") {
+        report.undecryptable++;
+        continue;
+      }
       if (status !== "legacy-plaintext" && status !== "staged-key-envelope") continue;
       const plaintext = plaintextFor(key, value, status, currentSecret.trim(), nextSecret?.trim());
       if (plaintext === null) {
         report.undecryptable++;
         continue;
       }
+      report.wouldMigrate++;
+      if (!confirmed) continue;
       const reencrypted = encryptPlatformSecretValue(key, plaintext, currentSecret.trim());
       const { rowCount } = await client.query(
         "UPDATE platform_settings SET value = $1, updated_at = NOW() WHERE key = $2 AND value = $3",
@@ -190,10 +231,24 @@ export async function sweepPlatformSecrets({
       if (rowCount === 1) report.migrated++;
       else report.conflicts++;
     }
-    if (confirmed) await client.query("COMMIT");
+    if (confirmed && report.total !== expectedTotal) report.expectedTotalMismatch++;
+    const blocked = report.undecryptable + report.conflicts + report.expectedTotalMismatch;
+    if (!confirmed) {
+      await client.query("ROLLBACK");
+      inTransaction = false;
+    } else if (blocked > 0) {
+      // All-or-nothing: a blocked sweep writes nothing, so _NEXT must stay.
+      await client.query("ROLLBACK");
+      inTransaction = false;
+      report.migrated = 0;
+    } else {
+      await client.query("COMMIT");
+      inTransaction = false;
+      report.committed = true;
+    }
     return report;
   } catch (err) {
-    if (confirmed) await client.query("ROLLBACK").catch(() => {});
+    if (inTransaction) await client.query("ROLLBACK").catch(() => {});
     throw err;
   } finally {
     client.release();
@@ -210,7 +265,24 @@ function getArgumentValue(name) {
 
 async function main() {
   const confirmed = process.argv.includes(CONFIRMATION_FLAG);
+  const totalRaw = getArgumentValue("--expected-total");
+  const expectedTotal = totalRaw !== undefined && /^(0|[1-9]\d*)$/.test(totalRaw)
+    ? Number(totalRaw)
+    : undefined;
+  if (confirmed && expectedTotal === undefined) {
+    throw new Error("Pass --expected-total with the exact dry-run total for a confirmed sweep.");
+  }
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required.");
+  const identityArgs = {
+    databaseName: getArgumentValue("--expected-database-name"),
+    schemaName: getArgumentValue("--expected-schema-name"),
+    serverAddress: getArgumentValue("--expected-server-address"),
+    serverPort: Number(getArgumentValue("--expected-server-port")),
+    databaseUser: getArgumentValue("--expected-database-user"),
+  };
+  const identitySupplied = Object.values(identityArgs).some(
+    (value) => value !== undefined && value !== "" && !Number.isNaN(value),
+  );
   const pool = createOperatorPgPool(process.env.DATABASE_URL);
   try {
     const report = await sweepPlatformSecrets({
@@ -218,19 +290,20 @@ async function main() {
       currentSecret: process.env.PLATFORM_SECRETS_ENCRYPTION_KEY ?? "",
       nextSecret: process.env.PLATFORM_SECRETS_ENCRYPTION_KEY_NEXT ?? "",
       confirmed,
-      expectedIdentity: {
-        databaseName: getArgumentValue("--expected-database-name"),
-        schemaName: getArgumentValue("--expected-schema-name"),
-        serverAddress: getArgumentValue("--expected-server-address"),
-        serverPort: Number(getArgumentValue("--expected-server-port")),
-        databaseUser: getArgumentValue("--expected-database-user"),
-      },
+      expectedTotal,
+      expectedIdentity: confirmed || identitySupplied ? identityArgs : undefined,
     });
     for (const row of report.rows) console.log(`${row.key}: ${row.status}`);
     console.log(
-      `dryRun=${report.dryRun} migrated=${report.migrated} conflicts=${report.conflicts} undecryptable=${report.undecryptable}`,
+      `dryRun=${report.dryRun} committed=${report.committed} tableAbsent=${report.tableAbsent} `
+      + `total=${report.total} wouldMigrate=${report.wouldMigrate} migrated=${report.migrated} `
+      + `conflicts=${report.conflicts} undecryptable=${report.undecryptable} `
+      + `expectedTotalMismatch=${report.expectedTotalMismatch}`,
     );
-    if (report.conflicts > 0 || report.undecryptable > 0) process.exitCode = 2;
+    if (
+      report.conflicts > 0 || report.undecryptable > 0
+      || report.expectedTotalMismatch > 0 || (confirmed && !report.committed)
+    ) process.exitCode = 2;
   } finally {
     await pool.end();
   }

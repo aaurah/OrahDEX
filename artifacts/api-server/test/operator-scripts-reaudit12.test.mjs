@@ -45,6 +45,12 @@ function fakePool(rows) {
       return {
         async query(sql, params = []) {
           const q = sql.replace(/\s+/g, " ").trim().toLowerCase();
+          if (q === "begin" || q === "begin read only" || q === "commit" || q === "rollback") {
+            return { rows: [], rowCount: 0 };
+          }
+          if (q.startsWith("select to_regclass")) {
+            return { rows: [{ reg: "platform_settings" }], rowCount: 1 };
+          }
           if (q.startsWith("select key, value from platform_settings")) {
             return {
               rows: [...state.entries()].map(([key, value]) => ({ key, value })),
