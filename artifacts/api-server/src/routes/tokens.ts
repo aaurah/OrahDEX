@@ -12,6 +12,7 @@ import { pool } from "@workspace/db";
 import { getCachedLogoUrl, getCachedTokenMeta, getAllCachedSymbols, nativeLogoUrl } from "../services/githubTokenSeeder.js";
 import { logger } from "../lib/logger.js";
 import { listOfficialCoins, OFFICIAL_COINS_DISCLAIMER } from "../lib/officialCoins.mjs";
+import { ZORA_SWAP_ROUTING_ENABLED } from "../lib/zoraSwap.mjs";
 
 const router = Router();
 const TRUSTED_LOGO_HOSTS = new Set([
@@ -52,6 +53,21 @@ router.get("/tokens/official", (_req, res) => {
     disclaimer: OFFICIAL_COINS_DISCLAIMER,
     tradableOnOrahdex: false,
   });
+});
+
+/* ── POST /api/tokens/official/zora-swap/quote ─────────────────────────────
+ * Gated Zora swap routing with trade-referral hookData. HARD-DISABLED:
+ * refuses before any validation/quote/build while
+ * ZORA_SWAP_ROUTING_ENABLED is false (hardcoded, not an env flag).
+ * Enabling needs Universal Router encoding + simulation + re-audit. */
+router.post("/tokens/official/zora-swap/quote", (_req, res) => {
+  if (!ZORA_SWAP_ROUTING_ENABLED) {
+    return void res.status(503).json({
+      code: "ZORA_SWAP_DISABLED",
+      error: "Zora swap routing is disabled pending audit and staged enablement.",
+    });
+  }
+  return void res.status(503).json({ code: "ZORA_SWAP_DISABLED", error: "Not implemented." });
 });
 
 /* ── GET /api/tokens/logo/:symbol ─────────────────────────────────────────── */

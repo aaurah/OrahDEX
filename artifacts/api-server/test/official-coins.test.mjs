@@ -121,7 +121,10 @@ test("frontend section renders external links only, no order controls", async ()
   assert.match(component, /displayOnly === true && c\.tradableOnOrahdex === false/);
   assert.match(component, /rel="noopener noreferrer"/);
   assert.match(component, /Not tradable or depositable on OrahDEX/);
-  assert.doesNotMatch(component, /placeOrder|submitOrder|onClick|<button/i);
+  assert.doesNotMatch(component, /placeOrder|submitOrder|onClick/i);
+  // Only button allowed is the hard-disabled gated-off swap placeholder.
+  assert.match(component, /<button[^>]*\bdisabled\b/);
+  assert.match(component, /Swap on OrahDEX — gated off/);
   const markets = await readFile(path.join(frontendSrc, "pages", "Markets.tsx"), "utf8");
   assert.match(markets, /<OfficialCoins \/>/);
 });
