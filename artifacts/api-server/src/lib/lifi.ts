@@ -346,8 +346,6 @@ export async function getLifiQuote(params: LifiQuoteParams): Promise<LifiQuote |
     const feeCostUsd  = feeCosts.reduce((s: number, f: any)  => s + parseFloat(f.amountUSD  ?? "0"), 0);
     const execTime    = parseInt(String(est.executionDuration ?? "60"), 10);
     const steps       = (raw.includedSteps ?? []).length as number;
-    const txReq       = raw.transactionRequest ?? {};
-    const approvalAddr = est.approvalAddress ?? txReq.to ?? "";
 
     return {
       id:              String(raw.id           ?? ""),
@@ -370,15 +368,12 @@ export async function getLifiQuote(params: LifiQuoteParams): Promise<LifiQuote |
       feeCostUsd,
       executionTime:   execTime,
       steps,
-      transactionRequest: {
-        to:       String(txReq.to       ?? ""),
-        data:     String(txReq.data     ?? ""),
-        value:    String(txReq.value    ?? "0"),
-        gasLimit: String(txReq.gasLimit ?? "0"),
-        chainId:  chainKeyToId(fromToken.chain),
-        from:     fromAddress,
-      },
-      approvalAddress: approvalAddr,
+      // Opaque provider calldata and the approval target are withheld
+      // (re-audit 17, R17-3), exactly as getLifiRoutes already does: a
+      // quote is indicative only until a verified, recipient-bound
+      // execution adapter exists behind the spot pilot/kill gates.
+      transactionRequest: { to: "", data: "", value: "0", gasLimit: "0", chainId: chainKeyToId(fromToken.chain), from: "" },
+      approvalAddress: "",
       transactionId:   String(raw.id ?? ""),
     };
   } catch (err: any) {

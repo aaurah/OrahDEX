@@ -116,15 +116,13 @@ test("orders schema enforces wallet+nonce uniqueness", async () => {
   assert.match(src, /uniqueIndex\("orders_wallet_nonce_uidx"\)\.on\(sql`lower\(\$\{t\.walletAddress\}\)`, t\.nonce\)/);
 });
 
-test("trade wallet settle is EVM-only and requires EVM wallet signature", async () => {
+test("trade wallet settle handler is deleted, path stays explicit 503 (R17-1)", async () => {
   const src = await read(tradePath);
 
-  assert.match(src, /const \{[^}]*walletSignature[^}]*\} = req\.body/);
-  assert.match(src, /walletAddress must be an EVM address \(0x\.\.\.\) for \/trade\/wallet\/settle\./);
-  assert.match(src, /if \(!walletSignature\)/);
-  assert.match(src, /verifyEvmSignature\(walletAddress, authMsg, walletSignature\)/);
-  assert.doesNotMatch(src, /verifyBsvWithdrawSignature\(walletAddress, walletSignature\)/);
-  assert.doesNotMatch(src, /verifySolWithdrawSignature\(walletAddress, walletSignature\)/);
+  assert.doesNotMatch(src, /router\.post\("\/trade\/wallet\/settle"/);
+  assert.doesNotMatch(src, /creditBalanceCanonical/);
+  assert.match(src, /router\.use\("\/trade\/wallet\/settle"/);
+  assert.match(src, /WALLET_SETTLE_DISABLED/);
 });
 
 test("trade router does not expose withdraw endpoints", async () => {
