@@ -20,6 +20,9 @@ const WETH_ADDRESSES: Record<number, string> = {
 const FEE_RECIPIENT = "0xEEEB1f1e14532E81151BF01355ef237AFAD47F15";
 
 async function main() {
+  // Re-audit 18 (R18-3): dry-run by default. Deploying requires
+  // ORAHDEX_CONFIRM_DEPLOY_CHAIN_ID set to the exact target chainId, so
+  // invoking this script in a shell with prod env deploys nothing.
   const [deployer] = await ethers.getSigners();
   const chainId    = (await ethers.provider.getNetwork()).chainId;
   const chainIdNum = Number(chainId);
@@ -34,6 +37,11 @@ async function main() {
     throw new Error(`No WETH address configured for chainId ${chainIdNum}. Add it to WETH_ADDRESSES.`);
   }
   console.log(`WETH: ${weth}`);
+  if (process.env.ORAHDEX_CONFIRM_DEPLOY_CHAIN_ID !== String(chainIdNum)) {
+    console.log(`\nDRY-RUN: would deploy OrahFactory + OrahRouter02 on chainId ${chainIdNum}.`);
+    console.log(`Re-run with ORAHDEX_CONFIRM_DEPLOY_CHAIN_ID=${chainIdNum} to deploy. Nothing deployed.`);
+    return;
+  }
 
   // 1. Deploy OrahFactory
   console.log("\n[1/2] Deploying OrahFactory...");

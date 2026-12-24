@@ -1,6 +1,36 @@
 import { db } from "@workspace/db";
 import { marketsTable } from "@workspace/db/schema";
 
+// Re-audit 18 (R18-3): this script WIPES the markets catalog and inserts
+// fake seed prices. Dry-run by default; a confirmed run requires
+// --confirm-seed-dex plus --expected-database <name> matching the
+// DATABASE_URL database name, so invoking it in a shell with prod env
+// deletes nothing. Database name only is compared/printed, never the URL.
+function parseSeedArgs(argv: string[]) {
+  let confirm = false;
+  let expectedDatabase: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "--confirm-seed-dex") confirm = true;
+    else if (argv[i] === "--expected-database") expectedDatabase = argv[++i];
+    else throw new Error(`Unknown argument ${argv[i]}`);
+  }
+  if (confirm && !expectedDatabase) {
+    throw new Error("--confirm-seed-dex requires --expected-database <name> from the dry-run");
+  }
+  if (!confirm && expectedDatabase !== undefined) {
+    throw new Error("--expected-database is only valid with --confirm-seed-dex");
+  }
+  return { confirm, expectedDatabase };
+}
+
+function databaseNameFromEnv(): string {
+  const url = process.env.DATABASE_URL;
+  if (!url) throw new Error("DATABASE_URL is required");
+  const name = new URL(url).pathname.replace(/^\//, "");
+  if (!name) throw new Error("DATABASE_URL has no database name");
+  return name;
+}
+
 const BSV_ETH_PRICE = 55.42 / 3415; // ≈ 0.016228 ETH per BSV
 const SPOT_MARKETS = [
   { symbol: "BSV/USDT",  base: "BSV",  quote: "USDT", price: 55.42,          change: 0, changeP: 0, vol: 18500000,    high: 55.42,          low: 55.42,          mcap: 1080000000 },
@@ -20,7 +50,8 @@ const FUTURES_MARKETS = [
 ];
 
 async function seed() {
-  console.log("Seeding DEX markets...");
+  const { confirm, expectedDatabase } = parseSeedArgs(process.argv.slice(2));
+  const databaseName = databaseNameFromEnv();
 
   const allMarkets = [
     ...SPOT_MARKETS.map((m) => ({
@@ -63,6 +94,15 @@ async function seed() {
     })),
   ];
 
+  if (!confirm) {
+    console.log(`DRY-RUN: would DELETE all markets and insert ${allMarkets.length} seed markets (fake prices) into database "${databaseName}".`);
+    console.log(`Re-run with --confirm-seed-dex --expected-database ${databaseName} to seed. Nothing deleted.`);
+    process.exit(0);
+  }
+  if (expectedDatabase !== databaseName) {
+    throw new Error(`--expected-database ${expectedDatabase} does not match DATABASE_URL database "${databaseName}". Refusing to wipe.`);
+  }
+  console.log(`Seeding DEX markets into database "${databaseName}" (wiping existing catalog)...`);
   await db.delete(marketsTable);
   await db.insert(marketsTable).values(allMarkets);
 
