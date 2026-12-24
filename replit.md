@@ -135,7 +135,7 @@ lib/
 
 ## Pointers
 
-- Ethereum mainnet orderbook escrow: `0x50ca6cebad36bddc73752ad4f0ab6401a1625ed9`
+- Ethereum mainnet orderbook escrow: `0x70109f4319d2c1e2220d3e938f6002c4db608e2d` (deployed paused 2026-12-24, block 26699492, supersedes `0x50ca6cebad36bddc73752ad4f0ab6401a1625ed9`; flags false pending final re-audit/pilot)
 - Legacy generic EVM escrow (not orderbook): `0xeE234cEb85697b64800E696699b7841e00413B4f`
 - Sepolia generic escrow (not orderbook): `0x4deb6023abD9E1C640aDa35201be8ff591d21cF2`
 - Admin `/contracts` registry is the place to store public contract addresses and verification evidence. Never store private keys, seed phrases, or API credentials there.

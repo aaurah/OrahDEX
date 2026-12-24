@@ -305,7 +305,7 @@ export function AdminFeeConfig() {
               <p className="text-sm font-semibold text-foreground mb-2">Rotated EVM Fee Recipient (new deployments only)</p>
               <p className="text-sm font-mono text-primary break-all" data-testid="text-evm-fee-recipient">0xEEEB1f1e14532E81151BF01355ef237AFAD47F15</p>
               <p className="text-xs text-muted-foreground mt-2">
-                New orderbook escrow and AMM deployments must send fees here. The existing Ethereum mainnet escrow is superseded: its immutable fee recipient is the compromised former treasury, so it must not be enabled — a new escrow deployment with this recipient is required. Existing Sepolia contracts are likewise unchanged until replaced.
+                New orderbook escrow and AMM deployments must send fees here. The previous Ethereum mainnet escrow is superseded (immutable fee recipient was the compromised former treasury). Replacement escrow 0x70109f4319d2c1e2220d3e938f6002c4db608e2d deployed paused 2026-12-24 with this recipient; escrow/matching remain disabled pending final re-audit and staged pilot. Existing Sepolia contracts are likewise unchanged until replaced.
               </p>
             </div>
           </>

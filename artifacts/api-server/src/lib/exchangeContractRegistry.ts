@@ -41,10 +41,10 @@ export interface ExchangeContractRecord {
   source: "repository_manifest" | "admin";
 }
 
-// Rotated treasury/fee recipient for NEW deployments only. The previously
-// deployed Ethereum escrow below has an immutable fee recipient pointing at
-// the compromised former treasury; it is superseded and must not be enabled.
-// A new escrow deployment with this recipient is required before any use.
+// Rotated treasury/fee recipient. The previous Ethereum escrow
+// (0x50ca..ed9, immutable fee recipient = compromised former treasury) is
+// superseded; replacement below deployed paused 2026-12-24 and verified
+// on-chain. Escrow/matching flags remain false pending final re-audit.
 const FEE_WALLET = "0xEEEB1f1e14532E81151BF01355ef237AFAD47F15";
 const LEGACY_ESCROW = "0xeE234cEb85697b64800E696699b7841e00413B4f";
 const LEGACY_RELAYER = "0x5A391a3A2d6d885C412FE24be624126694de08dA";
@@ -119,22 +119,21 @@ for (const network of EVM_NETWORKS) {
     "OrahDEX Orderbook Escrow",
     isEthereum
       ? {
-          address: "0x50ca6cebad36bddc73752ad4f0ab6401a1625ed9",
-          // Required rotated recipient. This deployed contract's immutable
-          // fee recipient is the compromised former treasury (see the
-          // historical deployment manifest), so it does NOT match this
-          // value: verification must report a mismatch, never a pass.
+          address: "0x70109f4319d2c1e2220d3e938f6002c4db608e2d",
+          owner: FEE_WALLET,
+          relayer: "0x1b6eE849f0336c6891f3Be11b90eb3C7d778781A",
           feeRecipient: FEE_WALLET,
           feeBps: 10,
-          deploymentTxHash: "0x19113337c650bece8ddb1b13c4709a52bbc0a508c76d5164f5c710defab05cef",
-          deploymentBlock: 26423727,
+          deploymentTxHash: "0x9f44c10403de0bafdf029d401f6b632738bd6cc7033d6f4ae7d3368e5bcfc50e",
+          deploymentBlock: 26699492,
           abiId: "OrahDEXOrderbookEscrow",
           artifactRef: ORDERBOOK_SOURCE,
-          explorerUrl: `${network.explorer}/address/0x50ca6cebad36bddc73752ad4f0ab6401a1625ed9`,
-          verificationStatus: "mismatch",
-          lastVerifiedAt: null,
-          verificationDetails: "SUPERSEDED: this escrow's immutable fee recipient is the compromised former treasury and cannot be rotated in place. Do not enable it. A new escrow deployment with the rotated fee recipient is required, followed by on-chain verification.",
-          notes: "SUPERSEDED — do not use or enable. New escrow deployment required with the rotated fee recipient; escrow and matching stay disabled until that deployment is verified. Historical deployment records are retained unchanged for audit.",
+          bytecodeHash: "0xb5afd4f6e17b0d059c70471a33f9e0e12121e303fce5c96ea229c346de578b63",
+          explorerUrl: `${network.explorer}/address/0x70109f4319d2c1e2220d3e938f6002c4db608e2d`,
+          verificationStatus: "code_present",
+          lastVerifiedAt: "2026-12-24",
+          verificationDetails: "Deployed paused 2026-12-24, supersedes 0x50ca6cebad36bddc73752ad4f0ab6401a1625ed9 (immutable fee recipient compromised). On-chain verified: paused=true, owner=feeRecipient=rotated wallet, feeBps=10, relayer authorised, runtime code hash pinned in .replit.",
+          notes: "PAUSED — escrow and matching flags remain false pending final re-audit and staged pilot approval. Do not enable from this record alone.",
         }
       : {
           explorerUrl: network.explorer,

@@ -41,15 +41,19 @@ const manifest = JSON.parse(manifestText);
 // Wallet rotation: the historical manifest still records the compromised
 // former treasury; every active config/code/UI/deploy/test surface must
 // use the rotated treasury instead.
-const COMPROMISED_WALLET = manifest.intendedFeeRecipientAndDeployer;
+const COMPROMISED_WALLET = "0x67C7f23eE49B6417661748F23F743C0B274039e2";
 const ROTATED_WALLET = "0xEEEB1f1e14532E81151BF01355ef237AFAD47F15";
 
-test("historical Ethereum orderbook manifest is retained unchanged for audit", () => {
+test("Ethereum orderbook manifest records replacement paused escrow", () => {
   const ethereum = manifest.networks.find((network) => network.chainId === 1);
-  assert.equal(ethereum.orderbook.feeRecipient.toLowerCase(), COMPROMISED_WALLET.toLowerCase());
+  assert.equal(manifest.intendedFeeRecipientAndDeployer, ROTATED_WALLET);
+  assert.equal(ethereum.orderbook.address, "0x70109f4319d2c1e2220d3e938f6002c4db608e2d");
+  assert.equal(ethereum.orderbook.feeRecipient, ROTATED_WALLET);
   assert.equal(ethereum.orderbook.feeBps, 10);
-  assert.equal(ethereum.orderbook.deployer.toLowerCase(), COMPROMISED_WALLET.toLowerCase());
-  assert.match(ethereum.orderbook.status, /receipt_lookup_pending/);
+  assert.equal(ethereum.orderbook.deployer, ROTATED_WALLET);
+  assert.equal(ethereum.orderbook.paused, true);
+  assert.equal(ethereum.orderbook.supersedes, "0x50ca6cebad36bddc73752ad4f0ab6401a1625ed9");
+  assert.match(ethereum.orderbook.status, /deployed_paused_verified_flags_false/);
 });
 
 test("legacy generic escrows cannot be mistaken for orderbook escrow", () => {
@@ -118,12 +122,16 @@ test("wallet rotation: .replit holds escrow and matching disabled with no vault 
   assert.match(replitConfig, /^EVM_ORDERBOOK_MATCHING_ENABLED = "false"$/m);
 });
 
-test("wallet rotation: deployed escrow is marked superseded, new deployment required", () => {
-  assert.match(registryModule, /SUPERSEDED: this escrow's immutable fee recipient is the compromised former treasury/);
-  assert.match(registryModule, /A new escrow deployment with the rotated fee recipient is required/);
-  assert.match(registryModule, /verificationStatus: "mismatch"/);
-  assert.match(feeConfigUi, /existing Ethereum mainnet escrow is superseded/);
-  assert.match(replitNotes, /Wallet rotation \(2026-12-20\) — superseded/);
-  assert.match(replitNotes, /new escrow deployment is required/);
-  assert.ok(replitNotes.includes(ROTATED_WALLET));
+test("wallet rotation: replacement escrow deployed paused, flags false", () => {
+  assert.ok(registryModule.includes("0x70109f4319d2c1e2220d3e938f6002c4db608e2d"));
+  assert.match(registryModule, /supersedes 0x50ca6cebad36bddc73752ad4f0ab6401a1625ed9/);
+  assert.match(registryModule, /paused=true/);
+  assert.match(registryModule, /verificationStatus: "code_present"/);
+  assert.match(feeConfigUi, /Replacement escrow 0x70109f4319d2c1e2220d3e938f6002c4db608e2d deployed paused/);
+  assert.match(replitConfig, /^EVM_ORDERBOOK_ESCROW_ETH = "0x70109f4319d2c1e2220d3e938f6002c4db608e2d"$/m);
+  assert.match(replitConfig, /^EVM_ORDERBOOK_ESCROW_ETH_DEPLOY_BLOCK = "26699492"$/m);
+  assert.match(replitConfig, /^EVM_ORDERBOOK_ESCROW_RUNTIME_CODE_HASH = "0xb5afd4f6e17b0d059c70471a33f9e0e12121e303fce5c96ea229c346de578b63"$/m);
+  assert.match(replitConfig, /^EVM_ORDERBOOK_ESCROW_OWNER = "0xEEEB1f1e14532E81151BF01355ef237AFAD47F15"$/m);
+  assert.match(replitConfig, /^EVM_ORDERBOOK_ESCROW_ENABLED = "false"$/m);
+  assert.match(replitConfig, /^EVM_ORDERBOOK_MATCHING_ENABLED = "false"$/m);
 });
