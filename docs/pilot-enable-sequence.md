@@ -38,13 +38,21 @@ secrets to avoid confusion; the relayer key secret
 
 1. Merge the production-env PR; re-sync Replit workspace; publish.
    Verify `/api/health` ok.
-2. Verify readiness (`/api/trading/readiness?symbol=A8/ETH`):
+2. Verify readiness with the owner wallet supplied
+   (`/api/trading/readiness?symbol=A8/ETH&walletChainId=1&walletAddress=<owner>`):
    trading/escrow/matching enabled, kill switch off, escrow
-   interface verified; relayer reason should be `escrow_paused`
-   (relayer readiness is only checked after the escrow unpauses).
+   interface verified, `pilotEligible=true`, `walletEligible=true`,
+   `canPlaceLimit=false`, and placeability/relayer reason
+   `escrow_paused` (relayer readiness is only checked after the escrow
+   unpauses). No-wallet and non-allowlisted-wallet readiness must also
+   report `canPlaceLimit=false`. Public provider-swap execution must
+   return `503 PROVIDER_SWAP_EXECUTION_DISABLED` without creating an
+   order; quotes/status remain read-only comparison surfaces.
 3. Owner unpauses escrow (owner-signed transaction, separate step).
 4. Re-verify readiness: `relayerGasReady=true`, A8/ETH route
-   available, pilot admits only A8/ETH + allowlisted wallet.
+   available, owner-wallet `canPlaceLimit=true`, and wrong-pair,
+   wrong-wallet and over-cap preflight all reject before any lock.
+   Readiness does not check order size (`orderSizeChecked=false`).
 5. First trade: one small A8/ETH limit order from the owner wallet,
    inside the 0.01 ETH cap; verify lock, match, settlement, fee to
    owner wallet, and refund path on a cancelled order.
@@ -56,8 +64,11 @@ secrets to avoid confusion; the relayer key secret
 ## Halt / rollback
 
 - Emergency: `[userenv.production]` `TRADING_KILL_SWITCH="true"` +
-  publish halts trading, matching and settlement admission. Owner
-  can also re-pause escrow immediately on-chain.
+  publish halts spot trading, deposit crediting, withdrawals and
+  recovery discovery/activation. Public provider-swap execution stays
+  separately hard-disabled in code. Owner can also re-pause escrow
+  immediately on-chain. Signed Stripe paid-order fulfilment is a
+  separate provider surface and is not halted by this switch.
 - Full rollback: remove the five `[userenv.production]` overrides
   (shared flags-off/kill-on apply again), republish. Caps/allowlists
   may stay; they only restrict.

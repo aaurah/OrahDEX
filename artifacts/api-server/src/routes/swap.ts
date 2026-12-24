@@ -18,6 +18,7 @@ import { getBestExternalQuote, type ExternalVenue } from "../lib/metaRouter.js";
 import { createCNExchange, getCNExchange } from "../lib/changenow.js";
 import { createSXExchange, getSXExchange }  from "../lib/stealthex.js";
 import { createChangellyExchange, getChangellyExchange } from "../lib/changelly.js";
+import { providerSwapExecutionDecision } from "../lib/spotTradingFlags.mjs";
 
 const router: IRouter = Router();
 
@@ -193,6 +194,16 @@ router.post("/swap/multi-quote", async (req, res) => {
 //   source: "internal" | "letsexchange" | "split"
 //   For split: { internal: { ... }, external: { ... } }
 router.post("/swap/execute", async (req, res) => {
+  const providerDecision = providerSwapExecutionDecision();
+  if (!providerDecision.allowed) {
+    res.status(503).json({
+      code: providerDecision.code,
+      error: providerDecision.error,
+      orderCreated: providerDecision.orderCreated,
+      retrySafe: providerDecision.retrySafe,
+    });
+    return;
+  }
   const {
     assetIn, assetOut, amountIn,
     withdrawal, networkFrom, networkTo, withdrawal_extra_id,

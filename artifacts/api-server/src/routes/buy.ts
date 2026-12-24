@@ -35,6 +35,7 @@ import { marketsTable, leSwapsTable } from "@workspace/db/schema";
 import { or, eq, and } from "drizzle-orm";
 import { leRequest, AFFILIATE_ID, getCachedLEPrices } from "../lib/lePriceCache.js";
 import { logger } from "../lib/logger.js";
+import { providerSwapExecutionDecision } from "../lib/spotTradingFlags.mjs";
 
 const router: IRouter = Router();
 
@@ -223,6 +224,16 @@ router.post("/buy/quote", async (req, res) => {
  *   deposit_extra_id, withdrawal_amount, expiration_time, etc.
  */
 router.post("/buy/execute", async (req, res) => {
+  const providerDecision = providerSwapExecutionDecision();
+  if (!providerDecision.allowed) {
+    res.status(503).json({
+      code: providerDecision.code,
+      error: providerDecision.error,
+      orderCreated: providerDecision.orderCreated,
+      retrySafe: providerDecision.retrySafe,
+    });
+    return;
+  }
   const {
     coinToSpend, coinToBuy, amountToSpend,
     // Native-only

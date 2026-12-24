@@ -16,7 +16,7 @@ import {
   evaluateEthereumOrderbookReadiness,
   resolvePairNetworkIdentity,
 } from "../lib/tradingReadinessPolicy.js";
-import { spotReadinessStatus, spotGateDecision, spotPilotDecision } from "../lib/spotTradingFlags.mjs";
+import { spotReadinessStatus, spotPilotDecision, pilotReadinessEligibility } from "../lib/spotTradingFlags.mjs";
 import { unverifiedMoneyPathStatus } from "../lib/unverifiedMoneyPaths.mjs";
 
 const router = Router();
@@ -143,6 +143,16 @@ router.get(["/trading/readiness", "/order-engine/status"], async (req, res) => {
     return;
   }
 
+  const rawWalletAddress = req.query.walletAddress;
+  const walletAddress = typeof rawWalletAddress === "string" && rawWalletAddress.trim()
+    ? rawWalletAddress.trim()
+    : null;
+  if (rawWalletAddress != null && rawWalletAddress !== "" &&
+      (!walletAddress || !/^0x[0-9a-fA-F]{40}$/.test(walletAddress))) {
+    res.status(400).json({ error: "walletAddress must be a valid EVM address." });
+    return;
+  }
+
   try {
     const [market] = await db
       .select({
@@ -240,13 +250,73 @@ router.get(["/trading/readiness", "/order-engine/status"], async (req, res) => {
       expectedAssets: [base, quote],
       verifiedEthereumAssets: ethereumAssets,
     });
-    const canPlaceEthereumLimit =
-      // Tranche 3B: readiness must not claim orders can be placed while
-      // the spot trading flag is off or the kill switch is active.
-      spotGateDecision("trading", process.env).allowed &&
-      ethereumOrderbook.available &&
-      ethereumOrderbook.walletCompatible &&
-      walletChainId === 1;
+    const spotPilot = spotPilotDecision(process.env);
+    const pilotEligibility = pilotReadinessEligibility(
+      { symbol, walletAddress },
+      process.env,
+    );
+    const routeAvailable = ethereumOrderbook.available;
+    const escrowReason = escrowConfig.available
+      ? null
+      : "reason" in escrowConfig
+        ? escrowConfig.reason
+        : "escrow_not_verified";
+    const placeability = (() => {
+      const base = { orderSizeChecked: false as const };
+      if (pairIdentity.state !== "verified") {
+        return { ...base, state: "pair_unverified", code: "PAIR_IDENTITY_UNVERIFIED", reason: pairIdentity.reason };
+      }
+      if (!spotPilot.allowed) {
+        return { ...base, state: "pilot_unavailable", code: spotPilot.code, reason: spotPilot.error };
+      }
+      if (!pilotEligibility.pairAllowed) {
+        return { ...base, state: "pair_not_in_rollout", code: pilotEligibility.code, reason: pilotEligibility.error };
+      }
+      if (pilotEligibility.walletAllowed === null) {
+        return { ...base, state: "wallet_required", code: pilotEligibility.code, reason: pilotEligibility.error };
+      }
+      if (pilotEligibility.walletAllowed !== true) {
+        return { ...base, state: "wallet_not_in_rollout", code: pilotEligibility.code, reason: pilotEligibility.error };
+      }
+      if (walletChainId !== 1) {
+        return {
+          ...base,
+          state: "wallet_chain_required",
+          code: "WALLET_CHAIN_REQUIRED",
+          reason: "Connect the allowlisted pilot wallet on Ethereum mainnet (chain ID 1).",
+        };
+      }
+      if (!matcherEnabled || !escrowEnabled) {
+        return {
+          ...base,
+          state: "activation_disabled",
+          code: !matcherEnabled ? "matching_disabled" : "escrow_disabled",
+          reason: !matcherEnabled
+            ? "Ethereum wallet order matching is disabled or paused by admin."
+            : "Ethereum wallet escrow is disabled or paused by admin.",
+        };
+      }
+      if (!escrowConfig.available) {
+        return {
+          ...base,
+          state: "escrow_unavailable",
+          code: escrowReason,
+          reason: escrowReason === "escrow_paused"
+            ? "Ethereum escrow settlement is paused by the contract owner. New orders are disabled; cancellation remains available."
+            : "Ethereum escrow and relayer readiness did not pass. New orders are disabled.",
+        };
+      }
+      if (!routeAvailable || !ethereumOrderbook.walletCompatible) {
+        return { ...base, state: "route_unavailable", code: "ROUTE_UNAVAILABLE", reason: ethereumOrderbook.reason };
+      }
+      return {
+        ...base,
+        state: "eligible",
+        code: null,
+        reason: "Allowlisted pilot wallet and pair are eligible subject to preflight order-size, signature, funding-lock and final server checks.",
+      };
+    })();
+    const canPlaceEthereumLimit = placeability.state === "eligible";
 
     const evmNetworks = Object.values(EVM_CHAINS)
       .sort((left, right) => left.chainId - right.chainId)
@@ -275,16 +345,12 @@ router.get(["/trading/readiness", "/order-engine/status"], async (req, res) => {
       spotFlags: spotReadinessStatus(process.env),
       // Re-audit 15 A1 hard-disabled surfaces (env cannot re-enable).
       unverifiedPaths: unverifiedMoneyPathStatus(process.env),
-      spotPilot: spotPilotDecision(process.env),
+      spotPilot,
       activation: {
         matcherEnabled,
         escrowEnabled,
         relayerGasReady,
-        relayerReason: escrowConfig.available
-          ? null
-          : "reason" in escrowConfig
-            ? escrowConfig.reason
-            : "escrow_not_verified",
+        relayerReason: escrowReason,
         relayerStatus: escrowConfig.relayerStatus,
         mainnetRpcVerified: ethereumRpcVerified,
         escrowInterfaceVerified: deployedEscrow.available,
@@ -300,8 +366,15 @@ router.get(["/trading/readiness", "/order-engine/status"], async (req, res) => {
       routes: {
         ethereumWalletOrderbook: {
           ...ethereumOrderbook,
+          // Backward-compatible route availability, not permission for the
+          // connected wallet to place. Strict eligibility is canPlaceLimit.
+          available: routeAvailable,
+          routeAvailable,
+          pilotEligible: pilotEligibility.pilotAllowed && pilotEligibility.pairAllowed,
+          walletEligible: pilotEligibility.walletAllowed,
+          placeability,
           chainId: 1,
-          feeBps: ethereumOrderbook.available ? deployedEscrow.feeBps : null,
+          feeBps: routeAvailable ? deployedEscrow.feeBps : null,
           assets: ethereumAssets.filter(Boolean),
           canPlaceLimit: canPlaceEthereumLimit,
           immediateLiquidity: escrowOrderCount > 0,
@@ -311,12 +384,11 @@ router.get(["/trading/readiness", "/order-engine/status"], async (req, res) => {
         },
         walletToWalletOrderbook: {
           available: canPlaceEthereumLimit,
+          routeAvailable,
           route: canPlaceEthereumLimit ? "ethereum-mainnet-orderbook" : null,
           chainId: canPlaceEthereumLimit ? 1 : null,
-          feeBps: ethereumOrderbook.available ? deployedEscrow.feeBps : null,
-          reason: pairIdentity.state !== "verified"
-            ? pairIdentity.reason
-            : ethereumOrderbook.reason,
+          feeBps: routeAvailable ? deployedEscrow.feeBps : null,
+          reason: placeability.reason,
         },
         orderbook: {
           state: bookObservation,
@@ -329,12 +401,12 @@ router.get(["/trading/readiness", "/order-engine/status"], async (req, res) => {
               : "Orderbook ingestion could not be verified.",
         },
         providerSwap: {
-          state: providerMarket ? "quote-required" : "separate-route",
+          state: "execution-disabled",
           available: false,
           orderbookLiquidity: false,
           reason: providerMarket
-            ? "A fresh third-party quote must be obtained in the separate swap flow; a provider market listing is not executable orderbook depth."
-            : "Provider swaps are separate from orderbook settlement and must be confirmed by their own live quote.",
+            ? "Provider quotes may be shown for comparison, but provider swap execution is hard-disabled and is not executable orderbook depth."
+            : "Provider swap execution is hard-disabled; quotes and existing-order status do not create executable depth.",
         },
         crossChainOrderbook: {
           available: false,

@@ -1,5 +1,10 @@
 export interface TradingReadinessResponse {
   symbol: string;
+  spotPilot?: {
+    allowed: boolean;
+    code: string | null;
+    error: string | null;
+  };
   pairIdentity: {
     state: "verified" | "unresolved" | "not_listed";
     canonicalNetwork: { family: "evm"; chainId: 1; name: "Ethereum" } | null;
@@ -27,6 +32,15 @@ export interface TradingReadinessResponse {
   routes: {
     ethereumWalletOrderbook: {
       available: boolean;
+      routeAvailable?: boolean;
+      pilotEligible?: boolean;
+      walletEligible?: boolean | null;
+      placeability?: {
+        state: string;
+        code: string | null;
+        reason: string;
+        orderSizeChecked: boolean;
+      };
       walletCompatible: boolean;
       reason: string;
       checks: Record<string, boolean>;
@@ -38,6 +52,7 @@ export interface TradingReadinessResponse {
     };
     walletToWalletOrderbook: {
       available: boolean;
+      routeAvailable?: boolean;
       route: string | null;
       chainId: number | null;
       feeBps: number | null;
@@ -158,8 +173,36 @@ export function getEthereumOrderbookBlockerMessage(
   }
 
   const activation = readiness.activation;
-  if (!activation) {
+  const route = readiness.routes?.ethereumWalletOrderbook;
+  if (!activation || !route || !readiness.spotPilot ||
+      typeof readiness.spotPilot.allowed !== "boolean" ||
+      typeof route.routeAvailable !== "boolean" ||
+      typeof route.pilotEligible !== "boolean" ||
+      !(route.walletEligible === null || typeof route.walletEligible === "boolean") ||
+      !route.placeability || route.placeability.orderSizeChecked !== false ||
+      typeof route.canPlaceLimit !== "boolean") {
     return "Ethereum orderbook readiness could not be verified. New wallet-funded orders are disabled.";
+  }
+  if (readiness.pairIdentity.state !== "verified") {
+    return "No verified wallet-orderbook escrow settlement and refund/recovery path for this pair or network.";
+  }
+  if (!readiness.spotPilot.allowed) {
+    return formatOrderbookReason(
+      route.placeability.reason || readiness.spotPilot.error,
+      "The staged Ethereum pilot is not available. New wallet-funded orders are disabled.",
+    );
+  }
+  if (!route.pilotEligible) {
+    return formatOrderbookReason(
+      route.placeability.reason,
+      "This pair is not in the current Ethereum pilot rollout.",
+    );
+  }
+  if (route.walletEligible === null) {
+    return "Connect the allowlisted pilot wallet on Ethereum mainnet to place an order.";
+  }
+  if (route.walletEligible !== true) {
+    return "This wallet is not in the current Ethereum pilot rollout.";
   }
   if (!activation.matcherEnabled) {
     return "Ethereum wallet order matching is disabled or paused by admin.";
@@ -196,18 +239,22 @@ export function getEthereumOrderbookBlockerMessage(
     return "Ethereum relayer or gas reserve readiness check did not pass.";
   }
 
-  const route = readiness.routes.ethereumWalletOrderbook;
   if (
-    readiness.pairIdentity.state !== "verified" ||
     route.checks.activePricedPair === false ||
     route.checks.canonicalTokenContractsAndDecimals === false
   ) {
     return "No verified wallet-orderbook escrow settlement and refund/recovery path for this pair or network.";
   }
-  if (!route.available || !route.walletCompatible) {
+  if (!route.routeAvailable || !route.available || !route.walletCompatible) {
     return formatOrderbookReason(
-      route.reason,
+      route.placeability.reason || route.reason,
       "No verified wallet-orderbook escrow settlement and refund/recovery path for this pair or network.",
+    );
+  }
+  if (!route.canPlaceLimit) {
+    return formatOrderbookReason(
+      route.placeability.reason,
+      "This wallet cannot place an Ethereum pilot order yet.",
     );
   }
   return null;

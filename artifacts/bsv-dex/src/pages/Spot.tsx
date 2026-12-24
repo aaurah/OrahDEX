@@ -272,12 +272,11 @@ export function SpotTrading() {
   const canCheckEthereumOrderbook =
     isEvmWallet &&
     !!address;
-  const tradingReadinessQuery = useTradingReadiness(
-    API_BASE,
-    symbol,
+  const tradingReadinessQuery = useTradingReadiness(API_BASE, symbol, {
     walletChainId,
-    canCheckEthereumOrderbook,
-  );
+    walletAddress: address,
+    enabled: canCheckEthereumOrderbook,
+  });
   const tradingReadinessBlocker = getEthereumOrderbookBlockerMessage(
     tradingReadinessQuery.data,
     walletChainId,
@@ -319,6 +318,8 @@ export function SpotTrading() {
       ? cloudflareBlocker === null
       : !tradingReadinessQuery.isError &&
         tradingReadinessQuery.data?.routes.ethereumWalletOrderbook.available === true &&
+        tradingReadinessQuery.data.routes.ethereumWalletOrderbook.routeAvailable === true &&
+        tradingReadinessQuery.data.routes.ethereumWalletOrderbook.canPlaceLimit === true &&
         tradingReadinessQuery.data.routes.ethereumWalletOrderbook.walletCompatible === true &&
         tradingReadinessBlocker === null);
 

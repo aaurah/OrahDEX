@@ -1,4 +1,4 @@
-export type SpotCapability = "trading" | "depositCrediting" | "withdrawals";
+export type SpotCapability = "trading" | "depositCrediting" | "withdrawals" | "providerSwapExecution";
 
 export interface SpotGateDecision {
   allowed: boolean;
@@ -65,4 +65,21 @@ export function planExecutionCappedFill(
   headroomNotional: string;
 };
 export function spotPilotDecision(env?: Record<string, string | undefined>): { allowed: boolean; code: string | null; error: string | null };
+export function providerSwapExecutionDecision(): {
+  allowed: boolean;
+  code: string;
+  error: string;
+  orderCreated: boolean;
+  retrySafe: boolean;
+};
+export function pilotReadinessEligibility(
+  input?: { symbol?: unknown; walletAddress?: unknown },
+  env?: Record<string, string | undefined>,
+): {
+  pilotAllowed: boolean;
+  pairAllowed: boolean;
+  walletAllowed: boolean | null;
+  code: string | null;
+  error: string | null;
+};
 export function escrowPilotAdmission(input?: { walletSourceClaim?: unknown; isEvmAddress?: unknown; orderType?: unknown; chainId?: unknown; hasLockTxHash?: unknown }): { allowed: boolean; code: string | null; error: string | null };

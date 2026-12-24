@@ -483,12 +483,11 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   const canCheckEthereumOrderbook =
     isEvm &&
     !isFutures;
-  const tradingReadinessQuery = useTradingReadiness(
-    `${BASE}/api`,
-    symbol,
+  const tradingReadinessQuery = useTradingReadiness(`${BASE}/api`, symbol, {
     walletChainId,
-    canCheckEthereumOrderbook && !!address,
-  );
+    walletAddress: address,
+    enabled: canCheckEthereumOrderbook && !!address,
+  });
   const tradingReadinessBlocker = getEthereumOrderbookBlockerMessage(
     tradingReadinessQuery.data,
     walletChainId,
@@ -511,6 +510,8 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       ? cloudflareBlocker === null
       : !tradingReadinessQuery.isError &&
         tradingReadinessQuery.data?.routes.ethereumWalletOrderbook.available === true &&
+        tradingReadinessQuery.data.routes.ethereumWalletOrderbook.routeAvailable === true &&
+        tradingReadinessQuery.data.routes.ethereumWalletOrderbook.canPlaceLimit === true &&
         tradingReadinessQuery.data.routes.ethereumWalletOrderbook.walletCompatible === true &&
         tradingReadinessBlocker === null);
   const walletOrderbookViewOnly =

@@ -21,7 +21,12 @@ export function TradingRouteReadiness({
   walletChainId,
   compact = false,
 }: TradingRouteReadinessProps) {
-  const query = useTradingReadiness(apiBase, symbol, walletChainId, Boolean(symbol), 60_000);
+  const query = useTradingReadiness(apiBase, symbol, {
+    walletChainId,
+    walletAddress,
+    enabled: Boolean(symbol),
+    refetchIntervalMs: 60_000,
+  });
 
   const boxClass = compact
     ? "rounded-lg border border-border bg-background/70 px-2.5 py-2 text-[10px]"
@@ -57,12 +62,12 @@ export function TradingRouteReadiness({
     ? getEthereumOrderbookBlockerMessage(query.data, walletChainId, query.isError)
     : null;
   const currentWalletStatus = readinessBlocker ??
-    (walletToWalletOrderbook.available
-      ? "Wallet-to-wallet escrow is available for this pair on Ethereum mainnet."
-      : ethereumWalletOrderbook.available && connectedWalletOnOtherNetwork
-        ? `This pair has an Ethereum route, but the connected wallet is on ${networkName}. OrahDEX will not switch it.`
-        : ethereumWalletOrderbook.available
-          ? "Ethereum escrow is available for this pair; connect and verify a wallet on Ethereum mainnet."
+    (walletToWalletOrderbook.available && ethereumWalletOrderbook.canPlaceLimit
+      ? "This allowlisted pilot wallet can place a limit order for this pair on Ethereum mainnet, subject to preflight caps."
+      : ethereumWalletOrderbook.routeAvailable && connectedWalletOnOtherNetwork
+        ? `This pair has an Ethereum pilot route, but the connected wallet is on ${networkName}. OrahDEX will not switch it.`
+        : ethereumWalletOrderbook.routeAvailable
+          ? "Ethereum pilot route is available for this pair; connect the allowlisted pilot wallet on Ethereum mainnet."
           : "No verified wallet-to-wallet orderbook route is available for this pair.");
   const accountLabel = walletAddress
     ? `${walletAddress.slice(0, 8)}…${walletAddress.slice(-6)}`

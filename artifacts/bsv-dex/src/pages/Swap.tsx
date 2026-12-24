@@ -1822,6 +1822,10 @@ function BuyCryptoPanel({
   };
 
   const handleBuy = async () => {
+    if (true as boolean) {
+      setExecErr("Provider swap execution is disabled. Quotes are shown for comparison only; no provider order or deposit address will be created.");
+      return;
+    }
     if (!amount || !quote || executing) return;
 
     // Native route requires logged-in wallet address
@@ -1896,8 +1900,9 @@ function BuyCryptoPanel({
   };
 
   const isLE     = quote?.route === "letsexchange";
-  const canBuy   = !!amount && parseFloat(amount) > 0 && !!quote && !executing;
-  const leReady  = isLE && withdrawal.trim().length >= 10;
+  const providerExecutionDisabled = true as boolean;
+  const canBuy   = !providerExecutionDisabled && !!amount && parseFloat(amount) > 0 && !!quote && !executing;
+  const leReady  = !providerExecutionDisabled && isLE && withdrawal.trim().length >= 10;
 
   return (
     <div className="rounded-2xl border border-border bg-card shadow-lg space-y-3 p-4">
@@ -2177,7 +2182,11 @@ function BuyCryptoPanel({
       {/* ─ CTA button ─ */}
       {!result && (
         <>
-          {coinToBuy === coinToSpend ? (
+          {providerExecutionDisabled ? (
+            <button disabled className="w-full py-3.5 rounded-xl font-bold text-sm bg-muted text-muted-foreground cursor-not-allowed">
+              Provider execution disabled — quotes only
+            </button>
+          ) : coinToBuy === coinToSpend ? (
             <button disabled className="w-full py-3.5 rounded-xl font-bold text-sm bg-muted text-muted-foreground cursor-not-allowed">
               Select different coins
             </button>
@@ -2226,7 +2235,7 @@ function BuyCryptoPanel({
       )}
 
       <p className="text-[11px] text-muted-foreground/50 text-center">
-        {isLE ? "Cross-chain · Provider routes · Best-rate routing" : "Instant settlement · 0.3% fee · Uses OrahDEX balance"}
+        Provider execution disabled · Quotes and existing-order status only
       </p>
     </div>
   );

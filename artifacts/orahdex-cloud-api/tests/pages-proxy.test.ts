@@ -253,45 +253,35 @@ test("Pages proxy forwards swap route checks to the active API", async () => {
   assert.deepEqual(await response.json(), { source: "letsexchange" });
 });
 
-test("Pages proxy forwards explicit swap creation requests to the active API", async () => {
-  let capturedPath = "";
-  let capturedBody = "";
-  let capturedOrigin = "";
-  globalThis.fetch = async (input, init) => {
-    const upstream = new URL(String(input));
-    capturedPath = upstream.pathname;
-    capturedOrigin = upstream.origin;
-    capturedBody = await new Response(init?.body).text();
-    return new Response('{"transaction_id":"swap-123"}', {
-      status: 201,
-      headers: { "content-type": "application/json" },
-    });
+test("Pages proxy hard-disables provider swap creation without calling upstream", async () => {
+  let upstreamCalled = false;
+  globalThis.fetch = async () => {
+    upstreamCalled = true;
+    return new Response("unexpected", { status: 201 });
   };
 
-  const body = {
-    coin_from: "BTC",
-    coin_to: "ETH",
-    network_from: "BTC",
-    network_to: "ETH",
-    deposit_amount: 0.01,
-    withdrawal: "0x1111111111111111111111111111111111111111",
-    best_venue: "changenow",
-  };
-  const response = await onRequest({
-    request: new Request(
-      "https://orahdex-preview.pages.dev/api/letsexchange/exchange",
-      {
+  for (const path of [
+    "/api/letsexchange/exchange",
+    "/api/swap/execute",
+    "/api/buy/execute",
+    "/api/external-swap/execute",
+    "/api/LETSEXCHANGE/EXCHANGE/",
+    "/api//buy//execute",
+  ]) {
+    const response = await onRequest({
+      request: new Request(`https://orahdex-preview.pages.dev${path}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
-      },
-    ),
-  });
-
-  assert.equal(response.status, 201);
-  assert.equal(capturedOrigin, "https://orah-dex.replit.app");
-  assert.equal(capturedPath, "/api/letsexchange/exchange");
-  assert.deepEqual(JSON.parse(capturedBody), body);
+        body: JSON.stringify({ coin_from: "BTC", coin_to: "ETH" }),
+      }),
+    });
+    assert.equal(response.status, 503, path);
+    const body = await response.json() as Record<string, unknown>;
+    assert.equal(body.code, "PROVIDER_SWAP_EXECUTION_DISABLED", path);
+    assert.equal(body.orderCreated, false, path);
+    assert.equal(body.retrySafe, true, path);
+  }
+  assert.equal(upstreamCalled, false);
 });
 
 test("Pages proxy loads swap status from the active API", async () => {

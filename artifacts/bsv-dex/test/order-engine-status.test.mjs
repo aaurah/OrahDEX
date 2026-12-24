@@ -16,10 +16,13 @@ const safety = ["ethereumMainnet", "sameChainCounterparty", "activePricedPair", 
 function fixture() {
   return {
     symbol: "A8/ETH",
+    spotPilot: { allowed: true, code: null, error: null },
     activation: Object.fromEntries(gates.map(key => [key, true])),
     pairIdentity: { state: "verified", canonicalNetwork: { chainId: 1 } },
     routes: { ethereumWalletOrderbook: {
-      available: true, canPlaceLimit: true, walletCompatible: true, immediateLiquidity: false,
+      available: true, routeAvailable: true, pilotEligible: true, walletEligible: null,
+      placeability: { state: "wallet_required", code: "PILOT_WALLET_REQUIRED", reason: "Connect allowlisted wallet.", orderSizeChecked: false },
+      canPlaceLimit: false, walletCompatible: true, immediateLiquidity: false,
       checks: Object.fromEntries(safety.map(key => [key, true])),
     } },
   };
@@ -30,6 +33,7 @@ test("ready describes explicit route capability without inventing liquidity or f
   assert.equal(result.status, "ready");
   assert.match(result.detail, /A8\/ETH/);
   assert.match(result.detail, /No immediate customer liquidity/);
+  assert.match(result.detail, /allowlisted pilot wallet/);
   assert.match(result.detail, /Other pairs require their own checks/);
 });
 for (const key of gates) {
@@ -59,7 +63,9 @@ test("wrong network, unverified identity or unavailable submission disables rout
   for (const mutate of [
     data => { data.pairIdentity.canonicalNetwork.chainId = 8453; },
     data => { data.pairIdentity.state = "unresolved"; },
-    data => { data.routes.ethereumWalletOrderbook.canPlaceLimit = false; },
+    data => { data.routes.ethereumWalletOrderbook.routeAvailable = false; },
+    data => { data.routes.ethereumWalletOrderbook.pilotEligible = false; },
+    data => { data.spotPilot.allowed = false; },
   ]) {
     const data = fixture(); mutate(data);
     assert.equal(getOrderEngineStatus(data).status, "disabled");
@@ -92,4 +98,13 @@ test("Cloudflare readiness is scoped to chain one and the configured pair", () =
   assert.equal(getOrderEngineStatus({ ...config, supportedPairs: [] }).status, "disabled");
   assert.equal(getOrderEngineStatus({ ...config, blockers: [{ code: "mainnet_not_approved", message: "Not approved" }] }).status, "disabled");
   assert.equal(getOrderEngineStatus({ ...config, available: undefined }).status, "unknown");
+});
+
+
+test("public status does not require a wallet-specific canPlaceLimit", () => {
+  const data = fixture();
+  assert.equal(data.routes.ethereumWalletOrderbook.canPlaceLimit, false);
+  assert.equal(getOrderEngineStatus(data).status, "ready");
+  delete data.spotPilot;
+  assert.equal(getOrderEngineStatus(data).status, "unknown");
 });

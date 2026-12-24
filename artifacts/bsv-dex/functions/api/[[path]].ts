@@ -44,10 +44,18 @@ export const onRequest = async (
     incoming.pathname === "/api/letsexchange/estimate";
   const isSwapRouteCheck =
     incoming.pathname === "/api/swap/route";
-  const isSwapExecutionRoute =
-    incoming.pathname === "/api/letsexchange/exchange";
+  const normalizedPathname = incoming.pathname
+    .toLowerCase()
+    .replace(/%2f/g, "/")
+    .replace(/\/{2,}/g, "/")
+    .replace(/\/+$/, "");
+  const isProviderSwapExecutionRoute =
+    normalizedPathname === "/api/letsexchange/exchange" ||
+    normalizedPathname === "/api/swap/execute" ||
+    normalizedPathname === "/api/buy/execute" ||
+    normalizedPathname === "/api/external-swap/execute";
   const isSwapPostRoute =
-    isSwapEstimateRoute || isSwapRouteCheck || isSwapExecutionRoute;
+    isSwapEstimateRoute || isSwapRouteCheck;
   // HandCash wallet bridge. The reads resolve a public profile or the user's own
   // spendable balance; the only write is a BSV payment the user authorises with
   // their HandCash authToken. The proxy forwards these calls, it never signs
@@ -81,9 +89,25 @@ export const onRequest = async (
     isSimpleSwapCatalogRoute ||
     isSwapCurrenciesRoute ||
     isSwapStatusRoute ||
+    isProviderSwapExecutionRoute ||
     isSwapPostRoute ||
     isHandCashReadRoute ||
     isHandCashPayRoute;
+
+  if (context.request.method.toUpperCase() === "POST" && isProviderSwapExecutionRoute) {
+    return new Response(
+      JSON.stringify({
+        code: "PROVIDER_SWAP_EXECUTION_DISABLED",
+        error: "Provider swap execution is disabled until exact-route authorisation, idempotent recovery, settlement and refund paths are verified together.",
+        orderCreated: false,
+        retrySafe: true,
+      }),
+      {
+        status: 503,
+        headers: { "content-type": "application/json", "cache-control": "no-store" },
+      }
+    );
+  }
 
   if (!allowed) {
     return new Response(
@@ -98,7 +122,7 @@ export const onRequest = async (
   const method = context.request.method.toUpperCase();
   const orderIdRoute = /^\/api\/orders\/[^/]+$/.test(incoming.pathname);
   const methodAllowed =
-    (method === "GET" && !isSwapPostRoute && !isHandCashPayRoute) ||
+    (method === "GET" && !isSwapPostRoute && !isHandCashPayRoute && !isProviderSwapExecutionRoute) ||
     (method === "POST" &&
       (incoming.pathname === "/api/orders" ||
         incoming.pathname === "/api/orders/recover-evm" ||
