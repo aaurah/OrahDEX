@@ -12,7 +12,7 @@ const manifest = JSON.parse(readFileSync(
   "utf8",
 ));
 const deployment = JSON.parse(readFileSync(
-  path.join(here, "..", "deployments", "orderbook-1.json"),
+  path.join(here, "..", "deployments", "orderbook-1.superseded-20261224.json"),
   "utf8",
 ));
 const contractSource = readFileSync(
@@ -31,6 +31,7 @@ describe("wallet-owned EVM deployment manifest", function () {
     assert.equal(ethereum.orderbook.feeRecipient.toLowerCase(), manifest.intendedFeeRecipientAndDeployer.toLowerCase());
     assert.equal(ethereum.orderbook.feeBps, 10);
     assert.equal(ethereum.orderbook.deploymentTxHash, deployment.deploymentTxHash);
+    assert.equal(deployment.status, "superseded");
   });
 
   it("keeps every other EVM orderbook route disabled until deployed and verified", function () {
