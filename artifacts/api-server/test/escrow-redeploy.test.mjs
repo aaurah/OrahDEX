@@ -55,7 +55,7 @@ test("precompiled artifact fallback is hash-pinned, node-only script exists", as
   const pre = JSON.parse(read("../../orahdex-contracts/deployments/orderbook-escrow-precompiled.json"));
   const digest = crypto.createHash("sha256").update(Buffer.from(pre.bytecode.slice(2), "hex")).digest("hex");
   assert.equal(digest, pre.bytecodeSha256);
-  assert.match(deploy, new RegExp(`PRECOMPILED_BYTECODE_SHA256 = "${pre.bytecodeSha256}"`));
+  assert.ok(deploy.includes(`PRECOMPILED_BYTECODE_SHA256 = "${pre.bytecodeSha256}"`));
   assert.match(deploy, /orderbook-escrow-precompiled\.json/);
   assert.match(deploy, /bytecode hash mismatch; refusing deployment/);
   const pkg = JSON.parse(read("../../orahdex-contracts/package.json"));
