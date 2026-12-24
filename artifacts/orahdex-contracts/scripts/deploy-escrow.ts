@@ -11,6 +11,13 @@ async function main() {
   console.log(`Deployer / Relayer: ${deployer.address}`);
   console.log(`Balance:  ${ethers.formatEther(await ethers.provider.getBalance(deployer.address))} ETH\n`);
 
+  // Re-audit 19 (R19-C1): dry-run by default, same guard as deploy.ts.
+  if (process.env.ORAHDEX_CONFIRM_DEPLOY_CHAIN_ID !== String(chainId)) {
+    console.log(`DRY-RUN: would deploy OrahDEXEscrow on chainId ${chainId}.`);
+    console.log(`Re-run with ORAHDEX_CONFIRM_DEPLOY_CHAIN_ID=${chainId} to deploy. Nothing deployed.`);
+    return;
+  }
+
   // The relayer is the deployer for testnet.
   // On mainnet this should be a dedicated hot-wallet managed by the backend.
   const relayerAddress = deployer.address;
