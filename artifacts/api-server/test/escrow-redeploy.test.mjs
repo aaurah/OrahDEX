@@ -49,3 +49,17 @@ test("deploys paused and gates stay off", () => {
   assert.match(replit, /EVM_ORDERBOOK_ESCROW_ENABLED = "false"/);
   assert.match(replit, /EVM_ORDERBOOK_MATCHING_ENABLED = "false"/);
 });
+
+test("precompiled artifact fallback is hash-pinned, node-only script exists", async () => {
+  const crypto = await import("node:crypto");
+  const pre = JSON.parse(read("../../orahdex-contracts/deployments/orderbook-escrow-precompiled.json"));
+  const digest = crypto.createHash("sha256").update(Buffer.from(pre.bytecode.slice(2), "hex")).digest("hex");
+  assert.equal(digest, pre.bytecodeSha256);
+  assert.ok(deploy.includes(`PRECOMPILED_BYTECODE_SHA256 = "${pre.bytecodeSha256}"`));
+  assert.match(deploy, /orderbook-escrow-precompiled\.json/);
+  assert.match(deploy, /bytecode hash mismatch; refusing deployment/);
+  const pkg = JSON.parse(read("../../orahdex-contracts/package.json"));
+  assert.equal(pkg.scripts["deploy:orderbook:ethereum:precompiled"], "node scripts/deploy-orderbook-escrow.mjs");
+  assert.ok(Array.isArray(pre.abi) && pre.abi.length > 0);
+  assert.match(pre.sourceSha256, /^[0-9a-f]{64}$/);
+});

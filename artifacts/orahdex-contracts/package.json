@@ -20,7 +20,8 @@
     "deploy-escrow:optimism": "node scripts/deploy-escrow-standalone.mjs --chain optimism",
     "deploy-escrow:avalanche": "node scripts/deploy-escrow-standalone.mjs --chain avalanche",
     "deploy-escrow:zksync": "node scripts/deploy-escrow-standalone.mjs --chain zksync",
-    "node": "hardhat node"
+    "node": "hardhat node",
+    "deploy:orderbook:ethereum:precompiled": "node scripts/deploy-orderbook-escrow.mjs"
   },
   "devDependencies": {
     "@nomicfoundation/hardhat-ethers": "^3.0.8",

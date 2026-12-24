@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,6 +11,26 @@ const REQUIRED_RELAYER = "0x1b6eE849f0336c6891f3Be11b90eb3C7d778781A";
 const SUPERSEDED_ESCROW = "0x50ca6cebad36bddc73752ad4f0ab6401a1625ed9";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const artifactPath = path.join("/tmp/orahdex-hardhat-artifacts", "contracts", "OrahDEXOrderbookEscrow.sol", "OrahDEXOrderbookEscrow.json");
+const precompiledPath = path.join(__dirname, "..", "deployments", "orderbook-escrow-precompiled.json");
+// Pinned hash of the verified precompiled creation bytecode. The fallback
+// (Termux/aarch64, where Hardhat compile fails HH18) refuses any artifact
+// whose bytecode does not hash to this value.
+const PRECOMPILED_BYTECODE_SHA256 = "3bd7926b9542c2c7bbec3f61248bc0b31a9052f0a6958bc54602d7e0cfc15cd6";
+function loadArtifact() {
+  if (fs.existsSync(artifactPath)) return JSON.parse(fs.readFileSync(artifactPath, "utf8"));
+  if (!fs.existsSync(precompiledPath)) {
+    throw new Error("Contract artifact is missing; compile first or restore the precompiled artifact.");
+  }
+  const artifact = JSON.parse(fs.readFileSync(precompiledPath, "utf8"));
+  const bytecode = String(artifact.bytecode ?? "");
+  if (!/^0x[0-9a-fA-F]+$/.test(bytecode)) throw new Error("Precompiled artifact bytecode is malformed; refusing deployment.");
+  const digest = crypto.createHash("sha256").update(Buffer.from(bytecode.slice(2), "hex")).digest("hex");
+  if (digest !== PRECOMPILED_BYTECODE_SHA256 || artifact.bytecodeSha256 !== PRECOMPILED_BYTECODE_SHA256) {
+    throw new Error("Precompiled artifact bytecode hash mismatch; refusing deployment.");
+  }
+  console.log("Using verified precompiled escrow artifact (bytecode hash pin matched).");
+  return artifact;
+}
 const outputPath = path.join(__dirname, "..", "deployments", "orderbook-1.json");
 const supersededPath = path.join(__dirname, "..", "deployments", "orderbook-1.superseded-20261224.json");
 const rpcUrl = process.env.ETH_RPC_URL ||
@@ -93,9 +114,7 @@ async function main() {
   if (fs.existsSync(outputPath)) {
     throw new Error(`Deployment record already exists at ${outputPath}; refusing a second mainnet deployment.`);
   }
-  if (!fs.existsSync(artifactPath)) throw new Error("Contract artifact is missing; run the package deployment command to compile first.");
-
-  const artifact = JSON.parse(fs.readFileSync(artifactPath, "utf8"));
+  const artifact = loadArtifact();
   const wallet = new Wallet(privateKey);
   if (wallet.address.toLowerCase() !== REQUIRED_WALLET.toLowerCase()) {
     throw new Error("The deployment signer must be the configured wallet. A server or relayer key cannot deploy this escrow.");
