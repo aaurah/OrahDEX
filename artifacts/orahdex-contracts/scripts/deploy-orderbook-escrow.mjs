@@ -6,9 +6,12 @@ import { ContractFactory, Interface, Wallet, formatEther, isAddress, ZeroAddress
 const CHAIN_ID = 1;
 const FEE_BPS = 10;
 const REQUIRED_WALLET = "0xEEEB1f1e14532E81151BF01355ef237AFAD47F15";
+const REQUIRED_RELAYER = "0x1b6eE849f0336c6891f3Be11b90eb3C7d778781A";
+const SUPERSEDED_ESCROW = "0x50ca6cebad36bddc73752ad4f0ab6401a1625ed9";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const artifactPath = path.join("/tmp/orahdex-hardhat-artifacts", "contracts", "OrahDEXOrderbookEscrow.sol", "OrahDEXOrderbookEscrow.json");
 const outputPath = path.join(__dirname, "..", "deployments", "orderbook-1.json");
+const supersededPath = path.join(__dirname, "..", "deployments", "orderbook-1.superseded-20261224.json");
 const rpcUrl = process.env.ETH_RPC_URL ||
   (process.env.ALCHEMY_API_KEY
     ? `https://eth-mainnet.g.alchemy.com/v2/${process.env.ALCHEMY_API_KEY}`
@@ -64,6 +67,28 @@ async function main() {
   }
   if (initialRelayer.toLowerCase() === REQUIRED_WALLET.toLowerCase()) {
     throw new Error("The settlement relayer must be distinct from the owner/fee wallet; never put the owner key on a server.");
+  }
+  if (initialRelayer.toLowerCase() !== REQUIRED_RELAYER.toLowerCase()) {
+    throw new Error("EVM_ORDERBOOK_RELAYER_ADDRESS must be the approved distinct relayer for this redeployment.");
+  }
+  // Redeployment acknowledgement: the operator must name the superseded
+  // escrow (immutable feeRecipient = compromised wallet) explicitly, and
+  // its archived record must be present and marked superseded. This stops
+  // a silent second deployment or a deployment against the wrong history.
+  const ack = process.env.EVM_ORDERBOOK_SUPERSEDED_ACK?.trim();
+  if (!ack || ack.toLowerCase() !== SUPERSEDED_ESCROW.toLowerCase()) {
+    throw new Error(`Set EVM_ORDERBOOK_SUPERSEDED_ACK=${SUPERSEDED_ESCROW} to acknowledge the superseded escrow before redeploying.`);
+  }
+  if (!fs.existsSync(supersededPath)) {
+    throw new Error(`Superseded deployment record missing at ${supersededPath}; refusing redeployment.`);
+  }
+  const superseded = JSON.parse(fs.readFileSync(supersededPath, "utf8"));
+  if (
+    superseded.status !== "superseded" ||
+    String(superseded.address).toLowerCase() !== SUPERSEDED_ESCROW.toLowerCase() ||
+    superseded.chainId !== CHAIN_ID
+  ) {
+    throw new Error("Superseded deployment record does not match the acknowledged escrow; refusing redeployment.");
   }
   if (fs.existsSync(outputPath)) {
     throw new Error(`Deployment record already exists at ${outputPath}; refusing a second mainnet deployment.`);
@@ -162,6 +187,7 @@ async function main() {
     feeBps: FEE_BPS,
     owner: wallet.address,
     initialRelayer,
+    supersedes: SUPERSEDED_ESCROW,
     paused: true,
     deploymentTxHash: txHash,
     deploymentBlock: Number(BigInt(receipt.blockNumber)),
