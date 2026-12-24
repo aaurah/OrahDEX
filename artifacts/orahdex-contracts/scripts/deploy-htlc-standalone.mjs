@@ -1,10 +1,10 @@
 /**
  * Standalone OrahDEXHTLC deployer — chain-agnostic.
- *   node scripts/deploy-htlc-standalone.mjs --chain sepolia
- * Requires env: DEPLOYER_PRIVATE_KEY (funded on target chain).
+ *   node scripts/deploy-htlc-standalone.mjs --chain sepolia   (dry-run)
+ *   ... --chain sepolia --confirm-deploy --expected-chain-id 11155111
+ * Dry-run by default (R19-C1). Requires env for confirm: DEPLOYER_PRIVATE_KEY.
  * Merges "htlc" into deployments/<chainId>.json — never touches escrow/factory/router.
  */
-import { ethers } from "ethers";
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
@@ -21,16 +21,33 @@ const CHAINS = {
 };
 
 const args = process.argv.slice(2);
-let chainKey = "sepolia";
+let chainKey = null, confirm = false, expectedChainId;
 for (let i = 0; i < args.length; i++) {
   if ((args[i] === "--chain" || args[i] === "-c") && args[i + 1]) { chainKey = args[i + 1]; i++; }
   else if (args[i].startsWith("--chain=")) chainKey = args[i].slice(8);
+  else if (args[i] === "--confirm-deploy") confirm = true;
+  else if (args[i] === "--expected-chain-id") expectedChainId = Number(args[++i]);
+  else { console.error(`Unknown argument ${args[i]}`); process.exit(1); }
 }
+if (!chainKey) { console.error("--chain <key> is required (no default chain)"); process.exit(1); }
 const CHAIN = CHAINS[chainKey];
 if (!CHAIN) { console.error(`Unknown chain "${chainKey}". Valid: ${Object.keys(CHAINS).join(", ")}`); process.exit(1); }
-
+if (confirm && (!Number.isSafeInteger(expectedChainId) || expectedChainId <= 0)) {
+  console.error("--confirm-deploy requires --expected-chain-id with the exact target chainId"); process.exit(1);
+}
+if (!confirm && expectedChainId !== undefined) {
+  console.error("--expected-chain-id is only valid with --confirm-deploy"); process.exit(1);
+}
+if (confirm && expectedChainId !== CHAIN.chainId) {
+  console.error(`--expected-chain-id ${expectedChainId} does not match --chain ${chainKey} (chainId ${CHAIN.chainId}). Refusing.`); process.exit(1);
+}
+if (!confirm) {
+  console.log(`DRY-RUN: would deploy OrahDEXHTLC on ${CHAIN.label} (${CHAIN.chainId}).`);
+  console.log(`Re-run with --confirm-deploy --expected-chain-id ${CHAIN.chainId} to deploy. Nothing deployed.`);
+  process.exit(0);
+}
 const PK = process.env.DEPLOYER_PRIVATE_KEY;
-if (!PK) { console.error("DEPLOYER_PRIVATE_KEY env var required"); process.exit(1); }
+if (!PK) { console.error("DEPLOYER_PRIVATE_KEY env var required for --confirm-deploy"); process.exit(1); }
 
 const artifactPath = join(ROOT, "artifacts-hardhat/contracts/OrahDEXHTLC.sol/OrahDEXHTLC.json");
 if (!existsSync(artifactPath)) { console.error(`Artifact missing: ${artifactPath}\nRun: pnpm run compile`); process.exit(1); }
@@ -51,7 +68,10 @@ async function makeProvider() {
   throw new Error("All RPCs failed");
 }
 
+const { ethers } = await import("ethers");
 const provider = await makeProvider();
+const rpcChainId = Number((await provider.getNetwork()).chainId);
+if (rpcChainId !== CHAIN.chainId) throw new Error(`RPC chainId ${rpcChainId} != expected ${CHAIN.chainId}. Refusing.`);
 const wallet = new ethers.Wallet(PK, provider);
 const bal = await provider.getBalance(wallet.address);
 console.log(`\n=== OrahDEXHTLC deploy — ${CHAIN.label} (${CHAIN.chainId}) ===`);
