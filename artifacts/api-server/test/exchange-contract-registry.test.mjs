@@ -131,7 +131,7 @@ test("wallet rotation: replacement escrow deployed paused, flags false", () => {
   assert.match(replitConfig, /^EVM_ORDERBOOK_ESCROW_ETH = "0x70109f4319d2c1e2220d3e938f6002c4db608e2d"$/m);
   assert.match(replitConfig, /^EVM_ORDERBOOK_ESCROW_ETH_DEPLOY_BLOCK = "26699492"$/m);
   assert.match(replitConfig, /^EVM_ORDERBOOK_ESCROW_RUNTIME_CODE_HASH = "0xb5afd4f6e17b0d059c70471a33f9e0e12121e303fce5c96ea229c346de578b63"$/m);
-  assert.match(replitConfig, new RegExp(`^EVM_ORDERBOOK_ESCROW_OWNER = "${ROTATED_WALLET}"$`, "m"));
+  assert.match(replitConfig, /^EVM_ORDERBOOK_ESCROW_OWNER = "0xEEEB1f1e14532E81151BF01355ef237AFAD47F15"$/m);
   assert.match(replitConfig, /^EVM_ORDERBOOK_ESCROW_ENABLED = "false"$/m);
   assert.match(replitConfig, /^EVM_ORDERBOOK_MATCHING_ENABLED = "false"$/m);
 });
