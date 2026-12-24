@@ -10,17 +10,18 @@ const superseded = JSON.parse(
 );
 const replit = read("../../../.replit");
 
-test("old escrow archived as superseded, no active record yet", () => {
+test("old escrow superseded, replacement active record paused", () => {
   assert.equal(superseded.status, "superseded");
   assert.equal(superseded.address, "0x50ca6cebad36bddc73752ad4f0ab6401a1625ed9");
   assert.equal(
     superseded.feeRecipient,
     "0x67C7f23eE49B6417661748F23F743C0B274039e2",
   );
-  assert.equal(
-    exists("../../orahdex-contracts/deployments/orderbook-1.json"),
-    false,
-  );
+  const active = JSON.parse(read("../../orahdex-contracts/deployments/orderbook-1.json"));
+  assert.equal(active.address, "0x70109f4319d2c1e2220d3e938f6002c4db608e2d");
+  assert.equal(active.paused, true);
+  assert.equal(active.supersedes, superseded.address);
+  assert.equal(active.deploymentBlock, 26699492);
 });
 
 test("redeploy requires explicit superseded acknowledgement", () => {
