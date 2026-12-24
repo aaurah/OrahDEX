@@ -5,18 +5,27 @@ import { parseSpotLimitConfig, spotPilotDecision, evaluateOrderLimits } from "..
 
 const OWNER = "0xEEEB1f1e14532E81151BF01355ef237AFAD47F15";
 
-async function committedEnv() {
+// Section-aware .replit parser: [userenv.shared] is the base envelope,
+// [userenv.production] overrides it in production only. Same-name
+// Replit secrets do NOT override [userenv.shared] values (verified
+// live 2026-12-24), so pilot flags must be committed here.
+async function committedSections() {
   const text = await readFile(new URL("../../../.replit", import.meta.url), "utf8");
-  const env = {};
+  const sections = { shared: {}, production: {} };
+  let current = null;
   for (const line of text.split("\n")) {
+    const header = line.match(/^\[userenv\.(shared|production)\]$/);
+    if (header) { current = header[1]; continue; }
+    if (line.startsWith("[")) { current = null; continue; }
+    if (!current) continue;
     const m = line.match(/^([A-Z0-9_]+) = "([^"]*)"$/);
-    if (m) env[m[1]] = m[2];
+    if (m) sections[current][m[1]] = m[2];
   }
-  return env;
+  return sections;
 }
 
-test("committed pilot config: flags off, kill switch on, envelope exact", async () => {
-  const env = await committedEnv();
+test("shared/dev pilot config: flags off, kill switch on, envelope exact", async () => {
+  const { shared: env } = await committedSections();
   for (const name of [
     "TRADING_ENABLED", "EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED",
     "EVM_ORDERBOOK_ESCROW_ENABLED", "EVM_ORDERBOOK_MATCHING_ENABLED",
@@ -32,17 +41,29 @@ test("committed pilot config: flags off, kill switch on, envelope exact", async 
   assert.equal(config.maxSystemAggregateNotional, "0.05");
   assert.deepEqual(config.pairAllowlist, ["A8/ETH"]);
   assert.deepEqual(config.userAllowlist, [OWNER.toLowerCase()]);
-  // As committed, the pilot must refuse.
+  // Shared/development as committed must refuse the pilot.
   assert.equal(spotPilotDecision(env).allowed, false);
 });
 
-test("simulated enable admits only owner A8/ETH inside caps", async () => {
-  const env = {
-    ...(await committedEnv()),
-    TRADING_ENABLED: "true",
-    TRADING_KILL_SWITCH: "false",
-    EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED: "true",
-  };
+test("production overrides enable pilot only, envelope unchanged", async () => {
+  const { shared, production } = await committedSections();
+  // Exactly the five enable flips, nothing else overridden.
+  assert.deepEqual(Object.keys(production).sort(), [
+    "EVM_ORDERBOOK_ESCROW_ENABLED",
+    "EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED",
+    "EVM_ORDERBOOK_MATCHING_ENABLED",
+    "TRADING_ENABLED",
+    "TRADING_KILL_SWITCH",
+  ]);
+  for (const name of [
+    "TRADING_ENABLED", "EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED",
+    "EVM_ORDERBOOK_ESCROW_ENABLED", "EVM_ORDERBOOK_MATCHING_ENABLED",
+  ]) assert.equal(production[name], "true", name);
+  assert.equal(production.TRADING_KILL_SWITCH, "false");
+  const env = { ...shared, ...production };
+  // Deposits/withdrawals stay off in production too.
+  assert.equal(env.DEPOSIT_CREDITING_ENABLED, "false");
+  assert.equal(env.WITHDRAWALS_ENABLED, "false");
   assert.equal(spotPilotDecision(env).allowed, true);
   const order = { symbol: "A8/ETH", walletAddress: OWNER, quantity: "100", price: "0.00001" };
   assert.equal(evaluateOrderLimits(order, env).allowed, true);

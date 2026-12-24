@@ -157,6 +157,16 @@ SPOT_MAX_SYSTEM_AGGREGATE_NOTIONAL = "0.05"
 BSV_NETWORK = "main"
 
 [userenv.production]
+# Staged pilot enable (operator approved 2026-12-24): production only.
+# Shared/development above stay flags-off, kill switch on. Caps,
+# allowlists, deposits and withdrawals inherit the shared envelope
+# unchanged. NOTE: [userenv.shared] values override same-name Replit
+# secrets, so these flags must live here, not in secrets.
+EVM_ORDERBOOK_ESCROW_ENABLED = "true"
+EVM_ORDERBOOK_MATCHING_ENABLED = "true"
+EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED = "true"
+TRADING_ENABLED = "true"
+TRADING_KILL_SWITCH = "false"
 
 [[ports]]
 localPort = 20181
