@@ -353,5 +353,5 @@ test("R20-1 pilot readiness eligibility is pair- and wallet-bound without echoin
     assert.equal(result.pairAllowed, false, JSON.stringify(patch));
     assert.equal(result.walletAllowed, false, JSON.stringify(patch));
   }
-  assert.doesNotMatch(JSON.stringify(pilotReadinessEligibility({ symbol: "A8/ETH" }, env)), new RegExp(owner.slice(2), "i"));
+  assert.equal(JSON.stringify(pilotReadinessEligibility({ symbol: "A8/ETH" }, env)).toLowerCase().includes(owner.slice(2).toLowerCase()), false);
 });
