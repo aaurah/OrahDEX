@@ -88,7 +88,7 @@ test("kill switch activated during transaction rolls everything back", async () 
   assert.equal(result.status, 503);
   assert.deepEqual(h.state(), { status: "pending", credits: 0 });
 });
-test("recovery discovery remains reachable but explicit activation is gated", () => {
-  assert.equal(classifySpotRoute("POST", "/orders/recover-evm", {}), null);
+test("recovery discovery and explicit activation are both trading-gated", () => {
+  assert.equal(classifySpotRoute("POST", "/orders/recover-evm", {}), "trading");
   assert.equal(classifySpotRoute("POST", "/orders/recover-evm", { activateOrderKey: rHash }), "trading");
 });

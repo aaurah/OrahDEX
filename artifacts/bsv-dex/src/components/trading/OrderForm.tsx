@@ -501,12 +501,11 @@ export function OrderForm({
     useTradeWalletBalances([base, quote]);
   const shouldUseEthereumOrderbookEscrow =
     !!address && isEvm;
-  const tradingReadinessQuery = useTradingReadiness(
-    API_BASE,
-    symbol,
+  const tradingReadinessQuery = useTradingReadiness(API_BASE, symbol, {
     walletChainId,
-    shouldUseEthereumOrderbookEscrow,
-  );
+    walletAddress: address,
+    enabled: shouldUseEthereumOrderbookEscrow,
+  });
   const evmOrderbookConfigQuery = useQuery({
     queryKey: ["evm-orderbook-settlement-config", walletChainId],
     queryFn: async () => {
@@ -563,6 +562,8 @@ export function OrderForm({
       ? cloudflareBlocker === null
       : !tradingReadinessQuery.isError &&
         tradingReadinessQuery.data?.routes.ethereumWalletOrderbook.available === true &&
+        tradingReadinessQuery.data.routes.ethereumWalletOrderbook.routeAvailable === true &&
+        tradingReadinessQuery.data.routes.ethereumWalletOrderbook.canPlaceLimit === true &&
         tradingReadinessQuery.data.routes.ethereumWalletOrderbook.walletCompatible === true &&
         tradingReadinessBlocker === null);
   const walletOrderbookViewOnly =

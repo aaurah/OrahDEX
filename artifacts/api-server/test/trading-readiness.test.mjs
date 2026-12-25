@@ -201,8 +201,15 @@ test("readiness route never upgrades provider quotes or configured HTLC addresse
   assert.match(readinessRoute, /executable: false/);
   assert.match(readinessRoute, /walletToWalletOrderbook/);
   assert.match(readinessRoute, /canPlaceLimit: canPlaceEthereumLimit/);
+  assert.match(readinessRoute, /pilotReadinessEligibility/);
+  assert.match(readinessRoute, /walletAddress must be a valid EVM address/);
+  assert.match(readinessRoute, /routeAvailable/);
+  assert.match(readinessRoute, /pilotEligible:/);
+  assert.match(readinessRoute, /walletEligible:/);
+  assert.match(readinessRoute, /orderSizeChecked: false/);
+  assert.match(readinessRoute, /placeability\.state === "eligible"/);
+  assert.match(readinessRoute, /state: "execution-disabled"/);
   assert.match(readinessRoute, /pairIdentity,/);
-  assert.match(readinessRoute, /ethereumOrderbook\.available &&\s*ethereumOrderbook\.walletCompatible/);
   for (const networkId of ["bsv", "btc", "bch", "ltc", "doge", "sol", "tron", "xrp", "ton", "near", "sui", "apt", "ada", "xlm", "atom", "dot", "algo", "xmr"]) {
     assert.match(readinessRoute, new RegExp(`id: "${networkId}"`));
   }
@@ -278,7 +285,8 @@ test("desktop and mobile trade screens display route readiness", () => {
 });
 
 test("public readiness exposes a safe relayer reason without key material", () => {
-  assert.match(readinessRoute, /relayerReason: escrowConfig\.available/);
+  assert.match(readinessRoute, /const escrowReason = escrowConfig\.available/);
+  assert.match(readinessRoute, /relayerReason: escrowReason/);
   assert.match(readinessRoute, /escrowConfig\.reason/);
   assert.doesNotMatch(readinessRoute, /privateKey|RELAYER_KEY/);
 });

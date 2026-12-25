@@ -20,6 +20,7 @@ import { getSzTransactionStatus } from "../lib/swapzone.js";
 import { getLifiOutputAmount, resolveLifiToken } from "../lib/lifi.js";
 import { getBestExternalQuote } from "../lib/metaRouter.js";
 import { logger } from "../lib/logger.js";
+import { providerSwapExecutionDecision } from "../lib/spotTradingFlags.mjs";
 
 const router = Router();
 
@@ -99,11 +100,12 @@ router.get("/external-swap/quote", async (req, res) => {
 
 // ── POST /external-swap/execute ───────────────────────────────────────────────
 router.post("/external-swap/execute", (_req, res) => {
+  const decision = providerSwapExecutionDecision();
   res.status(503).json({
-    code: "ROUTE_EXECUTION_NOT_VERIFIED",
-    error: "Provider swap execution is paused until an exact network-specific quote, wallet authorization, durable idempotency, settlement, refund, and recovery are verified together.",
-    orderCreated: false,
-    retrySafe: true,
+    code: decision.code,
+    error: decision.error,
+    orderCreated: decision.orderCreated,
+    retrySafe: decision.retrySafe,
   });
 });
 

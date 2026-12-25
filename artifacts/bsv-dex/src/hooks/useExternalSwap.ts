@@ -97,7 +97,8 @@ export function useExternalSwap() {
         setError(msg);
         setStatus(data?.orderCreated === "unknown" || data?.retrySafe === false
           ? "commit_unknown"
-          : data?.code === "ROUTE_EXECUTION_NOT_VERIFIED"
+          : data?.code === "PROVIDER_SWAP_EXECUTION_DISABLED" ||
+              data?.code === "ROUTE_EXECUTION_NOT_VERIFIED"
             ? "execution_disabled"
             : "failed");
         return null;

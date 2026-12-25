@@ -59,9 +59,12 @@ export function getOrderEngineStatus(readiness: OrderEngineReadiness | null): Or
     if (activation[key] !== true) return { status: "disabled", detail: `Ethereum A8/ETH: ${reason}` };
   }
   const route = replit.routes?.ethereumWalletOrderbook;
-  if (!route || typeof route.available !== "boolean" || typeof route.canPlaceLimit !== "boolean"
-      || typeof route.walletCompatible !== "boolean" || !replit.pairIdentity) return unknown;
-  if (!route.available || !route.canPlaceLimit || !route.walletCompatible
+  if (!route || typeof route.available !== "boolean" || typeof route.routeAvailable !== "boolean"
+      || typeof route.pilotEligible !== "boolean" || typeof route.canPlaceLimit !== "boolean"
+      || typeof route.walletCompatible !== "boolean" || !replit.pairIdentity
+      || !replit.spotPilot || typeof replit.spotPilot.allowed !== "boolean") return unknown;
+  if (!replit.spotPilot.allowed || !route.routeAvailable || !route.available
+      || !route.pilotEligible || !route.walletCompatible
       || replit.pairIdentity.state !== "verified"
       || replit.pairIdentity.canonicalNetwork?.chainId !== 1) {
     return { status: "disabled", detail: "Ethereum A8/ETH is not an eligible wallet-funded limit-order route." };
@@ -78,10 +81,10 @@ export function getOrderEngineStatus(readiness: OrderEngineReadiness | null): Or
   if (typeof route.immediateLiquidity !== "boolean") return unknown;
   return {
     status: "ready",
-    detail: `Ethereum A8/ETH limit-order route checks passed. ${
+    detail: `Ethereum A8/ETH pilot route checks passed for an allowlisted pilot wallet. ${
       route.immediateLiquidity
         ? "Resting customer orders are reported; a fill is not guaranteed."
         : "No immediate customer liquidity is reported; orders may wait."
-    } Other pairs require their own checks. Wallet authorization, balances and gas are checked when placing an order.`,
+    } Other pairs require their own checks. Wallet eligibility, preflight order-size caps, authorization, balances and gas are checked when placing an order.`,
   };
 }

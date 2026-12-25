@@ -6,6 +6,8 @@ import {
   spotReadinessStatus,
   classifySpotRoute,
   spotReadinessGate,
+  providerSwapExecutionDecision,
+  pilotReadinessEligibility,
   evaluatePricedPair,
   evaluateOrderLimits,
 } from "../src/lib/spotTradingFlags.mjs";
@@ -116,7 +118,9 @@ test("exit paths and reads stay reachable while flags are off / kill switch on",
     ["POST", "/withdraw/challenge", undefined],
     ["POST", "/orders/bsv-challenge", undefined],
     ["POST", "/swap/quote", undefined],
-    ["POST", "/buy/execute", undefined], // provider-backed, separate route
+    ["POST", "/buy/quote", undefined],
+    ["POST", "/letsexchange/estimate", undefined],
+    ["GET", "/letsexchange/status/existing-order", undefined],
   ];
   for (const [method, path, body] of open) {
     assert.equal(runGate(env, method, path, body).nextCalled, true, `${method} ${path}`);
@@ -262,4 +266,92 @@ test("handlers re-check flags and CR-1 hard disables are untouched", async () =>
     const source = await read(`../src/routes/${file}`);
     assert.match(source, /HANDLER_HARD_DISABLED: boolean = true/, file);
   }
+});
+
+
+test("R20-2 public provider execution is hard-disabled in every flag state", () => {
+  const paths = [
+    "/swap/execute",
+    "/buy/execute",
+    "/letsexchange/exchange",
+    "/external-swap/execute",
+    "/SWAP/EXECUTE/",
+    "//buy//execute//",
+    "/letsexchange%2fexchange",
+    "/external-swap/./execute",
+    "/swap/../buy/execute",
+  ];
+  for (const path of paths) {
+    assert.equal(classifySpotRoute("POST", path), "providerSwapExecution", path);
+    for (const env of [{}, ALL_ON, { ...ALL_ON, TRADING_KILL_SWITCH: "true" }, { ...ALL_ON, TRADING_KILL_SWITCH: "ambiguous" }]) {
+      const { res, nextCalled } = runGate(env, "POST", path, { forceSource: "letsexchange" });
+      assert.equal(nextCalled, false, path);
+      assert.equal(res.statusCode, 503, path);
+      assert.equal(res.body.code, "PROVIDER_SWAP_EXECUTION_DISABLED", path);
+      assert.equal(res.body.orderCreated, false, path);
+      assert.equal(res.body.retrySafe, true, path);
+    }
+  }
+  assert.deepEqual(providerSwapExecutionDecision(), {
+    allowed: false,
+    code: "PROVIDER_SWAP_EXECUTION_DISABLED",
+    error: "Provider swap execution is disabled until exact-route authorisation, idempotent recovery, settlement and refund paths are verified together.",
+    orderCreated: false,
+    retrySafe: true,
+  });
+  for (const [method, path] of [
+    ["POST", "/swap/quote"], ["POST", "/swap/route"], ["POST", "/swap/multi-quote"],
+    ["POST", "/buy/quote"], ["POST", "/letsexchange/estimate"],
+    ["GET", "/letsexchange/currencies"], ["GET", "/letsexchange/pairs"],
+    ["GET", "/letsexchange/status/existing"], ["GET", "/external-swap/quote"],
+    ["GET", "/external-swap/existing"],
+  ]) assert.equal(classifySpotRoute(method, path), null, `${method} ${path}`);
+});
+
+test("R20-3 recovery discovery and activation are both trading-gated", () => {
+  assert.equal(classifySpotRoute("POST", "/orders/recover-evm", {}), "trading");
+  assert.equal(classifySpotRoute("POST", "/orders/recover-evm", { activateOrderKey: "0xabc" }), "trading");
+  assert.equal(runGate({}, "POST", "/orders/recover-evm", {}).res.body.code, "SPOT_TRADING_DISABLED");
+  const killed = runGate({ ...ALL_ON, TRADING_KILL_SWITCH: "true" }, "POST", "/orders/recover-evm", {});
+  assert.equal(killed.nextCalled, false);
+  assert.equal(killed.res.body.code, "SPOT_KILL_SWITCH_ACTIVE");
+  assert.equal(runGate(ALL_ON, "POST", "/orders/recover-evm", {}).nextCalled, true);
+  // Exits remain reachable.
+  assert.equal(runGate({ ...ALL_ON, TRADING_KILL_SWITCH: "true" }, "DELETE", "/orders/abc").nextCalled, true);
+});
+
+test("R20-1 pilot readiness eligibility is pair- and wallet-bound without echoing allowlists", () => {
+  const owner = "0x" + "1".repeat(40);
+  const env = {
+    TRADING_ENABLED: "true",
+    TRADING_KILL_SWITCH: "false",
+    EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED: "true",
+    DEPOSIT_CREDITING_ENABLED: "false",
+    WITHDRAWALS_ENABLED: "false",
+    SPOT_MAX_ORDER_NOTIONAL: "0.01",
+    SPOT_MAX_WALLET_AGGREGATE_NOTIONAL: "0.05",
+    SPOT_MAX_SYSTEM_AGGREGATE_NOTIONAL: "0.05",
+    SPOT_TRADING_PAIR_ALLOWLIST: "A8/ETH",
+    SPOT_TRADING_USER_ALLOWLIST: owner,
+  };
+  assert.deepEqual(pilotReadinessEligibility({ symbol: "A8/ETH", walletAddress: owner.toUpperCase().replace("0X", "0x") }, env), {
+    pilotAllowed: true, pairAllowed: true, walletAllowed: true, code: null, error: null,
+  });
+  assert.equal(pilotReadinessEligibility({ symbol: "A8/ETH" }, env).code, "PILOT_WALLET_REQUIRED");
+  assert.equal(pilotReadinessEligibility({ symbol: "A8/ETH" }, env).walletAllowed, null);
+  assert.equal(pilotReadinessEligibility({ symbol: "BTC/ETH", walletAddress: owner }, env).code, "PAIR_NOT_IN_ROLLOUT");
+  assert.equal(pilotReadinessEligibility({ symbol: "A8/ETH", walletAddress: "0x" + "2".repeat(40) }, env).code, "USER_NOT_IN_ROLLOUT");
+  for (const patch of [
+    { TRADING_KILL_SWITCH: "true" }, { TRADING_ENABLED: "false" },
+    { EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED: "false" },
+    { DEPOSIT_CREDITING_ENABLED: "true" }, { WITHDRAWALS_ENABLED: "true" },
+    { SPOT_MAX_ORDER_NOTIONAL: "invalid" }, { SPOT_TRADING_PAIR_ALLOWLIST: "" },
+    { SPOT_TRADING_USER_ALLOWLIST: "" },
+  ]) {
+    const result = pilotReadinessEligibility({ symbol: "A8/ETH", walletAddress: owner }, { ...env, ...patch });
+    assert.equal(result.pilotAllowed, false, JSON.stringify(patch));
+    assert.equal(result.pairAllowed, false, JSON.stringify(patch));
+    assert.equal(result.walletAllowed, false, JSON.stringify(patch));
+  }
+  assert.equal(JSON.stringify(pilotReadinessEligibility({ symbol: "A8/ETH" }, env)).toLowerCase().includes(owner.slice(2).toLowerCase()), false);
 });

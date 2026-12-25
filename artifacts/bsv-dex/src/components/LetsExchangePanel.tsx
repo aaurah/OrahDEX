@@ -1281,13 +1281,9 @@ function StepAddress({ fromCoin, toCoin, amount, estimate, onBack, onContinue, w
           className="w-full bg-muted/40 border border-border/40 rounded-xl px-4 py-3 text-sm text-foreground outline-none placeholder:text-muted-foreground/40 focus:border-primary/40 transition-colors" />
       )}
 
-      <button type="button" disabled={!addrOk || !extraOk}
-        onClick={() => addrOk && extraOk && onContinue(address.trim(), extraId.trim(), refund.trim() || undefined)}
-        className={cn("w-full py-4 rounded-xl font-bold text-base transition-all",
-          addrOk && extraOk
-            ? "bg-emerald-500 hover:bg-emerald-400 text-black active:scale-[0.98]"
-            : "bg-muted/60 text-muted-foreground/60 cursor-not-allowed")}>
-        {!addrOk ? "Enter receiving address" : !extraOk ? "Enter memo / tag" : "Create Exchange →"}
+      <button type="button" disabled
+        className="w-full py-4 rounded-xl font-bold text-base transition-all bg-muted/60 text-muted-foreground/60 cursor-not-allowed">
+        Provider execution disabled — estimates only
       </button>
     </div>
   );
@@ -2345,6 +2341,10 @@ export function LetsExchangePanel({
   };
 
   const handleAddressContinue = async (address: string, extraId: string, refund?: string) => {
+    if (true as boolean) {
+      setCreateError("Provider swap execution is disabled. Estimates are shown for comparison only; no provider order or deposit address will be created.");
+      return;
+    }
     if (!fromCoin || !toCoin) return;
     setCreating(true); setCreateError(null);
     try {
@@ -2451,6 +2451,10 @@ export function LetsExchangePanel({
       <div className="px-4 pb-4 pt-2">
         {(
           <>
+            <div className="mb-4 rounded-xl bg-amber-500/10 border border-amber-500/30 p-3 text-xs text-amber-300 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>Provider swap execution is disabled. Estimates and existing-order status remain available; no new provider order or deposit address will be created.</span>
+            </div>
             {createError && (
               <div className="mb-4 rounded-xl bg-red-500/10 border border-red-500/30 p-3 text-xs text-red-400 flex items-start gap-2">
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />

@@ -37,6 +37,7 @@ import { createSsExchangePair, getSsExchange, fetchSSCurrencies, quoteFromSSPair
 import { createChangellyExchange, getChangellyExchange, isChangellyConfigured } from "../lib/changelly.js";
 import { recordPlatformFee } from "../lib/feeCollector.js";
 import { getExchangePairCounts } from "../lib/marketPairCounts.js";
+import { providerSwapExecutionDecision } from "../lib/spotTradingFlags.mjs";
 
 const router: IRouter = Router();
 
@@ -1159,6 +1160,16 @@ router.post("/letsexchange/estimate", async (req, res) => {
 // Falls back to LetsExchange when best_venue is omitted or "letsexchange".
 // Response is normalised to the same OrderResult shape regardless of venue.
 router.post("/letsexchange/exchange", async (req, res) => {
+  const providerDecision = providerSwapExecutionDecision();
+  if (!providerDecision.allowed) {
+    res.status(503).json({
+      code: providerDecision.code,
+      error: providerDecision.error,
+      orderCreated: providerDecision.orderCreated,
+      retrySafe: providerDecision.retrySafe,
+    });
+    return;
+  }
   const {
     coin_from, coin_to, network_from, network_to,
     deposit_amount, withdrawal, withdrawal_extra_id,

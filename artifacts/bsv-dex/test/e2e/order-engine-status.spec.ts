@@ -13,11 +13,14 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
         if (mode === "failure") return route.fulfill({ status: 503, json: { error: "Unavailable" } });
         return route.fulfill({ json: {
           symbol: "A8/ETH",
+          spotPilot: { allowed: true, code: null, error: null },
           activation: { matcherEnabled: mode !== "disabled", escrowEnabled: true,
             mainnetRpcVerified: true, escrowInterfaceVerified: true, relayerGasReady: true },
           pairIdentity: { state: "verified", canonicalNetwork: { chainId: 1 } },
           routes: { ethereumWalletOrderbook: {
-            available: true, canPlaceLimit: true, walletCompatible: true, immediateLiquidity: false,
+            available: true, routeAvailable: true, pilotEligible: true, walletEligible: null,
+            placeability: { state: "wallet_required", code: "PILOT_WALLET_REQUIRED", reason: "Connect allowlisted wallet.", orderSizeChecked: false },
+            canPlaceLimit: false, walletCompatible: true, immediateLiquidity: false,
             checks: Object.fromEntries(["ethereumMainnet", "sameChainCounterparty", "activePricedPair",
               "verifiedEscrowInterface", "canonicalTokenContractsAndDecimals", "confirmedWalletLock",
               "signedLimitPriceProtection", "boundedOnchainFee", "makerRefundAndRecovery"].map(key => [key, true])),

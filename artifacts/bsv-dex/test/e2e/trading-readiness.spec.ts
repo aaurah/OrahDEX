@@ -24,10 +24,18 @@ function readiness(flags: typeof readyFlags) {
       assets,
       reason: "Verified test fixture",
     },
+    spotPilot: { allowed: true, code: null, error: null },
     activation: flags,
     routes: {
       ethereumWalletOrderbook: {
         available: true,
+        routeAvailable: true,
+        pilotEligible: true,
+        walletEligible: true,
+        placeability: {
+          state: "eligible", code: null,
+          reason: "Eligible subject to preflight.", orderSizeChecked: false,
+        },
         walletCompatible: true,
         reason: "",
         checks: {
@@ -47,6 +55,7 @@ function readiness(flags: typeof readyFlags) {
       },
       walletToWalletOrderbook: {
         available: true,
+        routeAvailable: true,
         route: "wallet-escrow",
         chainId: 1,
         feeBps: 10,

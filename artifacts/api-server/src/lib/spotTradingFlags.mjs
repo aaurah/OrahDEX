@@ -159,11 +159,12 @@ export function spotReadinessStatus(env = {}) {
 
 // ── Route classification ────────────────────────────────────────────────────
 // Exact spot money-mutation routes. Anything not listed is not gated by
-// these flags (reads, challenges, cancels/refunds, provider-backed swaps
-// where the user settles with the third-party provider, and unrelated
-// products keep their own controls). Internal-ledger execution siblings
-// are listed even where a handler-level hard disable also exists, so the
-// flag state is observable and defence is layered.
+// these flags (reads, challenges, cancels/refunds and unrelated products
+// keep their own controls). Public provider-swap execution is separately
+// hard-disabled below: pilot trading being on must never make arbitrary
+// third-party pairs executable outside the pilot envelope. Internal-ledger
+// execution siblings are listed even where a handler-level hard disable
+// also exists, so the flag state is observable and defence is layered.
 
 const TRADING_ROUTES = [
   /^\/orders$/,
@@ -192,6 +193,12 @@ const WITHDRAWAL_ROUTES = [
   /^\/admin\/retry-pending-withdrawals$/,
   /^\/(lightning\/)?lightning\/withdraw$/,
 ];
+const PROVIDER_SWAP_EXECUTION_ROUTES = [
+  /^\/swap\/execute$/,
+  /^\/buy\/execute$/,
+  /^\/letsexchange\/exchange$/,
+  /^\/external-swap\/execute$/,
+];
 const WITHDRAWAL_STATUS_ROUTES = [
   /^\/withdrawals\/[^/]+$/,
   /^\/admin\/withdrawals\/[^/]+\/status$/,
@@ -199,9 +206,32 @@ const WITHDRAWAL_STATUS_ROUTES = [
 
 export function normalizeSpotPath(path) {
   let p = String(path ?? "/").toLowerCase();
+  // Decode only encoded separators/dot segments for gate classification.
+  // Express may route some spellings differently, but the gate must never
+  // be narrower than the router for a money-mutation path.
+  p = p.replace(/%2f/g, "/").replace(/%5c/g, "/").replace(/\\/g, "/");
   p = p.replace(/\/{2,}/g, "/");
-  if (p.length > 1) p = p.replace(/\/+$/, "");
-  return p || "/";
+  const segments = [];
+  for (const segment of p.split("/")) {
+    if (!segment || segment === "." || segment === "%2e") continue;
+    if (segment === ".." || segment === "%2e%2e" || segment === ".%2e" || segment === "%2e.") {
+      segments.pop();
+      continue;
+    }
+    segments.push(segment);
+  }
+  return `/${segments.join("/")}`;
+}
+
+/** Public provider execution has no env re-enable in the pilot tranche. */
+export function providerSwapExecutionDecision() {
+  return {
+    allowed: false,
+    code: "PROVIDER_SWAP_EXECUTION_DISABLED",
+    error: "Provider swap execution is disabled until exact-route authorisation, idempotent recovery, settlement and refund paths are verified together.",
+    orderCreated: false,
+    retrySafe: true,
+  };
 }
 
 /**
@@ -214,7 +244,11 @@ export function classifySpotRoute(method, path, body) {
   const m = String(method ?? "").toUpperCase();
   const p = normalizeSpotPath(path);
   if (m === "POST") {
-    if (p === "/orders/recover-evm" && body?.activateOrderKey !== undefined) return "trading";
+    if (PROVIDER_SWAP_EXECUTION_ROUTES.some((re) => re.test(p))) return "providerSwapExecution";
+    // Recovery discovery mutates quarantine/order rows, so the kill switch
+    // must stop it before proof, RPC or DB work. Direct cancel/refund and
+    // read paths remain reachable as exits.
+    if (p === "/orders/recover-evm") return "trading";
     if (TRADING_ROUTES.some((re) => re.test(p))) return "trading";
     if (DEPOSIT_CREDITING_ROUTES.some((re) => re.test(p))) return "depositCrediting";
     if (WITHDRAWAL_ROUTES.some((re) => re.test(p))) return "withdrawals";
@@ -237,6 +271,15 @@ export function spotReadinessGate(envProvider = () => process.env) {
   return (req, res, next) => {
     const capability = classifySpotRoute(req.method, req.path, req.body);
     if (!capability) return next();
+    if (capability === "providerSwapExecution") {
+      const decision = providerSwapExecutionDecision();
+      return res.status(503).json({
+        code: decision.code,
+        error: decision.error,
+        orderCreated: decision.orderCreated,
+        retrySafe: decision.retrySafe,
+      });
+    }
     const decision = spotGateDecision(capability, envProvider());
     if (decision.allowed) return next();
     return res.status(503).json({ code: decision.code, error: decision.error });
@@ -603,6 +646,70 @@ export function spotPilotDecision(env = {}) {
     return { allowed: false, code: "SPOT_PILOT_LIMITS_REQUIRED", error: "Explicit finite nonzero per-order, per-wallet aggregate and system aggregate notional caps and nonempty wallet/pair allowlists are required." };
   }
   return { allowed: true, code: null, error: null };
+}
+
+/**
+ * Pilot/pair/wallet eligibility for readiness presentation. This does not
+ * evaluate order size: readiness has no trustworthy quantity/server-price
+ * pair, so preflight and order entry remain authoritative for caps.
+ */
+export function pilotReadinessEligibility({ symbol, walletAddress } = {}, env = {}) {
+  const pilot = spotPilotDecision(env);
+  const suppliedWallet = String(walletAddress ?? "").trim().toLowerCase();
+  if (!pilot.allowed) {
+    return {
+      pilotAllowed: false,
+      pairAllowed: false,
+      walletAllowed: suppliedWallet ? false : null,
+      code: pilot.code,
+      error: pilot.error,
+    };
+  }
+  const config = parseSpotLimitConfig(env);
+  if (config.error) {
+    return {
+      pilotAllowed: false,
+      pairAllowed: false,
+      walletAllowed: suppliedWallet ? false : null,
+      code: "SPOT_LIMIT_CONFIG_INVALID",
+      error: `Spot limit configuration is invalid: ${config.error}`,
+    };
+  }
+  const normalized = normalizePairSymbol(symbol);
+  const pairAllowed = Boolean(normalized && config.pairAllowlist.includes(normalized));
+  const walletAllowed = suppliedWallet
+    ? config.userAllowlist.includes(suppliedWallet)
+    : null;
+  if (!pairAllowed) {
+    return {
+      pilotAllowed: true,
+      pairAllowed: false,
+      walletAllowed,
+      code: "PAIR_NOT_IN_ROLLOUT",
+      error: normalized
+        ? `Pair ${normalized} is not in the current spot rollout.`
+        : "Invalid pair symbol.",
+    };
+  }
+  if (walletAllowed === null) {
+    return {
+      pilotAllowed: true,
+      pairAllowed: true,
+      walletAllowed: null,
+      code: "PILOT_WALLET_REQUIRED",
+      error: "Connect the allowlisted pilot wallet on Ethereum mainnet.",
+    };
+  }
+  if (!walletAllowed) {
+    return {
+      pilotAllowed: true,
+      pairAllowed: true,
+      walletAllowed: false,
+      code: "USER_NOT_IN_ROLLOUT",
+      error: "This wallet is not in the current spot rollout.",
+    };
+  }
+  return { pilotAllowed: true, pairAllowed: true, walletAllowed: true, code: null, error: null };
 }
 
 /**

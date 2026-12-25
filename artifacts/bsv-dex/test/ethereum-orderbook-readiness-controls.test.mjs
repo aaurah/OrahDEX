@@ -22,10 +22,15 @@ const { getEthereumOrderbookBlockerMessage } = exports;
 
 test("relayer blocker remains closed until actual readiness recovers", () => {
   const readiness = {
+    spotPilot: { allowed: true, code: null, error: null },
     activation: { matcherEnabled: true, escrowEnabled: true, mainnetRpcVerified: true,
       escrowInterfaceVerified: true, relayerGasReady: false, relayerStatus: "insufficient_gas" },
     pairIdentity: { state: "verified" },
-    routes: { ethereumWalletOrderbook: { available: true, walletCompatible: true, checks: {} } },
+    routes: { ethereumWalletOrderbook: {
+      available: true, routeAvailable: true, pilotEligible: true, walletEligible: true,
+      placeability: { state: "escrow_unavailable", code: "relayer_gas_low", reason: "Relayer gas low.", orderSizeChecked: false },
+      canPlaceLimit: false, walletCompatible: true, checks: {},
+    } },
   };
   assert.match(getEthereumOrderbookBlockerMessage(readiness, 1), /relayer needs more Ethereum gas reserve/);
   for (const [status, pattern] of [
@@ -40,8 +45,26 @@ test("relayer blocker remains closed until actual readiness recovers", () => {
   assert.notEqual(getEthereumOrderbookBlockerMessage(readiness, 1), null,
     "a diagnostic enum cannot override failed readiness");
   readiness.activation.relayerGasReady = true;
+  assert.notEqual(getEthereumOrderbookBlockerMessage(readiness, 1), null,
+    "route availability alone must not imply this wallet can place");
+  readiness.routes.ethereumWalletOrderbook.canPlaceLimit = true;
+  readiness.routes.ethereumWalletOrderbook.placeability = {
+    state: "eligible", code: null, reason: "Eligible subject to preflight.", orderSizeChecked: false,
+  };
   assert.equal(getEthereumOrderbookBlockerMessage(readiness, 1), null);
+  readiness.routes.ethereumWalletOrderbook.walletEligible = false;
+  assert.match(getEthereumOrderbookBlockerMessage(readiness, 1), /not in the current Ethereum pilot rollout/);
+  readiness.routes.ethereumWalletOrderbook.walletEligible = null;
+  assert.match(getEthereumOrderbookBlockerMessage(readiness, 1), /allowlisted pilot wallet/);
+  readiness.routes.ethereumWalletOrderbook.walletEligible = true;
+  readiness.routes.ethereumWalletOrderbook.pilotEligible = false;
+  assert.notEqual(getEthereumOrderbookBlockerMessage(readiness, 1), null);
+  readiness.routes.ethereumWalletOrderbook.pilotEligible = true;
+  delete readiness.spotPilot;
+  assert.match(getEthereumOrderbookBlockerMessage(readiness, 1), /could not be verified/);
+  readiness.spotPilot = { allowed: true, code: null, error: null };
   readiness.routes.ethereumWalletOrderbook.available = false;
+  readiness.routes.ethereumWalletOrderbook.routeAvailable = false;
   assert.notEqual(getEthereumOrderbookBlockerMessage(readiness, 1), null);
   assert.match(getEthereumOrderbookBlockerMessage(readiness, 8453), /Switch wallet/);
   assert.match(getEthereumOrderbookBlockerMessage(readiness, 1, true), /could not be verified/);
@@ -75,6 +98,8 @@ test("readiness blocker explains each disabled state and lets only verified rout
 test("desktop order entry only spends verified wallet balances and fails closed", () => {
   assert.match(desktopForm, /walletChainId === 1/);
   assert.match(desktopForm, /tradingReadinessQuery\.data\?\.routes\.ethereumWalletOrderbook\.available === true/);
+  assert.match(desktopForm, /ethereumWalletOrderbook\.canPlaceLimit === true/);
+  assert.match(desktopForm, /walletAddress: address/);
   assert.match(desktopForm, /const walletOrderbookViewOnly =\s*shouldUseEthereumOrderbookEscrow && !walletOrderbookAvailable/);
   assert.match(desktopForm, /const usesApiBalance = !walletOrderbookAvailable && !walletOrderbookViewOnly/);
   assert.match(desktopForm, /walletOrderbookViewOnly\s*\?\s*0/);
@@ -83,6 +108,8 @@ test("desktop order entry only spends verified wallet balances and fails closed"
 
 test("mobile order entry disables quick fills and submissions when readiness is unavailable", () => {
   assert.match(mobileTrade, /walletChainId === 1/);
+  assert.match(mobileTrade, /ethereumWalletOrderbook\.canPlaceLimit === true/);
+  assert.match(mobileTrade, /walletAddress: address/);
   assert.match(mobileTrade, /const walletOrderbookViewOnly =\s*canCheckEthereumOrderbook && !walletOrderbookAvailable/);
   assert.match(mobileTrade, /disabled=\{externalWalletOrderbookUnavailable \|\| available <= 0 \|\| balancesPending/);
   assert.match(mobileTrade, /disabled=\{!address \|\| available <= 0 \|\| balancesPending \|\| externalWalletOrderbookUnavailable/);
@@ -92,6 +119,8 @@ test("mobile order entry disables quick fills and submissions when readiness is 
 test("spot summary uses verified Ethereum mainnet readiness, not an unknown-chain default", () => {
   assert.match(spotPage, /walletChainId === 1/);
   assert.match(spotPage, /tradingReadinessQuery\.data\?\.routes\.ethereumWalletOrderbook\.available === true/);
+  assert.match(spotPage, /ethereumWalletOrderbook\.canPlaceLimit === true/);
+  assert.match(spotPage, /walletAddress: address/);
   assert.doesNotMatch(spotPage, /\(walletChainId \?\? 1\) === 1/);
 });
 

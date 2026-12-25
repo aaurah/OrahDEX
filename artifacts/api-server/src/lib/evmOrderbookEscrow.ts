@@ -837,13 +837,22 @@ export async function findActiveEvmOrderbookOrders(
   };
 }
 
+/**
+ * One active-key selector for settlement, preflight and diagnostics.
+ * Secrets are frequently pasted with a trailing newline; trim both values
+ * and treat a blank primary as unset so the documented fallback applies.
+ * Never log or return the selected value outside this module's signing path.
+ */
+export function selectActiveRelayerKey(
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  const primary = env.EVM_ORDERBOOK_RELAYER_KEY?.trim();
+  const fallback = env.EVM_WALLET_SECRET?.trim();
+  return primary || fallback || undefined;
+}
+
 function getRelayerAccount() {
-  // Secrets are frequently pasted with a trailing newline. Trim here exactly as
-  // the admin preflight does, and treat a blank primary value as unset so the
-  // documented EVM_WALLET_SECRET fallback still applies.
-  const primary = process.env.EVM_ORDERBOOK_RELAYER_KEY?.trim();
-  const fallback = process.env.EVM_WALLET_SECRET?.trim();
-  const raw = primary || fallback || "";
+  const raw = selectActiveRelayerKey() || "";
   const key = (raw.startsWith("0x") ? raw : `0x${raw}`) as Hex;
   if (!/^0x[0-9a-fA-F]{64}$/.test(key)) {
     throw new Error("EVM order settlement relayer is not configured");
@@ -918,7 +927,7 @@ export async function getEvmOrderbookRelayerPreflight() {
 
   const client = publicClient();
   const [active, staged] = await Promise.all([
-    inspectRelayerKey(process.env.EVM_ORDERBOOK_RELAYER_KEY ?? process.env.EVM_WALLET_SECRET, client),
+    inspectRelayerKey(selectActiveRelayerKey(), client),
     inspectRelayerKey(process.env.EVM_ORDERBOOK_RELAYER_KEY_NEXT, client),
   ]);
 
@@ -969,10 +978,7 @@ export async function getEvmOrderbookLockReadinessDiagnostic() {
   if (process.env.NODE_ENV === "production") {
     const client = publicClient();
     const [active, gasPriceResult] = await Promise.all([
-      inspectRelayerKey(
-        process.env.EVM_ORDERBOOK_RELAYER_KEY ?? process.env.EVM_WALLET_SECRET,
-        client,
-      ),
+      inspectRelayerKey(selectActiveRelayerKey(), client),
       client.getGasPrice().then(
         gasPrice => ({ readable: true as const, value: gasPrice }),
         () => ({ readable: false as const, value: null }),

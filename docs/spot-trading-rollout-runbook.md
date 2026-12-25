@@ -19,7 +19,7 @@ watcher credit functions.
 
 | Env var | Default | Gates |
 |---|---|---|
-| `TRADING_ENABLED` | off | `POST /orders`, advanced-order entry, order retry, `POST /trade/exchange(/advanced)`, `POST /swap` (internal), `POST /universal-liquidity/execute` |
+| `TRADING_ENABLED` | off | `POST /orders`, advanced-order entry, order retry, `POST /orders/recover-evm` (discovery and activation), `POST /trade/exchange(/advanced)`, `POST /swap` (internal), `POST /universal-liquidity/execute` |
 | `DEPOSIT_CREDITING_ENABLED` | off | `POST /deposit/verify`, `/deposit/sweep-wallet`, `/deposit/bsv-verify`, `/deposit/solana-verify`, `POST /trade/wallet/settle`, Lightning invoice creation, watcher ledger credits |
 | `WITHDRAWALS_ENABLED` | off | `POST /withdrawals`, `POST /withdraw`, admin withdrawal retry, admin retry-pending, withdrawal status → `processing`/`completed`, Lightning withdraw |
 | `TRADING_KILL_SWITCH` | off | `true` blocks **all three** capabilities whatever their flags say |
@@ -67,10 +67,21 @@ operator reconciliation before any payout path is restored. Re-enabling
 any A1 surface requires its own reviewed change proving funding/backing
 and atomicity — never an env flip.
 
-Provider-backed swaps (LetsExchange/ChangeNOW/etc. via `/buy/execute`,
-`/letsexchange/exchange`, the external leg of `/swap/execute`) are a
-separate non-custodial route where the user settles with the provider;
-they are not gated by these flags and are not orderbook depth.
+Public provider-swap execution (LetsExchange/ChangeNOW/etc. via
+`/swap/execute`, `/buy/execute`, `/letsexchange/exchange` and
+`/external-swap/execute`) is **hard-disabled in code** with
+`503 PROVIDER_SWAP_EXECUTION_DISABLED`, before provider calls, deposit
+address creation, DB writes or nonce consumption. No env flag or pilot
+state re-enables it. Quotes, estimates, catalogues and existing-order
+status remain available and are not orderbook depth. Re-enabling public
+provider execution requires a separate reviewed PR proving exact-route
+authorisation, caps/allowlists, idempotent recovery, settlement and
+refund paths together, followed by re-audit.
+
+Signed Stripe paid-order fulfilment is a separate provider-creation
+surface and is not halted by the public provider-swap hard disable; do
+not describe the kill switch as halting every provider interaction while
+that surface remains live.
 
 ## Order-entry safety checks (when trading is on)
 
@@ -131,6 +142,10 @@ principal) in the same transaction as the balance change.
 
 Current flag/limit state is visible (counts only, no wallet lists) at
 `GET /api/trading/readiness?symbol=BTC/USDT` under `spotFlags`.
+Readiness `routeAvailable` is route-only evidence; `canPlaceLimit` is
+strictly pilot-, pair- and supplied-wallet-bound and still reports
+`placeability.orderSizeChecked=false`. Preflight and order entry remain
+authoritative for order-size caps, signature and funding lock.
 
 ## Stage 0 — Preview simulated (current)
 
