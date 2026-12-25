@@ -694,16 +694,17 @@ router.post("/orders", async (req, res) => {
     // allowlist and cap checks used later; an invalid claimed lock neither
     // authenticates nor consumes the nonce.
     let verifiedLockProof: Awaited<ReturnType<typeof verifyEvmOrderLock>> | null = null;
-    const lockProofCandidate =
-      walletSource === "external" &&
-      isEvmAddress &&
-      type === "limit" &&
-      Number(body.chainId) === 1 &&
-      Boolean(body.orderbookLockTxHash) &&
-      Boolean(body.nonce) &&
-      Boolean(priceText) &&
-      Number.isSafeInteger(Number(body.orderbookExpiresAt));
-    if (lockProofCandidate) {
+    // Pilot admission above already requires an external Ethereum limit
+    // order with a lock hash, so lock verification is mandatory here, not
+    // an optional client-selected alternative to signature auth.
+    {
+      if (!body.nonce || !priceText || !Number.isSafeInteger(Number(body.orderbookExpiresAt))) {
+        res.status(400).json({
+          error: "Ethereum escrow locks require a nonce, price and valid expiry.",
+          code: "INVALID_ORDERBOOK_LOCK",
+        });
+        return;
+      }
       const [proofBase, proofQuote = "USDT"] = symbol.split("/");
       if (!supportsEthereumOrderbookPair(proofBase!, proofQuote) ||
           !await isActiveEthereumOrderbookPair(symbol)) {
@@ -995,7 +996,7 @@ router.post("/orders", async (req, res) => {
       return;
     }
 
-    let lockPriceText = priceText;
+    let lockPriceText: string | undefined = priceText;
     if (!lockPriceText && side === "buy") {
       try {
         lockPriceText = orderDecimal(String(pricedPair.lastPrice));
@@ -1189,15 +1190,13 @@ router.post("/orders", async (req, res) => {
       chainId:           chainId ?? null,
     };
 
-    if (verifiedLockProof) {
-      // Consume only after every admission/funding check has passed. The DB
-      // unique index remains the concurrent-replay backstop.
-      recordConsumedOrderNonce(
-        body.walletAddress,
-        String(body.nonce),
-        Number(body.orderbookExpiresAt),
-      );
-    }
+    // Consume only after every admission/funding check has passed. The DB
+    // unique index remains the concurrent-replay backstop.
+    recordConsumedOrderNonce(
+      body.walletAddress,
+      String(body.nonce),
+      Number(body.orderbookExpiresAt),
+    );
     try {
       await db.insert(ordersTable).values(newOrder);
     } catch (insertErr: unknown) {

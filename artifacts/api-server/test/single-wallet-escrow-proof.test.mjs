@@ -7,7 +7,7 @@ const escrow = await readFile(new URL("../src/lib/evmOrderbookEscrow.ts", import
 const flags = await readFile(new URL("../src/lib/spotTradingFlags.mjs", import.meta.url), "utf8");
 
 test("claimed lock is bounded and verified before replacing signature", () => {
-  const proof = orders.indexOf("const lockProofCandidate");
+  const proof = orders.indexOf("lock verification is mandatory");
   const priced = orders.indexOf("const proofPricedPair", proof);
   const limits = orders.indexOf("const proofLimitDecision", proof);
   const verify = orders.indexOf("await verifyEvmOrderLock({", proof);
@@ -18,7 +18,7 @@ test("claimed lock is bounded and verified before replacing signature", () => {
 });
 
 test("invalid claimed lock cannot consume nonce", () => {
-  const verify = orders.indexOf("await verifyEvmOrderLock({", orders.indexOf("const lockProofCandidate"));
+  const verify = orders.indexOf("await verifyEvmOrderLock({", orders.indexOf("lock verification is mandatory"));
   const consume = orders.indexOf("recordConsumedOrderNonce(", verify);
   const insert = orders.indexOf("await db.insert(ordersTable).values(newOrder)", verify);
   assert.ok(consume > verify && insert > consume);
