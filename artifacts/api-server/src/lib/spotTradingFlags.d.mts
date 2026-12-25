@@ -12,6 +12,7 @@ export interface SpotGateDecision {
 export const SPOT_FLAG_ENV: Record<SpotCapability, string>;
 export const SPOT_KILL_SWITCH_ENV: string;
 export const SPOT_DEFAULT_MAX_ORDER_NOTIONAL: string;
+export const WALLET_ESCROW_BRIDGE_PAIR_ALLOWLIST: ReadonlySet<string>;
 
 export function spotKillSwitchActive(env?: Record<string, string | undefined>): boolean;
 export function spotKillSwitchAmbiguous(env?: Record<string, string | undefined>): boolean;
@@ -39,6 +40,7 @@ export function evaluatePricedPair(
     | null
     | undefined,
   symbol: unknown,
+  options?: { allowWalletEscrowBridgePair?: boolean },
 ): { ok: boolean; code: string | null; error: string | null; symbol?: string; lastPrice?: string };
 export function parseSpotLimitConfig(env?: Record<string, string | undefined>): Record<string, any>;
 export function evaluateOrderLimits(

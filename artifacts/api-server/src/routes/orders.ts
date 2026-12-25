@@ -877,7 +877,11 @@ router.post("/orders", async (req, res) => {
     // price, or the server market price for market orders — never a
     // client-supplied valuation.
     const [marketRow] = await db.select().from(marketsTable).where(eq(marketsTable.symbol, symbol));
-    const pricedPair = evaluatePricedPair(marketRow, symbol);
+    // Escrow-only admission above has already required a signed Ethereum
+    // mainnet limit order with a lock tx; the active-pair and verified-lock
+    // checks below still gate funding. Only here may the allowlisted
+    // wallet-escrow bridge pair (A8/ETH) use its provider reference row.
+    const pricedPair = evaluatePricedPair(marketRow, symbol, { allowWalletEscrowBridgePair: true });
     if (!pricedPair.ok) {
       res.status(400).json({ error: pricedPair.error, code: pricedPair.code });
       return;
@@ -3314,7 +3318,9 @@ router.post("/orders/recover-evm", async (req, res) => {
             res.status(403).json({ error: "Ethereum escrow pair is not enabled.", code: "ORDERBOOK_PAIR_NOT_ENABLED" }); return;
           }
           const [market] = await db.select().from(marketsTable).where(eq(marketsTable.symbol, symbol));
-          const priced = evaluatePricedPair(market, symbol);
+          // Active escrow-pair verification immediately above is the
+          // escrow context for the allowlisted bridge pair.
+          const priced = evaluatePricedPair(market, symbol, { allowWalletEscrowBridgePair: true });
           if (!priced.ok) { res.status(400).json({ error: priced.error, code: priced.code }); return; }
           // Use the verified original quantity (conservative) and on-chain limit price.
           const limits = evaluateOrderLimits({ symbol, walletAddress: walletKey, quantity, price }, process.env);
@@ -3428,15 +3434,17 @@ router.post("/orders/spot-pilot-preflight", async (req, res) => {
     if (chainId !== 1 || type !== "limit" || !/^0x[0-9a-fA-F]{40}$/.test(String(walletAddress ?? "")) || typeof symbol !== "string") {
       res.status(400).json({ code: "SPOT_ESCROW_ONLY", error: "An Ethereum wallet and limit order are required." }); return;
     }
-    const [market] = await db.select().from(marketsTable).where(eq(marketsTable.symbol, symbol));
-    const priced = evaluatePricedPair(market, symbol);
-    if (!priced.ok) { res.status(400).json(priced); return; }
-    const limits = evaluateOrderLimits({ symbol, walletAddress, quantity, price }, process.env);
-    if (!limits.allowed) { res.status(403).json(limits); return; }
     const [base, quote] = symbol.split("/");
     if (!base || !quote || !supportsEthereumOrderbookPair(base, quote) || !await isActiveEthereumOrderbookPair(symbol) || !(await getEvmOrderbookEscrowConfig()).available) {
       res.status(503).json({ code: "WALLET_SETTLEMENT_UNAVAILABLE", error: "Wallet escrow is unavailable for this pair." }); return;
     }
+    const [market] = await db.select().from(marketsTable).where(eq(marketsTable.symbol, symbol));
+    // Active escrow-pair verification immediately above is the escrow
+    // context for the allowlisted bridge pair.
+    const priced = evaluatePricedPair(market, symbol, { allowWalletEscrowBridgePair: true });
+    if (!priced.ok) { res.status(400).json(priced); return; }
+    const limits = evaluateOrderLimits({ symbol, walletAddress, quantity, price }, process.env);
+    if (!limits.allowed) { res.status(403).json(limits); return; }
     res.json({ ok: true });
   } catch { res.status(503).json({ code: "SPOT_PREFLIGHT_UNAVAILABLE", error: "Spot preflight could not be verified." }); }
 });
