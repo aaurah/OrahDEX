@@ -693,7 +693,7 @@ router.post("/orders", async (req, res) => {
     // is verified. Bound the RPC work first with the same priced-pair,
     // allowlist and cap checks used later; an invalid claimed lock neither
     // authenticates nor consumes the nonce.
-    let lockProofVerified = false;
+    let verifiedLockProof: Awaited<ReturnType<typeof verifyEvmOrderLock>> | null = null;
     const lockProofCandidate =
       walletSource === "external" &&
       isEvmAddress &&
@@ -765,12 +765,13 @@ router.post("/orders", async (req, res) => {
         });
         // Authorisation comes from the maker read back from the active
         // on-chain order, not from the client claiming a lock exists.
-        lockProofVerified =
-          verifiedLock.maker.toLowerCase() === String(body.walletAddress).toLowerCase() &&
-          verifiedLock.fundingRef.toLowerCase().endsWith(
+        if (
+          verifiedLock.maker.toLowerCase() !== String(body.walletAddress).toLowerCase() ||
+          !verifiedLock.fundingRef.toLowerCase().endsWith(
             `:${String(body.orderbookLockTxHash).toLowerCase()}`,
-          );
-        if (!lockProofVerified) throw new Error("Ethereum escrow lock maker does not match");
+          )
+        ) throw new Error("Ethereum escrow lock maker does not match");
+        verifiedLockProof = verifiedLock;
       } catch (lockErr: any) {
         res.status(400).json({
           error: String(lockErr?.message ?? "Ethereum escrow lock could not be verified."),
@@ -787,7 +788,7 @@ router.post("/orders", async (req, res) => {
     //
     // For BSV and Solana wallets, a prior-nonce check in the DB enforces that
     // each (wallet, nonce) pair is truly single-use even across server restarts.
-    if (walletSource === "external" && !lockProofVerified) {
+    if (walletSource === "external" && !verifiedLockProof) {
       const orderNonce  = body.nonce  ? String(body.nonce)  : id;
       const orderExpiry = body.expiry ? String(body.expiry) : String(Math.floor(Date.now() / 1000) + 5 * 60);
       const expiryUnixSec = parseInt(orderExpiry, 10);
@@ -1188,7 +1189,7 @@ router.post("/orders", async (req, res) => {
       chainId:           chainId ?? null,
     };
 
-    if (lockProofVerified) {
+    if (verifiedLockProof) {
       // Consume only after every admission/funding check has passed. The DB
       // unique index remains the concurrent-replay backstop.
       recordConsumedOrderNonce(
