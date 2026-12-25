@@ -98,10 +98,9 @@ export const onRequest = async (
     return new Response(
       JSON.stringify({
         code: "PROVIDER_SWAP_EXECUTION_DISABLED",
-        error: "Provider routes are comparison-only until the exact provider supports verified network binding, idempotent recovery, and refund handling. No provider order or deposit address will be created.",
+        error: "Provider swap execution is disabled until exact-route authorisation, idempotent recovery, settlement and refund paths are verified together.",
         orderCreated: false,
         retrySafe: true,
-        executionStatus: "quote_only",
       }),
       {
         status: 503,

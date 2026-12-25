@@ -224,15 +224,13 @@ router.post("/buy/quote", async (req, res) => {
  *   deposit_extra_id, withdrawal_amount, expiration_time, etc.
  */
 router.post("/buy/execute", async (req, res) => {
-  const providerDecision = providerSwapExecutionDecision(req.body);
+  const providerDecision = providerSwapExecutionDecision();
   if (!providerDecision.allowed) {
     res.status(503).json({
       code: providerDecision.code,
       error: providerDecision.error,
       orderCreated: providerDecision.orderCreated,
       retrySafe: providerDecision.retrySafe,
-      executionStatus: providerDecision.executionStatus,
-      route: providerDecision.route,
     });
     return;
   }

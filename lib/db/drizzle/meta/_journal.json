@@ -21,13 +21,6 @@
             "tag": "0003_user_balances_case_insensitive_unique",
             "version": "7",
             "when": 1797650528604
-        },
-        {
-            "breakpoints": true,
-            "idx": 3,
-            "tag": "0004_provider_swap_intents",
-            "version": "7",
-            "when": 1798188604879
         }
     ],
     "version": "7"

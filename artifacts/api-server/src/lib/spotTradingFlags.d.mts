@@ -67,23 +67,12 @@ export function planExecutionCappedFill(
   headroomNotional: string;
 };
 export function spotPilotDecision(env?: Record<string, string | undefined>): { allowed: boolean; code: string | null; error: string | null };
-export function providerSwapExecutionDecision(input?: Record<string, unknown>): {
-  allowed: false;
-  code: "ROUTE_EXECUTION_NOT_VERIFIED" | "PROVIDER_ROUTE_UNSUPPORTED" | "PROVIDER_ROUTE_IDENTITY_INCOMPLETE";
+export function providerSwapExecutionDecision(): {
+  allowed: boolean;
+  code: string;
   error: string;
-  orderCreated: false;
-  retrySafe: true;
-  executionStatus: "quote_only";
-  route: {
-    providerId: string | null;
-    from: string | null;
-    fromNetwork: string | null;
-    fromTicker: string | null;
-    to: string | null;
-    toNetwork: string | null;
-    toTicker: string | null;
-  };
-  reason?: string;
+  orderCreated: boolean;
+  retrySafe: boolean;
 };
 export function pilotReadinessEligibility(
   input?: { symbol?: unknown; walletAddress?: unknown },

@@ -1,5 +1,3 @@
-import { providerSwapExecutionDecision } from "./providerSwapIntent.mjs";
-
 /**
  * spotTradingFlags.mjs — Tranche 3B spot-trading readiness flags.
  *
@@ -225,7 +223,16 @@ export function normalizeSpotPath(path) {
   return `/${segments.join("/")}`;
 }
 
-export { providerSwapExecutionDecision };
+/** Public provider execution has no env re-enable in the pilot tranche. */
+export function providerSwapExecutionDecision() {
+  return {
+    allowed: false,
+    code: "PROVIDER_SWAP_EXECUTION_DISABLED",
+    error: "Provider swap execution is disabled until exact-route authorisation, idempotent recovery, settlement and refund paths are verified together.",
+    orderCreated: false,
+    retrySafe: true,
+  };
+}
 
 /**
  * Map a request to the capability it needs, or null when these flags do
@@ -265,14 +272,12 @@ export function spotReadinessGate(envProvider = () => process.env) {
     const capability = classifySpotRoute(req.method, req.path, req.body);
     if (!capability) return next();
     if (capability === "providerSwapExecution") {
-      const decision = providerSwapExecutionDecision(req.body);
+      const decision = providerSwapExecutionDecision();
       return res.status(503).json({
         code: decision.code,
         error: decision.error,
         orderCreated: decision.orderCreated,
         retrySafe: decision.retrySafe,
-        executionStatus: decision.executionStatus,
-        route: decision.route,
       });
     }
     const decision = spotGateDecision(capability, envProvider());

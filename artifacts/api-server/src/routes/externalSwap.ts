@@ -99,15 +99,13 @@ router.get("/external-swap/quote", async (req, res) => {
 });
 
 // ── POST /external-swap/execute ───────────────────────────────────────────────
-router.post("/external-swap/execute", (req, res) => {
-  const decision = providerSwapExecutionDecision(req.body);
+router.post("/external-swap/execute", (_req, res) => {
+  const decision = providerSwapExecutionDecision();
   res.status(503).json({
     code: decision.code,
     error: decision.error,
     orderCreated: decision.orderCreated,
     retrySafe: decision.retrySafe,
-    executionStatus: decision.executionStatus,
-    route: decision.route,
   });
 });
 
