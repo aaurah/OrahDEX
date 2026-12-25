@@ -53,6 +53,7 @@ import { API_BASE } from "@/lib/api";
 import { CoinInfoSheet } from "@/components/mobile/CoinInfoSheet";
 import { CHAIN_TOKEN_ADDRESSES, TOKEN_DECIMALS } from "@/lib/onChainLiquidity";
 import { withWalletRequestTimeout } from "@/lib/walletRequestTimeout.mjs";
+import { trimOrderQuantity } from "@/lib/eip5792Batch.mjs";
 import { TradingRouteReadiness } from "@/components/trading/TradingRouteReadiness";
 import { TradeExecutionTracker, type TradeExecutionSubjectType } from "@/components/trading/TradeExecutionTracker";
 import { ExecutionHistoryButtons } from "@/components/trading/ExecutionHistoryButtons";
@@ -627,7 +628,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   const allOpenOrders = myOrders.filter((o: any) => o.status === "open");
   const lockedSellQty = allOpenOrders
     .filter((o: any) => o.side === "sell" && (String(o.symbol).split("/")[0] || "").toUpperCase() === base.toUpperCase())
-    .reduce((sum: number, o: any) => sum + parseFloat(o.quantity ?? "0"), 0);
+    .reduce((sum: number, o: any) => sum + parseFloat(o.remainingQuantity ?? o.quantity ?? "0"), 0);
   // lockedBuySpend is computed AFTER lastPrice (below) because market orders have
   // price: null and need lastPrice as a fallback to compute the correct spend amount.
 
@@ -879,6 +880,8 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     fee: number;
     quantity: number;
     price: number;
+    fundingRef?: string | null;
+    lockTxHash?: string | null;
     evidenceState?: SettlementEvidenceState;
   } | null>(_bootLockFlow?.order ?? null);
   const [trackedExecution, setTrackedExecution] = useState<{
@@ -1015,12 +1018,20 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       setIsSubmitting(false);
       setSubmissionStage("");
 
-      setEscrowTx(null);
+      const fundingRef = typeof data?.fundingRef === "string" ? data.fundingRef : null;
+      const lockTxHash = fundingRef?.startsWith("evm-order:1:")
+        ? fundingRef.split(":").at(-1) ?? null
+        : null;
+      setEscrowTx(lockTxHash && /^0x[0-9a-fA-F]{64}$/.test(lockTxHash)
+        ? { txHash: lockTxHash, explorerUrl: `https://etherscan.io/tx/${lockTxHash}` }
+        : null);
       setOrderResult({
         tradeId, matched, txid, explorerUrl,
         side: ordSide, base: ordBase, quoteSymbol: ordQuote, avgFillPrice, filledQty, fee,
         quantity: Number(ordQtyDisplay) || 0,
         price:    Number(ordPriceDisplay) || 0,
+        fundingRef,
+        lockTxHash,
         evidenceState: evidence.state,
       });
       if (tradeId) {
@@ -1137,18 +1148,19 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
         });
       } else {
         // Unmatched: use quantity and price from the API-confirmed order record
-        const qtyStr = ordQtyDisplay ? String(ordQtyDisplay) : amount;
+        const qtyStr = trimOrderQuantity(ordQtyDisplay ? String(ordQtyDisplay) : amount);
+        const priceStr = ordPriceDisplay ? `${fmt(Number(ordPriceDisplay))} ${ordQuote}` : "";
         toast({
           title: `📋 ${ordSide === "sell" ? "Sell" : "Buy"} Order Placed`,
           description: ordPriceDisplay
-            ? `${qtyStr} ${ordBase} @ $${parseFloat(ordPriceDisplay).toLocaleString()} · open in order book, waiting for match`
+            ? `${qtyStr} ${ordBase} @ ${priceStr} · open in order book, waiting for match`
             : `${qtyStr} ${ordBase} open — waiting for a matching ${ordSide === "sell" ? "buyer" : "seller"}`,
         });
         addNotification({
           type: "order_placed",
           title: `${ordSide === "sell" ? "SELL" : "BUY"} Order Open`,
           body: ordPriceDisplay
-            ? `${qtyStr} ${ordBase} @ $${parseFloat(ordPriceDisplay).toLocaleString()} · waiting for match`
+            ? `${qtyStr} ${ordBase} @ ${priceStr} · waiting for match`
             : `${qtyStr} ${ordBase} in order book`,
           pair: symbol,
           side: ordSide as "buy" | "sell",
@@ -1912,87 +1924,92 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     let orderNonce:   string | undefined;
     let orderExpiry:  string | undefined;
     if (isSelfCustodyEvm) {
-      setSubmissionStage("Waiting for wallet signature…");
+      if (!walletOrderbookAvailable) setSubmissionStage("Waiting for wallet signature…");
       const nonceBytes = new Uint8Array(16);
       crypto.getRandomValues(nonceBytes);
       orderNonce  = Array.from(nonceBytes).map(b => b.toString(16).padStart(2, "0")).join("");
       orderExpiry = String(Math.floor(Date.now() / 1000) + 5 * 60);
 
-      // Canonical message — must mirror buildOrderAuthMessage() in walletAuth.ts
-      const orderMsg = buildOrderIntentMessage({
-        walletAddress: address!,
-        symbol,
-        side,
-        quantity: walletOrderbookAvailable ? orderAmountText : amtNum.toString(),
-        type: apiType,
-        price: walletOrderbookAvailable ? orderPriceText : usePrice?.toString() ?? "",
-        stopPrice: useStop?.toString() ?? "",
-        chainId: walletChainId ? String(walletChainId) : "",
-        timeInForce: apiType === "market" ? "IOC" : "GTC",
-        nonce: orderNonce, expiry: orderExpiry,
-      });
-
-      const signController = new AbortController();
-      walletSignAbortRef.current = () => signController.abort();
-      try {
-        if (isOrahWallet) {
-          // Self-custody Orah wallet: sign with the in-app key (PIN/passkey unlock)
-          const signingRequest = (async () => {
-            const account = await getViemAccountForAddress(address!, {
-              title:    "Authorize trade",
-              subtitle: `${side.toUpperCase()} ${amtNum} ${base} on ${symbol}`,
-            });
-            return account.signMessage!({ message: orderMsg });
-          })();
-          evmSignature = await withWalletRequestTimeout(signingRequest, 60_000, signController.signal);
-        } else {
-          if (
-            provider === "reown" &&
-            (!evmConnected ||
-              !evmAccountAddress ||
-              evmAccountAddress.toLowerCase() !== address!.toLowerCase())
-          ) {
-            throw new Error("The connected wallet session is out of sync. Reconnect this wallet before signing.");
-          }
-
-          // Prefer the selected wallet's raw provider. A stale wagmi connector
-          // can leave signMessageAsync pending forever on mobile and prevent the
-          // actual wallet from receiving the personal_sign request. For Reown,
-          // signWalletMessage resolves the active connector by the checked
-          // account address and sends the WalletConnect request on that session.
-          const hasInjectedProvider = Boolean((window as any).ethereum?.request);
-          const wagmiFallback = provider !== "reown" && !hasInjectedProvider && evmConnected
-            ? signMessageAsync
-            : undefined;
-          evmSignature = await withWalletRequestTimeout(
-            signWalletMessage(address!, provider ?? undefined, orderMsg, wagmiFallback),
-            90_000,
-            signController.signal,
-          );
-        }
-      } catch (signErr: any) {
-        const code = signErr?.code;
-        const msg: string = signErr?.message ?? "";
-        const wasStopped = signErr?.name === "AbortError";
-        const isRejection = code === 4001 || code === "ACTION_REJECTED" ||
-          msg.toLowerCase().includes("rejected") || msg.toLowerCase().includes("denied") ||
-          msg.toLowerCase().includes("user cancelled") || msg.toLowerCase().includes("user canceled");
-        toast({
-          title: wasStopped ? "Wallet request stopped" : isRejection ? "Wallet signature declined" : "Wallet signing failed",
-          description: wasStopped
-            ? "No order or escrow transaction was submitted. Dismiss any wallet prompt that remains open before retrying."
-            : isRejection
-            ? `Tap ${side === "buy" ? "Buy" : "Sell"} again and approve the signing request in your wallet to place the order.`
-            : (msg || "Could not sign order. Please reconnect your wallet and try again."),
-          variant: "destructive",
+      // Verified escrow orders do not need a redundant personal_sign: the
+      // confirmed openOrder lock binds maker, pair, side, amounts, price,
+      // expiry and nonce, and the API verifies it before admission.
+      if (!walletOrderbookAvailable) {
+        // Canonical message — must mirror buildOrderAuthMessage() in walletAuth.ts
+        const orderMsg = buildOrderIntentMessage({
+          walletAddress: address!,
+          symbol,
+          side,
+          quantity: walletOrderbookAvailable ? orderAmountText : amtNum.toString(),
+          type: apiType,
+          price: walletOrderbookAvailable ? orderPriceText : usePrice?.toString() ?? "",
+          stopPrice: useStop?.toString() ?? "",
+          chainId: walletChainId ? String(walletChainId) : "",
+          timeInForce: apiType === "market" ? "IOC" : "GTC",
+          nonce: orderNonce, expiry: orderExpiry,
         });
-        isSubmittingRef.current = false;
-        setIsSubmitting(false);
-        setSubmissionStage("");
-        lastOrderFingerprintRef.current = null;
-        return;
-      } finally {
-        walletSignAbortRef.current = null;
+
+        const signController = new AbortController();
+        walletSignAbortRef.current = () => signController.abort();
+        try {
+          if (isOrahWallet) {
+            // Self-custody Orah wallet: sign with the in-app key (PIN/passkey unlock)
+            const signingRequest = (async () => {
+              const account = await getViemAccountForAddress(address!, {
+                title:    "Authorize trade",
+                subtitle: `${side.toUpperCase()} ${amtNum} ${base} on ${symbol}`,
+              });
+              return account.signMessage!({ message: orderMsg });
+            })();
+            evmSignature = await withWalletRequestTimeout(signingRequest, 60_000, signController.signal);
+          } else {
+            if (
+              provider === "reown" &&
+              (!evmConnected ||
+                !evmAccountAddress ||
+                evmAccountAddress.toLowerCase() !== address!.toLowerCase())
+            ) {
+              throw new Error("The connected wallet session is out of sync. Reconnect this wallet before signing.");
+            }
+
+            // Prefer the selected wallet's raw provider. A stale wagmi connector
+            // can leave signMessageAsync pending forever on mobile and prevent the
+            // actual wallet from receiving the personal_sign request. For Reown,
+            // signWalletMessage resolves the active connector by the checked
+            // account address and sends the WalletConnect request on that session.
+            const hasInjectedProvider = Boolean((window as any).ethereum?.request);
+            const wagmiFallback = provider !== "reown" && !hasInjectedProvider && evmConnected
+              ? signMessageAsync
+              : undefined;
+            evmSignature = await withWalletRequestTimeout(
+              signWalletMessage(address!, provider ?? undefined, orderMsg, wagmiFallback),
+              90_000,
+              signController.signal,
+            );
+          }
+        } catch (signErr: any) {
+          const code = signErr?.code;
+          const msg: string = signErr?.message ?? "";
+          const wasStopped = signErr?.name === "AbortError";
+          const isRejection = code === 4001 || code === "ACTION_REJECTED" ||
+            msg.toLowerCase().includes("rejected") || msg.toLowerCase().includes("denied") ||
+            msg.toLowerCase().includes("user cancelled") || msg.toLowerCase().includes("user canceled");
+          toast({
+            title: wasStopped ? "Wallet request stopped" : isRejection ? "Wallet signature declined" : "Wallet signing failed",
+            description: wasStopped
+              ? "No order or escrow transaction was submitted. Dismiss any wallet prompt that remains open before retrying."
+              : isRejection
+              ? `Tap ${side === "buy" ? "Buy" : "Sell"} again and approve the signing request in your wallet to place the order.`
+              : (msg || "Could not sign order. Please reconnect your wallet and try again."),
+            variant: "destructive",
+          });
+          isSubmittingRef.current = false;
+          setIsSubmitting(false);
+          setSubmissionStage("");
+          lastOrderFingerprintRef.current = null;
+          return;
+        } finally {
+          walletSignAbortRef.current = null;
+        }
       }
     }
 
@@ -2010,10 +2027,6 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
         }
         orderbookExpiresAt = Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60;
         const runPilotPreflight = async () => {
-          // M03: signed intent must still be valid when funds lock.
-          if (!orderExpiry || Number(orderExpiry) <= Math.floor(Date.now() / 1000) + 60) {
-            throw new Error("Order signature expired before escrow lock. No funds were locked; sign again.");
-          }
           const pilotPreflight = await fetch(`${BASE}/api/orders/spot-pilot-preflight`, {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ symbol, walletAddress: address, quantity: orderAmountText, price: usePrice, chainId: 1, type: "limit" }),
@@ -2078,9 +2091,9 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       walletSource:   (isOrahWallet && !isEvm) ? "orah" : "external",
       receiveAddress: receiveAddress.trim() || undefined,
       reportedBalance: !usesApiBalance ? (side === "sell" ? grossSellBalance : grossBuyBalance).toString() : undefined,
-      evmSignature,
+      evmSignature: walletOrderbookAvailable ? undefined : evmSignature,
       nonce:  orderNonce,
-      expiry: orderExpiry,
+      expiry: walletOrderbookAvailable ? undefined : orderExpiry,
       chainId: walletChainId ?? undefined,
       orderbookLockTxHash,
       orderbookExpiresAt,
@@ -2089,6 +2102,9 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     try {
       setSubmissionStage("Submitting order…");
       await orderMutation.mutateAsync(orderPayload);
+      setOrderTypeOpen(false);
+      setShowOrderForm(false);
+      setBottomTab("orders");
     } catch (submissionError: any) {
       if (orderbookLockTxHash && orderbookExpiresAt && submissionError?.status >= 400 && evmOrderbookConfig?.address) {
         let serverHasOrder = false;
@@ -3365,6 +3381,12 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   </span>
                 </div>
               </div>
+              {side === "sell" && lockedSellQty > 0 && (
+                <div className="flex items-center justify-between text-[10px] text-blue-300">
+                  <span>Locked in open orders</span>
+                  <span className="font-semibold tabular-nums">{trimOrderQuantity(lockedSellQty)} {base}</span>
+                </div>
+              )}
               {walletOrderbookAvailable && walletMax.nativeSpend && (
                 <p role="status" className="text-[10px] text-amber-300">
                   {walletMax.pending ? "Checking network fees before MAX…"
@@ -3482,7 +3504,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                 </div>
                 <p className="text-xs text-muted-foreground leading-relaxed">
                   {evidence.state === "open"
-                    ? `${orderResult.filledQty > 0 ? String(orderResult.filledQty) : ""} ${orderResult.base} in order book — waiting for a matching ${orderResult.side === "sell" ? "buyer" : "seller"}.`
+                    ? `${trimOrderQuantity(orderResult.quantity)} ${orderResult.base} in order book — waiting for a matching ${orderResult.side === "sell" ? "buyer" : "seller"}.`
                     : (() => {
                         // All values from API fill payload — no wallet diff, no user-input price
                         const gross = orderResult.filledQty * orderResult.avgFillPrice;
@@ -3566,7 +3588,9 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                 )}
 
                 {/* A missing escrow route must not trigger a wallet network change. */}
-                {!orderResult.matched && orderResult.tradeId && !escrowTx && isEvm && !escrowAvailable && (
+                {!orderResult.matched && orderResult.tradeId && !escrowTx &&
+                  !String(orderResult.fundingRef ?? "").startsWith("evm-order:1:") &&
+                  isEvm && !escrowAvailable && (
                   <div className="pt-1.5 border-t border-blue-500/20">
                     <p className="text-[11px] text-amber-300/80">
                       On-chain locking isn't available on {chainLabel(walletChainId)} for this order. OrahDEX did not change your network; use an already-connected wallet session only when its exact settlement route is verified.
@@ -3588,7 +3612,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   <div className="pt-1.5 border-t border-violet-500/20 space-y-1">
                     <div className="flex items-center gap-1.5 text-[11px] text-violet-300 font-bold">
                       <CheckCircle2 size={11} />
-                      Funds locked on {chainLabel(walletChainId)}
+                      Funds locked in Ethereum escrow until filled or canceled
                     </div>
                     <a
                       href={escrowTx.explorerUrl}
