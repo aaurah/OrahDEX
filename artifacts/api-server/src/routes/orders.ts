@@ -472,9 +472,11 @@ router.post("/orders/sol-challenge", (req, res) => {
 });
 
 // ── POST /orders ───────────────────────────────────────────────────────────────
-// Accepts a required `evmSignature` field (MetaMask personal_sign) for external
-// EVM wallets that proves the trader authorised this specific order.
-// The canonical message is built server-side from the order parameters.
+// External EVM orders are authorised either by a fresh, exact Ethereum
+// escrow lock (maker/pair/side/amounts/price/expiry/nonce bound on-chain) or,
+// for legacy clients, an `evmSignature` personal_sign over the canonical
+// order parameters. A claimed lock is verified before it can replace the
+// signature and before the nonce is consumed.
 // On match, a BSV OP_RETURN settlement transaction is generated and both orders
 // are marked filled with the txid.
 router.post("/orders", async (req, res) => {
@@ -686,6 +688,92 @@ router.post("/orders", async (req, res) => {
       return;
     }
 
+    // ── Verified escrow lock as authorisation proof ────────────────────────
+    // Removing the redundant personal_sign is safe only after the lock itself
+    // is verified. Bound the RPC work first with the same priced-pair,
+    // allowlist and cap checks used later; an invalid claimed lock neither
+    // authenticates nor consumes the nonce.
+    let lockProofVerified = false;
+    const lockProofCandidate =
+      walletSource === "external" &&
+      isEvmAddress &&
+      type === "limit" &&
+      Number(body.chainId) === 1 &&
+      Boolean(body.orderbookLockTxHash) &&
+      Boolean(body.nonce) &&
+      Boolean(priceText) &&
+      Number.isSafeInteger(Number(body.orderbookExpiresAt)) &&
+      !(body.evmSignature ?? body.signedTx);
+    if (lockProofCandidate) {
+      const [proofBase, proofQuote = "USDT"] = symbol.split("/");
+      if (!supportsEthereumOrderbookPair(proofBase!, proofQuote) ||
+          !await isActiveEthereumOrderbookPair(symbol)) {
+        res.status(503).json({
+          error: "This pair does not have an active Ethereum wallet-escrow order-book route.",
+          code: "WALLET_SETTLEMENT_UNAVAILABLE",
+        });
+        return;
+      }
+      const [proofMarketRow] = await db.select().from(marketsTable)
+        .where(eq(marketsTable.symbol, symbol));
+      const proofPricedPair = evaluatePricedPair(proofMarketRow, symbol, {
+        allowWalletEscrowBridgePair: true,
+      });
+      if (!proofPricedPair.ok) {
+        res.status(400).json({ error: proofPricedPair.error, code: proofPricedPair.code });
+        return;
+      }
+      const proofLimitDecision = evaluateOrderLimits(
+        {
+          symbol,
+          walletAddress: body.walletAddress,
+          quantity: quantityText,
+          price: priceText!,
+        },
+        process.env,
+      );
+      if (!proofLimitDecision.allowed) {
+        res.status(403).json({ error: proofLimitDecision.error, code: proofLimitDecision.code });
+        return;
+      }
+      const proofNonce = String(body.nonce);
+      if (isOrderNonceConsumed(body.walletAddress, proofNonce)) {
+        res.status(401).json({ error: "Order nonce has already been used. Place a fresh order with a new nonce.", code: "NONCE_REPLAYED" });
+        return;
+      }
+      const existingProofNonce = await db.select({ id: ordersTable.id }).from(ordersTable)
+        .where(and(
+          sql`lower(${ordersTable.walletAddress}) = lower(${body.walletAddress})`,
+          eq(ordersTable.nonce, proofNonce),
+        ))
+        .limit(1);
+      if (existingProofNonce.length > 0) {
+        res.status(401).json({ error: "Order nonce has already been used. Place a fresh order with a new nonce.", code: "NONCE_REPLAYED" });
+        return;
+      }
+      try {
+        await verifyEvmOrderLock({
+          chainId: 1,
+          walletAddress: body.walletAddress,
+          nonce: proofNonce,
+          txHash: String(body.orderbookLockTxHash),
+          side,
+          base: proofBase!,
+          quote: proofQuote,
+          quantity: body.quantity,
+          price: priceText!,
+          expiresAt: Number(body.orderbookExpiresAt),
+        });
+        lockProofVerified = true;
+      } catch (lockErr: any) {
+        res.status(400).json({
+          error: String(lockErr?.message ?? "Ethereum escrow lock could not be verified."),
+          code: "INVALID_ORDERBOOK_LOCK",
+        });
+        return;
+      }
+    }
+
     // ── Verify wallet ownership for external wallets ─────────────────────────
     // The signature must have been produced by the private key of walletAddress
     // over the canonical order-authorisation message. This prevents any caller who
@@ -693,7 +781,7 @@ router.post("/orders", async (req, res) => {
     //
     // For BSV and Solana wallets, a prior-nonce check in the DB enforces that
     // each (wallet, nonce) pair is truly single-use even across server restarts.
-    if (walletSource === "external") {
+    if (walletSource === "external" && !lockProofVerified) {
       const orderNonce  = body.nonce  ? String(body.nonce)  : id;
       const orderExpiry = body.expiry ? String(body.expiry) : String(Math.floor(Date.now() / 1000) + 5 * 60);
       const expiryUnixSec = parseInt(orderExpiry, 10);
@@ -877,7 +965,7 @@ router.post("/orders", async (req, res) => {
     // price, or the server market price for market orders — never a
     // client-supplied valuation.
     const [marketRow] = await db.select().from(marketsTable).where(eq(marketsTable.symbol, symbol));
-    // Escrow-only admission above has already required a signed Ethereum
+    // Escrow-only admission above has already required an Ethereum
     // mainnet limit order with a lock tx; the active-pair and verified-lock
     // checks below still gate funding. Only here may the allowlisted
     // wallet-escrow bridge pair (A8/ETH) use its provider reference row.
@@ -972,7 +1060,7 @@ router.post("/orders", async (req, res) => {
           !Number.isSafeInteger(expiresAt)
         ) {
           res.status(400).json({
-            error: "Ethereum escrow locks require a signed Ethereum limit order with a valid expiry.",
+            error: "Ethereum escrow locks require an Ethereum limit order with a valid expiry.",
             code: "INVALID_ORDERBOOK_LOCK",
           });
           return;
@@ -1094,6 +1182,15 @@ router.post("/orders", async (req, res) => {
       chainId:           chainId ?? null,
     };
 
+    if (lockProofVerified) {
+      // Consume only after every admission/funding check has passed. The DB
+      // unique index remains the concurrent-replay backstop.
+      recordConsumedOrderNonce(
+        body.walletAddress,
+        String(body.nonce),
+        Number(body.orderbookExpiresAt),
+      );
+    }
     try {
       await db.insert(ordersTable).values(newOrder);
     } catch (insertErr: unknown) {

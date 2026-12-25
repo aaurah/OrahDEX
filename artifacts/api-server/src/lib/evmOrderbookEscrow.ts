@@ -440,8 +440,10 @@ export async function verifyEvmOrderLock(params: OnchainOrderLockParams): Promis
   if (params.chainId !== CHAIN_ID) throw new Error("Wallet-funded order settlement is currently supported on Ethereum mainnet only.");
   if (!/^0x[0-9a-fA-F]{40}$/.test(params.walletAddress)) throw new Error("Invalid EVM wallet address");
   if (!/^0x[0-9a-fA-F]{64}$/.test(params.txHash)) throw new Error("A confirmed escrow lock transaction is required");
-  if (!Number.isSafeInteger(params.expiresAt) || params.expiresAt <= Math.floor(Date.now() / 1000)) {
-    throw new Error("The signed order has expired");
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  if (!Number.isSafeInteger(params.expiresAt) || params.expiresAt <= nowSeconds ||
+      params.expiresAt > nowSeconds + 8 * 24 * 60 * 60) {
+    throw new Error("The escrow order expiry is invalid or expired");
   }
 
   const config = await getEvmOrderbookEscrowConfig();
@@ -454,6 +456,14 @@ export async function verifyEvmOrderLock(params: OnchainOrderLockParams): Promis
   const latestBlock = await client.getBlockNumber();
   if (latestBlock - receipt.blockNumber + 1n < MIN_CONFIRMATIONS) {
     throw new Error("Escrow lock is awaiting Ethereum confirmations");
+  }
+  // The confirmed lock is the authorization proof when no personal_sign is
+  // supplied, so it must be fresh. Older locks use signed recovery/cancel
+  // paths instead of silently becoming new orders long after funding.
+  const lockBlock = await client.getBlock({ blockNumber: receipt.blockNumber });
+  const lockAgeSeconds = nowSeconds - Number(lockBlock.timestamp);
+  if (!Number.isFinite(lockAgeSeconds) || lockAgeSeconds < -120 || lockAgeSeconds > 15 * 60) {
+    throw new Error("The escrow lock is stale. Recover or cancel it instead of submitting it as a new order.");
   }
 
   let openedEvent = false;

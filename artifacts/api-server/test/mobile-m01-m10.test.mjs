@@ -17,7 +17,8 @@ test("M01/M02/M03 mobile escrow: relayer-only, persisted hash, re-preflight", as
   const trade = await read("artifacts/bsv-dex/src/pages/mobile/MobileTrade.tsx");
   assert.match(trade, /orahdex:escrow-lock:v1/);
   assert.match(trade, /beforeLock: runPilotPreflight/);
-  assert.match(trade, /Order signature expired before escrow lock/);
+  assert.match(trade, /Verified escrow orders do not need a redundant personal_sign/);
+  assert.doesNotMatch(trade, /Order signature expired before escrow lock/);
 });
 
 test("M05/M06/M07/M09 native: no unsigned withdraw, watch-only, no mock orders", async () => {

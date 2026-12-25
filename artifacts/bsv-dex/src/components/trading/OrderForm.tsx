@@ -39,6 +39,7 @@ import { API_BASE } from "@/lib/api";
 import { useEscrowLocks } from "@/hooks/useEscrowLocks";
 import { getViemAccountForAddress } from "@/lib/walletSigner";
 import { buildOrderIntentMessage } from "@/lib/tradeAuth";
+import { trimOrderQuantity } from "@/lib/eip5792Batch.mjs";
 import {
   CHAIN_DISPLAY, ADDRESS_PLACEHOLDERS,
   getAssetNativeChain, walletCanReceive,
@@ -836,12 +837,12 @@ export function OrderForm({
         } else {
           toast({
             title: "Order Open",
-            description: `${side.toUpperCase()} ${amount} ${base} @ $${price} · waiting for match`,
+            description: `${side.toUpperCase()} ${trimOrderQuantity(amount)} ${base} @ ${formatPrice(parseFloat(price))} ${quote} · waiting for match`,
           });
           addNotification({
             type: "order_placed",
             title: `${side.toUpperCase()} Order Placed`,
-            body: `${amount} ${base} @ $${price || "market"} · open, waiting for match`,
+            body: price ? `${trimOrderQuantity(amount)} ${base} @ ${formatPrice(parseFloat(price))} ${quote} · open, waiting for match` : `${trimOrderQuantity(amount)} ${base} · open, waiting for match`,
             pair: symbol,
             side: side as "buy" | "sell",
           });
@@ -1085,92 +1086,96 @@ export function OrderForm({
       orderNonce  = Array.from(nonceBytes).map(b => b.toString(16).padStart(2, "0")).join("");
       orderExpiry = String(Math.floor(Date.now() / 1000) + 5 * 60);
 
-      const timeInForce = type === "market" ? "IOC" : "GTC";
-      const orderMsg = buildOrderIntentMessage({
-        walletAddress: address,
-        symbol,
-        side,
-          quantity: walletOrderbookAvailable ? orderAmountText : parseFloat(amount).toString(),
-        type,
-          price: type !== "market"
-            ? walletOrderbookAvailable ? orderLimitPriceText : parseFloat(price).toString()
-            : "",
-        stopPrice: type === "stop" ? parseFloat(stopPrice).toString() : "",
-        chainId: isEvm && chainId ? String(chainId) : "",
-        timeInForce,
-        nonce: orderNonce,
-        expiry: orderExpiry,
-      });
+      // Verified escrow lock replaces redundant personal_sign (API verifies
+      // maker/pair/side/amounts/price/expiry/nonce from the confirmed lock).
+      if (!walletOrderbookAvailable) {
+        const timeInForce = type === "market" ? "IOC" : "GTC";
+        const orderMsg = buildOrderIntentMessage({
+          walletAddress: address,
+          symbol,
+          side,
+            quantity: walletOrderbookAvailable ? orderAmountText : parseFloat(amount).toString(),
+          type,
+            price: type !== "market"
+              ? walletOrderbookAvailable ? orderLimitPriceText : parseFloat(price).toString()
+              : "",
+          stopPrice: type === "stop" ? parseFloat(stopPrice).toString() : "",
+          chainId: isEvm && chainId ? String(chainId) : "",
+          timeInForce,
+          nonce: orderNonce,
+          expiry: orderExpiry,
+        });
 
-      try {
-        setSigningOrder(true);
-        if (isOrahWallet) {
-          // Self-custody Orah wallet: sign with the in-app key (PIN/passkey unlock)
-          const account = await getViemAccountForAddress(address!, {
-            title:    "Authorize trade",
-            subtitle: `${side.toUpperCase()} ${amount} ${base} on ${symbol}`,
-          });
-          evmSignature = await account.signMessage!({ message: orderMsg });
-        } else {
-          // External wallet: tier-1 = wagmi/Reown (WalletConnect + injected via wagmi),
-          //                  tier-2 = direct window.ethereum (covers MetaMask/Rabby/etc.
-          //                           connected through OrahDEX native connect flow,
-          //                           which stores the address in the wallet store but
-          //                           may not have registered a wagmi connector).
-          const isUserRejection = (e: any) => {
-            const code = e?.code;
-            const msg  = (e?.message ?? "").toLowerCase();
-            return code === 4001 || code === "ACTION_REJECTED" ||
-              msg.includes("rejected") || msg.includes("denied") || msg.includes("cancel");
-          };
+        try {
+          setSigningOrder(true);
+          if (isOrahWallet) {
+            // Self-custody Orah wallet: sign with the in-app key (PIN/passkey unlock)
+            const account = await getViemAccountForAddress(address!, {
+              title:    "Authorize trade",
+              subtitle: `${side.toUpperCase()} ${amount} ${base} on ${symbol}`,
+            });
+            evmSignature = await account.signMessage!({ message: orderMsg });
+          } else {
+            // External wallet: tier-1 = wagmi/Reown (WalletConnect + injected via wagmi),
+            //                  tier-2 = direct window.ethereum (covers MetaMask/Rabby/etc.
+            //                           connected through OrahDEX native connect flow,
+            //                           which stores the address in the wallet store but
+            //                           may not have registered a wagmi connector).
+            const isUserRejection = (e: any) => {
+              const code = e?.code;
+              const msg  = (e?.message ?? "").toLowerCase();
+              return code === 4001 || code === "ACTION_REJECTED" ||
+                msg.includes("rejected") || msg.includes("denied") || msg.includes("cancel");
+            };
 
-          if (evmConnected) {
-            try {
-              evmSignature = await signMessageAsync({ message: orderMsg });
-            } catch (wagmiErr: any) {
-              if (isUserRejection(wagmiErr)) throw wagmiErr;
-              // Wagmi signing failed for a non-rejection reason (connector mismatch,
-              // disconnected session, etc.) — fall through to direct provider below.
-            }
-          }
-
-          if (!evmSignature) {
-            // Build the hex-encoded message required by personal_sign
-            const hexMsg = "0x" + Array.from(new TextEncoder().encode(orderMsg))
-              .map(b => b.toString(16).padStart(2, "0")).join("");
-
-            if (provider === "reown") {
-              // Reown/WalletConnect: window.ethereum is never injected — must call
-              // personal_sign directly on the connector's raw EIP-1193 provider.
-              const { wagmiAdapter } = await import("@/lib/reown-appkit");
-              const connector = wagmiAdapter.wagmiConfig.connectors.find(
-                (c: any) => c.id === "walletConnect" || c.type === "walletConnect"
-              );
-              const eip1193 = await (connector as any)?.getProvider?.();
-              if (!eip1193) throw new Error("WalletConnect provider unavailable. Please reconnect your wallet.");
-              evmSignature = await eip1193.request({ method: "personal_sign", params: [hexMsg, address] });
-            } else {
-              const eth = (window as any).ethereum;
-              if (!eth) {
-                throw new Error("No wallet provider found. Please connect MetaMask or use WalletConnect.");
+            if (evmConnected) {
+              try {
+                evmSignature = await signMessageAsync({ message: orderMsg });
+              } catch (wagmiErr: any) {
+                if (isUserRejection(wagmiErr)) throw wagmiErr;
+                // Wagmi signing failed for a non-rejection reason (connector mismatch,
+                // disconnected session, etc.) — fall through to direct provider below.
               }
-              evmSignature = await eth.request({ method: "personal_sign", params: [hexMsg, address] });
+            }
+
+            if (!evmSignature) {
+              // Build the hex-encoded message required by personal_sign
+              const hexMsg = "0x" + Array.from(new TextEncoder().encode(orderMsg))
+                .map(b => b.toString(16).padStart(2, "0")).join("");
+
+              if (provider === "reown") {
+                // Reown/WalletConnect: window.ethereum is never injected — must call
+                // personal_sign directly on the connector's raw EIP-1193 provider.
+                const { wagmiAdapter } = await import("@/lib/reown-appkit");
+                const connector = wagmiAdapter.wagmiConfig.connectors.find(
+                  (c: any) => c.id === "walletConnect" || c.type === "walletConnect"
+                );
+                const eip1193 = await (connector as any)?.getProvider?.();
+                if (!eip1193) throw new Error("WalletConnect provider unavailable. Please reconnect your wallet.");
+                evmSignature = await eip1193.request({ method: "personal_sign", params: [hexMsg, address] });
+              } else {
+                const eth = (window as any).ethereum;
+                if (!eth) {
+                  throw new Error("No wallet provider found. Please connect MetaMask or use WalletConnect.");
+                }
+                evmSignature = await eth.request({ method: "personal_sign", params: [hexMsg, address] });
+              }
             }
           }
+        } catch (signErr: any) {
+          setSigningOrder(false);
+          const code = signErr?.code;
+          const msg: string = signErr?.message ?? "";
+          if (code === 4001 || code === "ACTION_REJECTED" ||
+              msg.includes("rejected") || msg.includes("denied") || msg.includes("cancel")) {
+            toast({ title: "Signature rejected", description: "You must sign the order to proceed.", variant: "destructive" });
+          } else {
+            toast({ title: "Signing failed", description: msg || "Could not sign the order.", variant: "destructive" });
+          }
+          return;
+        } finally {
+          setSigningOrder(false);
         }
-      } catch (signErr: any) {
-        setSigningOrder(false);
-        const code = signErr?.code;
-        const msg: string = signErr?.message ?? "";
-        if (code === 4001 || code === "ACTION_REJECTED" ||
-            msg.includes("rejected") || msg.includes("denied") || msg.includes("cancel")) {
-          toast({ title: "Signature rejected", description: "You must sign the order to proceed.", variant: "destructive" });
-        } else {
-          toast({ title: "Signing failed", description: msg || "Could not sign the order.", variant: "destructive" });
-        }
-        return;
-      } finally {
-        setSigningOrder(false);
       }
     }
 
@@ -1190,12 +1195,15 @@ export function OrderForm({
         if (isCloudflareOrderbook) {
           await verifyCloudflareOrderbookBeforeLock(API_BASE, symbol, walletChainId, evmOrderbookConfigQuery.data!);
         }
-        const pilotPreflight = await fetch(`${API_BASE}/orders/spot-pilot-preflight`, {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ symbol, walletAddress: address, quantity: orderAmountText, price: orderLimitPriceText, chainId: 1, type: "limit" }),
-        });
-        const pilotResult = await pilotPreflight.json().catch(() => null);
-        if (!pilotPreflight.ok || pilotResult?.ok !== true) throw new Error(pilotResult?.error ?? "Spot pilot preflight failed; no escrow lock was sent.");
+        const runPilotPreflight = async () => {
+          const pilotPreflight = await fetch(`${API_BASE}/orders/spot-pilot-preflight`, {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ symbol, walletAddress: address, quantity: orderAmountText, price: orderLimitPriceText, chainId: 1, type: "limit" }),
+          });
+          const pilotResult = await pilotPreflight.json().catch(() => null);
+          if (!pilotPreflight.ok || pilotResult?.ok !== true) throw new Error(pilotResult?.error ?? "Spot pilot preflight failed; no escrow lock was sent.");
+        };
+        await runPilotPreflight();
         const lock = await lockOrderbookOrder({
           escrowAddress,
           nonce: orderNonce,
@@ -1209,6 +1217,7 @@ export function OrderForm({
           chainId: 1,
           isOrahWallet,
           onStage: setEscrowStage,
+          beforeLock: runPilotPreflight,
           onSubmitted: (transaction) => {
             const pending: PendingOrderbookTx = {
               ...transaction,
@@ -1268,9 +1277,9 @@ export function OrderForm({
           autoBorrow,
           // EVM signature + matching nonce/expiry — server reconstructs the same
           // canonical message and recovers the signer to verify ownership
-          evmSignature,
+          evmSignature: walletOrderbookAvailable ? undefined : evmSignature,
           nonce:  orderNonce,
-          expiry: orderExpiry,
+          expiry: walletOrderbookAvailable ? undefined : orderExpiry,
           chainId: isEvm ? chainId : undefined,
           orderbookLockTxHash,
           orderbookExpiresAt,

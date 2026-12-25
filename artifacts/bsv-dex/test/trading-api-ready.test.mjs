@@ -55,5 +55,5 @@ test("desktop trade, mobile trade and portfolio show processing orders and preve
   const escrow = await readFile(new URL("../src/lib/escrow.ts", import.meta.url), "utf8");
   const funding = escrow.slice(escrow.indexOf("onSubmitted?: (transaction:"));
   assert.ok(funding.indexOf("await assertTradingApiReady()") < funding.indexOf("const baseAsset"));
-  assert.match(escrow, /await assertTradingApiReady\(\);\s*await params\.beforeLock\?\.\(\);\s*params\.onStage\?\.\("Confirm escrow lock/);
+  assert.match(escrow, /await assertTradingApiReady\(\);\s*await params\.beforeLock\?\.\(\);\s*if \(approvalRequired && approveData && !params\.isOrahWallet\)/);
 });
