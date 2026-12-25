@@ -173,7 +173,7 @@ test("Orah-ledger orders lock only the requested wallet and fail on insufficient
   assert.equal(rejected.code, "INSUFFICIENT_FUNDS");
 });
 
-test("external order authentication and nonce checks run before ledger funding", async () => {
+test("mandatory escrow-lock authentication runs before funding; nonce consumed before insert", async () => {
   const route = await readFile(
     new URL("../src/routes/orders.ts", import.meta.url),
     "utf8",
@@ -183,13 +183,17 @@ test("external order authentication and nonce checks run before ledger funding",
     "utf8",
   );
 
-  const signatureCheck = route.indexOf("verifyEvmSignature(body.walletAddress, authMsg, evmSig)");
-  const nonceConsumed = route.indexOf("recordConsumedOrderNonce(body.walletAddress, orderNonce, expiryUnixSec)");
+  const lockCheck = route.indexOf("await verifyEvmOrderLock({");
+  const nonceReplayCheck = route.indexOf("isOrderNonceConsumed(body.walletAddress, proofNonce)");
   const fundingCheck = route.indexOf("verifyAndLockFunding({");
+  const nonceConsumed = route.indexOf("recordConsumedOrderNonce(");
   const insertOrder = route.indexOf("await db.insert(ordersTable).values(newOrder)");
-  assert.ok(signatureCheck >= 0 && signatureCheck < nonceConsumed);
-  assert.ok(nonceConsumed < fundingCheck);
-  assert.ok(fundingCheck < insertOrder);
+  assert.ok(lockCheck >= 0 && nonceReplayCheck >= 0 && nonceReplayCheck < lockCheck);
+  assert.ok(lockCheck < fundingCheck);
+  // Invalid locks/funding must not burn the nonce: consume only after
+  // every admission/funding check, immediately before insert.
+  assert.ok(fundingCheck < nonceConsumed && nonceConsumed < insertOrder);
+  assert.doesNotMatch(route, /verifiedLockProof/);
   assert.ok(schema.includes('uniqueIndex("orders_wallet_nonce_uidx")'));
 
   const insertFailureStart = route.indexOf("catch (insertErr: unknown)");

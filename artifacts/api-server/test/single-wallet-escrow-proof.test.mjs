@@ -6,13 +6,15 @@ const orders = await readFile(new URL("../src/routes/orders.ts", import.meta.url
 const escrow = await readFile(new URL("../src/lib/evmOrderbookEscrow.ts", import.meta.url), "utf8");
 const flags = await readFile(new URL("../src/lib/spotTradingFlags.mjs", import.meta.url), "utf8");
 
-test("claimed lock is bounded and verified before replacing signature", () => {
+test("claimed lock is bounded and mandatory, with no signature bypass branch", () => {
   const proof = orders.indexOf("lock verification is mandatory");
   const priced = orders.indexOf("const proofPricedPair", proof);
   const limits = orders.indexOf("const proofLimitDecision", proof);
   const verify = orders.indexOf("await verifyEvmOrderLock({", proof);
-  const auth = orders.indexOf('if (walletSource === "external" && !verifiedLockProof)', proof);
-  assert.ok(proof >= 0 && priced > proof && limits > priced && verify > limits && auth > verify);
+  assert.ok(proof >= 0 && priced > proof && limits > priced && verify > limits);
+  assert.doesNotMatch(orders, /verifiedLockProof/);
+  assert.doesNotMatch(orders, /SIGNATURE_REQUIRED/);
+  assert.match(orders, /sole authorisation proof for this pilot/);
   assert.match(orders, /verifiedLock\.maker\.toLowerCase\(\) !== String\(body\.walletAddress\)\.toLowerCase\(\)/);
   assert.match(flags, /Only Ethereum mainnet escrow-backed limit orders/);
 });

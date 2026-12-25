@@ -73,17 +73,23 @@ async function read(filePath) {
   return readFile(filePath, "utf8");
 }
 
-test("orders route enforces external auth for recognized wallet formats", async () => {
+test("orders route enforces mandatory escrow-lock auth for the pilot", async () => {
   const src = await read(ordersPath);
 
   assert.match(src, /\(isEvmAddress \|\| isBsvAddress \|\| isSolAddress\) \? "external"/);
-  assert.match(src, /priorNonceUse/);
+  // Pilot admission requires an external Ethereum limit order with a lock
+  // hash; lock verification is mandatory and is the sole authorisation
+  // proof. There must be no client-controlled branch that skips a
+  // signature check (CodeQL js/user-controlled-bypass shape).
+  assert.match(src, /escrowPilotAdmission\(\{/);
+  assert.match(src, /lock verification is mandatory/);
+  assert.match(src, /await verifyEvmOrderLock\(\{/);
+  assert.match(src, /verifiedLock\.maker\.toLowerCase\(\) !== String\(body\.walletAddress\)\.toLowerCase\(\)/);
+  assert.doesNotMatch(src, /verifiedLockProof/);
+  assert.doesNotMatch(src, /SIGNATURE_REQUIRED/);
+  assert.match(src, /isOrderNonceConsumed\(body\.walletAddress, proofNonce\)/);
   assert.match(src, /lower\(\$\{ordersTable\.walletAddress\}\) = lower\(\$\{body\.walletAddress\}\)/);
-  assert.match(src, /eq\(ordersTable\.nonce, orderNonce\)/);
-  // BSV and Solana orders now use order-bound challenges instead of withdrawal challenges
-  // to prevent replay attacks (H-07 fix).
-  assert.match(src, /verifyBsvOrderSignature\(body\.walletAddress, sig/);
-  assert.match(src, /verifySolOrderSignature\(body\.walletAddress, sig/);
+  assert.match(src, /eq\(ordersTable\.nonce, proofNonce\)/);
   assert.match(src, /isNonceUniqueViolation/);
   assert.match(src, /orders_wallet_nonce_uidx/);
 });

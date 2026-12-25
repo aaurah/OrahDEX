@@ -48,10 +48,10 @@ import {
   isActiveEthereumOrderbookPair,
 } from "../lib/ethereumOrderbookMarkets.js";
 import {
-  buildOrderAuthMessage, verifyEvmSignature, isOrderNonceConsumed, recordConsumedOrderNonce,
+  isOrderNonceConsumed, recordConsumedOrderNonce,
   buildOrderActionAuthMessage, verifyWalletMessageSignature,
-  issueBsvOrderChallenge, verifyBsvOrderSignature,
-  issueSolOrderChallenge, verifySolOrderSignature,
+  issueBsvOrderChallenge,
+  issueSolOrderChallenge,
 } from "../lib/walletAuth.js";
 import { invalidateMarketOrderCaches } from "./markets.js";
 import { requireFinancialActionProof } from "../lib/financialActionAuth.js";
@@ -472,11 +472,11 @@ router.post("/orders/sol-challenge", (req, res) => {
 });
 
 // ── POST /orders ───────────────────────────────────────────────────────────────
-// External EVM orders are authorised either by a fresh, exact Ethereum
-// escrow lock (maker/pair/side/amounts/price/expiry/nonce bound on-chain) or,
-// for legacy clients, an `evmSignature` personal_sign over the canonical
-// order parameters. A claimed lock is verified before it can replace the
-// signature and before the nonce is consumed.
+// Pilot orders are authorised only by a fresh, exact Ethereum escrow lock
+// (maker/pair/side/amounts/price/expiry/nonce bound on-chain). There is no
+// client-selected signature alternative in this route: admission requires
+// the lock, verification is mandatory, and the nonce is consumed only after
+// every admission/funding check has passed.
 // On match, a BSV OP_RETURN settlement transaction is generated and both orders
 // are marked filled with the txid.
 router.post("/orders", async (req, res) => {
@@ -541,19 +541,6 @@ router.post("/orders", async (req, res) => {
       res.status(400).json({ error: String(amountErr?.message ?? "Invalid order amount") });
       return;
     }
-    // New clients send exact decimal strings and sign those same canonical
-    // values. Preserve number-based signing for older clients.
-    const signedQuantity = typeof body.quantity === "string" ? quantityText : quantity.toString();
-    const signedPrice = body.price == null
-      ? ""
-      : typeof body.price === "string"
-        ? (priceText ?? "")
-        : (rawPrice?.toString() ?? "");
-    const signedStopPrice = body.stopPrice == null
-      ? ""
-      : typeof body.stopPrice === "string"
-        ? (stopPriceText ?? "")
-        : (stopPrice?.toString() ?? "");
     if (type === "stop" && (stopPrice == null || !Number.isFinite(stopPrice) || stopPrice <= 0)) {
       res.status(400).json({ error: "Stop orders require a valid stopPrice" });
       return;
@@ -570,7 +557,6 @@ router.post("/orders", async (req, res) => {
       res.status(400).json({ error: "chainId must be an integer" });
       return;
     }
-    const signedChainId = chainIdInput;
     // Stop orders also require a limit price (worst-case fill price) to prevent
     // execution at an arbitrary or zero price after the trigger fires.
     if (type === "stop" && (rawPrice == null || !Number.isFinite(rawPrice) || rawPrice <= 0)) {
@@ -693,7 +679,6 @@ router.post("/orders", async (req, res) => {
     // is verified. Bound the RPC work first with the same priced-pair,
     // allowlist and cap checks used later; an invalid claimed lock neither
     // authenticates nor consumes the nonce.
-    let verifiedLockProof: Awaited<ReturnType<typeof verifyEvmOrderLock>> | null = null;
     // Pilot admission above already requires an external Ethereum limit
     // order with a lock hash, so lock verification is mandatory here, not
     // an optional client-selected alternative to signature auth.
@@ -772,7 +757,6 @@ router.post("/orders", async (req, res) => {
             `:${String(body.orderbookLockTxHash).toLowerCase()}`,
           )
         ) throw new Error("Ethereum escrow lock maker does not match");
-        verifiedLockProof = verifiedLock;
       } catch (lockErr: any) {
         res.status(400).json({
           error: String(lockErr?.message ?? "Ethereum escrow lock could not be verified."),
@@ -782,138 +766,11 @@ router.post("/orders", async (req, res) => {
       }
     }
 
-    // ── Verify wallet ownership for external wallets ─────────────────────────
-    // The signature must have been produced by the private key of walletAddress
-    // over the canonical order-authorisation message. This prevents any caller who
-    // merely knows a walletAddress from placing orders on its behalf.
-    //
-    // For BSV and Solana wallets, a prior-nonce check in the DB enforces that
-    // each (wallet, nonce) pair is truly single-use even across server restarts.
-    if (walletSource === "external" && !verifiedLockProof) {
-      const orderNonce  = body.nonce  ? String(body.nonce)  : id;
-      const orderExpiry = body.expiry ? String(body.expiry) : String(Math.floor(Date.now() / 1000) + 5 * 60);
-      const expiryUnixSec = parseInt(orderExpiry, 10);
-
-      // Enforce expiry.
-      if (expiryUnixSec <= Math.floor(Date.now() / 1000)) {
-        res.status(401).json({ error: "Order signature has expired. Sign a fresh order with a future expiry.", code: "SIGNATURE_EXPIRED" });
-        return;
-      }
-
-      // Check for prior nonce use in-memory cache first (fast path), then DB.
-      const priorNonceUse = isOrderNonceConsumed(body.walletAddress, orderNonce);
-      if (priorNonceUse) {
-        res.status(401).json({ error: "Order nonce has already been used. Sign a fresh order with a new nonce.", code: "NONCE_REPLAYED" });
-        return;
-      }
-
-      // DB-level nonce uniqueness check: lower(wallet_address) + nonce.
-      // Enforces single-use even across server restarts (the in-memory cache is lost on restart).
-      const existingNonce = await db.select({ id: ordersTable.id }).from(ordersTable)
-        .where(and(
-          sql`lower(${ordersTable.walletAddress}) = lower(${body.walletAddress})`,
-          eq(ordersTable.nonce, orderNonce),
-        ))
-        .limit(1);
-      if (existingNonce.length > 0) {
-        res.status(401).json({ error: "Order nonce has already been used. Sign a fresh order with a new nonce.", code: "NONCE_REPLAYED" });
-        return;
-      }
-
-      if (isEvmAddress) {
-        // EVM: personal_sign with canonical order auth message
-        const evmSig = body.evmSignature ?? body.signedTx;
-        if (!evmSig) {
-          res.status(401).json({
-            error: "evmSignature is required for external EVM wallet orders. " +
-                   "Sign the canonical order message with personal_sign and include it in the request.",
-            code: "SIGNATURE_REQUIRED",
-          });
-          return;
-        }
-        const authMsg = buildOrderAuthMessage({
-          walletAddress: body.walletAddress,
-          symbol:        symbol,
-          side:          body.side,
-          quantity:      signedQuantity,
-          type,
-          price:         signedPrice,
-          stopPrice:     signedStopPrice,
-          chainId:       signedChainId,
-          timeInForce,
-          nonce:         orderNonce,
-          expiry:        orderExpiry,
-        });
-        try {
-          verifyEvmSignature(body.walletAddress, authMsg, evmSig);
-        } catch (authErr: any) {
-          res.status(401).json({ error: authErr.message, code: "SIGNATURE_MISMATCH" });
-          return;
-        }
-      } else if (isBsvAddress) {
-        // BSV: verify ECDSA signature against an order-bound challenge.
-        // Clients must obtain a challenge via POST /orders/bsv-challenge
-        // (which binds to the complete order intent) and sign it.
-        const sig = body.bsvSignature ?? body.signedTx;
-        if (!sig) {
-          res.status(401).json({
-            error: "bsvSignature is required for external BSV wallet orders. " +
-                   "Request an order challenge via POST /orders/bsv-challenge, sign it with your BSV wallet, " +
-                   "and include the signature in this request.",
-            code: "SIGNATURE_REQUIRED",
-          });
-          return;
-        }
-        try {
-          verifyBsvOrderSignature(body.walletAddress, sig, {
-            symbol,
-            side,
-            quantity: signedQuantity,
-            type,
-            price: signedPrice,
-            stopPrice: signedStopPrice,
-            chainId: signedChainId,
-            timeInForce,
-            expiry: orderExpiry,
-          });
-        } catch (authErr: any) {
-          res.status(401).json({ error: authErr.message, code: "SIGNATURE_MISMATCH" });
-          return;
-        }
-      } else if (isSolAddress) {
-        // Solana: verify Ed25519 signature against an order-bound challenge.
-        // Clients must obtain a challenge via POST /orders/sol-challenge.
-        const sig = body.solSignature ?? body.signedTx;
-        if (!sig) {
-          res.status(401).json({
-            error: "solSignature is required for external Solana wallet orders. " +
-                   "Request an order challenge via POST /orders/sol-challenge, sign it with your Solana wallet, " +
-                   "and include the signature in this request.",
-            code: "SIGNATURE_REQUIRED",
-          });
-          return;
-        }
-        try {
-          verifySolOrderSignature(body.walletAddress, sig, {
-            symbol,
-            side,
-            quantity: signedQuantity,
-            type,
-            price: signedPrice,
-            stopPrice: signedStopPrice,
-            chainId: signedChainId,
-            timeInForce,
-            expiry: orderExpiry,
-          });
-        } catch (authErr: any) {
-          res.status(401).json({ error: authErr.message, code: "SIGNATURE_MISMATCH" });
-          return;
-        }
-      }
-
-      // Consume the nonce after successful verification (single-use enforcement).
-      recordConsumedOrderNonce(body.walletAddress, orderNonce, expiryUnixSec);
-    }
+    // No conditional signature check follows: the mandatory verified
+    // escrow lock above is the sole authorisation proof for this pilot
+    // route, and every non-conforming order was already rejected by
+    // escrowPilotAdmission. Keeping a user-controlled branch that could
+    // skip a signature check would be both dead code and a bypass shape.
 
     // ── Validate and extract optional chainId ────────────────────────────────────
     // When provided, enables on-chain RPC balance verification in fundingVerifier
