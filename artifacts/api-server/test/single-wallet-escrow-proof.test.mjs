@@ -6,21 +6,26 @@ const orders = await readFile(new URL("../src/routes/orders.ts", import.meta.url
 const escrow = await readFile(new URL("../src/lib/evmOrderbookEscrow.ts", import.meta.url), "utf8");
 const flags = await readFile(new URL("../src/lib/spotTradingFlags.mjs", import.meta.url), "utf8");
 
-test("claimed lock is bounded and mandatory, with no signature bypass branch", () => {
-  const proof = orders.indexOf("lock verification is mandatory");
-  const priced = orders.indexOf("const proofPricedPair", proof);
-  const limits = orders.indexOf("const proofLimitDecision", proof);
-  const verify = orders.indexOf("await verifyEvmOrderLock({", proof);
-  assert.ok(proof >= 0 && priced > proof && limits > priced && verify > limits);
+test("claimed lock verification is sole, mandatory and before insert", () => {
+  const admission = orders.indexOf("escrowPilotAdmission({");
+  const priced = orders.indexOf("const pricedPair = evaluatePricedPair", admission);
+  const limits = orders.indexOf("const limitDecision = evaluateOrderLimits", priced);
+  const verify = orders.indexOf("await verifyEvmOrderLock({", limits);
+  const fundingGate = orders.indexOf("if (!incomingOrderbookFunding)", verify);
+  const insert = orders.indexOf("await db.insert(ordersTable).values(newOrder)", fundingGate);
+  assert.ok(admission >= 0 && priced > admission && limits > priced && verify > limits);
+  assert.ok(fundingGate > verify && insert > fundingGate);
+  // Exactly one lock verification in the route: no duplicate proof call
+  // and no conditional signature branch a client could select around.
+  assert.equal(orders.split("await verifyEvmOrderLock({").length - 1, 1);
   assert.doesNotMatch(orders, /verifiedLockProof/);
   assert.doesNotMatch(orders, /SIGNATURE_REQUIRED/);
-  assert.match(orders, /sole authorisation proof for this pilot/);
-  assert.match(orders, /verifiedLock\.maker\.toLowerCase\(\) !== String\(body\.walletAddress\)\.toLowerCase\(\)/);
+  assert.match(orders, /sole mandatory/);
   assert.match(flags, /Only Ethereum mainnet escrow-backed limit orders/);
 });
 
 test("invalid claimed lock cannot consume nonce", () => {
-  const verify = orders.indexOf("await verifyEvmOrderLock({", orders.indexOf("lock verification is mandatory"));
+  const verify = orders.indexOf("await verifyEvmOrderLock({");
   const consume = orders.indexOf("recordConsumedOrderNonce(", verify);
   const insert = orders.indexOf("await db.insert(ordersTable).values(newOrder)", verify);
   assert.ok(consume > verify && insert > consume);

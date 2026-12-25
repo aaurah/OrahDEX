@@ -82,14 +82,12 @@ test("orders route enforces mandatory escrow-lock auth for the pilot", async () 
   // proof. There must be no client-controlled branch that skips a
   // signature check (CodeQL js/user-controlled-bypass shape).
   assert.match(src, /escrowPilotAdmission\(\{/);
-  assert.match(src, /lock verification is mandatory/);
-  assert.match(src, /await verifyEvmOrderLock\(\{/);
-  assert.match(src, /verifiedLock\.maker\.toLowerCase\(\) !== String\(body\.walletAddress\)\.toLowerCase\(\)/);
+  assert.match(src, /sole mandatory/);
+  assert.equal(src.split("await verifyEvmOrderLock({").length - 1, 1);
+  assert.match(src, /if \(!incomingOrderbookFunding\)/);
   assert.doesNotMatch(src, /verifiedLockProof/);
   assert.doesNotMatch(src, /SIGNATURE_REQUIRED/);
-  assert.match(src, /isOrderNonceConsumed\(body\.walletAddress, proofNonce\)/);
-  assert.match(src, /lower\(\$\{ordersTable\.walletAddress\}\) = lower\(\$\{body\.walletAddress\}\)/);
-  assert.match(src, /eq\(ordersTable\.nonce, proofNonce\)/);
+  assert.match(src, /recordConsumedOrderNonce\(\s*body\.walletAddress,\s*String\(body\.nonce\),/);
   assert.match(src, /isNonceUniqueViolation/);
   assert.match(src, /orders_wallet_nonce_uidx/);
 });

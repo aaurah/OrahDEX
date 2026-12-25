@@ -184,12 +184,12 @@ test("mandatory escrow-lock authentication runs before funding; nonce consumed b
   );
 
   const lockCheck = route.indexOf("await verifyEvmOrderLock({");
-  const nonceReplayCheck = route.indexOf("isOrderNonceConsumed(body.walletAddress, proofNonce)");
   const fundingCheck = route.indexOf("verifyAndLockFunding({");
+  const fundingGate = route.indexOf("if (!incomingOrderbookFunding)");
   const nonceConsumed = route.indexOf("recordConsumedOrderNonce(");
   const insertOrder = route.indexOf("await db.insert(ordersTable).values(newOrder)");
-  assert.ok(lockCheck >= 0 && nonceReplayCheck >= 0 && nonceReplayCheck < lockCheck);
-  assert.ok(lockCheck < fundingCheck);
+  assert.ok(lockCheck >= 0 && lockCheck < fundingGate);
+  assert.ok(fundingGate < nonceConsumed);
   // Invalid locks/funding must not burn the nonce: consume only after
   // every admission/funding check, immediately before insert.
   assert.ok(fundingCheck < nonceConsumed && nonceConsumed < insertOrder);

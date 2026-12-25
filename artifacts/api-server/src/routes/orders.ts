@@ -48,7 +48,7 @@ import {
   isActiveEthereumOrderbookPair,
 } from "../lib/ethereumOrderbookMarkets.js";
 import {
-  isOrderNonceConsumed, recordConsumedOrderNonce,
+  recordConsumedOrderNonce,
   buildOrderActionAuthMessage, verifyWalletMessageSignature,
   issueBsvOrderChallenge,
   issueSolOrderChallenge,
@@ -674,103 +674,17 @@ router.post("/orders", async (req, res) => {
       return;
     }
 
-    // ── Verified escrow lock as authorisation proof ────────────────────────
-    // Removing the redundant personal_sign is safe only after the lock itself
-    // is verified. Bound the RPC work first with the same priced-pair,
-    // allowlist and cap checks used later; an invalid claimed lock neither
-    // authenticates nor consumes the nonce.
-    // Pilot admission above already requires an external Ethereum limit
-    // order with a lock hash, so lock verification is mandatory here, not
-    // an optional client-selected alternative to signature auth.
-    {
-      if (!body.nonce || !priceText || !Number.isSafeInteger(Number(body.orderbookExpiresAt))) {
-        res.status(400).json({
-          error: "Ethereum escrow locks require a nonce, price and valid expiry.",
-          code: "INVALID_ORDERBOOK_LOCK",
-        });
-        return;
-      }
-      const [proofBase, proofQuote = "USDT"] = symbol.split("/");
-      if (!supportsEthereumOrderbookPair(proofBase!, proofQuote) ||
-          !await isActiveEthereumOrderbookPair(symbol)) {
-        res.status(503).json({
-          error: "This pair does not have an active Ethereum wallet-escrow order-book route.",
-          code: "WALLET_SETTLEMENT_UNAVAILABLE",
-        });
-        return;
-      }
-      const [proofMarketRow] = await db.select().from(marketsTable)
-        .where(eq(marketsTable.symbol, symbol));
-      const proofPricedPair = evaluatePricedPair(proofMarketRow, symbol, {
-        allowWalletEscrowBridgePair: true,
-      });
-      if (!proofPricedPair.ok) {
-        res.status(400).json({ error: proofPricedPair.error, code: proofPricedPair.code });
-        return;
-      }
-      const proofLimitDecision = evaluateOrderLimits(
-        {
-          symbol,
-          walletAddress: body.walletAddress,
-          quantity: quantityText,
-          price: priceText!,
-        },
-        process.env,
-      );
-      if (!proofLimitDecision.allowed) {
-        res.status(403).json({ error: proofLimitDecision.error, code: proofLimitDecision.code });
-        return;
-      }
-      const proofNonce = String(body.nonce);
-      if (isOrderNonceConsumed(body.walletAddress, proofNonce)) {
-        res.status(401).json({ error: "Order nonce has already been used. Place a fresh order with a new nonce.", code: "NONCE_REPLAYED" });
-        return;
-      }
-      const existingProofNonce = await db.select({ id: ordersTable.id }).from(ordersTable)
-        .where(and(
-          sql`lower(${ordersTable.walletAddress}) = lower(${body.walletAddress})`,
-          eq(ordersTable.nonce, proofNonce),
-        ))
-        .limit(1);
-      if (existingProofNonce.length > 0) {
-        res.status(401).json({ error: "Order nonce has already been used. Place a fresh order with a new nonce.", code: "NONCE_REPLAYED" });
-        return;
-      }
-      try {
-        const verifiedLock = await verifyEvmOrderLock({
-          chainId: 1,
-          walletAddress: body.walletAddress,
-          nonce: proofNonce,
-          txHash: String(body.orderbookLockTxHash),
-          side,
-          base: proofBase!,
-          quote: proofQuote,
-          quantity: body.quantity,
-          price: priceText!,
-          expiresAt: Number(body.orderbookExpiresAt),
-        });
-        // Authorisation comes from the maker read back from the active
-        // on-chain order, not from the client claiming a lock exists.
-        if (
-          verifiedLock.maker.toLowerCase() !== String(body.walletAddress).toLowerCase() ||
-          !verifiedLock.fundingRef.toLowerCase().endsWith(
-            `:${String(body.orderbookLockTxHash).toLowerCase()}`,
-          )
-        ) throw new Error("Ethereum escrow lock maker does not match");
-      } catch (lockErr: any) {
-        res.status(400).json({
-          error: String(lockErr?.message ?? "Ethereum escrow lock could not be verified."),
-          code: "INVALID_ORDERBOOK_LOCK",
-        });
-        return;
-      }
-    }
-
-    // No conditional signature check follows: the mandatory verified
-    // escrow lock above is the sole authorisation proof for this pilot
-    // route, and every non-conforming order was already rejected by
-    // escrowPilotAdmission. Keeping a user-controlled branch that could
-    // skip a signature check would be both dead code and a bypass shape.
+    // No conditional signature check follows, and no duplicate lock
+    // verification is added here. escrowPilotAdmission has already
+    // required an external Ethereum limit order with a lock hash; the
+    // funding section below performs the sole mandatory
+    // verifyEvmOrderLock (maker/pair/side/amounts/price/expiry/nonce
+    // bound on-chain) after priced-pair and cap checks, and the
+    // incomingOrderbookFunding gate rejects before insert if that
+    // verification did not produce an evm-order fundingRef. An invalid
+    // claimed lock therefore neither authenticates nor consumes the
+    // nonce, and there is no client-selected branch that can skip the
+    // authorisation proof.
 
     // ── Validate and extract optional chainId ────────────────────────────────────
     // When provided, enables on-chain RPC balance verification in fundingVerifier
