@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { Router, type Request, type Response } from "express";
 import { pool } from "@workspace/db";
 import { getUncachableStripeClient, getStripePublishableKey } from "../stripeClient.js";
 import { logger } from "../lib/logger.js";
@@ -9,6 +9,13 @@ import { getLeCoinNetwork } from "../lib/leCoinNetwork.js";
 import { FALLBACK_PRICES } from "../lib/priceUpdater.js";
 import { ensureStripeOrdersSchema } from "../lib/stripeOrdersSchema.js";
 import { executionSurfaceUnavailable, isExecutionSurfaceAvailable } from "../lib/executionSurfacePolicy.mjs";
+import { verifyWalletRequestProof } from "../lib/walletRequestAuth.js";
+import { verifyWalletReadProof, type WalletReadScope } from "../lib/walletReadAccess.js";
+import {
+  stripeOrderBelongsToWallet,
+  stripeOrderCancellationBlocker,
+  stripeOrderStatusView,
+} from "../lib/stripeOrderAccess.mjs";
 
 /* Small-order threshold: orders with net USDT under this amount route to
    SimpleSwap (≈$10 min). At/above, they route to LetsExchange ($120 min after fee). */
@@ -17,6 +24,70 @@ const SS_FLOOR_USD     = 10;
 void ensureStripeOrdersSchema().catch((error) =>
   logger.warn({ err: error?.message }, "crypto_orders schema setup failed"),
 );
+
+function requireStripeWalletRead(
+  req: Request,
+  res: Response,
+  scope: WalletReadScope,
+): string | null {
+  const walletAddress = typeof req.query?.walletAddress === "string"
+    ? req.query.walletAddress.trim()
+    : "";
+  if (!walletAddress || walletAddress.includes(",") || walletAddress.length > 128) {
+    res.status(400).json({ error: "A single walletAddress is required." });
+    return null;
+  }
+  try {
+    const nonce = typeof req.query.nonce === "string" ? req.query.nonce : "";
+    const signature = typeof req.query.sig === "string" ? req.query.sig : "";
+    const expiresAt = typeof req.query.expiresAt === "string" ? Number(req.query.expiresAt) : NaN;
+    verifyWalletReadProof({
+      walletAddress,
+      scope,
+      nonce,
+      expiresAt,
+      signature,
+    });
+    return walletAddress;
+  } catch {
+    res.status(401).json({ error: "A current wallet signature is required for this account read." });
+    return null;
+  }
+}
+
+async function requireStripeWalletDeleteProof(
+  req: Request,
+  res: Response,
+  resourceId: string,
+): Promise<string | null> {
+  const walletAddress = typeof req.query?.walletAddress === "string"
+    ? req.query.walletAddress.trim()
+    : "";
+  if (!walletAddress || walletAddress.includes(",") || walletAddress.length > 128) {
+    res.status(400).json({ error: "A single walletAddress is required." });
+    return null;
+  }
+  try {
+    await verifyWalletRequestProof({
+      walletAddress,
+      resource: "stripe-order-delete",
+      method: "DELETE",
+      resourceId,
+      challengeId: req.get("X-Wallet-Auth-Challenge"),
+      signature: req.get("X-Wallet-Auth-Signature"),
+    });
+    return walletAddress;
+  } catch {
+    res.status(401).json({ error: "A matching, unused wallet signature is required." });
+    return null;
+  }
+}
+
+function stripeWalletSql(walletAddress: string, userParam: string): string {
+  return /^0x[0-9a-fA-F]{40}$/.test(walletAddress)
+    ? `(LOWER(user_wallet) = LOWER(${userParam}) OR LOWER(wallet_address) = LOWER(${userParam}))`
+    : `(user_wallet = ${userParam} OR wallet_address = ${userParam})`;
+}
 
 /* Ask LE: "for `netUsdt` USDT (ERC-20), how much TARGET coin do we get?"
    Returns { coinAmount, ratePerCoin } where ratePerCoin = USD price the
@@ -291,58 +362,43 @@ router.get("/stripe/le-quote", async (req, res) => {
   }
 });
 
-/* ── GET /api/stripe/order/:id — check order status (syncs LE status live) ── */
+/* ── GET /api/stripe/order/:id — signed, status-only account read ─────────── */
 router.get("/stripe/order/:id", async (req, res) => {
+  const walletAddress = requireStripeWalletRead(req, res, "stripe-order-status");
+  if (!walletAddress) return;
   try {
-    const { id } = req.params;
-
-    // Sync LE status before returning so the client always gets the freshest state
-    const { syncLeStatus } = await import("../webhookHandlers.js");
-    await syncLeStatus(id).catch(() => {});
-
     const result = await pool.query(
       `SELECT id, coin_symbol, fiat_amount_cents, fiat_currency,
               crypto_amount, exchange_rate, fee_usd, status, payment_method,
-              error_message, provider,
-              le_transaction_id, le_deposit_address, le_deposit_extra_id, le_status,
-              ss_transaction_id, ss_deposit_address, ss_deposit_extra_id, ss_status,
+              error_message, provider, le_status, ss_status,
+              le_transaction_id, le_deposit_address, le_deposit_extra_id,
+              ss_transaction_id, ss_deposit_address, ss_deposit_extra_id,
               fulfilled_at, created_at, updated_at
-       FROM crypto_orders WHERE id = $1`,
-      [id]
+       FROM crypto_orders
+       WHERE id = $1 AND ${stripeWalletSql(walletAddress, "$2")}`,
+      [req.params.id, walletAddress],
     );
     if (result.rows.length === 0) {
       res.status(404).json({ error: "Order not found" });
       return;
     }
-    res.json(result.rows[0]);
+    res.json(stripeOrderStatusView(result.rows[0]));
   } catch (err: any) {
     res.status(500).json({ error: "Failed to fetch order" });
   }
 });
 
-/* ── GET /api/stripe/orders — list recent orders for one or more identities
-   `walletAddress` accepts a comma-separated list so Portfolio can include
-   both the connected wallet and the session identity. ───────────────────── */
+/* ── GET /api/stripe/orders — signed, single-wallet purchase history ─────── */
 router.get("/stripe/orders", async (req, res) => {
-  const raw = req.query.walletAddress;
-  if (!raw || typeof raw !== "string") {
-    return res.status(400).json({ error: "walletAddress query param required" });
-  }
+  const walletAddress = requireStripeWalletRead(req, res, "stripe-orders");
+  if (!walletAddress) return;
   try {
-    const addrs = Array.from(new Set(
-      raw.split(",").map(s => s.trim().toLowerCase()).filter(s => s.length >= 6)
-    ));
-    if (!addrs.length) return res.json([]);
-
-    /* Match on user_wallet (identity) OR wallet_address (destination) so
-       BTC/SOL/XRP purchases appear when looked up by the user's EVM/session ID */
     const result = await pool.query(
       `SELECT id, coin_symbol, fiat_amount_cents, crypto_amount, status, created_at
        FROM crypto_orders
-       WHERE LOWER(user_wallet) = ANY($1::text[])
-          OR LOWER(wallet_address) = ANY($1::text[])
+       WHERE ${stripeWalletSql(walletAddress, "$1")}
        ORDER BY created_at DESC LIMIT 50`,
-      [addrs]
+      [walletAddress]
     );
     return res.json(result.rows);
   } catch (err: any) {
@@ -350,77 +406,63 @@ router.get("/stripe/orders", async (req, res) => {
   }
 });
 
-/* ── DELETE /api/stripe/orders/:id — user-scoped delete for pending/failed/cancelled
-   Requires `walletAddress` query (comma-separated) for ownership; refuses when
-   the order is already completed/processing/paid (those carry real money or
-   in-flight crypto and must NEVER be hidden by users). Cancels the underlying
-   Stripe PaymentIntent if one exists. ────────────────────────────────────── */
+/* ── DELETE /api/stripe/orders/:id — signed cancellation; retain audit row ── */
 router.delete("/stripe/orders/:id", async (req, res) => {
-  const raw = req.query.walletAddress;
-  if (!raw || typeof raw !== "string") {
-    res.status(400).json({ error: "walletAddress query param required" });
-    return;
-  }
-  const addrs = Array.from(new Set(
-    raw.split(",").map(s => s.trim().toLowerCase()).filter(s => s.length >= 6)
-  ));
-  if (!addrs.length) return res.status(400).json({ error: "walletAddress invalid" });
+  const walletAddress = await requireStripeWalletDeleteProof(req, res, req.params.id);
+  if (!walletAddress) return;
 
+  const client = await pool.connect();
+  let inTransaction = false;
   try {
-    await ensureStripeOrdersSchema();
-    const { rows } = await pool.query(
+    await client.query("BEGIN");
+    inTransaction = true;
+    const { rows } = await client.query(
       `SELECT id, stripe_payment_intent_id, status, user_wallet, wallet_address,
               fulfillment_state, fulfillment_event_id, le_transaction_id,
               le_deposit_address, ss_transaction_id, ss_deposit_address
-         FROM crypto_orders WHERE id = $1`,
-      [req.params.id]
+         FROM crypto_orders WHERE id = $1 FOR UPDATE`,
+      [req.params.id],
     );
     const order = rows[0];
-    if (!order) return res.status(404).json({ error: "Order not found" });
+    if (!order) {
+      await client.query("ROLLBACK");
+      inTransaction = false;
+      return res.status(404).json({ error: "Order not found" });
+    }
 
-    /* Ownership check */
-    const ownerOk = addrs.includes((order.user_wallet ?? "").toLowerCase()) ||
-                    addrs.includes((order.wallet_address ?? "").toLowerCase());
-    if (!ownerOk) return res.status(403).json({ error: "Not your order" });
+    if (!stripeOrderBelongsToWallet(order, walletAddress)) {
+      await client.query("ROLLBACK");
+      inTransaction = false;
+      return res.status(404).json({ error: "Order not found" });
+    }
 
-    /* Only deletable while not yet fulfilled */
+    /* Only a never-fulfilled, unambiguous payment may be canceled. */
     const status = String(order.status ?? "").toLowerCase();
-    const DELETABLE = new Set(["pending", "failed", "canceled", "cancelled"]);
-    if (!DELETABLE.has(status)) {
-      res.status(409).json({
-        error: `Cannot delete a ${status} order — completed and processing purchases are permanent.`,
-      });
-      return;
-    }
-    const fulfillmentState = String(order.fulfillment_state ?? "idle").toLowerCase();
-    if (
-      !["idle", "rejected"].includes(fulfillmentState) ||
-      order.le_transaction_id ||
-      order.le_deposit_address ||
-      order.ss_transaction_id ||
-      order.ss_deposit_address ||
-      (fulfillmentState === "idle" && order.fulfillment_event_id)
-    ) {
-      return res.status(409).json({
-        error: "Cannot delete an order with an active or unresolved provider fulfillment.",
-      });
+    const cancellationBlocker = stripeOrderCancellationBlocker(order);
+    if (cancellationBlocker) {
+      await client.query("ROLLBACK");
+      inTransaction = false;
+      return res.status(409).json({ error: cancellationBlocker });
     }
 
-    /* A pending payment must be canceled at Stripe before deleting its record. */
+    /* Confirm Stripe cancellation before recording it locally. */
     if (status === "pending" && order.stripe_payment_intent_id) {
       try {
         const stripe = await getUncachableStripeClient();
         await stripe.paymentIntents.cancel(order.stripe_payment_intent_id);
       } catch (e: any) {
         logger.warn({ err: e?.message, orderId: order.id }, "user delete: stripe cancel failed");
+        await client.query("ROLLBACK");
+        inTransaction = false;
         return res.status(409).json({
           error: "Stripe could not confirm cancellation. Keep the order record and reconcile its payment status.",
         });
       }
     }
 
-    const deleted = await pool.query(
-      `DELETE FROM crypto_orders
+    const canceled = await client.query(
+      `UPDATE crypto_orders
+          SET status = 'cancelled', updated_at = NOW()
         WHERE id = $1
           AND LOWER(status) = $2
           AND COALESCE(fulfillment_state, 'idle') IN ('idle', 'rejected')
@@ -429,18 +471,25 @@ router.delete("/stripe/orders/:id", async (req, res) => {
           AND ss_transaction_id IS NULL
           AND ss_deposit_address IS NULL
           AND (COALESCE(fulfillment_state, 'idle') <> 'idle' OR fulfillment_event_id IS NULL)
-        RETURNING id`,
+        RETURNING id, status`,
       [order.id, status],
     );
-    if (!deleted.rowCount) {
+    if (!canceled.rowCount) {
+      await client.query("ROLLBACK");
+      inTransaction = false;
       return res.status(409).json({
-        error: "Order state changed while deleting. Refresh and reconcile the order before trying again.",
+        error: "Order state changed while canceling. Refresh and reconcile the order before trying again.",
       });
     }
-    return res.json({ ok: true });
+    await client.query("COMMIT");
+    inTransaction = false;
+    return res.json({ ok: true, order: canceled.rows[0] });
   } catch (err: any) {
+    if (inTransaction) await client.query("ROLLBACK").catch(() => {});
     logger.error({ err: err?.message }, "user delete stripe order failed");
-    return res.status(500).json({ error: "Delete failed" });
+    return res.status(500).json({ error: "Cancel failed" });
+  } finally {
+    client.release();
   }
 });
 

@@ -138,9 +138,10 @@ router.post("/swap/route", async (req, res) => {
 //   all       — all RouteQuote objects, sorted descending by score
 //   errors    — per-venue error messages (null = no error)
 router.post("/swap/multi-quote", async (req, res) => {
-  const { assetIn, assetOut, amountIn } = req.body ?? {};
-  if (!assetIn || !assetOut || !amountIn) {
-    res.status(400).json({ error: "assetIn, assetOut, amountIn are required" });
+  const { assetIn, assetOut, amountIn, networkFrom, networkTo } = req.body ?? {};
+  if (!assetIn || !assetOut || !amountIn || typeof networkFrom !== "string" || !networkFrom.trim() ||
+      typeof networkTo !== "string" || !networkTo.trim()) {
+    res.status(400).json({ error: "assetIn, assetOut, amountIn, networkFrom, and networkTo are required" });
     return;
   }
   const amt = parseFloat(String(amountIn));
@@ -156,16 +157,25 @@ router.post("/swap/multi-quote", async (req, res) => {
       resolveRate(a, "USDT").catch(() => null),
       resolveRate(b, "USDT").catch(() => null),
     ]);
-    const inputUsdPrice  = inUsd  ?? 1;
-    const outputUsdPrice = outUsd ?? 1;
+    if (!(inUsd && inUsd > 0) || !(outUsd && outUsd > 0)) {
+      res.status(503).json({ error: "Verified USD reference prices are unavailable." });
+      return;
+    }
+    const inputUsdPrice  = inUsd;
+    const outputUsdPrice = outUsd;
 
-    const result = await getBestExternalQuote(a, b, amt, inputUsdPrice, outputUsdPrice);
+    const result = await getBestExternalQuote(a, b, amt, inputUsdPrice, outputUsdPrice, {
+      networkFrom: networkFrom.trim(),
+      networkTo: networkTo.trim(),
+    });
 
     res.set("Cache-Control", "no-store");
     res.json({
       assetIn:  a,
       assetOut: b,
       amountIn: amt,
+      networkFrom: networkFrom.trim(),
+      networkTo: networkTo.trim(),
       inputUsdPrice,
       outputUsdPrice,
       best:   result.best ? { ...result.best, canExecute: false } : null,

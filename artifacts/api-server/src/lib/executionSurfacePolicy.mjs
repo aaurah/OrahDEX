@@ -9,6 +9,7 @@ export const EXECUTION_SURFACE_AVAILABILITY = Object.freeze({
   coinbaseOnrampTokens: false,
   thirdPartyFiatOnramps: false,
   bridgeTransactions: false,
+  openOceanSwapCalldata: false,
 });
 
 export function isExecutionSurfaceAvailable(surface) {
@@ -22,6 +23,7 @@ export function executionSurfaceUnavailable(surface) {
     coinbaseOnrampTokens: "Coinbase on-ramp checkout is unavailable until the destination is bound to an authenticated wallet.",
     thirdPartyFiatOnramps: "Third-party fiat purchases are unavailable until purchase, refund, and delivery safeguards are verified.",
     bridgeTransactions: "Bridge transaction execution is unavailable until recipient and route authorization are independently verified.",
+    openOceanSwapCalldata: "OpenOcean swap calldata is unavailable; quote-only estimates do not authorize a wallet transaction.",
   };
   return {
     available: false,

@@ -176,6 +176,7 @@ export async function cancelEvmOrderbookOrder(params: {
   walletAddress: string;
   fundingRef: string;
   isOrahWallet: boolean;
+  provider?: string;
 }): Promise<{ id: string; status: string; txHash?: string; txid?: string }> {
   const savedCancellation = readPendingCancellations().find(
     (item) => item.orderId === params.orderId && item.walletAddress.toLowerCase() === params.walletAddress.toLowerCase(),
@@ -262,6 +263,7 @@ export async function cancelEvmOrderbookOrder(params: {
     from: params.walletAddress,
     chainId: 1,
     isOrahWallet: params.isOrahWallet,
+    provider: params.provider,
     onSubmitted: (txHash) => savePendingCancellation({
       orderId: params.orderId,
       walletAddress: params.walletAddress,

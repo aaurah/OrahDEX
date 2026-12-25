@@ -7,7 +7,7 @@ test("provider execution handlers refuse before provider, DB or nonce work", asy
     ["../src/routes/swap.ts", await readFile(new URL("../src/routes/swap.ts", import.meta.url), "utf8"), 'router.post("/swap/execute"', "leRequest(\"/v1/transaction\", \"POST\""],
     ["../src/routes/buy.ts", await readFile(new URL("../src/routes/buy.ts", import.meta.url), "utf8"), 'router.post("/buy/execute"', "leRequest(\"/v1/transaction\", \"POST\""],
     ["../src/routes/letsexchange.ts", await readFile(new URL("../src/routes/letsexchange.ts", import.meta.url), "utf8"), 'router.post("/letsexchange/exchange"', "createCNExchange({"],
-    ["../src/routes/externalSwap.ts", await readFile(new URL("../src/routes/externalSwap.ts", import.meta.url), "utf8"), 'router.post("/external-swap/execute"', "leRequest(`/v1/transaction/${row.venue_tx_id}/status`"],
+    ["../src/routes/externalSwap.ts", await readFile(new URL("../src/routes/externalSwap.ts", import.meta.url), "utf8"), 'router.post("/external-swap/execute"', null],
   ];
   for (const [path, source, route, laterWork] of cases) {
     const routeAt = source.indexOf(route);
@@ -16,7 +16,11 @@ test("provider execution handlers refuse before provider, DB or nonce work", asy
     assert.match(handler, /providerSwapExecutionDecision\(\)/, path);
     assert.match(handler, /res\.status\(503\)/, path);
     assert.match(handler, /orderCreated: (?:providerDecision|decision)\.orderCreated/, path);
-    assert.ok(source.indexOf("providerSwapExecutionDecision()", routeAt) < source.indexOf(laterWork, routeAt), path);
+    if (laterWork) {
+      assert.ok(source.indexOf("providerSwapExecutionDecision()", routeAt) < source.indexOf(laterWork, routeAt), path);
+    } else {
+      assert.doesNotMatch(handler, /leRequest|create(?:CN|Ss|SX|Changelly).*Exchange|db\.|recordConsumed/);
+    }
   }
 });
 

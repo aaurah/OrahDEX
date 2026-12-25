@@ -978,13 +978,12 @@ export function Portfolio() {
         </div>
 
         {/* ── Buy-Crypto Purchase History ──────────────────────────────────
-           Pass BOTH the connected wallet AND the session identity so orders
-           bought from any prior wallet/network still appear here. */}
+           Only the connected wallet can authorize this account read. */}
         <div className="mt-8">
           <BuyHistory
-            walletAddress={[address, sessionStorage.getItem("orahdex_session_addr")]
-              .filter((s): s is string => !!s && s.length >= 6)
-              .join(",") || null}
+            walletAddress={address}
+            walletNetwork={network}
+            walletProvider={provider}
             onResume={(o) => setResumeBuy({
               coin: o.coin_symbol,
               usd: (o.fiat_amount_cents / 100).toFixed(2),

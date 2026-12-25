@@ -7,6 +7,8 @@ const ALLOWED_SCOPES = new Set<WalletReadScope>([
   "orders",
   "deposit-history",
   "deposit-pending",
+  "stripe-orders",
+  "stripe-order-status",
 ]);
 
 router.get("/account/read-challenge", (req, res) => {

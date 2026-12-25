@@ -14,7 +14,8 @@ export type WalletRequestResource =
   | "trade-execution-events"
   | "financial-action"
   | "connect-session"
-  | "internal-wallet";
+  | "internal-wallet"
+  | "stripe-order-delete";
 
 const FINANCIAL_ACTIONS = new Set([
   "options.order",
@@ -81,6 +82,11 @@ function targetPath(resource: WalletRequestResource, wallet: string, resourceId?
         throw new Error("A valid internal wallet kind is required.");
       }
       return `/user/${resourceId}-wallet`;
+    case "stripe-order-delete":
+      if (!resourceId || resourceId.length > 128) {
+        throw new Error("A valid Stripe order ID is required.");
+      }
+      return `/stripe/orders/${encodeURIComponent(resourceId)}`;
   }
 }
 
@@ -89,6 +95,7 @@ function isAllowedMethod(resource: WalletRequestResource, method: string, resour
   if (resource === "financial-action") return method === "POST" && !resourceId;
   if (resource === "connect-session") return method === "PUT" && typeof resourceId === "string" && /^[a-f0-9]{64}$/.test(resourceId);
   if (resource === "internal-wallet") return (method === "GET" || method === "POST") && (resourceId === "evm" || resourceId === "bsv");
+  if (resource === "stripe-order-delete") return method === "DELETE" && !!resourceId && resourceId.length <= 128;
   if (resource === "personal-api-keys") {
     if (method === "DELETE") return typeof resourceId === "string" && /^uak_[a-f0-9]{32}$/.test(resourceId);
     return (method === "GET" || method === "POST") && !resourceId;

@@ -4,7 +4,9 @@ import { verifyWalletMessageSignature } from "./walletAuth.js";
 export type WalletReadScope =
   | "orders"
   | "deposit-history"
-  | "deposit-pending";
+  | "deposit-pending"
+  | "stripe-orders"
+  | "stripe-order-status";
 
 const READ_PROOF_TTL_SECONDS = 5 * 60;
 

@@ -32,6 +32,7 @@ import { quoteFromCN, isChangeNowConfigured }                  from "./changenow
 import { quoteFromSX, isStealthExConfigured }                  from "./stealthex.js";
 import { quoteFromChangelly, isChangellyConfigured }           from "./changelly.js";
 import { quoteFromSZ, isSwapzoneConfigured }                   from "./swapzone.js";
+import { estimateVenueFeeUsd, hasExactProviderNetworks } from "./providerQuotePolicy.mjs";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -408,6 +409,28 @@ export async function getBestExternalQuote(
 ): Promise<MetaQuoteResult> {
   const fromU = from.toUpperCase();
   const toU   = to.toUpperCase();
+  const emptyErrors: Record<ExternalVenue, string | null> = {
+    letsexchange: "Exact network selections are required for a provider quote",
+    simpleswap: "Exact network routing is not verified for this provider",
+    changenow: "Exact network routing is not verified for this provider",
+    stealthex: "Exact network routing is not verified for this provider",
+    changelly: "Exact network routing is not verified for this provider",
+    swapzone: "Exact network routing is not verified for this provider",
+  };
+  const networkFrom = prefs?.networkFrom?.trim();
+  const networkTo = prefs?.networkTo?.trim();
+  if (!networkFrom || !networkTo || !hasExactProviderNetworks(networkFrom, networkTo)) {
+    return { best: null, all: [], errors: emptyErrors, lowestMin: null };
+  }
+  if (!Number.isFinite(inputUsdPrice) || inputUsdPrice <= 0 ||
+      !Number.isFinite(outputUsdPrice) || outputUsdPrice <= 0) {
+    return {
+      best: null,
+      all: [],
+      errors: { ...emptyErrors, letsexchange: "Verified USD reference prices are unavailable" },
+      lowestMin: null,
+    };
+  }
 
   // Prefer LetsExchange slightly by default (affiliate + proven reliability)
   const defaultPrefs = {
@@ -443,36 +466,34 @@ export async function getBestExternalQuote(
     });
   };
 
-  // Fire only eligible provider quote requests in parallel
-  const [leR, ssR, cnR, sxR, clR, szR] = await Promise.all([
-    queryVenue("letsexchange", () => quoteLetsExchange(
-      fromU, toU, amount, prefs?.networkFrom, prefs?.networkTo,
-    )),
-    queryVenue("simpleswap", () => quoteSimpleSwap(fromU, toU, amount)),
-    queryVenue("changenow", () => quoteChangeNow(fromU, toU, amount)),
-    queryVenue("stealthex", () => quoteStealthEx(fromU, toU, amount)),
-    queryVenue("changelly", () => quoteChangelly(fromU, toU, amount)),
-    queryVenue("swapzone", () => quoteSwapzone(fromU, toU, amount)),
-  ]);
+  // Only LetsExchange currently accepts both exact network selections here.
+  // Other venues stay out until their quote adapters bind the same network data.
+  const leR = await queryVenue("letsexchange", () => quoteLetsExchange(
+    fromU, toU, amount, networkFrom, networkTo,
+  ));
 
   const errors: Record<ExternalVenue, string | null> = {
     letsexchange: leR.error,
-    simpleswap:   ssR.error,
-    changenow:    cnR.error,
-    stealthex:    sxR.error,
-    changelly:    clR.error,
-    swapzone:     szR.error,
+    simpleswap:   emptyErrors.simpleswap,
+    changenow:    emptyErrors.changenow,
+    stealthex:    emptyErrors.stealthex,
+    changelly:    emptyErrors.changelly,
+    swapzone:     emptyErrors.swapzone,
   };
 
   // Score each successful quote
-  const rawQuotes = [leR.quote, ssR.quote, cnR.quote, sxR.quote, clR.quote, szR.quote].filter(
-    (q): q is RouteQuote => q !== null,
-  );
+  const rawQuotes = leR.quote ? [leR.quote] : [];
 
-  const scored = rawQuotes.map(q => ({
-    ...q,
-    score: scoreQuote(q, inputUsdPrice, outputUsdPrice, defaultPrefs),
-  }));
+  const scored = rawQuotes.map(q => {
+    const priced = {
+      ...q,
+      venueFeeUsd: estimateVenueFeeUsd(q.inputAmount, inputUsdPrice, q.venueFeeRatio),
+    };
+    return {
+      ...priced,
+      score: scoreQuote(priced, inputUsdPrice, outputUsdPrice, defaultPrefs),
+    };
+  });
 
   // Sort descending by score
   scored.sort((a, b) => b.score - a.score);

@@ -1449,23 +1449,17 @@ router.post("/letsexchange/exchange", async (req, res) => {
 });
 
 // ── GET /api/letsexchange/status/:id ─────────────────────────────────────────
-// Hybrid: routes to the correct venue via ?venue=changenow|stealthex|simpleswap.
-// Defaults to LetsExchange. Normalises all responses to a common StatusResult shape.
-// Promote a pending bridge estimate to confirmed revenue once a venue
-// reports the deposit received / swap progressing. Called from the status
-// route (polled live by the swap-tracking UI): funded swaps confirm
-// themselves; unfunded exchanges stay "bridge_pending" forever — honest books.
-function promoteBridgeFee(txRef: string): void {
-  db.update(keeperEarningsTable)
-    .set({ source: "bridge" })
-    .where(and(eq(keeperEarningsTable.txRef, txRef), eq(keeperEarningsTable.source, "bridge_pending")))
-    .catch((e: any) => logger.warn({ err: e?.message }, "bridge fee promote failed"));
-}
-
+// Query exactly one named venue and return a small status projection. A status
+// read must not probe other providers, update local orders, or book revenue.
 router.get("/letsexchange/status/:id", async (req, res) => {
   const { id } = req.params;
   const venue = typeof req.query.venue === "string" ? req.query.venue : "letsexchange";
   if (!id) { res.status(400).json({ error: "id is required" }); return; }
+  const allowedVenues = new Set(["letsexchange", "changenow", "stealthex", "simpleswap", "changelly"]);
+  if (!allowedVenues.has(venue)) {
+    res.status(400).json({ error: "A supported exact venue is required." });
+    return;
+  }
 
   // Map venue-specific status strings to the LE vocabulary used by the frontend
   const normalizeStatus = (raw: string): string => {
@@ -1517,37 +1511,21 @@ router.get("/letsexchange/status/:id", async (req, res) => {
   };
 
   try {
-    // ── Try primary venue ─────────────────────────────────────────────────────
-    const primaryResult = await tryGetStatus(venue, id);
-    if (primaryResult) {
-      // Sync LE swap status to DB
-      if (venue === "letsexchange" && primaryResult.transaction_id && primaryResult.status) {
-        const isFinished = ["finished", "refunded", "overdue", "emergency"].includes(String(primaryResult.status));
-        db.update(leSwapsTable).set({
-          status:           String(primaryResult.status),
-          withdrawalAmount: primaryResult.withdrawal_amount ? String(primaryResult.withdrawal_amount) : undefined,
-          completedAt:      isFinished ? new Date() : undefined,
-        } as any).where(eq(leSwapsTable.id, String(primaryResult.transaction_id)))
-          .catch(e => logger.warn({ err: e }, "le_swaps status sync failed"));
-      }
-      if (["confirmation","exchanging","sending","finished"].includes(String(primaryResult.status))) promoteBridgeFee(String(id));
-      res.json(primaryResult);
+    const result = await tryGetStatus(venue, id);
+    if (!result) {
+      res.status(404).json({ error: "Exchange not found at the selected venue." });
       return;
     }
-
-    // ── Rescue: try all other venues in case venue metadata was lost ──────────
-    const ALL_VENUES = ["changenow", "stealthex", "simpleswap", "changelly", "letsexchange", "swapzone"];
-    for (const fallbackVenue of ALL_VENUES.filter(v => v !== venue)) {
-      const rescued = await tryGetStatus(fallbackVenue, id);
-      if (rescued) {
-        logger.info({ id, originalVenue: venue, foundVenue: fallbackVenue }, "status: rescued exchange on alternate venue");
-        if (["confirmation","exchanging","sending","finished"].includes(String(rescued.status))) promoteBridgeFee(String(id));
-        res.json({ ...rescued, venue_rescued: true });
-        return;
-      }
-    }
-
-    res.status(404).json({ error: "Exchange not found" });
+    res.set("Cache-Control", "no-store");
+    res.json({
+      transaction_id: id,
+      status: normalizeStatus(String(result.status ?? "unknown")),
+      hash_in: typeof result.hash_in === "string" ? result.hash_in : null,
+      hash_out: typeof result.hash_out === "string" ? result.hash_out : null,
+      real_deposit_amount: typeof result.real_deposit_amount === "string" ? result.real_deposit_amount : null,
+      real_withdrawal_amount: typeof result.real_withdrawal_amount === "string" ? result.real_withdrawal_amount : null,
+      best_venue: venue,
+    });
   } catch (err: any) {
     logger.error({ err }, "letsexchange /status failed");
     res.status(502).json({ error: "Failed to reach exchange provider" });

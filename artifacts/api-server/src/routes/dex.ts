@@ -20,6 +20,7 @@ import { getCachedLECurrencies } from "./letsexchange.js";
 import { SS_COIN_TICKER } from "../lib/simpleswap.js";
 import { logger } from "../lib/logger.js";
 import { BoundedMap } from "../lib/boundedMap.js";
+import { executionSurfaceUnavailable } from "../lib/executionSurfacePolicy.mjs";
 
 const router: IRouter = Router();
 
@@ -1655,25 +1656,9 @@ router.get("/aggregator/quote", async (req, res) => {
   }
 });
 
-router.get("/aggregator/swap", async (req, res) => {
-  try {
-    const { chainId, inTokenAddress, outTokenAddress, amount, slippage = "1", account } =
-      req.query as Record<string, string>;
-    const chain = OO_CHAINS[parseInt(chainId)];
-    if (!chain) return res.status(400).json({ error: "Chain not supported by OpenOcean" });
-    const params = new URLSearchParams({
-      inTokenAddress, outTokenAddress, amount, slippage, account, gasPrice: "5",
-    });
-    const url = `https://open-api.openocean.finance/v3/${chain}/swap_quote?${params}`;
-    const r = await fetch(url, {
-      headers: { Accept: "application/json" },
-      signal: AbortSignal.timeout(10000),
-    });
-    const d = await r.json();
-    return res.json(d);
-  } catch (e: any) {
-    return res.status(500).json({ error: e.message });
-  }
+router.get("/aggregator/swap", (_req, res) => {
+  const unavailable = executionSurfaceUnavailable("openOceanSwapCalldata");
+  return res.status(503).json(unavailable);
 });
 
 // ─── GET /api/coins/:symbol/full  — everything in one shot, cached 30 min ────

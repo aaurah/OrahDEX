@@ -10,7 +10,8 @@ export type WalletRequestResource =
   | "trade-execution-events"
   | "financial-action"
   | "connect-session"
-  | "internal-wallet";
+  | "internal-wallet"
+  | "stripe-order-delete";
 
 export type WalletRequestMethod = "GET" | "POST" | "PUT" | "DELETE";
 

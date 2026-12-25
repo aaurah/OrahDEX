@@ -1,9 +1,14 @@
 import { API_BASE } from "./api";
+import { signWalletMessage } from "./tradeAuth";
+import { signBsvChallengeFromAddress } from "./walletSigner";
+import type { WalletNetwork } from "@/store/useWalletStore";
 
 export type WalletReadScope =
   | "orders"
   | "deposit-history"
-  | "deposit-pending";
+  | "deposit-pending"
+  | "stripe-orders"
+  | "stripe-order-status";
 type WalletReadProof = { sig: string; nonce: string; expiresAt: number };
 
 const proofCache = new Map<string, WalletReadProof>();
@@ -50,4 +55,29 @@ export async function getWalletReadQuery(
     nonce: proof.nonce,
     expiresAt: String(proof.expiresAt),
   });
+}
+
+export async function signWalletReadMessage(
+  address: string,
+  network: WalletNetwork,
+  provider: string | null | undefined,
+  message: string,
+): Promise<string> {
+  if (network === "evm") return signWalletMessage(address, provider ?? undefined, message);
+  if (network === "bsv" || network === "bsv-test") {
+    return signBsvChallengeFromAddress(address, message);
+  }
+  if (network === "sol") {
+    const solana = (window as any).solana ?? (window as any).phantom?.solana;
+    if (!solana?.signMessage) throw new Error("The connected Solana wallet cannot sign account-read messages.");
+    const connectedAddress = solana.publicKey?.toString?.();
+    if (connectedAddress && connectedAddress !== address) {
+      throw new Error("The connected Solana account changed. Reconnect and try again.");
+    }
+    const signed = await solana.signMessage(new TextEncoder().encode(message), "utf8");
+    const bytes = signed?.signature ?? signed;
+    if (!(bytes instanceof Uint8Array)) throw new Error("The wallet returned an unsupported signature.");
+    return btoa(String.fromCharCode(...bytes));
+  }
+  throw new Error("Signed account reads are not supported by this wallet network.");
 }

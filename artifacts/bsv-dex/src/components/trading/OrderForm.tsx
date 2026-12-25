@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useAccount, useSignMessage } from "wagmi";
+import { useSignMessage } from "wagmi";
 import { useWalletStore } from "@/store/useWalletStore";
 import { useNetworkSensitiveState } from "@/hooks/usePairNetworkSync";
 import { isVerifiedPairSupported } from "@/lib/pairNetwork";
@@ -39,7 +39,8 @@ import { API_BASE } from "@/lib/api";
 import { getWalletReadQuery } from "@/lib/walletReadProof";
 import { useEscrowLocks } from "@/hooks/useEscrowLocks";
 import { getViemAccountForAddress } from "@/lib/walletSigner";
-import { buildOrderIntentMessage } from "@/lib/tradeAuth";
+import { buildOrderIntentMessage, signWalletMessage } from "@/lib/tradeAuth";
+import { formatExactOrderAmount, isPositiveOrderAmount, subtractExactOrderAmounts } from "@/lib/orderAmountDisplay";
 import {
   CHAIN_DISPLAY, ADDRESS_PLACEHOLDERS,
   getAssetNativeChain, walletCanReceive,
@@ -477,7 +478,6 @@ export function OrderForm({
   const confirmRef = useRef(false);
   const formRef    = useRef<HTMLFormElement | null>(null);
 
-  const { isConnected: evmConnected } = useAccount();
   const [settlement, setSettlement] = useState<{
     matched: boolean; txid: string | null; explorerUrl: string | null;
     crossChain?: boolean; htlcAddress?: string | null; settlementType?: string | null;
@@ -774,9 +774,18 @@ export function OrderForm({
         const evidenceCopy = settlementEvidenceCopy(evidence.state);
 
         // ── Fill data: use API response fields, never wallet/balance diff ──────
-        const filledQty    = data?.filledQuantity ?? parseFloat(amount || "0");
-        const avgFillPrice = data?.price ?? (data?.total && filledQty > 0 ? data.total / filledQty : parseFloat(price || "0"));
-        const fillFee      = data?.fee ?? 0;
+        const filledQty    = Number(data?.filledQuantity ?? 0);
+        const filledQtyText = formatExactOrderAmount(data?.filledQuantity ?? amount ?? "0");
+        const orderQtyText = formatExactOrderAmount(data?.quantity ?? amount ?? "0");
+        const remainingQtyValue = data?.remainingQuantity ??
+          subtractExactOrderAmounts(data?.quantity ?? amount ?? "0", data?.filledQuantity ?? "0");
+        const remainingQtyText = remainingQtyValue == null ? "—" : formatExactOrderAmount(remainingQtyValue);
+        const hasFilledQty = isPositiveOrderAmount(data?.filledQuantity);
+        const hasRemainingQty = isPositiveOrderAmount(remainingQtyValue);
+        const fillProgressCopy = hasFilledQty
+          ? `Filled ${filledQtyText} ${base}${hasRemainingQty ? `; ${remainingQtyText} ${base} remains open.` : "."}`
+          : `${orderQtyText} ${base} remains open.`;
+        const avgFillPrice = Number(data?.price ?? (data?.total && filledQty > 0 ? Number(data.total) / filledQty : parseFloat(price || "0")));
 
         if (evidence.state !== "open") {
           setSettlement({
@@ -799,35 +808,35 @@ export function OrderForm({
           // Compute amount from fill payload — no wallet diff. Only a
           // confirmed on-chain settlement may be described as received
           // on-chain; other states name the amount without that claim.
-          let receivedQty: string;
+          let receivedQty: string | null;
           let receivedTok: string;
           if (side === "sell") {
-            const gross = filledQty * avgFillPrice;
-            const net   = gross - fillFee;
-            receivedQty = (net > 0 ? net : gross).toFixed(2);
+            receivedQty = subtractExactOrderAmounts(data?.total, data?.fee ?? "0");
             receivedTok = quote;
           } else {
-            receivedQty = filledQty > 0 ? filledQty.toFixed(6) : "0";
+            receivedQty = hasFilledQty ? filledQtyText : null;
             receivedTok = base;
           }
 
           const hasEvmHtlc = !!data?.evmHtlcSession?.id;
-          const amountLine = evidence.state === "confirmed_onchain"
-            ? `+${receivedQty} ${receivedTok} settled on-chain to your wallet`
-            : evidence.state === "local_record_only" || evidence.state === "ledger_recorded"
-              ? `+${receivedQty} ${receivedTok} credited to your OrahDEX balance`
-              : `${receivedQty} ${receivedTok} — ${evidenceCopy.detail}`;
+          const amountLine = receivedQty == null
+            ? `${fillProgressCopy} ${evidenceCopy.detail}`
+            : evidence.state === "confirmed_onchain"
+              ? `${fillProgressCopy} +${receivedQty} ${receivedTok} settled on-chain to your wallet`
+              : evidence.state === "local_record_only" || evidence.state === "ledger_recorded"
+                ? `${fillProgressCopy} +${receivedQty} ${receivedTok} credited to your OrahDEX balance`
+                : `${fillProgressCopy} ${receivedQty} ${receivedTok} — ${evidenceCopy.detail}`;
           toast({
             title: hasEvmHtlc ? "Order Matched — Lock Funds to Settle" : evidenceCopy.title,
             description: hasEvmHtlc
-              ? `Your order matched. Lock funds in the HTLC contract below to complete settlement; nothing has settled yet.`
+              ? `${fillProgressCopy} Lock funds in the HTLC contract below to complete settlement; nothing has settled yet.`
               : amountLine,
           });
           addNotification({
             type: "order_filled",
             title: `${side.toUpperCase()} Order — ${evidenceCopy.title}`,
             body: hasEvmHtlc
-              ? `Lock funds on-chain to complete escrow settlement — see settlement card. Nothing has settled yet.`
+              ? `${fillProgressCopy} Lock funds on-chain to complete escrow settlement — see settlement card. Nothing has settled yet.`
               : amountLine,
             pair: symbol,
             side: side as "buy" | "sell",
@@ -837,12 +846,12 @@ export function OrderForm({
         } else {
           toast({
             title: "Order Open",
-            description: `${side.toUpperCase()} ${amount} ${base} @ $${price} · waiting for match`,
+            description: `${fillProgressCopy} ${side.toUpperCase()} ${orderQtyText} ${base} @ $${price} · waiting for match`,
           });
           addNotification({
             type: "order_placed",
             title: `${side.toUpperCase()} Order Placed`,
-            body: `${amount} ${base} @ $${price || "market"} · open, waiting for match`,
+            body: `${fillProgressCopy} ${orderQtyText} ${base} @ $${price || "market"} · open, waiting for match`,
             pair: symbol,
             side: side as "buy" | "sell",
           });
@@ -1113,51 +1122,14 @@ export function OrderForm({
           });
           evmSignature = await account.signMessage!({ message: orderMsg });
         } else {
-          // External wallet: tier-1 = wagmi/Reown (WalletConnect + injected via wagmi),
-          //                  tier-2 = direct window.ethereum (covers MetaMask/Rabby/etc.
-          //                           connected through OrahDEX native connect flow,
-          //                           which stores the address in the wallet store but
-          //                           may not have registered a wagmi connector).
-          const isUserRejection = (e: any) => {
-            const code = e?.code;
-            const msg  = (e?.message ?? "").toLowerCase();
-            return code === 4001 || code === "ACTION_REJECTED" ||
-              msg.includes("rejected") || msg.includes("denied") || msg.includes("cancel");
-          };
-
-          if (evmConnected) {
-            try {
-              evmSignature = await signMessageAsync({ message: orderMsg });
-            } catch (wagmiErr: any) {
-              if (isUserRejection(wagmiErr)) throw wagmiErr;
-              // Wagmi signing failed for a non-rejection reason (connector mismatch,
-              // disconnected session, etc.) — fall through to direct provider below.
-            }
-          }
-
-          if (!evmSignature) {
-            // Build the hex-encoded message required by personal_sign
-            const hexMsg = "0x" + Array.from(new TextEncoder().encode(orderMsg))
-              .map(b => b.toString(16).padStart(2, "0")).join("");
-
-            if (provider === "reown") {
-              // Reown/WalletConnect: window.ethereum is never injected — must call
-              // personal_sign directly on the connector's raw EIP-1193 provider.
-              const { wagmiAdapter } = await import("@/lib/reown-appkit");
-              const connector = wagmiAdapter.wagmiConfig.connectors.find(
-                (c: any) => c.id === "walletConnect" || c.type === "walletConnect"
-              );
-              const eip1193 = await (connector as any)?.getProvider?.();
-              if (!eip1193) throw new Error("WalletConnect provider unavailable. Please reconnect your wallet.");
-              evmSignature = await eip1193.request({ method: "personal_sign", params: [hexMsg, address] });
-            } else {
-              const eth = (window as any).ethereum;
-              if (!eth) {
-                throw new Error("No wallet provider found. Please connect MetaMask or use WalletConnect.");
-              }
-              evmSignature = await eth.request({ method: "personal_sign", params: [hexMsg, address] });
-            }
-          }
+          // Sign only through the selected connection that still exposes this
+          // exact account; never prompt a different injected wallet as fallback.
+          evmSignature = await signWalletMessage(
+            address!,
+            provider ?? undefined,
+            orderMsg,
+            async ({ message }) => signMessageAsync({ message }),
+          );
         }
       } catch (signErr: any) {
         setSigningOrder(false);
@@ -1209,6 +1181,7 @@ export function OrderForm({
           from: address,
           chainId: 1,
           isOrahWallet,
+          provider: provider ?? undefined,
           onStage: setEscrowStage,
           onSubmitted: (transaction) => {
             const pending: PendingOrderbookTx = {
@@ -1240,8 +1213,12 @@ export function OrderForm({
           setSubmittedOrderbookTx(recoverable);
         }
         toast({
-          title: "Could not complete Ethereum escrow",
-          description: String(lockError?.message ?? "Check the wallet transaction before retrying."),
+          title: pending?.kind === "approval"
+            ? "Token approval did not confirm"
+            : "Order lock did not confirm",
+          description: pending
+            ? `${String(lockError?.message ?? "Check the wallet transaction before retrying.")} Submitted ${pending.kind} transaction ${pending.hash}; verify its receipt before retrying: ${pending.explorerUrl}`
+            : `${String(lockError?.message ?? "Check the wallet transaction before retrying.")} No transaction hash was returned; check wallet activity before retrying.`,
           variant: "destructive",
         });
         return;
@@ -1319,6 +1296,7 @@ export function OrderForm({
               from: address,
               chainId: 1,
               isOrahWallet,
+              provider: provider ?? undefined,
             });
             submittedOrderbookTxRef.current = null;
             setSubmittedOrderbookTx(null);
@@ -1551,6 +1529,7 @@ export function OrderForm({
                         from: address,
                         chainId: 1,
                         isOrahWallet,
+                        provider: provider ?? undefined,
                       });
                       submittedOrderbookTxRef.current = null;
                       setSubmittedOrderbookTx(null);

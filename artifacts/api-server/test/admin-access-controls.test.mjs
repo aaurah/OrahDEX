@@ -314,7 +314,6 @@ test("developer chain routes reject unsupported IDs instead of selecting Ethereu
 
   const cases = [
     ["GET /tokens/:chainId", { params: { chainId: "1junk" }, query: {} }],
-    ["GET /quote", { params: {}, query: { chainId: "999", tokenIn: "BSV", tokenOut: "USDT", amount: "1" } }],
   ];
   for (const [route, req] of cases) {
     const res = response();
@@ -322,6 +321,14 @@ test("developer chain routes reject unsupported IDs instead of selecting Ethereu
     assert.equal(res.statusCode, 400, route);
     assert.match(res.body.error, /chainId|chain/i, route);
   }
+  const disabledQuote = response();
+  await harness.routes.get("GET /quote")({
+    params: {},
+    query: { chainId: "999", tokenIn: "BSV", tokenOut: "USDT", amount: "1" },
+  }, disabledQuote);
+  assert.equal(disabledQuote.statusCode, 503, "the fabricated reference quote remains disabled for every chain");
+  assert.equal(disabledQuote.body.code, "REFERENCE_ESTIMATE_DISABLED");
+  assert.equal(disabledQuote.body.canExecute, false);
 
   // Re-audit 16 N2: swap build/simulate/allowance are hard-disabled for
   // every chain (including valid ones) and issue no calldata/approval.

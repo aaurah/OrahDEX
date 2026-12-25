@@ -310,7 +310,7 @@ export class WebhookHandlers {
                 error_message = $3,
                 updated_at = NOW()
           WHERE stripe_payment_intent_id = $1
-            AND status NOT IN ('refund_pending', 'refunded', 'disputed', 'refund_review', 'dispute_review')`,
+            AND LOWER(status) NOT IN ('refund_pending', 'refunded', 'disputed', 'refund_review', 'dispute_review')`,
         [pi.id, event.id ?? null, executionSurfaceUnavailable("stripeProviderFulfillment").error],
       );
       logger.warn({ paymentIntentId: pi.id }, "Stripe payment recorded for manual review; provider fulfillment is disabled");

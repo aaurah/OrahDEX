@@ -31,6 +31,7 @@ import type { WalletSource }     from "../lib/orderIntent.js";
 import { BSV_NET } from "../lib/bsvNetworkConfig.js";
 import { recordPlatformFee } from "../lib/feeCollector.js";
 import { BoundedMap } from "../lib/boundedMap.js";
+import { insertOrderThenRecordNonce } from "../lib/orderNonceCommit.mjs";
 import { TOKEN_REGISTRY, getTokenInfo, isNativeAsset } from "../lib/tokenRegistry.js";
 import {
   EVM_ORDERBOOK_RECOVERY_CURSOR_RETENTION_MS,
@@ -480,11 +481,9 @@ router.post("/orders/sol-challenge", (req, res) => {
 });
 
 // ── POST /orders ───────────────────────────────────────────────────────────────
-// Accepts a required `evmSignature` field (MetaMask personal_sign) for external
-// EVM wallets that proves the trader authorised this specific order.
-// The canonical message is built server-side from the order parameters.
-// On match, a BSV OP_RETURN settlement transaction is generated and both orders
-// are marked filled with the txid.
+// Requires a wallet signature over the canonical order parameters for external
+// EVM, BSV, and Solana orders. The message is built server-side, and the
+// accepted signature path is selected from the validated wallet network.
 router.post("/orders", orderExposureLock, async (req, res) => {
   const releaseSettlementOwners: Array<() => void> = [];
   try {
@@ -701,6 +700,7 @@ router.post("/orders", orderExposureLock, async (req, res) => {
     //
     // For BSV and Solana wallets, a prior-nonce check in the DB enforces that
     // each (wallet, nonce) pair is truly single-use even across server restarts.
+    let pendingOrderNonce: { walletAddress: string; nonce: string; expiresAt: number } | null = null;
     if (walletSource === "external") {
       const orderNonce  = body.nonce  ? String(body.nonce)  : id;
       const orderExpiry = body.expiry ? String(body.expiry) : String(Math.floor(Date.now() / 1000) + 5 * 60);
@@ -823,8 +823,14 @@ router.post("/orders", orderExposureLock, async (req, res) => {
         }
       }
 
-      // Consume the nonce after successful verification (single-use enforcement).
-      recordConsumedOrderNonce(body.walletAddress, orderNonce, expiryUnixSec);
+      // Defer the in-memory nonce reservation until the durable order insert
+      // succeeds. The unique database index remains the cross-process replay
+      // guard while this request is validating and acquiring its funding lock.
+      pendingOrderNonce = {
+        walletAddress: body.walletAddress,
+        nonce: orderNonce,
+        expiresAt: expiryUnixSec,
+      };
     }
 
     // ── Validate and extract optional chainId ────────────────────────────────────
@@ -1103,7 +1109,18 @@ router.post("/orders", orderExposureLock, async (req, res) => {
     };
 
     try {
-      await db.insert(ordersTable).values(newOrder);
+      await insertOrderThenRecordNonce(
+        () => db.insert(ordersTable).values(newOrder),
+        () => {
+          if (pendingOrderNonce) {
+            recordConsumedOrderNonce(
+              pendingOrderNonce.walletAddress,
+              pendingOrderNonce.nonce,
+              pendingOrderNonce.expiresAt,
+            );
+          }
+        },
+      );
     } catch (insertErr: unknown) {
       // Catch unique constraint violations on (wallet_address, nonce) — orders_wallet_nonce_uidx
       if (isNonceUniqueViolation(insertErr)) {

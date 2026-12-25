@@ -184,12 +184,13 @@ test("external order authentication and nonce checks run before ledger funding",
   );
 
   const signatureCheck = route.indexOf("verifyEvmSignature(body.walletAddress, authMsg, evmSig)");
-  const nonceConsumed = route.indexOf("recordConsumedOrderNonce(body.walletAddress, orderNonce, expiryUnixSec)");
+  const nonceConsumed = route.indexOf("recordConsumedOrderNonce(");
   const fundingCheck = route.indexOf("verifyAndLockFunding({");
-  const insertOrder = route.indexOf("await db.insert(ordersTable).values(newOrder)");
+  const insertOrder = route.indexOf("() => db.insert(ordersTable).values(newOrder)");
   assert.ok(signatureCheck >= 0 && signatureCheck < nonceConsumed);
-  assert.ok(nonceConsumed < fundingCheck);
+  assert.ok(signatureCheck < fundingCheck);
   assert.ok(fundingCheck < insertOrder);
+  assert.ok(insertOrder < nonceConsumed, "memory nonce is committed only after the order is durably inserted");
   assert.ok(schema.includes('uniqueIndex("orders_wallet_nonce_uidx")'));
 
   const insertFailureStart = route.indexOf("catch (insertErr: unknown)");

@@ -31,7 +31,6 @@ import { CHAIN_TOKEN_ADDRESSES, TOKEN_DECIMALS } from "@/lib/onChainLiquidity";
 import { API_BASE } from "@/lib/api";
 import { useBaseTokenList } from "@/hooks/useBaseTokenList";
 import { useBaseTokenPrices } from "@/hooks/useBaseTokenPrices";
-import { useZoraCoins } from "@/hooks/useZoraCoins";
 import { buildOrderActionMessage, signWalletMessage } from "@/lib/tradeAuth";
 import { TradeExecutionTracker, type TradeExecutionSubjectType } from "@/components/trading/TradeExecutionTracker";
 import { ExecutionHistoryButtons } from "@/components/trading/ExecutionHistoryButtons";
@@ -39,6 +38,7 @@ import { usePairNetworkSync } from "@/hooks/usePairNetworkSync";
 import { isVerifiedPairSupported } from "@/lib/pairNetwork";
 import { getEthereumOrderbookBlockerMessage, useTradingReadiness } from "@/hooks/useTradingReadiness";
 import { getCloudflareOrderbookBlockerMessage } from "@/lib/ethereumOrderbookReadiness";
+import { formatExactOrderAmount, isPositiveOrderAmount, subtractExactOrderAmounts } from "@/lib/orderAmountDisplay";
 
 type BottomTab = "open" | "history" | "trades" | "liquidity";
 // Markets-style category tabs — same structure as the Markets page
@@ -354,19 +354,13 @@ export function SpotTrading() {
   // Full Base chain token catalog + live DexScreener prices (cached 1h / 60s)
   const { data: baseTokenList } = useBaseTokenList(true);
   const basePrices = useBaseTokenPrices(baseTokenList, baseTokenList.length > 0);
-  // All Zora coins from Zora Coins API (cached 90s)
-  const { data: zoraRows } = useZoraCoins(true);
-
   // Market references come only from market-data sources, never swap-provider quotes.
   // Used when the API has no stored ticker for a listed catalog token.
   const catalogPrice = useMemo(() => {
     const dp = basePrices.get(base);
     if (dp && typeof dp.price === "number" && dp.price > 0) return { price: dp.price, chg: dp.chg };
-    const zr = (zoraRows ?? []).find((z: any) => z.base === base);
-    if (zr && typeof zr.price === "number" && zr.price > 0) return { price: zr.price, chg: zr.chg ?? 0 };
     return null;
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [base, basePrices, zoraRows]);
+  }, [base, basePrices]);
 
   const _genTicker = { symbol, lastPrice: 0, priceChange: 0, priceChangePercent: 0,
     priceChangePercent24h: 0, highPrice: 0, lowPrice: 0, volume: 0, quoteVolume: 0 };
@@ -473,6 +467,7 @@ export function SpotTrading() {
           walletAddress: ownerWallet,
           fundingRef,
           isOrahWallet: provider === "orah-wallet",
+          provider: provider ?? undefined,
         });
       }
 
@@ -561,7 +556,12 @@ export function SpotTrading() {
   const allMarkets = useMemo(() => {
     const apiNorm = ((apiMarkets && (apiMarkets as any[]).length > 0) ? (apiMarkets as any[]) : [])
       .map(normalise)
-      .filter(m => m.type === "spot" && m.lastPrice > 0);
+      .filter(m =>
+        m.type === "spot" &&
+        m.lastPrice > 0 &&
+        String((m as any).network ?? "").toLowerCase() !== "zora-network" &&
+        Number((m as any).chainId ?? 0) !== 7_777_777,
+      );
     const deduped = new Map<string, ReturnType<typeof normalise>>();
     apiNorm.forEach(m => deduped.set(m.symbol, m));
 
@@ -574,7 +574,9 @@ export function SpotTrading() {
           leSource: p.type === "letsexchange",
           ssSource: p.type === "simpleswap",
         });
-        if (normalized.lastPrice > 0) deduped.set(p.symbol, normalized);
+        const isZora = String(p.network ?? "").toLowerCase() === "zora-network" ||
+          Number(p.chainId ?? 0) === 7_777_777;
+        if (!isZora && normalized.lastPrice > 0) deduped.set(p.symbol, normalized);
       }
     });
 
@@ -592,20 +594,9 @@ export function SpotTrading() {
       }
     });
 
-    // Merge all Zora coins
-    zoraRows.forEach(z => {
-      if (!deduped.has(z.symbol) && z.price > 0) {
-        deduped.set(z.symbol, normalise({
-          symbol: z.symbol, baseAsset: z.base, quoteAsset: z.quote,
-          lastPrice: z.price, priceChangePercent24h: z.chg,
-          network: "zora-network", type: "spot",
-        }));
-      }
-    });
-
     return Array.from(deduped.values()).filter(m => m.lastPrice > 0);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [apiMarkets, catalogSearchResults, baseTokenList, basePrices, zoraRows]);
+  }, [apiMarkets, catalogSearchResults, baseTokenList, basePrices]);
 
   const currentMarket = useMemo(
     () => allMarkets.find(m => m.baseAsset === base && m.quoteAsset === quote) ?? null,
@@ -1090,8 +1081,8 @@ export function SpotTrading() {
                     <tbody className="divide-y divide-border/50">
                       {rows.map((o: any, i: number) => {
                         const qty = Number(o.quantity);
-                        const filled = Number(o.filledQuantity ?? 0);
-                        const unfilled = Math.max(0, qty - filled);
+                        const unfilled = o.remainingQuantity ??
+                          subtractExactOrderAmounts(o.quantity, o.filledQuantity ?? "0");
                         const total = Number(o.price ?? 0) * qty;
                         return (
                           <tr key={o.id ?? i} className="hover:bg-white/5 transition-colors">
@@ -1100,10 +1091,10 @@ export function SpotTrading() {
                             <td className="px-3 py-1.5 capitalize text-muted-foreground">{o.type ?? "limit"}</td>
                             <td className={cn("px-3 py-1.5 font-semibold capitalize", o.side === "buy" ? "text-buy" : "text-sell")}>{o.side}</td>
                             <td className="px-3 py-1.5 text-right">{formatPrice(o.price)}</td>
-                            <td className="px-3 py-1.5 text-right">{qty.toFixed(4)}</td>
+                            <td className="px-3 py-1.5 text-right">{formatExactOrderAmount(o.quantity)}</td>
                             <td className="px-3 py-1.5 text-right text-muted-foreground">{formatPrice(total)}</td>
-                            <td className="px-3 py-1.5 text-right text-muted-foreground">{filled.toFixed(4)}</td>
-                            <td className="px-3 py-1.5 text-right">{unfilled.toFixed(4)}</td>
+                            <td className="px-3 py-1.5 text-right text-muted-foreground">{formatExactOrderAmount(o.filledQuantity ?? "0")}</td>
+                            <td className="px-3 py-1.5 text-right">{unfilled == null ? "—" : formatExactOrderAmount(unfilled)}</td>
                             <td className="px-3 py-1.5 text-right">
                               <button
                                 onClick={() => {
@@ -1176,7 +1167,7 @@ export function SpotTrading() {
                             <td className="px-3 py-1.5 capitalize text-muted-foreground">{o.type ?? "limit"}</td>
                             <td className={cn("px-3 py-1.5 font-semibold capitalize", o.side === "buy" ? "text-buy" : "text-sell")}>{o.side}</td>
                             <td className="px-3 py-1.5 text-right">{formatPrice(o.price)}</td>
-                            <td className="px-3 py-1.5 text-right">{qty.toFixed(4)}</td>
+                            <td className="px-3 py-1.5 text-right">{formatExactOrderAmount(o.filledQuantity ?? o.quantity)}</td>
                             <td className="px-3 py-1.5 text-right text-muted-foreground">{formatPrice(total)}</td>
                             <td className="px-3 py-1.5">
                               {String(o.txid ?? "").startsWith("htlc-pending-") ? (
@@ -1241,7 +1232,7 @@ export function SpotTrading() {
               {/* ── Trade History (user's own filled orders) ── */}
               {bottomTab === "trades" && (() => {
                 const myTrades = allOrders.filter((o: any) =>
-                  Number(o.filledQuantity ?? 0) > 0 &&
+                  isPositiveOrderAmount(o.filledQuantity) &&
                   o.status !== "cancelled" &&
                   !String(o.txid ?? "").startsWith("htlc-pending-")
                 );
@@ -1275,7 +1266,7 @@ export function SpotTrading() {
                             <td className="px-3 py-1.5 capitalize text-muted-foreground">{o.type ?? "limit"}</td>
                             <td className={cn("px-3 py-1.5 font-semibold capitalize", o.side === "buy" ? "text-buy" : "text-sell")}>{o.side}</td>
                             <td className={cn("px-3 py-1.5 text-right font-mono", o.side === "buy" ? "text-buy" : "text-sell")}>{formatPrice(px)}</td>
-                            <td className="px-3 py-1.5 text-right">{qty.toFixed(4)}</td>
+                            <td className="px-3 py-1.5 text-right">{formatExactOrderAmount(o.filledQuantity ?? o.quantity)}</td>
                             <td className="px-3 py-1.5 text-right text-muted-foreground">{formatPrice(total)}</td>
                             <td className="px-3 py-1.5">
                               <div className="flex flex-col gap-0.5">

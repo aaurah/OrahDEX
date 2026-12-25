@@ -463,6 +463,7 @@ export function MobilePortfolio({ visibleTabs, hidePreContent }: { visibleTabs?:
           walletAddress: orderWalletAddress,
           fundingRef,
           isOrahWallet: provider === "orah-wallet",
+          provider: provider ?? undefined,
         });
       }
 

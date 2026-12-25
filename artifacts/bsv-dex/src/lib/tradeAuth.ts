@@ -72,9 +72,15 @@ export async function signWalletMessage(
     const connection = getConnections(wagmiAdapter.wagmiConfig).find(
       (item) => item.accounts.some((account) => account.toLowerCase() === address.toLowerCase()),
     );
-    const eip1193 = await connection?.connector.getProvider() as any
-      ?? (window as any).ethereum;
-    if (!eip1193?.request) throw new Error("Connected wallet provider unavailable. Reconnect your wallet and try again.");
+    if (!connection) throw new Error("The selected wallet connection does not contain this account.");
+    const eip1193 = await connection.connector.getProvider() as any;
+    if (!eip1193?.request) throw new Error("The selected wallet provider is unavailable. Reconnect and try again.");
+    const accounts = await eip1193.request({ method: "eth_accounts" });
+    if (!Array.isArray(accounts) || !accounts.some(
+      (account) => typeof account === "string" && account.toLowerCase() === address.toLowerCase(),
+    )) {
+      throw new Error("The selected wallet account changed. Reconnect and try again.");
+    }
     return await eip1193.request({ method: "personal_sign", params: [hexMessage, address] });
   }
 
@@ -93,5 +99,11 @@ export async function signWalletMessage(
 
   const ethereum = (window as any).ethereum;
   if (!ethereum?.request) throw new Error("No EVM wallet signing provider is available.");
+  const accounts = await ethereum.request({ method: "eth_accounts" });
+  if (!Array.isArray(accounts) || !accounts.some(
+    (account) => typeof account === "string" && account.toLowerCase() === address.toLowerCase(),
+  )) {
+    throw new Error("The injected wallet account does not match the selected account.");
+  }
   return await ethereum.request({ method: "personal_sign", params: [hexMessage, address] });
 }

@@ -12,12 +12,7 @@
  */
 
 import { Router } from "express";
-import { pool } from "@workspace/db";
 import { getCachedLEPrices } from "../lib/lePriceCache.js";
-import { leRequest } from "../lib/lePriceCache.js";
-import { getSsExchange } from "../lib/simpleswap.js";
-import { getSzTransactionStatus } from "../lib/swapzone.js";
-import { getLifiOutputAmount, resolveLifiToken } from "../lib/lifi.js";
 import { getBestExternalQuote } from "../lib/metaRouter.js";
 import { logger } from "../lib/logger.js";
 import { providerSwapExecutionDecision } from "../lib/spotTradingFlags.mjs";
@@ -28,11 +23,16 @@ const router = Router();
 router.get("/external-swap/quote", async (req, res) => {
   const from   = String(req.query.from   ?? "").toUpperCase();
   const to     = String(req.query.to     ?? "").toUpperCase();
-  const amtRaw = parseFloat(String(req.query.amount ?? "1"));
-  const amount = isFinite(amtRaw) && amtRaw > 0 ? amtRaw : 1;
+  const amount = parseFloat(String(req.query.amount ?? ""));
+  const networkFrom = String(req.query.networkFrom ?? "").trim();
+  const networkTo = String(req.query.networkTo ?? "").trim();
 
   if (!from || !to || from === to) {
     res.status(400).json({ error: "from and to required and must differ" });
+    return;
+  }
+  if (!Number.isFinite(amount) || amount <= 0 || !networkFrom || !networkTo) {
+    res.status(400).json({ error: "A positive amount and exact networkFrom/networkTo are required." });
     return;
   }
 
@@ -40,27 +40,14 @@ router.get("/external-swap/quote", async (req, res) => {
     const prices   = getCachedLEPrices();
     const inUsd    = prices[from]  ?? (from  === "USDT" ? 1 : 0);
     const outUsd   = prices[to]    ?? (to    === "USDT" ? 1 : 0);
-
-    // Fire custodial venues + LI.FI in parallel
-    const lifiSupported = !!(resolveLifiToken(from) && resolveLifiToken(to));
-    const [{ best, lowestMin }, lifiResult] = await Promise.all([
-      getBestExternalQuote(from, to, amount, inUsd, outUsd),
-      lifiSupported ? getLifiOutputAmount(from, to, amount) : Promise.resolve(null),
-    ]);
-
-    // Build onchain quote from LI.FI if available
-    const onchainQuote = lifiResult && lifiResult.toAmount > 0 ? {
-      venue:           "lifi",
-      executionType:   "quote_only",
-      from,
-      to,
-      amount,
-      estimatedOutput: lifiResult.toAmount,
-      rate:            lifiResult.toAmount / amount,
-      gasCostUsd:      lifiResult.gasCostUsd,
-      tool:            lifiResult.tool,
-      note:            "Comparison estimate only; OrahDEX does not build or execute this route.",
-    } : null;
+    if (!(inUsd > 0) || !(outUsd > 0)) {
+      res.status(503).json({ error: "Verified USD reference prices are unavailable." });
+      return;
+    }
+    const { best, lowestMin } = await getBestExternalQuote(from, to, amount, inUsd, outUsd, {
+      networkFrom,
+      networkTo,
+    });
 
     if (best && best.expectedOutput > 0) {
       res.json({
@@ -74,19 +61,8 @@ router.get("/external-swap/quote", async (req, res) => {
         maxAmount:       best.maxAmount,
         canExecute:      false,
         executionStatus: "quote_only",
-        onchainQuote,   // LI.FI non-custodial alternative (may be null)
-      });
-      return;
-    }
-
-    // No custodial quote — but LI.FI might still work
-    if (onchainQuote) {
-      res.json({
-        ...onchainQuote,
-        canExecute: false,
-        executionStatus: "quote_only",
-        minAmount: null,
-        maxAmount: null,
+        networkFrom,
+        networkTo,
       });
       return;
     }
@@ -116,86 +92,14 @@ router.post("/external-swap/execute", (_req, res) => {
   });
 });
 
-// ── GET /external-swap/:swapId ────────────────────────────────────────────────
-router.get("/external-swap/:swapId", async (req, res) => {
-  const swapId = String(req.params.swapId ?? "");
-  if (!swapId) { res.status(400).json({ error: "swapId required" }); return; }
-
-  let rows: any[];
-  try {
-    const result = await pool.query(`SELECT * FROM external_swaps WHERE id = $1`, [swapId]);
-    rows = result.rows;
-  } catch (e: any) {
-    logger.warn({ err: e?.message }, "external-swap status: DB query failed");
-    res.status(500).json({ error: "DB error" });
-    return;
-  }
-  if (!rows.length) { res.status(404).json({ error: "Swap not found" }); return; }
-  const row = rows[0];
-
-  let liveStatus: string = row.status;
-
-  if (liveStatus !== "completed" && liveStatus !== "failed") {
-    try {
-      if (row.venue === "letsexchange") {
-        const { ok, data } = await leRequest(`/v1/transaction/${row.venue_tx_id}/status`, "GET", null);
-        if (ok) {
-          const raw = typeof data === "string" ? data
-            : (data && typeof data === "object" ? String((data as any).status ?? "") : "");
-          if (raw) liveStatus = mapLeStatus(raw);
-        }
-      } else if (row.venue === "simpleswap") {
-        const ssEx = await getSsExchange(row.venue_tx_id);
-        if (ssEx) liveStatus = mapSsStatus(String((ssEx as any).status ?? ""));
-      } else if (row.venue === "swapzone") {
-        const szStatus = await getSzTransactionStatus(row.venue_tx_id);
-        if (szStatus?.status) liveStatus = mapSzStatus(szStatus.status);
-      }
-    } catch (e: any) {
-      logger.debug({ err: e?.message }, "external-swap status poll (non-fatal)");
-    }
-
-    if (liveStatus !== row.status) {
-    }
-  }
-
-  res.json({
-    swapId,
-    venue:          row.venue,
-    fromCoin:       row.from_coin,
-    toCoin:         row.to_coin,
-    fromAmount:     parseFloat(row.from_amount  ?? "0"),
-    expectedOutput: parseFloat(row.to_amount    ?? "0"),
-    status:         liveStatus,
+// Historical external-swap status rows are not wallet-bound and have no safe
+// provider reconciliation contract. Keep the route closed instead of polling
+// an arbitrary upstream ID or mutating state from a GET.
+router.get("/external-swap/:swapId", (_req, res) => {
+  res.status(503).json({
+    code: "UNVERIFIED_EXTERNAL_SWAP_STATUS",
+    error: "External swap status lookup is unavailable until wallet ownership and venue binding are verified.",
   });
 });
-
-// ── Status normalizers ────────────────────────────────────────────────────────
-function mapLeStatus(s: string): string {
-  const st = s.toLowerCase();
-  if (["finished", "done", "success", "complete"].includes(st))           return "completed";
-  if (["failed", "error", "refunded", "expired", "overdue"].includes(st)) return "failed";
-  if (["sending", "sent"].includes(st))                                   return "completing";
-  if (["confirming", "exchanging", "processing"].includes(st))            return "confirming";
-  return "waiting_deposit";
-}
-
-function mapSsStatus(s: string): string {
-  const st = s.toLowerCase();
-  if (["finished", "success", "complete"].includes(st))        return "completed";
-  if (["failed", "error", "refunded", "expired"].includes(st)) return "failed";
-  if (["sending"].includes(st))                                return "completing";
-  if (["confirming", "exchanging"].includes(st))               return "confirming";
-  return "waiting_deposit";
-}
-
-function mapSzStatus(s: string): string {
-  const st = s.toLowerCase();
-  if (["completed", "finished", "success"].includes(st))       return "completed";
-  if (["failed", "error", "refunded", "expired"].includes(st)) return "failed";
-  if (["sending"].includes(st))                                return "completing";
-  if (["confirming", "exchanging"].includes(st))               return "confirming";
-  return "waiting_deposit";
-}
 
 export default router;

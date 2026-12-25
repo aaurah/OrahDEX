@@ -147,5 +147,28 @@ test("desktop/mobile percentage and MAX controls share the fee-aware maximum", a
   const end = escrow.indexOf("export async function estimateNativeOrderbookMaxGas", start);
   const sender = escrow.slice(start, end);
   assert.ok(sender.indexOf("gasBudget.reserve > gasBudget.nativeBalance") < sender.indexOf("getOrahWalletClient("));
-  assert.ok(sender.indexOf("gasBudget.reserve > gasBudget.nativeBalance") < sender.indexOf("sendTxUniversal("));
+  assert.doesNotMatch(sender, /sendTxUniversal\(/);
+  assert.match(sender, /params\.provider === "reown"/);
+  assert.match(sender, /account\.address\.toLowerCase\(\) !== params\.from\.toLowerCase\(\)/);
+  assert.match(sender, /params\.provider === "metamask"/);
+  assert.match(sender, /candidate\?\.isMetaMask/);
+  assert.match(sender, /This wallet provider is not verified for order escrow transactions/);
+});
+
+test("order authorization and escrow transactions stay bound to the selected wallet", async () => {
+  const [auth, escrow, desktop, mobile, portfolio] = await Promise.all([
+    readFile(new URL("../src/lib/tradeAuth.ts", import.meta.url), "utf8"),
+    readFile(new URL("../src/lib/escrow.ts", import.meta.url), "utf8"),
+    readFile(new URL("../src/components/trading/OrderForm.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../src/pages/mobile/MobileTrade.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../src/pages/mobile/MobilePortfolio.tsx", import.meta.url), "utf8"),
+  ]);
+  assert.match(auth, /getConnections\(wagmiAdapter\.wagmiConfig\)\.find/);
+  assert.match(auth, /item\.accounts\.some\(\(account\).*address\.toLowerCase/);
+  assert.match(auth, /The selected wallet account changed/);
+  assert.doesNotMatch(auth.slice(auth.indexOf('if (provider === "reown")'), auth.indexOf("if (wagmiSign)")), /window as any\)\.ethereum/);
+  assert.match(escrow, /params\.provider === "reown"/);
+  assert.match(escrow, /params\.provider === "metamask"/);
+  assert.doesNotMatch(escrow.slice(escrow.indexOf("async function sendOrderbookWalletTx"), escrow.indexOf("export async function estimateNativeOrderbookMaxGas")), /sendTxUniversal\(/);
+  for (const source of [desktop, mobile, portfolio]) assert.match(source, /provider: provider \?\? undefined/);
 });

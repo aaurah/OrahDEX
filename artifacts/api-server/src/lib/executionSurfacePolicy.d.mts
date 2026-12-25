@@ -3,7 +3,8 @@ export type ExecutionSurface =
   | "stripeProviderFulfillment"
   | "coinbaseOnrampTokens"
   | "thirdPartyFiatOnramps"
-  | "bridgeTransactions";
+  | "bridgeTransactions"
+  | "openOceanSwapCalldata";
 
 export const EXECUTION_SURFACE_AVAILABILITY: Readonly<Record<ExecutionSurface, false>>;
 export function isExecutionSurfaceAvailable(surface: ExecutionSurface): boolean;

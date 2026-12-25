@@ -5,6 +5,9 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { API_BASE } from "@/lib/api";
+import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
+import { getWalletReadQuery, signWalletReadMessage } from "@/lib/walletReadProof";
+import type { WalletNetwork } from "@/store/useWalletStore";
 
 interface Order {
   id: string;
@@ -157,18 +160,18 @@ function OrderRow({
                 <button
                   onClick={() => {
                     if (deleting) return;
-                    if (window.confirm(`Delete this ${order.status} order? This can't be undone.`)) {
+                    if (window.confirm(`Cancel this ${order.status} order? The order history will be retained.`)) {
                       onDelete!(order);
                     }
                   }}
                   disabled={deleting}
-                  title="Delete order"
+                  title="Cancel order"
                   className="shrink-0 flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-red-400 text-xs font-bold hover:bg-red-500/20 active:opacity-80 transition disabled:opacity-50"
                 >
                   {deleting
                     ? <RefreshCw className="w-4 h-4 animate-spin" />
                     : <Trash2 className="w-4 h-4" />}
-                  Delete
+                  Cancel order
                 </button>
               )}
             </div>
@@ -190,12 +193,14 @@ function OrderRow({
 
 interface Props {
   walletAddress: string | null;
+  walletNetwork: WalletNetwork | null;
+  walletProvider: string | null;
   /** Called when the user clicks "Complete payment" / "Try again" on a pending or failed order.
    *  The parent should re-open the buy modal pre-filled with that coin and USD amount. */
   onResume?: (order: Order) => void;
 }
 
-export function BuyHistory({ walletAddress, onResume }: Props) {
+export function BuyHistory({ walletAddress, walletNetwork, walletProvider, onResume }: Props) {
   const [orders,    setOrders]    = useState<Order[]>([]);
   const [loading,   setLoading]   = useState(false);
   const [error,     setError]     = useState<string | null>(null);
@@ -206,29 +211,41 @@ export function BuyHistory({ walletAddress, onResume }: Props) {
     if (!walletAddress) return;
     setDeletingId(order.id);
     try {
+      if (!walletNetwork) throw new Error("Connect a supported wallet to cancel this order.");
+      const headers = await walletRequestAuthHeaders({
+        address: walletAddress,
+        network: walletNetwork,
+        provider: walletProvider ?? undefined,
+        resource: "stripe-order-delete",
+        method: "DELETE",
+        resourceId: order.id,
+      });
       const r = await fetch(
         `${API_BASE}/stripe/orders/${encodeURIComponent(order.id)}?walletAddress=${encodeURIComponent(walletAddress)}`,
-        { method: "DELETE" }
+        { method: "DELETE", headers },
       );
       if (!r.ok) {
         const body = await r.json().catch(() => ({}));
-        throw new Error(body?.error || "Delete failed");
+        throw new Error(body?.error || "Cancellation failed");
       }
-      setOrders(prev => prev.filter(o => o.id !== order.id));
+      setOrders(prev => prev.map(o => o.id === order.id ? { ...o, status: "cancelled" } : o));
     } catch (e: any) {
-      window.alert(e?.message || "Could not delete this order.");
+      window.alert(e?.message || "Could not cancel this order.");
     } finally {
       setDeletingId(null);
     }
-  }, [walletAddress]);
+  }, [walletAddress, walletNetwork, walletProvider]);
 
   const fetchOrders = useCallback(async () => {
     if (!walletAddress) { setOrders([]); return; }
     setLoading(true);
     setError(null);
     try {
+      if (!walletNetwork) throw new Error("Connect a supported wallet to authorize purchase history.");
+      const query = await getWalletReadQuery(walletAddress, "stripe-orders", (message) =>
+        signWalletReadMessage(walletAddress, walletNetwork, walletProvider, message));
       const r = await fetch(
-        `${API_BASE}/stripe/orders?walletAddress=${encodeURIComponent(walletAddress)}`
+        `${API_BASE}/stripe/orders?${query}`,
       );
       if (!r.ok) throw new Error("Failed to load");
       const data = await r.json();
@@ -238,7 +255,7 @@ export function BuyHistory({ walletAddress, onResume }: Props) {
     } finally {
       setLoading(false);
     }
-  }, [walletAddress]);
+  }, [walletAddress, walletNetwork, walletProvider]);
 
   useEffect(() => { fetchOrders(); }, [fetchOrders]);
 

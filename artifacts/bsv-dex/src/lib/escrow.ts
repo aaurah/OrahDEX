@@ -705,6 +705,7 @@ async function sendOrderbookWalletTx(params: {
   value?: bigint;
   chainId: number;
   isOrahWallet: boolean;
+  provider?: string;
   authorization?: { title: string; subtitle: string };
   confirmations?: number;
   onStage?: (stage: string) => void;
@@ -745,16 +746,46 @@ async function sendOrderbookWalletTx(params: {
       nonce,
       gas,
     } as any);
-  } else {
-    params.onStage?.("Confirm transaction in wallet…");
-    txHash = await sendTxUniversal({
+  } else if (params.provider === "reown") {
+    const appKitConfig = getAppKitWagmiConfig();
+    const account = appKitConfig ? wagmiGetAccount(appKitConfig) : null;
+    if (!appKitConfig || !account?.isConnected || !account.address ||
+        account.address.toLowerCase() !== params.from.toLowerCase()) {
+      throw new Error("The selected Reown wallet session does not match this account. Reconnect and retry.");
+    }
+    if (account.chainId !== params.chainId) {
+      throw new Error("The selected Reown wallet is on another network. No transaction was requested.");
+    }
+    params.onStage?.("Confirm transaction in the selected Reown wallet…");
+    txHash = await wagmiSendTransaction(appKitConfig, {
+      account: params.from as `0x${string}`,
+      to: params.to as `0x${string}`,
+      data: params.data,
+      value: params.value,
+      chainId: params.chainId,
+      gas: gasBudget.gasLimit,
+    });
+  } else if (params.provider === "metamask") {
+    const injected = (window as any).ethereum;
+    const candidates = Array.isArray(injected?.providers) ? injected.providers : [injected];
+    const selected = candidates.find((candidate: any) => candidate?.isMetaMask) ?? null;
+    if (!selected) {
+      throw new Error("The selected MetaMask provider is unavailable. Reconnect MetaMask and retry.");
+    }
+    params.onStage?.("Confirm transaction in MetaMask…");
+    const hash = await tryTxWithProvider(selected, {
       from: params.from,
       to: params.to,
       data: params.data,
       value: params.value,
       chainId: params.chainId,
+      gasHex: `0x${gasBudget.gasLimit.toString(16)}`,
       allowChainSwitch: false,
-    }) as `0x${string}`;
+    });
+    if (!hash) throw new Error("MetaMask did not confirm the selected account and network. No order transaction was submitted.");
+    txHash = hash as `0x${string}`;
+  } else {
+    throw new Error("This wallet provider is not verified for order escrow transactions. Reconnect with MetaMask or Reown.");
   }
 
   params.onSubmitted?.(txHash);
@@ -891,6 +922,7 @@ export async function lockOrderbookOrder(params: {
   from: string;
   chainId: number;
   isOrahWallet: boolean;
+  provider?: string;
   onStage?: (stage: string) => void;
   /** M03: re-run pilot preflight + signature-expiry check after any token
    *  approval, immediately before the funding transaction is sent. */
@@ -937,6 +969,7 @@ export async function lockOrderbookOrder(params: {
       await sendOrderbookWalletTx({
         from, to: escrowToken.address, data: approveData,
         chainId: params.chainId, isOrahWallet: params.isOrahWallet,
+        provider: params.provider,
         onStage: params.onStage,
         onSubmitted: (hash) => params.onSubmitted?.({
           hash,
@@ -975,6 +1008,7 @@ export async function lockOrderbookOrder(params: {
     value: params.side === "buy" && quoteAsset.native ? quoteAmount : undefined,
     chainId: params.chainId,
     isOrahWallet: params.isOrahWallet,
+    provider: params.provider,
     confirmations: 3,
     onStage: params.onStage,
     onSubmitted: (hash) => params.onSubmitted?.({
@@ -996,6 +1030,7 @@ export async function cancelOrderbookOrder(params: {
   from: string;
   chainId: number;
   isOrahWallet: boolean;
+  provider?: string;
   onSubmitted?: (hash: `0x${string}`) => void;
 }): Promise<{ txHash: `0x${string}`; explorerUrl: string }> {
   if (params.chainId !== 1) throw new Error("Order escrow cancellation is available on Ethereum mainnet only");
@@ -1009,6 +1044,7 @@ export async function cancelOrderbookOrder(params: {
     }),
     chainId: params.chainId,
     isOrahWallet: params.isOrahWallet,
+    provider: params.provider,
     confirmations: 3,
     onSubmitted: params.onSubmitted,
   });

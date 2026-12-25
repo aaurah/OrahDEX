@@ -15,6 +15,7 @@ test("unverified payment, fulfillment, Coinbase, and bridge execution stay code-
     "stripeProviderFulfillment",
     "coinbaseOnrampTokens",
     "bridgeTransactions",
+    "openOceanSwapCalldata",
   ]) {
     assert.equal(EXECUTION_SURFACE_AVAILABILITY[surface], false, surface);
     assert.equal(isExecutionSurfaceAvailable(surface), false, surface);
@@ -120,4 +121,13 @@ test("direct on-chain DEX execution refuses before any wallet signing path", asy
   assert.equal((swap.match(/if \(!ONCHAIN_AMM_EXECUTION_ENABLED\)/g) ?? []).length, 3);
   assert.match(swap, /DEX execution unavailable · quotes only/);
   assert.match(swap, /Quotes are display-only; wallet execution is unavailable/);
+});
+
+test("OpenOcean swap-calldata proxy refuses before provider requests", async () => {
+  const dex = await read("../src/routes/dex.ts");
+  const routeStart = dex.indexOf('router.get("/aggregator/swap"');
+  const route = dex.slice(routeStart, dex.indexOf("// ─── GET /api/coins", routeStart));
+  assert.match(route, /executionSurfaceUnavailable\("openOceanSwapCalldata"\)/);
+  assert.match(route, /res\.status\(503\)/);
+  assert.doesNotMatch(route, /fetch\(/);
 });

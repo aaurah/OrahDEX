@@ -20,6 +20,7 @@ import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { getEvmBalanceTokensForSymbols, useEvmBalances } from "@/hooks/useEvmBalances";
 import { useTradeWalletBalances } from "@/hooks/useTradeWalletBalances";
 import { useOrderbookMax } from "@/hooks/useOrderbookMax";
+import { formatExactOrderAmount, isPositiveOrderAmount, subtractExactOrderAmounts } from "@/lib/orderAmountDisplay";
 import { getEthereumOrderbookBlockerMessage, useTradingReadiness } from "@/hooks/useTradingReadiness";
 import { formatOrderbookReason, getCloudflareOrderbookBlockerMessage, verifyCloudflareOrderbookBeforeLock, type CloudflareOrderbookConfig } from "@/lib/ethereumOrderbookReadiness";
 import { useNotificationStore } from "@/store/useNotificationStore";
@@ -695,6 +696,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
           walletAddress: orderWalletAddress,
           fundingRef,
           isOrahWallet,
+          provider: provider ?? undefined,
         });
       }
 
@@ -876,6 +878,10 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     quoteSymbol: string;
     avgFillPrice: number;
     filledQty: number;
+    filledQtyText?: string;
+    remainingQtyText?: string | null;
+    orderQtyText?: string;
+    receivedQtyText?: string | null;
     fee: number;
     quantity: number;
     price: number;
@@ -1002,8 +1008,23 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       // data.price          — avgFillPrice (always set for matched orders)
       // data.total          — filledQty × price (gross quote, set by matcher)
       // data.fee            — charged fee in quote currency (rate from pair/escrow config)
-      const filledQty    = data?.filledQuantity ?? 0;
-      const avgFillPrice = data?.price ?? (data?.total && filledQty > 0 ? data.total / filledQty : 0);
+      const filledQty    = Number(data?.filledQuantity ?? 0);
+      const filledQtyText = formatExactOrderAmount(data?.filledQuantity ?? "0");
+      const orderQtyText = formatExactOrderAmount(data?.quantity ?? variables?.quantity ?? "0");
+      const remainingQtyValue = data?.remainingQuantity ??
+        subtractExactOrderAmounts(data?.quantity ?? variables?.quantity ?? "0", data?.filledQuantity ?? "0");
+      const remainingQtyText = remainingQtyValue == null
+        ? "—"
+        : formatExactOrderAmount(remainingQtyValue);
+      const hasFilledQty = isPositiveOrderAmount(data?.filledQuantity);
+      const hasRemainingQty = isPositiveOrderAmount(remainingQtyValue);
+      const receivedQtyText = ordSide === "sell"
+        ? subtractExactOrderAmounts(data?.total, data?.fee ?? "0")
+        : hasFilledQty ? filledQtyText : null;
+      const fillProgressCopy = hasFilledQty
+        ? `Filled ${filledQtyText} ${ordBase}${hasRemainingQty ? `; ${remainingQtyText} ${ordBase} remains open.` : "."}`
+        : `${orderQtyText} ${ordBase} remains open.`;
+      const avgFillPrice = Number(data?.price ?? (data?.total && filledQty > 0 ? Number(data.total) / filledQty : 0));
       const fee          = data?.fee ?? 0;
 
       // Limit/stop order display fields for unmatched orders
@@ -1019,6 +1040,10 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       setOrderResult({
         tradeId, matched, txid, explorerUrl,
         side: ordSide, base: ordBase, quoteSymbol: ordQuote, avgFillPrice, filledQty, fee,
+        filledQtyText,
+        remainingQtyText: remainingQtyValue == null ? null : remainingQtyText,
+        orderQtyText,
+        receivedQtyText,
         quantity: Number(ordQtyDisplay) || 0,
         price:    Number(ordPriceDisplay) || 0,
         evidenceState: evidence.state,
@@ -1090,12 +1115,12 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       if (evidence.state === "pending_confirmation") {
         toast({
           title: evidenceCopy.title,
-          description: data?.message ?? evidenceCopy.detail,
+          description: `${fillProgressCopy} ${data?.message ?? evidenceCopy.detail}`,
         });
         addNotification({
           type: "order_filled",
           title: `${ordSide === "sell" ? "SELL" : "BUY"} Order — ${evidenceCopy.title}`,
-          body: evidenceCopy.detail,
+          body: `${fillProgressCopy} ${evidenceCopy.detail}`,
           pair: symbol,
           side: ordSide as "buy" | "sell",
           txid: txid ?? undefined,
@@ -1108,19 +1133,19 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
         let receivedQty: string;
         let receivedTok: string;
         if (ordSide === "sell") {
-          const gross = filledQty * avgFillPrice;
-          const net   = gross - fee;
-          receivedQty = net > 0 ? net.toFixed(2) : gross.toFixed(2);
+          receivedQty = receivedQtyText ?? "—";
           receivedTok = ordQuote;
         } else {
-          receivedQty = filledQty > 0 ? filledQty.toFixed(6) : "0";
+          receivedQty = receivedQtyText ?? "—";
           receivedTok = ordBase;
         }
-        const amountLine = evidence.state === "confirmed_onchain"
-          ? `+${receivedQty} ${receivedTok} settled on-chain to your wallet`
+        const amountLine = receivedQty === "—"
+          ? `${fillProgressCopy} ${evidenceCopy.detail}`
+          : evidence.state === "confirmed_onchain"
+          ? `${fillProgressCopy} +${receivedQty} ${receivedTok} settled on-chain to your wallet`
           : evidence.state === "local_record_only" || evidence.state === "ledger_recorded"
-            ? `+${receivedQty} ${receivedTok} credited to your OrahDEX balance`
-            : `${receivedQty} ${receivedTok} — ${evidenceCopy.detail}`;
+            ? `${fillProgressCopy} +${receivedQty} ${receivedTok} credited to your OrahDEX balance`
+            : `${fillProgressCopy} ${receivedQty} ${receivedTok} — ${evidenceCopy.detail}`;
 
         toast({
           title: evidenceCopy.title,
@@ -1141,15 +1166,15 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
         toast({
           title: `📋 ${ordSide === "sell" ? "Sell" : "Buy"} Order Placed`,
           description: ordPriceDisplay
-            ? `${qtyStr} ${ordBase} @ $${parseFloat(ordPriceDisplay).toLocaleString()} · open in order book, waiting for match`
-            : `${qtyStr} ${ordBase} open — waiting for a matching ${ordSide === "sell" ? "buyer" : "seller"}`,
+            ? `${fillProgressCopy} · ${qtyStr} ${ordBase} @ $${parseFloat(ordPriceDisplay).toLocaleString()} · open in order book`
+            : `${fillProgressCopy} — waiting for a matching ${ordSide === "sell" ? "buyer" : "seller"}`,
         });
         addNotification({
           type: "order_placed",
           title: `${ordSide === "sell" ? "SELL" : "BUY"} Order Open`,
           body: ordPriceDisplay
-            ? `${qtyStr} ${ordBase} @ $${parseFloat(ordPriceDisplay).toLocaleString()} · waiting for match`
-            : `${qtyStr} ${ordBase} in order book`,
+            ? `${fillProgressCopy} · ${qtyStr} ${ordBase} @ $${parseFloat(ordPriceDisplay).toLocaleString()}`
+            : `${fillProgressCopy} in order book`,
           pair: symbol,
           side: ordSide as "buy" | "sell",
         });
@@ -1998,6 +2023,9 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
 
     if (walletOrderbookAvailable) setSubmissionStage("Preparing escrow lock…");
     let orderbookLockTxHash: `0x${string}` | undefined;
+    const lastSubmittedOrderbookTx: {
+      current: { hash: string; explorerUrl: string; kind: "approval" | "lock" } | null;
+    } = { current: null };
     let orderbookExpiresAt: number | undefined;
     if (walletOrderbookAvailable) {
       try {
@@ -2034,12 +2062,14 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
           from: address,
           chainId: 1,
           isOrahWallet,
+          provider: provider ?? undefined,
           onStage: setSubmissionStage,
           beforeLock: runPilotPreflight,
           // M02: persist the lock hash the moment it is broadcast, before
           // confirmations, so a closed/killed browser cannot orphan it or
           // double-lock on retry.
-          onSubmitted: ({ hash, kind }) => {
+          onSubmitted: ({ hash, explorerUrl, kind }) => {
+            lastSubmittedOrderbookTx.current = { hash, explorerUrl, kind };
             if (kind !== "lock") return;
             try {
               localStorage.setItem(`orahdex:escrow-lock:v1:${address!.toLowerCase()}:${orderNonce}`, JSON.stringify({
@@ -2052,9 +2082,14 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
         });
         orderbookLockTxHash = lock.txHash;
       } catch (lockError: any) {
+        const submittedOrderbookTx = lastSubmittedOrderbookTx.current;
         toast({
-          title: "Could not lock order funds",
-          description: String(lockError?.message ?? "Ethereum order escrow transaction failed."),
+          title: submittedOrderbookTx?.kind === "approval"
+            ? "Token approval did not confirm"
+            : "Order lock did not confirm",
+          description: submittedOrderbookTx
+            ? `${String(lockError?.message ?? "Ethereum order escrow transaction failed.")} Submitted ${submittedOrderbookTx.kind} transaction ${submittedOrderbookTx.hash}; verify its receipt before retrying: ${submittedOrderbookTx.explorerUrl}`
+            : `${String(lockError?.message ?? "Ethereum order escrow transaction failed.")} No transaction hash was returned; check wallet activity before retrying.`,
           variant: "destructive",
         });
         isSubmittingRef.current = false;
@@ -2113,6 +2148,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
               from: address,
               chainId: 1,
               isOrahWallet,
+              provider: provider ?? undefined,
             });
           } catch (cancelError: any) {
             toast({
@@ -2543,7 +2579,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                     {fmt(parseFloat(t.price))}
                   </span>
                   <span className="w-24 text-right text-[11px] text-muted-foreground tabular-nums">
-                    {parseFloat(t.quantity).toFixed(4)}
+                    {formatExactOrderAmount(t.quantity)}
                   </span>
                   <span className="w-20 text-right text-[10px] text-muted-foreground/60">
                     {new Date(t.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
@@ -2626,12 +2662,12 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                           </div>
                           <div className="flex items-center gap-3 text-[11px] text-muted-foreground flex-wrap">
                             <span>Price: <span className="text-foreground font-mono">{o.price ? fmt(Number(o.price)) : "—"}</span></span>
-                            <span>Qty: <span className="text-foreground font-mono">{Number(o.quantity).toFixed(4)}</span></span>
-                            {Number(o.filledQuantity ?? 0) > 0 && (
-                              <span>Filled: <span className="text-primary font-mono">{Number(o.filledQuantity).toFixed(4)}</span></span>
+                            <span>Qty: <span className="text-foreground font-mono">{formatExactOrderAmount(o.quantity)}</span></span>
+                            {isPositiveOrderAmount(o.filledQuantity) && (
+                              <span>Filled: <span className="text-primary font-mono">{formatExactOrderAmount(o.filledQuantity)}</span></span>
                             )}
-                            {Number(o.filledQuantity ?? 0) > 0 && Number(o.remainingQuantity ?? 0) > 0 && (
-                              <span>Remaining: <span className="text-emerald-300 font-mono">{String(o.remainingQuantity)}</span></span>
+                            {isPositiveOrderAmount(o.filledQuantity) && isPositiveOrderAmount(o.remainingQuantity) && (
+                              <span>Remaining: <span className="text-emerald-300 font-mono">{formatExactOrderAmount(o.remainingQuantity)}</span></span>
                             )}
                             {o.stopPrice && (
                               <span>Stop: <span className="text-amber-400 font-mono">{fmt(Number(o.stopPrice))}</span></span>
@@ -2703,9 +2739,10 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                           </div>
                           <span className="w-16 text-right text-[11px] font-mono text-foreground">{o.price ? fmt(Number(o.price)) : "mkt"}</span>
                           <div className="w-14 text-right">
-                            <span className="text-[11px] font-mono text-muted-foreground">{Number(o.filledQuantity ?? o.quantity).toFixed(3)}</span>
-                            {o.filledQuantity && Number(o.filledQuantity) < Number(o.quantity) && (
-                              <span className="block text-[9px] text-muted-foreground/50">/{Number(o.quantity).toFixed(3)}</span>
+                            <span className="text-[11px] font-mono text-muted-foreground">{formatExactOrderAmount(o.filledQuantity ?? o.quantity)}</span>
+                            {isPositiveOrderAmount(o.filledQuantity) &&
+                              isPositiveOrderAmount(subtractExactOrderAmounts(o.quantity, o.filledQuantity)) && (
+                              <span className="block text-[9px] text-muted-foreground/50">/{formatExactOrderAmount(o.quantity)}</span>
                             )}
                           </div>
                           {String(o.txid ?? "").startsWith("htlc-pending-") ? (
@@ -3482,20 +3519,23 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                 </div>
                 <p className="text-xs text-muted-foreground leading-relaxed">
                   {evidence.state === "open"
-                    ? `${orderResult.filledQty > 0 ? String(orderResult.filledQty) : ""} ${orderResult.base} in order book — waiting for a matching ${orderResult.side === "sell" ? "buyer" : "seller"}.`
+                    ? `${isPositiveOrderAmount(orderResult.filledQtyText)
+                      ? `Filled ${formatExactOrderAmount(orderResult.filledQtyText)} ${orderResult.base}; ${formatExactOrderAmount(orderResult.remainingQtyText ?? "0")} ${orderResult.base} remains open.`
+                      : `${formatExactOrderAmount(orderResult.orderQtyText ?? orderResult.quantity)} ${orderResult.base} in order book`} — waiting for a matching ${orderResult.side === "sell" ? "buyer" : "seller"}.`
                     : (() => {
-                        // All values from API fill payload — no wallet diff, no user-input price
-                        const gross = orderResult.filledQty * orderResult.avgFillPrice;
-                        const net   = gross - orderResult.fee;
-                        const creditedQty = orderResult.side === "sell"
-                          ? (net > 0 ? net.toFixed(2) : gross.toFixed(2))
-                          : (orderResult.filledQty > 0 ? orderResult.filledQty.toFixed(6) : "0");
+                        const fillProgress = isPositiveOrderAmount(orderResult.filledQtyText)
+                          ? `Filled ${formatExactOrderAmount(orderResult.filledQtyText)} ${orderResult.base}${isPositiveOrderAmount(orderResult.remainingQtyText)
+                            ? `; ${formatExactOrderAmount(orderResult.remainingQtyText)} ${orderResult.base} remains open.`
+                            : "."}`
+                          : `${formatExactOrderAmount(orderResult.orderQtyText ?? orderResult.quantity)} ${orderResult.base} remains open.`;
+                        const creditedQty = orderResult.receivedQtyText;
                         const creditedTok = orderResult.side === "sell" ? orderResult.quoteSymbol : orderResult.base;
-                        if (confirmed) return `+${creditedQty} ${creditedTok} settled on-chain to your wallet`;
+                        if (!creditedQty) return `${fillProgress} ${copy.detail}`;
+                        if (confirmed) return `${fillProgress} +${creditedQty} ${creditedTok} settled on-chain to your wallet`;
                         if (evidence.state === "local_record_only" || evidence.state === "ledger_recorded") {
-                          return `+${creditedQty} ${creditedTok} credited to your OrahDEX balance. ${copy.detail}`;
+                          return `${fillProgress} +${creditedQty} ${creditedTok} credited to your OrahDEX balance. ${copy.detail}`;
                         }
-                        return `${creditedQty} ${creditedTok} — ${copy.detail}`;
+                        return `${fillProgress} ${creditedQty} ${creditedTok} — ${copy.detail}`;
                       })()
                   }
                 </p>

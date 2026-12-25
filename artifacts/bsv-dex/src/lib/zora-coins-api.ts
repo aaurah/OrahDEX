@@ -1,5 +1,4 @@
 const ZORA_API = "https://api-sdk.zora.engineering";
-const ZORA_KEY = import.meta.env.VITE_ZORA_API_KEY as string | undefined;
 
 export type ZoraCoinRow = {
   symbol:   string;
@@ -52,9 +51,7 @@ function edgeToRow(node: any): ZoraCoinRow | null {
 const LIST_TYPES = ["TOP_VOLUME_24H", "MOST_VALUABLE", "TOP_GAINERS", "NEW"] as const;
 
 export async function fetchZoraCoins(count = 50): Promise<ZoraCoinRow[]> {
-  // Build auth header — SDK source confirms key name is "api-key" (not X-API-Key)
   const headers: Record<string, string> = { Accept: "application/json" };
-  if (ZORA_KEY) headers["api-key"] = ZORA_KEY;
 
   const byAddress = new Map<string, ZoraCoinRow>();
   await Promise.all(

@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 import { CoinLogo } from "@/components/CoinLogo";
 import { useWalletStore } from "@/store/useWalletStore";
 import { API_BASE } from "@/lib/api";
+import { getWalletReadQuery, signWalletReadMessage } from "@/lib/walletReadProof";
 
 const STRIPE_PAYMENT_INTENTS_ENABLED = false;
 
@@ -239,7 +240,7 @@ export function DirectBuyModal({
   defaultFiatUsd,
   onSwitchToProviders,
 }: Props) {
-  const { address } = useWalletStore();
+  const { address, network, provider } = useWalletStore();
 
   const [step,          setStep]          = useState<Step>("amount");
   const [coin,          setCoin]          = useState(defaultCoin);
@@ -322,7 +323,10 @@ export function DirectBuyModal({
 
     const poll = async () => {
       try {
-        const r = await fetch(`${API_BASE}/stripe/order/${orderId}`);
+        if (!address || !network) return;
+        const query = await getWalletReadQuery(address, "stripe-order-status", (message) =>
+          signWalletReadMessage(address, network, provider, message));
+        const r = await fetch(`${API_BASE}/stripe/order/${encodeURIComponent(orderId)}?${query}`);
         if (!r.ok) return;
         const data = await r.json();
         setOrderStatus(data);
@@ -338,7 +342,7 @@ export function DirectBuyModal({
     return () => {
       if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; }
     };
-  }, [step, orderId]);
+  }, [step, orderId, address, network, provider]);
 
   /* Fetch LE USD prices for coin selector display */
   useEffect(() => {

@@ -317,123 +317,15 @@ router.get("/token/:address", async (req, res) => {
 });
 
 // ── GET /v1/quote ─────────────────────────────────────────────────────────────
-// Core quote engine — returns expected output, price impact, route, Keeper fee.
-//
-// Query params:
-//   chainId       — EVM chain ID (default: 1)
-//   tokenIn       — input symbol or address (e.g. "USDT" or "0xdAC17F...")
-//   tokenOut      — output symbol or address (e.g. "ETH")
-//   amount        — input amount (decimal string, e.g. "100.5")
-//   keeperAddress — optional; triggers Keeper discount if tier > 0
-router.get("/quote", async (req, res) => {
-  try {
-    const {
-      chainId: chainIdValue,
-      tokenIn = "",
-      tokenOut = "",
-      amount: amountStr = "0",
-      keeperAddress,
-    } = req.query as Record<string, string | undefined>;
-
-    const chainId = requireSupportedChainId(res, chainIdValue);
-    if (chainId === null) return;
-    const amountIn = parseFloat(amountStr);
-
-    if (!tokenIn || !tokenOut || isNaN(amountIn) || amountIn <= 0) {
-      res.status(400).json({ error: "tokenIn, tokenOut, and amount are required" });
-      return;
-    }
-
-    // Resolve keeper tier
-    const keeper = await resolveKeeperTier(keeperAddress);
-
-    // Normalise symbol — strip 0x prefix if contract address given
-    const symIn  = tokenIn.startsWith("0x")  ? tokenIn  : tokenIn.toUpperCase();
-    const symOut = tokenOut.startsWith("0x") ? tokenOut : tokenOut.toUpperCase();
-
-    // Get USD prices for both tokens
-    const priceInUsd  = await getUsdPrice(symIn)  || FALLBACK_PRICES[symIn]  || 0;
-    const priceOutUsd = await getUsdPrice(symOut) || FALLBACK_PRICES[symOut] || 0;
-
-    if (priceInUsd === 0 || priceOutUsd === 0) {
-      res.status(404).json({ error: "Price not available for one or more tokens" });
-      return;
-    }
-
-    // Calculate output
-    const amountInUsd  = amountIn * priceInUsd;
-    const rawAmountOut = amountInUsd / priceOutUsd;
-
-    // Apply Keeper fee
-    const feeBps   = keeper.feeBps;  // e.g. 30 = 0.30%
-    const feeAmt   = rawAmountOut * (feeBps / 10_000);
-    const amountOut = rawAmountOut - feeAmt;
-    const feeUsd    = amountIn * priceInUsd * (feeBps / 10_000);
-
-    // Estimate depth from live 24h volume — more realistic than a static constant.
-    // We use 5% of 24h volume as a rough "available depth" estimate.
-    const [mktDepth] = await db
-      .select({ volume24h: marketsTable.volume24h })
-      .from(marketsTable)
-      .where(and(
-        or(ilike(marketsTable.symbol, `${symIn}/${symOut}`), ilike(marketsTable.symbol, `${symOut}/${symIn}`)),
-        ne(marketsTable.type, "letsexchange"),
-      ))
-      .limit(1);
-    const vol24hUsd  = parseFloat(mktDepth?.volume24h ?? "0") * priceInUsd || 0;
-    const depthUsd   = vol24hUsd > 0
-      ? Math.max(vol24hUsd * 0.05, 500)
-      : (amountInUsd > 100_000 ? 200_000 : amountInUsd > 10_000 ? 100_000 : 50_000);
-    const priceImpactPct = Math.min((amountInUsd / depthUsd) * 100, 5.0);
-
-    // MEV risk: higher for large USD amounts
-    const mevRiskLevel: "low" | "medium" | "high" =
-      amountInUsd < 10_000 ? "low" :
-      amountInUsd < 100_000 ? "medium" : "high";
-
-    // Route breakdown — actual execution uses the hybrid router which selects
-    // internal AMM or external liquidity (LetsExchange/SimpleSwap/StealthEx)
-    // based on live order-book depth and oracle price at trade time.
-    const route = [
-      { pool: "OrahDEX-Hybrid-Router", protocol: "OrahDEX Hybrid Router", feeBps: 0,
-        note: "Routes via internal order book or external aggregator based on depth" },
-      { pool: "OrahDEX-Settlement", protocol: "OrahDEX Settlement Layer", feeBps: feeBps },
-    ];
-
-    // Keeper-specific routing
-    if (keeper.tier >= 2) {
-      route.push({ pool: "keeper-exclusive-pool", protocol: "Keeper Protocol", feeBps: 0 });
-    }
-
-    res.json({
-      tokenIn:        symIn,
-      tokenOut:       symOut,
-      amountIn:       amountIn,
-      amountInUsd:    parseFloat(amountInUsd.toFixed(6)),
-      expectedOut:    parseFloat(amountOut.toFixed(8)),
-      minOut:         parseFloat((amountOut * 0.995).toFixed(8)), // 0.5% slippage default
-      priceOutUsd,
-      priceImpactPct: parseFloat(priceImpactPct.toFixed(4)),
-      feeBps,
-      feeUsd:         parseFloat(feeUsd.toFixed(6)),
-      mevRisk:        mevRiskLevel,
-      route,
-      keeper: {
-        address:     keeper.address || null,
-        tier:        keeper.tier,
-        tierName:    keeper.tierName,
-        feeBps:      keeper.feeBps,
-        discountPct: keeper.discountPct,
-        pools:       keeper.pools,
-      },
-      chainId,
-      routerAddress:  CHAIN_ROUTERS[chainId],
-      timestamp:      new Date().toISOString(),
-    });
-  } catch (err: any) {
-    logger.error({ err: err?.message }, "GET /v1/quote failed");
-    res.status(500).json({ error: "Quote calculation failed" });
-  }
+// The old endpoint estimated output from reference prices and invented route
+// depth; it was not a venue quote and could be mistaken for an executable price.
+router.get("/quote", (_req, res) => {
+  res.status(503).json({
+    code: "REFERENCE_ESTIMATE_DISABLED",
+    error: "This reference-price estimate is unavailable; it did not represent executable liquidity.",
+    canExecute: false,
+    executionStatus: "unavailable",
+  });
 });
 
 // ── Swap build / simulate / allowance: hard-disabled (re-audit 16, N2) ─────
