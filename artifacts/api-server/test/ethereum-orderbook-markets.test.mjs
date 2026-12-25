@@ -26,7 +26,9 @@ const spotPage = await readFile(
 test("Ethereum orderbook allowlist requires an active, enabled, priced supported market", () => {
   assert.match(marketEligibility, /inArray\(marketsTable\.symbol, ethereumPairSymbols\)/);
   assert.match(marketEligibility, /ELIGIBLE_MARKET_TYPES = \["spot", "simpleswap", "letsexchange"\]/);
-  assert.match(marketEligibility, /WALLET_ESCROW_BRIDGE_PAIR_ALLOWLIST = new Set\(\["A8\/ETH"\]\)/);
+  // Single shared allowlist: eligibility and priced-pair gates cannot drift.
+  assert.match(marketEligibility, /import \{ WALLET_ESCROW_BRIDGE_PAIR_ALLOWLIST \} from "\.\/spotTradingFlags\.mjs"/);
+  assert.doesNotMatch(marketEligibility, /WALLET_ESCROW_BRIDGE_PAIR_ALLOWLIST = new Set/);
   assert.match(marketEligibility, /row\.type === "spot" \|\| WALLET_ESCROW_BRIDGE_PAIR_ALLOWLIST\.has/);
   assert.match(marketEligibility, /eq\(marketsTable\.status, "active"\)/);
   assert.match(marketEligibility, /eq\(marketsTable\.enabled, true\)/);

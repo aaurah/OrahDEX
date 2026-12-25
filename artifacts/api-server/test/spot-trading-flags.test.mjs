@@ -10,6 +10,7 @@ import {
   pilotReadinessEligibility,
   evaluatePricedPair,
   evaluateOrderLimits,
+  WALLET_ESCROW_BRIDGE_PAIR_ALLOWLIST,
 } from "../src/lib/spotTradingFlags.mjs";
 
 const ALL_ON = {
@@ -166,6 +167,34 @@ test("priced-pair check requires active, enabled, matching, positive server pric
   }
 });
 
+test("wallet-escrow bridge pair is A8/ETH only and requires explicit opt-in", () => {
+  assert.deepEqual([...WALLET_ESCROW_BRIDGE_PAIR_ALLOWLIST], ["A8/ETH"]);
+  const bridge = {
+    symbol: "A8/ETH", baseAsset: "A8", quoteAsset: "ETH",
+    status: "active", enabled: true, lastPrice: "0.00000105", type: "simpleswap",
+  };
+  const optIn = { allowWalletEscrowBridgePair: true };
+  // Default off: the provider reference row never backs a spot order.
+  assert.equal(evaluatePricedPair(bridge, "A8/ETH").ok, false);
+  assert.equal(evaluatePricedPair(bridge, "A8/ETH", {}).ok, false);
+  assert.equal(evaluatePricedPair(bridge, "A8/ETH", { allowWalletEscrowBridgePair: "true" }).ok, false);
+  // Escrow-context opt-in admits the allowlisted bridge pair only.
+  assert.equal(evaluatePricedPair(bridge, "a8-eth", optIn).ok, true);
+  assert.equal(evaluatePricedPair({ ...bridge, type: "letsexchange" }, "A8/ETH", optIn).ok, true);
+  for (const [m, symbol, why] of [
+    [{ ...bridge, symbol: "ETH/USDT", baseAsset: "ETH", quoteAsset: "USDT" }, "ETH/USDT", "other provider pair"],
+    [{ ...bridge, type: "futures" }, "A8/ETH", "futures type"],
+    [{ ...bridge, type: "catalog" }, "A8/ETH", "catalog type"],
+    [{ ...bridge, type: undefined }, "A8/ETH", "missing type"],
+    [{ ...bridge, status: "inactive" }, "A8/ETH", "inactive"],
+    [{ ...bridge, enabled: false }, "A8/ETH", "disabled"],
+    [{ ...bridge, lastPrice: "0" }, "A8/ETH", "unpriced"],
+    [{ ...bridge, baseAsset: "ETH" }, "A8/ETH", "base mismatch"],
+  ]) {
+    assert.equal(evaluatePricedPair(m, symbol, optIn).ok, false, why);
+  }
+});
+
 test("order limits: default cap, per-pair and per-user tightening, exact decimals", () => {
   const order = { symbol: "BTC/USDT", walletAddress: "0xAbC", quantity: "0.01", price: "65000" };
   // Notional 650 fits the default 1000 cap.
@@ -256,6 +285,15 @@ test("handlers re-check flags and CR-1 hard disables are untouched", async () =>
   assert.match(orders, /spotGateDecision\("trading", process\.env\)/);
   assert.ok(orders.indexOf("evaluatePricedPair") < orders.indexOf("verifyAndLockFunding({"));
   assert.ok(orders.indexOf("evaluateOrderLimits") < orders.indexOf("verifyAndLockFunding({"));
+  // Bridge opt-in is escrow-context only: exactly the three callers in
+  // orders.ts (order entry after escrow-only admission, recovery activation
+  // and spot-pilot preflight after active-pair verification).
+  assert.equal(orders.split("{ allowWalletEscrowBridgePair: true }").length - 1, 3);
+  assert.ok(orders.indexOf("escrowPilotAdmission({") < orders.indexOf("evaluatePricedPair(marketRow"));
+  const preflight = orders.slice(orders.indexOf('"/orders/spot-pilot-preflight"'));
+  assert.ok(preflight.indexOf("isActiveEthereumOrderbookPair(symbol)") < preflight.indexOf("evaluatePricedPair(market"));
+  const recovery = orders.slice(orders.indexOf("if (activating) {", orders.indexOf("evm-order-recovery")));
+  assert.ok(recovery.indexOf("isActiveEthereumOrderbookPair(symbol)") < recovery.indexOf("evaluatePricedPair(market"));
   assert.match(withdrawals, /spotGateDecision\("withdrawals", process\.env\)/);
   assert.match(deposit, /spotGateDecision\("depositCrediting", process\.env\)/);
   // Removed deposit endpoints stay 410 even when the flag is on.

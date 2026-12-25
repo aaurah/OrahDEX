@@ -294,6 +294,14 @@ export function spotReadinessGate(envProvider = () => process.env) {
 
 const DECIMAL_RE = /^\d+(\.\d+)?$/;
 
+// A8/ETH is offered as a provider reference market, but its registered
+// Ethereum assets can also use the verified wallet-escrow order book.
+// This single explicit allowlist is shared by market eligibility and the
+// priced-pair check so the two gates cannot drift. Provider catalogs are
+// never wholesale converted into order-book markets.
+export const WALLET_ESCROW_BRIDGE_PAIR_ALLOWLIST = new Set(["A8/ETH"]);
+const WALLET_ESCROW_BRIDGE_MARKET_TYPES = new Set(["simpleswap", "letsexchange"]);
+
 export function parseDecimalToRaw(value, decimals = 18) {
   const text = String(value ?? "").trim();
   if (!DECIMAL_RE.test(text)) return null;
@@ -315,7 +323,7 @@ export function normalizePairSymbol(value) {
   return /^[A-Z0-9][A-Z0-9._-]{0,23}\/[A-Z0-9][A-Z0-9._-]{0,23}$/.test(symbol) ? symbol : null;
 }
 
-export function evaluatePricedPair(market, symbol) {
+export function evaluatePricedPair(market, symbol, options = {}) {
   const normalized = normalizePairSymbol(symbol);
   if (!normalized) return { ok: false, code: "PAIR_NOT_PRICED", error: "Invalid pair symbol." };
   if (!market) {
@@ -332,10 +340,17 @@ export function evaluatePricedPair(market, symbol) {
   if (market.status !== "active" || market.enabled !== true) {
     return { ok: false, code: "PAIR_NOT_ENABLED", error: `Pair ${normalized} is not enabled for spot trading.` };
   }
-  // Only native spot markets are server-priced orderbook pairs. Provider
-  // listings (simpleswap/letsexchange), futures and catalog rows carry
-  // reference prices that must never back a spot order.
-  if (market.type !== "spot") {
+  // Only native spot markets are server-priced orderbook pairs by default.
+  // Provider listings (simpleswap/letsexchange), futures and catalog rows
+  // carry reference prices that must never back a spot order. The sole
+  // exception is an explicitly allowlisted wallet-escrow bridge pair, and
+  // only when an escrow-context caller opts in after its own admission /
+  // active-pair checks. The opt-in defaults off.
+  const walletEscrowBridgePair =
+    options?.allowWalletEscrowBridgePair === true &&
+    WALLET_ESCROW_BRIDGE_PAIR_ALLOWLIST.has(normalized) &&
+    WALLET_ESCROW_BRIDGE_MARKET_TYPES.has(String(market.type ?? ""));
+  if (market.type !== "spot" && !walletEscrowBridgePair) {
     return { ok: false, code: "PAIR_NOT_PRICED", error: `Pair ${normalized} is not a native spot market.` };
   }
   const lastPriceRaw = parseDecimalToRaw(market.lastPrice);

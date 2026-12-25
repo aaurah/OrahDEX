@@ -6,14 +6,13 @@ import {
   supportsEthereumOrderbookPair,
   verifyEthereumOrderbookAsset,
 } from "./evmOrderbookEscrow.js";
+import { WALLET_ESCROW_BRIDGE_PAIR_ALLOWLIST } from "./spotTradingFlags.mjs";
 
 const ETHEREUM_CHAIN_ID = 1;
 const PAIR_CACHE_TTL_MS = 30_000;
-// A8/ETH is offered as a SimpleSwap reference market, but its registered
-// Ethereum assets can also use the verified wallet escrow order book.
-// Keep bridge-to-escrow promotion explicit; provider catalogs are not wholesale
-// converted into order-book markets.
-const WALLET_ESCROW_BRIDGE_PAIR_ALLOWLIST = new Set(["A8/ETH"]);
+// Bridge-to-escrow promotion stays explicit via the shared allowlist in
+// spotTradingFlags.mjs; provider catalogs are not wholesale converted
+// into order-book markets.
 const ELIGIBLE_MARKET_TYPES = ["spot", "simpleswap", "letsexchange"] as const;
 const ethereumAssets = [
   NATIVE_SYMBOLS[ETHEREUM_CHAIN_ID],
