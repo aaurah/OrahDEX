@@ -839,7 +839,7 @@ router.post("/orders", async (req, res) => {
           !Number.isSafeInteger(expiresAt)
         ) {
           res.status(400).json({
-            error: "Ethereum escrow locks require an Ethereum limit order with a valid expiry.",
+            error: "Ethereum escrow locks require a signed Ethereum limit order with a valid expiry.",
             code: "INVALID_ORDERBOOK_LOCK",
           });
           return;
