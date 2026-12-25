@@ -35,7 +35,6 @@ import { createCNExchange, getCNExchange } from "../lib/changenow.js";
 import { createSXExchange, getSXExchange } from "../lib/stealthex.js";
 import { createSsExchangePair, getSsExchange, fetchSSCurrencies, quoteFromSSPair } from "../lib/simpleswap.js";
 import { createChangellyExchange, getChangellyExchange, isChangellyConfigured } from "../lib/changelly.js";
-import { getSzTransactionStatus } from "../lib/swapzone.js";
 import { recordPlatformFee } from "../lib/feeCollector.js";
 import { getExchangePairCounts } from "../lib/marketPairCounts.js";
 import { providerSwapExecutionDecision } from "../lib/spotTradingFlags.mjs";
@@ -1013,15 +1012,6 @@ router.post("/letsexchange/estimate", async (req, res) => {
         return;
       }
       const rate = ss.estimatedAmount / amt;
-      const readiness = providerSwapExecutionDecision({
-        providerId: "simpleswap",
-        from,
-        to,
-        fromNetwork: network_from,
-        toNetwork: network_to,
-        fromTicker: typeof body.provider_ticker_from === "string" ? body.provider_ticker_from : "",
-        toTicker: typeof body.provider_ticker_to === "string" ? body.provider_ticker_to : "",
-      });
       res.json({
         amount: String(ss.estimatedAmount),
         rate: String(rate),
@@ -1031,9 +1021,6 @@ router.post("/letsexchange/estimate", async (req, res) => {
         rate_id_expired_at: null,
         withdrawal_fee: "0",
         best_venue: "simpleswap",
-        executionStatus: readiness.executionStatus,
-        executionReady: false,
-        executionReason: readiness.error,
         venue_status: [{ venue: "simpleswap", hasQuote: true }],
         venue_quotes: [{
           venue: "simpleswap",
@@ -1041,10 +1028,7 @@ router.post("/letsexchange/estimate", async (req, res) => {
           output: String(ss.estimatedAmount),
           minAmount: ss.minAmount != null ? String(ss.minAmount) : null,
           maxAmount: ss.maxAmount != null ? String(ss.maxAmount) : null,
-          canQuote: true,
-          canExecute: false,
-          executionReady: false,
-          executionReason: readiness.error,
+          canExecute: true,
         }],
       });
       return;
@@ -1132,41 +1116,18 @@ router.post("/letsexchange/estimate", async (req, res) => {
     const resolvedMax = best.maxAmount ?? null;
 
     // Per-venue quotes for price comparison UI (LE + SS shown side by side)
-    const venue_quotes = all.map(q => {
-      const readiness = providerSwapExecutionDecision({
-        providerId: q.venue,
-        from,
-        to,
-        fromNetwork: network_from,
-        toNetwork: network_to,
-        fromTicker: typeof body.provider_ticker_from === "string" ? body.provider_ticker_from : "",
-        toTicker: typeof body.provider_ticker_to === "string" ? body.provider_ticker_to : "",
-      });
-      return {
-        venue:      q.venue,
-        rate:       q.inputAmount > 0 ? String(q.expectedOutput / q.inputAmount) : null,
-        output:     String(q.expectedOutput),
-        minAmount:  q.minAmount != null ? String(q.minAmount) : null,
-        maxAmount:  q.maxAmount != null ? String(q.maxAmount) : null,
-        canQuote:   q.canExecute,
-        canExecute: false,
-        executionReady: false,
-        executionReason: readiness.error,
-      };
-    });
+    const venue_quotes = all.map(q => ({
+      venue:      q.venue,
+      rate:       q.inputAmount > 0 ? String(q.expectedOutput / q.inputAmount) : null,
+      output:     String(q.expectedOutput),
+      minAmount:  q.minAmount != null ? String(q.minAmount) : null,
+      maxAmount:  q.maxAmount != null ? String(q.maxAmount) : null,
+      canExecute: q.canExecute,
+    }));
     const venue_status = ALL_VENUES.map(venue => ({
       venue,
       hasQuote: all.some(quote => quote.venue === venue),
     }));
-    const bestReadiness = providerSwapExecutionDecision({
-      providerId: best.venue,
-      from,
-      to,
-      fromNetwork: network_from,
-      toNetwork: network_to,
-      fromTicker: typeof body.provider_ticker_from === "string" ? body.provider_ticker_from : "",
-      toTicker: typeof body.provider_ticker_to === "string" ? body.provider_ticker_to : "",
-    });
 
     const responseBody = {
       amount:             String(estimatedOutput),
@@ -1177,9 +1138,6 @@ router.post("/letsexchange/estimate", async (req, res) => {
       rate_id_expired_at,
       withdrawal_fee:     "0",
       best_venue:         best.venue,
-      executionStatus:    bestReadiness.executionStatus,
-      executionReady:     false,
-      executionReason:    bestReadiness.error,
       venue_status,
       venue_quotes,
     };
@@ -1198,18 +1156,17 @@ router.post("/letsexchange/estimate", async (req, res) => {
 });
 
 // ── POST /api/letsexchange/exchange ──────────────────────────────────────────
-// Provider execution stays quote-only until the selected exact route is approved.
-// If execution is later enabled, only the selected provider may be submitted.
+// Hybrid: routes to the winning venue from /estimate (passed as best_venue).
+// Falls back to LetsExchange when best_venue is omitted or "letsexchange".
+// Response is normalised to the same OrderResult shape regardless of venue.
 router.post("/letsexchange/exchange", async (req, res) => {
-  const providerDecision = providerSwapExecutionDecision(req.body);
+  const providerDecision = providerSwapExecutionDecision();
   if (!providerDecision.allowed) {
     res.status(503).json({
       code: providerDecision.code,
       error: providerDecision.error,
       orderCreated: providerDecision.orderCreated,
       retrySafe: providerDecision.retrySafe,
-      executionStatus: providerDecision.executionStatus,
-      route: providerDecision.route,
     });
     return;
   }
@@ -1232,26 +1189,21 @@ router.post("/letsexchange/exchange", async (req, res) => {
     res.status(400).json({ error: "Invalid withdrawal address" }); return;
   }
 
-  const bestVenue: string = typeof rawBestVenue === "string" ? rawBestVenue.trim().toLowerCase() : "letsexchange";
-  const createAdapters = new Set(["changenow", "stealthex", "simpleswap", "changelly", "letsexchange"]);
-  if (!createAdapters.has(bestVenue)) {
-    res.status(503).json({
-      code: "PROVIDER_ROUTE_UNSUPPORTED",
-      error: `The selected provider route (${bestVenue || "unknown"}) has no verified create adapter. No fallback provider will be used.`,
-      orderCreated: false,
-      retrySafe: true,
-    });
-    return;
-  }
+  const bestVenue: string = typeof rawBestVenue === "string" ? rawBestVenue : "letsexchange";
   const fromU       = String(coin_from).toUpperCase();
   const toU         = String(coin_to).toUpperCase();
   const fromNetwork = String(network_from).trim().toUpperCase();
   const toNetwork   = String(network_to).trim().toUpperCase();
 
   try {
-    // Never switch providers after the user reviewed a quote. A failed or
-    // ambiguous create must be reconciled with that exact provider first.
-    const orderedVenues = [bestVenue];
+    // ── Auto-fallback exchange creation ───────────────────────────────────────
+    // Try the winning venue first; on any failure fall through to the next in
+    // priority order so a single-venue outage never blocks the whole flow.
+    const VENUE_PRIORITY = ["changenow", "stealthex", "simpleswap", "changelly", "letsexchange"] as const;
+    const providerLocked = bestVenue === "simpleswap" && (!!provider_ticker_from || !!provider_ticker_to);
+    const orderedVenues = providerLocked
+      ? ["simpleswap"]
+      : [bestVenue, ...VENUE_PRIORITY.filter(v => v !== bestVenue)];
 
     const venueErrors: Record<string, string> = {};
 
@@ -1267,6 +1219,7 @@ router.post("/letsexchange/exchange", async (req, res) => {
           refundAddress: refund ? String(refund) : undefined,
         });
         if (result.ok) {
+          if (venue !== bestVenue) logger.warn({ originalVenue: bestVenue, fallbackVenue: venue }, "exchange: fell back to alternate venue");
           const ex = result.exchange;
           recordBridgeFee(amt, fromU, ex.id ?? "changenow", "changenow");
           res.json({
@@ -1286,7 +1239,7 @@ router.post("/letsexchange/exchange", async (req, res) => {
           return;
         }
         venueErrors["changenow"] = result.error;
-        logger.warn({ error: result.error, from: fromU, to: toU }, "exchange: selected ChangeNOW route failed; no provider fallback");
+        logger.warn({ error: result.error, from: fromU, to: toU }, "exchange: changenow failed, trying next venue");
         continue;
       }
 
@@ -1302,6 +1255,7 @@ router.post("/letsexchange/exchange", async (req, res) => {
           providerTickerTo: provider_ticker_to ? String(provider_ticker_to) : undefined,
         });
         if (result.ok) {
+          if (venue !== bestVenue) logger.warn({ originalVenue: bestVenue, fallbackVenue: venue }, "exchange: fell back to alternate venue");
           const ex = result.exchange;
           recordBridgeFee(amt, fromU, ex.id ?? "stealthex", "stealthex");
           res.json({
@@ -1321,7 +1275,7 @@ router.post("/letsexchange/exchange", async (req, res) => {
           return;
         }
         venueErrors["stealthex"] = result.error;
-        logger.warn({ error: result.error, from: fromU, to: toU }, "exchange: selected StealthEX route failed; no provider fallback");
+        logger.warn({ error: result.error, from: fromU, to: toU }, "exchange: stealthex failed, trying next venue");
         continue;
       }
 
@@ -1333,10 +1287,9 @@ router.post("/letsexchange/exchange", async (req, res) => {
           amount:  amt,
           address: withdrawalStr,
           extraId: withdrawal_extra_id ? String(withdrawal_extra_id) : undefined,
-          providerTickerFrom: provider_ticker_from ? String(provider_ticker_from) : undefined,
-          providerTickerTo: provider_ticker_to ? String(provider_ticker_to) : undefined,
         });
         if (result.ok) {
+          if (venue !== bestVenue) logger.warn({ originalVenue: bestVenue, fallbackVenue: venue }, "exchange: fell back to alternate venue");
           const ex = result.exchange;
           recordBridgeFee(amt, fromU, ex.id ?? "simpleswap", "simpleswap");
           res.json({
@@ -1356,7 +1309,7 @@ router.post("/letsexchange/exchange", async (req, res) => {
           return;
         }
         venueErrors["simpleswap"] = result.error;
-        logger.warn({ error: result.error, from: fromU, to: toU }, "exchange: selected SimpleSwap route failed; no provider fallback");
+        logger.warn({ error: result.error, from: fromU, to: toU }, "exchange: simpleswap failed, trying next venue");
         continue;
       }
 
@@ -1375,6 +1328,7 @@ router.post("/letsexchange/exchange", async (req, res) => {
           refundAddress:  refund ? String(refund) : undefined,
         });
         if (result.ok) {
+          if (venue !== bestVenue) logger.warn({ originalVenue: bestVenue, fallbackVenue: venue }, "exchange: fell back to alternate venue");
           const ex = result.exchange;
           recordBridgeFee(amt, fromU, ex.id ?? "changelly", "changelly");
           res.json({
@@ -1394,7 +1348,7 @@ router.post("/letsexchange/exchange", async (req, res) => {
           return;
         }
         venueErrors["changelly"] = result.error;
-        logger.warn({ error: result.error, from: fromU, to: toU }, "exchange: selected Changelly route failed; no provider fallback");
+        logger.warn({ error: result.error, from: fromU, to: toU }, "exchange: changelly failed, trying next venue");
         continue;
       }
 
@@ -1428,6 +1382,7 @@ router.post("/letsexchange/exchange", async (req, res) => {
         continue;
       }
 
+      if (venue !== bestVenue) logger.warn({ originalVenue: bestVenue, fallbackVenue: "letsexchange" }, "exchange: fell back to alternate venue");
       const d = leData as Record<string, unknown>;
       if (d?.transaction_id) {
         recordBridgeFee(amt, fromU, String(d.transaction_id), "letsexchange");
@@ -1477,12 +1432,8 @@ function promoteBridgeFee(txRef: string): void {
 
 router.get("/letsexchange/status/:id", async (req, res) => {
   const { id } = req.params;
-  const venue = typeof req.query.venue === "string" ? req.query.venue.trim().toLowerCase() : "";
-  const supportedVenues = new Set(["changenow", "stealthex", "simpleswap", "changelly", "letsexchange", "swapzone"]);
-  if (!id || !supportedVenues.has(venue)) {
-    res.status(400).json({ error: "id and exact provider venue are required to check swap status." });
-    return;
-  }
+  const venue = typeof req.query.venue === "string" ? req.query.venue : "letsexchange";
+  if (!id) { res.status(400).json({ error: "id is required" }); return; }
 
   // Map venue-specific status strings to the LE vocabulary used by the frontend
   const normalizeStatus = (raw: string): string => {
@@ -1492,7 +1443,6 @@ router.get("/letsexchange/status/:id", async (req, res) => {
       exchanging: "exchanging", sending: "sending",
       finished: "finished", failed: "failed",
       refunded: "refunded", overdue: "overdue",
-      cancelled: "cancelled", canceled: "cancelled",
       emergency: "failed",
     };
     return map[raw.toLowerCase()] ?? raw;
@@ -1521,11 +1471,6 @@ router.get("/letsexchange/status/:id", async (req, res) => {
         const result = await getChangellyExchange(exchangeId);
         if (!result || !result.status) return null;
         return { transaction_id: exchangeId, status: normalizeStatus(result.status), hash_out: result.txTo ?? null, best_venue: "changelly" };
-      }
-      if (v === "swapzone") {
-        const result = await getSzTransactionStatus(exchangeId);
-        if (!result?.status) return null;
-        return { transaction_id: exchangeId, status: normalizeStatus(result.status), hash_out: result.txTo ?? null, best_venue: "swapzone" };
       }
       // LetsExchange
       const { ok: leOk, data: leData, status: leHttpStatus } = await leRequest(`/v1/transaction/${encodeURIComponent(exchangeId)}`);
@@ -1556,6 +1501,18 @@ router.get("/letsexchange/status/:id", async (req, res) => {
       if (["confirmation","exchanging","sending","finished"].includes(String(primaryResult.status))) promoteBridgeFee(String(id));
       res.json(primaryResult);
       return;
+    }
+
+    // ── Rescue: try all other venues in case venue metadata was lost ──────────
+    const ALL_VENUES = ["changenow", "stealthex", "simpleswap", "changelly", "letsexchange", "swapzone"];
+    for (const fallbackVenue of ALL_VENUES.filter(v => v !== venue)) {
+      const rescued = await tryGetStatus(fallbackVenue, id);
+      if (rescued) {
+        logger.info({ id, originalVenue: venue, foundVenue: fallbackVenue }, "status: rescued exchange on alternate venue");
+        if (["confirmation","exchanging","sending","finished"].includes(String(rescued.status))) promoteBridgeFee(String(id));
+        res.json({ ...rescued, venue_rescued: true });
+        return;
+      }
     }
 
     res.status(404).json({ error: "Exchange not found" });

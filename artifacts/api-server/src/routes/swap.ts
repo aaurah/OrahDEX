@@ -194,15 +194,13 @@ router.post("/swap/multi-quote", async (req, res) => {
 //   source: "internal" | "letsexchange" | "split"
 //   For split: { internal: { ... }, external: { ... } }
 router.post("/swap/execute", async (req, res) => {
-  const providerDecision = providerSwapExecutionDecision(req.body);
+  const providerDecision = providerSwapExecutionDecision();
   if (!providerDecision.allowed) {
     res.status(503).json({
       code: providerDecision.code,
       error: providerDecision.error,
       orderCreated: providerDecision.orderCreated,
       retrySafe: providerDecision.retrySafe,
-      executionStatus: providerDecision.executionStatus,
-      route: providerDecision.route,
     });
     return;
   }
