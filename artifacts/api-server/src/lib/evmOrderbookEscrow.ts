@@ -436,6 +436,7 @@ export async function verifyEvmOrderLock(params: OnchainOrderLockParams): Promis
   orderKey: Hex;
   fundingRef: string;
   escrowAddress: Address;
+  maker: Address;
 }> {
   if (params.chainId !== CHAIN_ID) throw new Error("Wallet-funded order settlement is currently supported on Ethereum mainnet only.");
   if (!/^0x[0-9a-fA-F]{40}$/.test(params.walletAddress)) throw new Error("Invalid EVM wallet address");
@@ -517,6 +518,7 @@ export async function verifyEvmOrderLock(params: OnchainOrderLockParams): Promis
     orderKey,
     fundingRef: `evm-order:${CHAIN_ID}:${config.address}:${orderKey}:${params.txHash}`,
     escrowAddress: config.address,
+    maker,
   };
 }
 

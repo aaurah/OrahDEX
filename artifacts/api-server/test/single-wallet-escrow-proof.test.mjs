@@ -13,7 +13,7 @@ test("claimed lock is bounded and verified before replacing signature", () => {
   const verify = orders.indexOf("await verifyEvmOrderLock({", proof);
   const auth = orders.indexOf('if (walletSource === "external" && !lockProofVerified)', proof);
   assert.ok(proof >= 0 && priced > proof && limits > priced && verify > limits && auth > verify);
-  assert.match(orders, /!\(body\.evmSignature \?\? body\.signedTx\)/);
+  assert.match(orders, /verifiedLock\.maker\.toLowerCase\(\) === String\(body\.walletAddress\)\.toLowerCase\(\)/);
   assert.match(flags, /Only Ethereum mainnet escrow-backed limit orders/);
 });
 

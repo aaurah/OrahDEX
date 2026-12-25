@@ -702,8 +702,7 @@ router.post("/orders", async (req, res) => {
       Boolean(body.orderbookLockTxHash) &&
       Boolean(body.nonce) &&
       Boolean(priceText) &&
-      Number.isSafeInteger(Number(body.orderbookExpiresAt)) &&
-      !(body.evmSignature ?? body.signedTx);
+      Number.isSafeInteger(Number(body.orderbookExpiresAt));
     if (lockProofCandidate) {
       const [proofBase, proofQuote = "USDT"] = symbol.split("/");
       if (!supportsEthereumOrderbookPair(proofBase!, proofQuote) ||
@@ -752,7 +751,7 @@ router.post("/orders", async (req, res) => {
         return;
       }
       try {
-        await verifyEvmOrderLock({
+        const verifiedLock = await verifyEvmOrderLock({
           chainId: 1,
           walletAddress: body.walletAddress,
           nonce: proofNonce,
@@ -764,7 +763,14 @@ router.post("/orders", async (req, res) => {
           price: priceText!,
           expiresAt: Number(body.orderbookExpiresAt),
         });
-        lockProofVerified = true;
+        // Authorisation comes from the maker read back from the active
+        // on-chain order, not from the client claiming a lock exists.
+        lockProofVerified =
+          verifiedLock.maker.toLowerCase() === String(body.walletAddress).toLowerCase() &&
+          verifiedLock.fundingRef.toLowerCase().endsWith(
+            `:${String(body.orderbookLockTxHash).toLowerCase()}`,
+          );
+        if (!lockProofVerified) throw new Error("Ethereum escrow lock maker does not match");
       } catch (lockErr: any) {
         res.status(400).json({
           error: String(lockErr?.message ?? "Ethereum escrow lock could not be verified."),
