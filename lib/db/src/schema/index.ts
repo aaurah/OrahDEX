@@ -33,3 +33,4 @@ export * from "./overlayRecords";
 export * from "./orderbookQuoteCandles";
 export * from "./tradeExecutionEvents";
 export * from "./userApiKeys";
+export * from "./providerSwapIntents";

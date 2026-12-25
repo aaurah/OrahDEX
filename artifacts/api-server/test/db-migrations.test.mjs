@@ -16,7 +16,15 @@ test("DB-01: journal exactly matches SQL files on disk", async () => {
     "0001_trade_execution_events",
     "0002_treasury_sweep_recovery",
     "0003_user_balances_case_insensitive_unique",
+    "0004_provider_swap_intents",
   ]);
+});
+
+test("provider swap intent migration is additive and never deletes or alters existing objects", async () => {
+  const sql = await readFile(new URL("../../../lib/db/drizzle/0004_provider_swap_intents.sql", import.meta.url), "utf8");
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS "provider_swap_intents"/);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS "provider_swap_intent_events"/);
+  assert.doesNotMatch(sql, /\b(?:ALTER|DROP|DELETE|TRUNCATE)\b/i);
 });
 
 test("DB-01: journal mismatch fails closed", () => {

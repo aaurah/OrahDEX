@@ -95,6 +95,9 @@ interface Estimate {
   deposit_min_amount?: string;
   deposit_max_amount?: string;
   best_venue?: string;      // winning venue from meta-router
+  executionStatus?: "quote_only";
+  executionReady?: boolean;
+  executionReason?: string;
   venue_quotes?: VenueQuote[];
   venue_status?: { venue: string; hasQuote: boolean }[];
   stale?: boolean;          // true when rate is from DB cache (all live APIs failed)
@@ -107,6 +110,9 @@ interface VenueQuote {
   minAmount: string|null;
   maxAmount: string|null;
   canExecute: boolean;
+  canQuote?: boolean;
+  executionReady?: boolean;
+  executionReason?: string;
 }
 
 // Response from POST /v1/transaction (normalised across all venues)
@@ -285,7 +291,7 @@ function addHistoryEntry(order: OrderResult) {
     deposit_extra_id: order.deposit_extra_id,
     status:           order.status ?? "wait",
     rate:             order.rate,
-    venue:            order.best_venue ?? "letsexchange",
+    ...(order.best_venue ? { venue: order.best_venue } : {}),
     createdAt:        Date.now(),
   };
   // deduplicate by transaction_id
@@ -333,6 +339,7 @@ const STATUS_LABEL: Record<string, string> = {
   error:        "Failed",
   expired:      "Expired",
   overdue:      "Overdue",
+  cancelled:    "Cancelled by provider",
   // terminal — refund
   refunded:     "Refunded",
   refund:       "Refunded",
@@ -357,8 +364,9 @@ const STATUS_COLOR: Record<string, string> = {
   overdue:      "text-orange-400",
   refunded:     "text-orange-400",
   refund:       "text-orange-400",
+  cancelled:    "text-orange-400",
 };
-const DONE_STATUSES = new Set(["finished", "success", "done", "failed", "error", "overdue", "expired", "refunded", "refund"]);
+const DONE_STATUSES = new Set(["finished", "success", "done", "failed", "error", "overdue", "expired", "refunded", "refund", "cancelled"]);
 
 // ─── CoinPicker ───────────────────────────────────────────────────────────────
 
@@ -519,9 +527,10 @@ function Countdown({ seconds, onEnd }: { seconds: number; onEnd: () => void }) {
 
 // ─── Step 1: Amount ───────────────────────────────────────────────────────────
 
-function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, forceVenue, onLoadReownCoins, reownCoinsLoading }: {
+function StepAmount({ coins, onContinue, onExecutionNotice, initialFrom, initialTo, walletAddress, forceVenue, onLoadReownCoins, reownCoinsLoading }: {
   coins: LeCoin[];
   onContinue: (from: LeCoin, to: LeCoin, amount: string, estimate: Estimate|null) => void;
+  onExecutionNotice: (notice: string) => void;
   initialFrom?: string;
   initialTo?: string;
   walletAddress?: string | null;
@@ -778,12 +787,12 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
         return (VENUE_LABELS[a.venue] ?? a.venue).localeCompare(VENUE_LABELS[b.venue] ?? b.venue);
       });
   }, [estimate?.venue_status, sortedVenueQuotes]);
-  const executableQuotes = sortedVenueQuotes.filter(
-    quote => quote.canExecute && Number.isFinite(parseFloat(quote.output)) && parseFloat(quote.output) > 0,
+  const quotedVenues = sortedVenueQuotes.filter(
+    quote => (quote.canQuote ?? quote.canExecute) && Number.isFinite(parseFloat(quote.output)) && parseFloat(quote.output) > 0,
   );
-  const bestOutputQuote = executableQuotes[0] ?? null;
+  const bestOutputQuote = quotedVenues[0] ?? null;
   const selectedQuote = selectedVenue
-    ? executableQuotes.find(quote => quote.venue === selectedVenue) ?? null
+    ? quotedVenues.find(quote => quote.venue === selectedVenue) ?? null
     : null;
   const activeQuote = selectedQuote ?? bestOutputQuote;
   const activeEstimate: Estimate|null = estimate && activeQuote
@@ -798,10 +807,29 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
         min_amount: activeQuote.minAmount ?? "",
         max_amount: activeQuote.maxAmount ?? "",
         best_venue: activeQuote.venue,
+        executionStatus: "quote_only",
+        executionReady: false,
+        executionReason: activeQuote.executionReason ?? estimate.executionReason,
         rate_id: activeQuote.venue === "letsexchange" ? estimate.rate_id : null,
         rate_id_expired_at: activeQuote.venue === "letsexchange" ? estimate.rate_id_expired_at : null,
       }
     : estimate;
+
+  useEffect(() => {
+    if (activeEstimate?.executionReason) onExecutionNotice(activeEstimate.executionReason);
+    else if (fromCoin && toCoin) {
+      onExecutionNotice(
+        `${fromCoin.symbol} (${fromCoin.networkName ?? fromCoin.network ?? fromCoin.symbol}) → ${toCoin.symbol} (${toCoin.networkName ?? toCoin.network ?? toCoin.symbol}) is quote-only. No verified provider execution route is available for this exact pair; no provider order or deposit address will be created.`,
+      );
+    } else {
+      onExecutionNotice("Provider swaps are quote-only until an exact provider route has verified authorization, order recovery, status, and refund handling.");
+    }
+  }, [
+    activeEstimate?.executionReason,
+    fromCoin?.symbol, fromCoin?.network, fromCoin?.networkName,
+    toCoin?.symbol, toCoin?.network, toCoin?.networkName,
+    onExecutionNotice,
+  ]);
 
   // A live estimate with a positive output is proof the amount is accepted by at least one venue.
   const estimateValid = activeEstimate !== null && parseFloat(activeEstimate.amount) > 0;
@@ -854,7 +882,8 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
   const rateSecondsLeft = rateIdExpiresMs ? Math.max(0, Math.round((rateIdExpiresMs - Date.now()) / 1000)) : RATE_REFRESH;
 
   // Require a confirmed live quote before allowing continue — no quote means no venue is ready
-  const canContinue = fromCoin && toCoin && numAmt && numAmt > 0 && estimateValid && !estLoading && !belowMin && !aboveMax;
+  const canContinue = fromCoin && toCoin && numAmt && numAmt > 0 && estimateValid
+    && activeEstimate?.executionReady === true && !estLoading && !belowMin && !aboveMax;
 
   return (
     <div className="flex flex-col gap-2">
@@ -998,11 +1027,11 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
                 const isBest = bestVenue === q.venue;
                 const isActive = activeVenue === q.venue;
                 return (
-                  <button key={q.venue} type="button" disabled={!q.canExecute}
+                  <button key={q.venue} type="button" disabled={!(q.canQuote ?? q.canExecute)}
                     onClick={() => setSelectedVenue(isActive ? null : q.venue)}
                     className={cn(
                       "flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-[11px] transition-all text-left",
-                      !q.canExecute && "opacity-40 cursor-not-allowed",
+                      !(q.canQuote ?? q.canExecute) && "opacity-40 cursor-not-allowed",
                       isActive ? "border-emerald-500/40 bg-emerald-500/10" : "border-border/40 bg-muted/20 hover:border-border/70"
                     )}>
                     <span className={cn("font-semibold shrink-0", VENUE_COLORS[q.venue] ?? "text-muted-foreground")}>{VENUE_LABELS[q.venue] ?? q.venue}</span>
@@ -1048,7 +1077,7 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
             {activeEstimate.stale && (
               <div className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-amber-500/8 border border-amber-500/20 text-[10px] text-amber-400/80">
                 <AlertTriangle className="w-3 h-3 shrink-0" />
-                Live rates temporarily unavailable — using last known rate. Swap will use best live price at execution.
+                  Live rates are unavailable; this cached estimate is comparison-only and cannot be used to create an order.
               </div>
             )}
           </div>
@@ -1075,7 +1104,7 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
                   );
                 }
                 const output = parseFloat(quote.output);
-                const canSelect = quote.canExecute && Number.isFinite(output) && output > 0;
+                const canSelect = (quote.canQuote ?? quote.canExecute) && Number.isFinite(output) && output > 0;
                 const isBest = quote.venue === bestOutputQuote?.venue;
                 const isSelected = quote.venue === activeQuote?.venue;
                 const limitText = quote.minAmount
@@ -1117,7 +1146,7 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
               })}
             </div>
             <p className="mt-2 text-[10px] text-muted-foreground/60">
-              Estimates can change before the exchange order is created.
+              Quotes are for comparison only. Execution is blocked until this exact provider route is verified.
             </p>
           </div>
         )}
@@ -1146,11 +1175,12 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
         )}>
         {!fromCoin || !toCoin ? "Select coins" :
          !numAmt             ? "Enter amount" :
-         estLoading          ? <><Loader2 className="w-4 h-4 animate-spin" /> Finding best rate…</> :
+          estLoading          ? <><Loader2 className="w-4 h-4 animate-spin" /> Finding best rate…</> :
          estError            ? (estError.length < 48 ? estError : "No route available") :
          belowMin            ? `Below minimum (${fmtNum(minAmt)} ${fromCoin.symbol})` :
          aboveMax            ? `Above maximum (${fmtNum(maxAmt, 7)} ${fromCoin.symbol})` :
-         estimateValid       ? "Swap" :
+          estimateValid && activeEstimate?.executionReady !== true ? "Quote only — swap unavailable" :
+          estimateValid       ? "Swap" :
                                "Enter amount"}
       </button>
     </div>
@@ -1298,7 +1328,7 @@ function StepDeposit({ order, fromCoin, toCoin, onBack, onReset }: {
   const [status,         setStatus]         = useState<StatusResult|null>(null);
   const [statusError,    setStatusError]    = useState(false);
   const [notFoundCount,  setNotFoundCount]  = useState(0);
-  const [effectiveVenue, setEffectiveVenue] = useState<string>(order.best_venue ?? "letsexchange");
+  const [effectiveVenue] = useState<string>(order.best_venue ?? "");
   const [infoOpen,       setInfoOpen]       = useState(false);
   const [refreshKey,     setRefreshKey]     = useState(0);
   const [sendState,      setSendState]      = useState<"idle"|"switching"|"checking"|"sending"|"confirming"|"sent"|"unconfirmed"|"error">("idle");
@@ -1521,17 +1551,15 @@ function StepDeposit({ order, fromCoin, toCoin, onBack, onReset }: {
   }
 
   const fetchStatus = useCallback(async () => {
+    if (!effectiveVenue) {
+      setStatusError(true);
+      return;
+    }
     try {
-      const venueSuffix = effectiveVenue && effectiveVenue !== "letsexchange"
-        ? `?venue=${encodeURIComponent(effectiveVenue)}`
-        : "";
+      const venueSuffix = `?venue=${encodeURIComponent(effectiveVenue)}`;
       const r = await fetch(`${API}/letsexchange/status/${order.transaction_id}${venueSuffix}`);
       const d = await r.json();
       if (r.ok && d.transaction_id) {
-        // If the server rescued the exchange from a different venue, update our local venue
-        if (d.venue_rescued && d.best_venue && d.best_venue !== effectiveVenue) {
-          setEffectiveVenue(d.best_venue);
-        }
         setStatus(d);
         setStatusError(false);
         setNotFoundCount(0);
@@ -1566,6 +1594,13 @@ function StepDeposit({ order, fromCoin, toCoin, onBack, onReset }: {
           <h2 className="text-lg font-bold text-foreground">Send by one transaction</h2>
         </div>
       </div>
+      {statusError && (
+        <p className="text-xs text-amber-300/80">
+          {effectiveVenue
+            ? `Status lookup failed for ${effectiveVenue}. No other provider was checked. Verify the provider and order ID before taking action.`
+            : "This saved order has no provider recorded. Status was not queried against a guessed provider."}
+        </p>
+      )}
 
       {/* Amount to send */}
       <div className="rounded-xl bg-muted/40 p-4">
@@ -1961,7 +1996,7 @@ function StepDeposit({ order, fromCoin, toCoin, onBack, onReset }: {
 // ─── HistoryView ─────────────────────────────────────────────────────────────
 
 // Keep in sync with DONE_STATUSES above
-const DONE_STATUSES_SET = new Set(["finished", "success", "done", "failed", "error", "overdue", "expired", "refunded", "refund"]);
+const DONE_STATUSES_SET = new Set(["finished", "success", "done", "failed", "error", "overdue", "expired", "refunded", "refund", "cancelled"]);
 
 function isPending(status: string) {
   return !DONE_STATUSES_SET.has(status.toLowerCase());
@@ -1971,6 +2006,7 @@ function HistoryView({ onClose }: { onClose: () => void }) {
   const [entries,      setEntries]      = useState<HistoryEntry[]>(() => loadHistory());
   const [expanded,     setExpanded]     = useState<string | null>(null);
   const [liveStatus,   setLiveStatus]   = useState<Record<string, StatusResult>>({});
+  const [statusLookupErrors, setStatusLookupErrors] = useState<Record<string, string>>({});
   const [fetching,     setFetching]     = useState<Set<string>>(new Set());
   const [confirmClear, setConfirmClear] = useState(false);
 
@@ -1988,12 +2024,22 @@ function HistoryView({ onClose }: { onClose: () => void }) {
     setFetching(prev => new Set(prev).add(id));
     try {
       const entry = entriesRef.current.find(e => e.transaction_id === id);
-      const venueSuffix = entry?.venue && entry.venue !== "letsexchange"
-        ? `?venue=${encodeURIComponent(entry.venue)}`
-        : "";
+      if (!entry?.venue) {
+        setStatusLookupErrors((prev) => ({
+          ...prev,
+          [id]: "This saved order has no provider recorded. Status was not queried against a guessed provider.",
+        }));
+        return;
+      }
+      const venueSuffix = `?venue=${encodeURIComponent(entry.venue)}`;
       const r = await fetch(`${API}/letsexchange/status/${id}${venueSuffix}`);
       const d = await r.json();
       if (r.ok && d.transaction_id) {
+        setStatusLookupErrors((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
         setLiveStatus(prev => ({ ...prev, [id]: d as StatusResult }));
         setEntries(prev => {
           const updated = prev.map(e => {
@@ -2001,17 +2047,26 @@ function HistoryView({ onClose }: { onClose: () => void }) {
             let next = e;
             if (d.status && d.status !== e.status)
               next = { ...next, status: d.status };
-            if (d.venue_rescued && d.best_venue && d.best_venue !== e.venue)
-              next = { ...next, venue: d.best_venue };
             return next;
           });
           saveHistory(updated);
           return updated;
         });
+      } else {
+        setStatusLookupErrors((prev) => ({
+          ...prev,
+          [id]: `Could not verify status with ${entry.venue}. No other provider was checked.`,
+        }));
       }
-    } catch { /* non-fatal */ }
-    inFlightRef.current.delete(id);
-    setFetching(prev => { const s = new Set(prev); s.delete(id); return s; });
+    } catch {
+      setStatusLookupErrors((prev) => ({
+        ...prev,
+        [id]: "Status lookup failed. No other provider was checked.",
+      }));
+    } finally {
+      inFlightRef.current.delete(id);
+      setFetching(prev => { const s = new Set(prev); s.delete(id); return s; });
+    }
   }, []); // stable — no deps, uses refs
 
   // Poll all pending entries; returns true if any remain pending after this round
@@ -2167,6 +2222,9 @@ function HistoryView({ onClose }: { onClose: () => void }) {
                     </button>
                   )}
                 </div>
+                {statusLookupErrors[entry.transaction_id] && (
+                  <p className="text-xs text-amber-300/80">{statusLookupErrors[entry.transaction_id]}</p>
+                )}
 
                 {/* Deposit address */}
                 <div className="space-y-1">
@@ -2253,6 +2311,15 @@ function HistoryView({ onClose }: { onClose: () => void }) {
 
 // ─── Main Panel ───────────────────────────────────────────────────────────────
 
+function ProviderExecutionNotice({ message }: { message: string }) {
+  return (
+    <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 p-3 text-xs text-amber-300 flex items-start gap-2">
+      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+      <span>{message} Estimates and existing-order status remain available.</span>
+    </div>
+  );
+}
+
 export function LetsExchangePanel({
   initialFrom,
   initialTo,
@@ -2282,6 +2349,9 @@ export function LetsExchangePanel({
   const [toCoin,     setToCoin]     = useState<LeCoin|null>(null);
   const [sendAmount, setSendAmount] = useState("");
   const [estimate,   setEstimate]   = useState<Estimate|null>(null);
+  const [executionNotice, setExecutionNotice] = useState(
+    "Provider swaps are quote-only until an exact provider route has verified authorization, order recovery, status, and refund handling.",
+  );
   const [creating,   setCreating]   = useState(false);
   const [createError, setCreateError] = useState<string|null>(null);
   const [order,      setOrder]      = useState<OrderResult|null>(null);
@@ -2336,6 +2406,7 @@ export function LetsExchangePanel({
 
   const handleAmountContinue = (from: LeCoin, to: LeCoin, amt: string, est: Estimate|null) => {
     setFromCoin(from); setToCoin(to); setSendAmount(amt); setEstimate(est);
+    if (est?.executionReason) setExecutionNotice(est.executionReason);
     setCreateError(null);
     setStep(2);
   };
@@ -2408,15 +2479,22 @@ export function LetsExchangePanel({
 
   if (loading) {
     return (
-      <div className="rounded-2xl border border-border bg-card p-6 flex items-center justify-center gap-3 text-muted-foreground">
-        <Loader2 className="w-5 h-5 animate-spin text-primary" /> <span className="text-sm">Loading coins…</span>
+      <div className="rounded-2xl border border-border bg-card p-4 space-y-3">
+        <ProviderExecutionNotice message={executionNotice} />
+        <div className="p-2 flex items-center justify-center gap-3 text-muted-foreground">
+          <Loader2 className="w-5 h-5 animate-spin text-primary" /> <span className="text-sm">Loading coins…</span>
+        </div>
       </div>
     );
   }
   if (coinsErr || (!loading && coins.length === 0)) {
     return (
-      <div className="rounded-2xl border border-border bg-card p-4 text-sm text-muted-foreground flex items-center gap-2">
-        <AlertTriangle className="w-4 h-4 shrink-0 text-yellow-400/70" /> Cross-chain swap unavailable.
+      <div className="rounded-2xl border border-border bg-card p-4 space-y-3">
+        <ProviderExecutionNotice message={executionNotice} />
+        <div className="text-sm text-muted-foreground flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0 text-yellow-400/70" />
+          {coinsErr ? "Cross-chain quote providers are unavailable right now." : "Cross-chain swap unavailable."}
+        </div>
       </div>
     );
   }
@@ -2451,10 +2529,7 @@ export function LetsExchangePanel({
       <div className="px-4 pb-4 pt-2">
         {(
           <>
-            <div className="mb-4 rounded-xl bg-amber-500/10 border border-amber-500/30 p-3 text-xs text-amber-300 flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>Provider swap execution is disabled. Estimates and existing-order status remain available; no new provider order or deposit address will be created.</span>
-            </div>
+            <div className="mb-4"><ProviderExecutionNotice message={executionNotice} /></div>
             {createError && (
               <div className="mb-4 rounded-xl bg-red-500/10 border border-red-500/30 p-3 text-xs text-red-400 flex items-start gap-2">
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -2467,7 +2542,7 @@ export function LetsExchangePanel({
               </div>
             )}
 
-            {step === 1 && <StepAmount coins={coins} onContinue={handleAmountContinue} initialFrom={initialFrom} initialTo={initialTo} walletAddress={walletAddress} forceVenue={forceVenue} onLoadReownCoins={loadReownCoins} reownCoinsLoading={reownCoinsLoading} />}
+            {step === 1 && <StepAmount coins={coins} onContinue={handleAmountContinue} onExecutionNotice={setExecutionNotice} initialFrom={initialFrom} initialTo={initialTo} walletAddress={walletAddress} forceVenue={forceVenue} onLoadReownCoins={loadReownCoins} reownCoinsLoading={reownCoinsLoading} />}
             {step === 2 && fromCoin && toCoin && (
               <StepAddress fromCoin={fromCoin} toCoin={toCoin} amount={sendAmount} estimate={estimate}
                 onBack={() => setStep(1)} onContinue={handleAddressContinue}

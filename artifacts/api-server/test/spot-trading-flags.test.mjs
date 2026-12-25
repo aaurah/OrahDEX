@@ -325,17 +325,36 @@ test("R20-2 public provider execution is hard-disabled in every flag state", () 
       const { res, nextCalled } = runGate(env, "POST", path, { forceSource: "letsexchange" });
       assert.equal(nextCalled, false, path);
       assert.equal(res.statusCode, 503, path);
-      assert.equal(res.body.code, "PROVIDER_SWAP_EXECUTION_DISABLED", path);
+      assert.equal(res.body.code, "PROVIDER_ROUTE_UNSUPPORTED", path);
       assert.equal(res.body.orderCreated, false, path);
       assert.equal(res.body.retrySafe, true, path);
+      assert.equal(res.body.executionStatus, "quote_only", path);
     }
   }
-  assert.deepEqual(providerSwapExecutionDecision(), {
+  const decision = providerSwapExecutionDecision({
+    providerId: "letsexchange",
+    from: "BTC",
+    to: "BSV",
+    fromNetwork: "bip122:000000000019d6689c085ae165831e93",
+    toNetwork: "bsv:mainnet",
+  });
+  assert.deepEqual(decision, {
     allowed: false,
-    code: "PROVIDER_SWAP_EXECUTION_DISABLED",
-    error: "Provider swap execution is disabled until exact-route authorisation, idempotent recovery, settlement and refund paths are verified together.",
+    code: "ROUTE_EXECUTION_NOT_VERIFIED",
+    error: "BTC (bip122:000000000019d6689c085ae165831e93) → BSV (bsv:mainnet) via LetsExchange is quote-only. The integrated route has no verified provider idempotency or lost-response lookup. No provider order or deposit address will be created.",
     orderCreated: false,
     retrySafe: true,
+    executionStatus: "quote_only",
+    route: {
+      providerId: "letsexchange",
+      from: "BTC",
+      fromNetwork: "bip122:000000000019d6689c085ae165831e93",
+      fromTicker: null,
+      to: "BSV",
+      toNetwork: "bsv:mainnet",
+      toTicker: null,
+    },
+    reason: "The integrated route has no verified provider idempotency or lost-response lookup.",
   });
   for (const [method, path] of [
     ["POST", "/swap/quote"], ["POST", "/swap/route"], ["POST", "/swap/multi-quote"],

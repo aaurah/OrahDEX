@@ -13,10 +13,10 @@ test("provider execution handlers refuse before provider, DB or nonce work", asy
     const routeAt = source.indexOf(route);
     assert.ok(routeAt >= 0, path);
     const handler = source.slice(routeAt, routeAt + 700);
-    assert.match(handler, /providerSwapExecutionDecision\(\)/, path);
+    assert.match(handler, /providerSwapExecutionDecision\(req\.body\)/, path);
     assert.match(handler, /res\.status\(503\)/, path);
     assert.match(handler, /orderCreated: (?:providerDecision|decision)\.orderCreated/, path);
-    assert.ok(source.indexOf("providerSwapExecutionDecision()", routeAt) < source.indexOf(laterWork, routeAt), path);
+    assert.ok(source.indexOf("providerSwapExecutionDecision(req.body)", routeAt) < source.indexOf(laterWork, routeAt), path);
   }
 });
 
@@ -41,4 +41,30 @@ test("frontend provider execution is disabled while quotes/status remain", async
   assert.match(panel, /Provider execution disabled — estimates only/);
   assert.match(panel, /existing-order status remain available/);
   assert.match(external, /PROVIDER_SWAP_EXECUTION_DISABLED/);
+});
+
+test("provider status never probes another vendor and create never changes the quoted provider", async () => {
+  const source = await readFile(new URL("../src/routes/letsexchange.ts", import.meta.url), "utf8");
+  const createAt = source.indexOf('router.post("/letsexchange/exchange"');
+  const statusAt = source.indexOf('router.get("/letsexchange/status/:id"');
+  assert.ok(createAt >= 0 && statusAt > createAt);
+  const createHandler = source.slice(createAt, statusAt);
+  const statusHandler = source.slice(statusAt);
+  assert.match(createHandler, /const orderedVenues = \[bestVenue\]/);
+  assert.doesNotMatch(createHandler, /VENUE_PRIORITY|fallbackVenue|trying next venue/);
+  assert.match(statusHandler, /exact provider venue are required/);
+  assert.match(statusHandler, /getSzTransactionStatus\(exchangeId\)/);
+  assert.match(statusHandler, /canceled: "cancelled"/);
+  assert.doesNotMatch(statusHandler, /Rescue: try all other venues|ALL_VENUES\.filter/);
+});
+
+test("frontend presents route-specific quote-only status and cannot continue from a quote", async () => {
+  const panel = await readFile(new URL("../../bsv-dex/src/components/LetsExchangePanel.tsx", import.meta.url), "utf8");
+  assert.match(panel, /executionReason\?: string/);
+  assert.match(panel, /activeEstimate\?\.executionReady === true/);
+  assert.match(panel, /Quote only — swap unavailable/);
+  assert.match(panel, /Quotes are for comparison only/);
+  assert.match(panel, /No other provider was checked/);
+  assert.match(panel, /Cancelled by provider/);
+  assert.match(panel, /Refunded/);
 });
