@@ -125,19 +125,23 @@ async function quoteLetsExchange(
   from:   string,
   to:     string,
   amount: number,
+  networkFrom?: string,
+  networkTo?: string,
 ): Promise<{ quote: RouteQuote | null; error: string | null }> {
   try {
-    // LE /v1/info requires: from, to, network_from, network_to, amount
-    // (NOT coin_from / coin_to / deposit_amount — those cause 422)
-    // network_from/network_to must be the LE network code, NOT the coin symbol
-    // (e.g. USDT → "ERC20", BNB → "BEP20", TRX → "TRC20")
-    const networkFrom = LE_COIN_NETWORK[from.toUpperCase()]?.network ?? from.toUpperCase();
-    const networkTo   = LE_COIN_NETWORK[to.toUpperCase()]?.network   ?? to.toUpperCase();
+    // Never infer a network from a ticker. Estimates without explicit
+    // provider network codes may still come from other venues, but LE must
+    // receive the exact selected codes.
+    const selectedNetworkFrom = networkFrom?.trim();
+    const selectedNetworkTo = networkTo?.trim();
+    if (!selectedNetworkFrom || !selectedNetworkTo) {
+      return { quote: null, error: "LetsExchange quote requires explicit network selections" };
+    }
     const { ok, status, data } = await leRequest("/v1/info", "POST", {
       from,
       to,
-      network_from:   networkFrom,
-      network_to:     networkTo,
+      network_from:   selectedNetworkFrom,
+      network_to:     selectedNetworkTo,
       amount,
       affiliate_id:   AFFILIATE_ID,
     }, 8_000);
@@ -398,6 +402,8 @@ export async function getBestExternalQuote(
     maxSlippageBps?:  number;
     blacklistVenues?: ExternalVenue[];
     preferredVenues?: ExternalVenue[];
+    networkFrom?: string;
+    networkTo?: string;
   },
 ): Promise<MetaQuoteResult> {
   const fromU = from.toUpperCase();
@@ -439,7 +445,9 @@ export async function getBestExternalQuote(
 
   // Fire only eligible provider quote requests in parallel
   const [leR, ssR, cnR, sxR, clR, szR] = await Promise.all([
-    queryVenue("letsexchange", () => quoteLetsExchange(fromU, toU, amount)),
+    queryVenue("letsexchange", () => quoteLetsExchange(
+      fromU, toU, amount, prefs?.networkFrom, prefs?.networkTo,
+    )),
     queryVenue("simpleswap", () => quoteSimpleSwap(fromU, toU, amount)),
     queryVenue("changenow", () => quoteChangeNow(fromU, toU, amount)),
     queryVenue("stealthex", () => quoteStealthEx(fromU, toU, amount)),

@@ -1,7 +1,9 @@
 export function readPresentedApiKey(apiKeyHeader, authorization) {
   const headerValue = apiKeyHeader?.trim() ?? "";
   const bearer = /^Bearer\s+(.+)$/i.exec(authorization?.trim() ?? "")?.[1]?.trim() ?? "";
+  const bearerLooksLikeKey = /^orah_/i.test(bearer);
   const bearerKey = bearer.startsWith("orah_") ? bearer : "";
+  if (bearerLooksLikeKey && !bearerKey) return { kind: "invalid" };
   if (headerValue) {
     if (!headerValue.startsWith("orah_")) return { kind: "invalid" };
     if (bearerKey && bearerKey !== headerValue) return { kind: "invalid" };

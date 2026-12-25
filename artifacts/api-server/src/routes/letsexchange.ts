@@ -930,11 +930,23 @@ router.get("/letsexchange/pairs/count", async (req, res) => {
 const ESTIMATE_CACHE_TTL_MS = 60_000;
 interface EstimateCacheEntry { body: unknown; expiresAt: number }
 const estimateCache = new Map<string, EstimateCacheEntry>();
-function estimateCacheKey(from: string, to: string, amt: number, forceVenue: string | null): string {
+function estimateCacheKey(
+  from: string,
+  to: string,
+  networkFrom: string,
+  networkTo: string,
+  providerTickerFrom: string,
+  providerTickerTo: string,
+  amt: number,
+  forceVenue: string | null,
+): string {
   // Bucket amount to 2 significant figures to improve hit rate without losing precision.
   const mag  = amt > 0 ? Math.pow(10, Math.floor(Math.log10(amt)) - 1) : 1;
   const buck = Math.round(amt / mag) * mag;
-  return `${from}:${to}:${buck}:${forceVenue ?? ""}`;
+  return [
+    from, to, networkFrom, networkTo, providerTickerFrom, providerTickerTo,
+    buck, forceVenue ?? "",
+  ].join(":");
 }
 // Lazy expiry — purge stale entries periodically to prevent unbounded map growth.
 setInterval(() => {
@@ -951,8 +963,10 @@ router.post("/letsexchange/estimate", async (req, res) => {
   const toRaw = body.to ?? body.coin_to;
   const from = normalizeUpper(fromRaw);
   const to = normalizeUpper(toRaw);
-  const network_from = normalizeUpper(body.network_from) || from;
-  const network_to = normalizeUpper(body.network_to) || to;
+  const network_from = normalizeUpper(body.network_from);
+  const network_to = normalizeUpper(body.network_to);
+  const providerTickerFrom = normalizeUpper(body.provider_ticker_from);
+  const providerTickerTo = normalizeUpper(body.provider_ticker_to);
   const amount = body.amount ?? body.deposit_amount;
   const isFloat = body.float;
 
@@ -967,7 +981,9 @@ router.post("/letsexchange/estimate", async (req, res) => {
   // ── Cache lookup (skip for force_venue calls — those are explicit comparisons) ──
   const forceVenueRaw = typeof body.force_venue === "string" ? body.force_venue as ExternalVenue : null;
   if (!forceVenueRaw) {
-    const cacheKey = estimateCacheKey(from, to, amt, null);
+    const cacheKey = estimateCacheKey(
+      from, to, network_from, network_to, providerTickerFrom, providerTickerTo, amt, null,
+    );
     const cached = estimateCache.get(cacheKey);
     if (cached && Date.now() < cached.expiresAt) {
       res.setHeader("X-Cache", "HIT");
@@ -984,16 +1000,24 @@ router.post("/letsexchange/estimate", async (req, res) => {
 
     // When force_venue is provided, pin to that single provider only
     const ALL_VENUES: ExternalVenue[] = ["letsexchange", "simpleswap", "changenow", "stealthex", "changelly", "swapzone"];
-    const routePrefs = forceVenueRaw ? {
-      preferredVenues: [forceVenueRaw],
-      blacklistVenues: ALL_VENUES.filter(v => v !== forceVenueRaw),
-    } : undefined;
+    const routePrefs = {
+      networkFrom: network_from,
+      networkTo: network_to,
+      ...(forceVenueRaw ? {
+        preferredVenues: [forceVenueRaw],
+        blacklistVenues: ALL_VENUES.filter(v => v !== forceVenueRaw),
+      } : {}),
+    };
 
     // A SimpleSwap catalog selection carries the exact provider ticker. Keep
     // that identity through quoting instead of remapping from a canonical symbol.
     if (forceVenueRaw === "simpleswap") {
       const providerTickerFrom = typeof body.provider_ticker_from === "string" ? body.provider_ticker_from : undefined;
       const providerTickerTo = typeof body.provider_ticker_to === "string" ? body.provider_ticker_to : undefined;
+      if (!providerTickerFrom?.trim() || !providerTickerTo?.trim()) {
+        res.status(400).json({ error: "Exact SimpleSwap provider tickers are required for this estimate." });
+        return;
+      }
       const ss = await quoteFromSSPair(from, to, amt, { from: providerTickerFrom, to: providerTickerTo });
       if (!ss) {
         res.status(503).json({ error: `SimpleSwap has no live rate for ${from}→${to}` });
@@ -1021,6 +1045,11 @@ router.post("/letsexchange/estimate", async (req, res) => {
         rate_id_expired_at: null,
         withdrawal_fee: "0",
         best_venue: "simpleswap",
+        executionStatus: "quote_only",
+        canExecute: false,
+        network_from,
+        network_to,
+        networkVerified: false,
         venue_status: [{ venue: "simpleswap", hasQuote: true }],
         venue_quotes: [{
           venue: "simpleswap",
@@ -1028,7 +1057,7 @@ router.post("/letsexchange/estimate", async (req, res) => {
           output: String(ss.estimatedAmount),
           minAmount: ss.minAmount != null ? String(ss.minAmount) : null,
           maxAmount: ss.maxAmount != null ? String(ss.maxAmount) : null,
-          canExecute: true,
+          canExecute: false,
         }],
       });
       return;
@@ -1072,6 +1101,11 @@ router.post("/letsexchange/estimate", async (req, res) => {
             withdrawal_fee:     "0",
             best_venue:         "cached",
             stale:              true,
+            executionStatus:    "quote_only",
+            canExecute:         false,
+            network_from,
+            network_to,
+            networkVerified:    false,
             venue_quotes:       [],
           });
           return;
@@ -1101,15 +1135,6 @@ router.post("/letsexchange/estimate", async (req, res) => {
     const estimatedOutput = best.expectedOutput;
     const rate = amt > 0 ? estimatedOutput / amt : 0;
 
-    // Non-blocking: persist live rate to DB so future fallbacks use real rates.
-    // Covers all 1.88M bridge pairs over time as users trade them.
-    if (rate > 0) {
-      db.update(marketsTable)
-        .set({ lastPrice: String(rate) })
-        .where(eq(marketsTable.symbol, `${from}/${to}`))
-        .catch(() => {}); // non-fatal — never block the response
-    }
-
     // Use the winning venue's minAmount; fall back to lowestMin across all venues
     // so the UI always shows a real minimum (never "0" or blank).
     const resolvedMin = best.minAmount ?? lowestMin;
@@ -1122,7 +1147,7 @@ router.post("/letsexchange/estimate", async (req, res) => {
       output:     String(q.expectedOutput),
       minAmount:  q.minAmount != null ? String(q.minAmount) : null,
       maxAmount:  q.maxAmount != null ? String(q.maxAmount) : null,
-      canExecute: q.canExecute,
+      canExecute: false,
     }));
     const venue_status = ALL_VENUES.map(venue => ({
       venue,
@@ -1138,13 +1163,20 @@ router.post("/letsexchange/estimate", async (req, res) => {
       rate_id_expired_at,
       withdrawal_fee:     "0",
       best_venue:         best.venue,
+      executionStatus:    "quote_only",
+      canExecute:         false,
+      network_from,
+      network_to,
+      networkVerified:    best.venue === "letsexchange",
       venue_status,
       venue_quotes,
     };
 
     // Store in cache (only non-force_venue calls; rate_id is short-lived but still useful)
     if (!forceVenueRaw && rate > 0) {
-      const cacheKey = estimateCacheKey(from, to, amt, null);
+      const cacheKey = estimateCacheKey(
+        from, to, network_from, network_to, providerTickerFrom, providerTickerTo, amt, null,
+      );
       estimateCache.set(cacheKey, { body: responseBody, expiresAt: Date.now() + ESTIMATE_CACHE_TTL_MS });
     }
 

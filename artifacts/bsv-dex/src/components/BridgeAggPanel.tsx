@@ -2,6 +2,8 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { ChevronDown, ArrowRight, ArrowUpDown, RefreshCw, Zap, Clock, AlertCircle, CheckCircle2, Copy, ExternalLink, Loader2 } from "lucide-react";
 import { API_BASE } from "@/lib/api";
 import { useEvmBalances } from "@/hooks/useEvmBalances";
+
+const BRIDGE_TRANSACTION_EXECUTION_ENABLED = false;
 import { useWalletStore } from "@/store/useWalletStore";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -409,6 +411,10 @@ export function BridgeAggPanel({ walletAddress }: { walletAddress?: string }) {
   const [executeDone,    setExecuteDone]    = useState(false);
 
   async function handleExecute() {
+    if (!BRIDGE_TRANSACTION_EXECUTION_ENABLED) {
+      setExecuteError("Bridge transaction execution is unavailable. Quotes are display-only.");
+      return;
+    }
     if (!builtTx || !reviewAccepted || quotesWallet !== effectiveWallet) return;
     if (!effectiveWallet) {
       setExecuteError("Connect your wallet before executing this bridge.");
@@ -590,6 +596,10 @@ export function BridgeAggPanel({ walletAddress }: { walletAddress?: string }) {
   }, [fromChain, toChain, fromToken, toToken, amount, effectiveWallet]);
 
   async function buildTx() {
+    if (!BRIDGE_TRANSACTION_EXECUTION_ENABLED) {
+      setBuildTxError("Bridge transaction execution is unavailable. Quotes are display-only.");
+      return;
+    }
     if (!selectedQuote || !fromChain || !toChain || !fromToken || !toToken ||
         !effectiveWallet || quotesWallet !== effectiveWallet) return;
     setBuildingTx(true);
@@ -667,6 +677,11 @@ export function BridgeAggPanel({ walletAddress }: { walletAddress?: string }) {
         <h2 className="text-lg font-semibold text-foreground">Bridge</h2>
         <p className="text-xs text-muted-foreground mt-0.5">Best route across multiple providers</p>
       </div>
+      {!BRIDGE_TRANSACTION_EXECUTION_ENABLED && (
+        <p className="rounded-xl border border-amber-400/20 bg-amber-500/5 px-3 py-2 text-xs text-amber-200" role="status">
+          Bridge quotes are display-only. Building or signing bridge transactions is unavailable.
+        </p>
+      )}
 
       {/* ── From card ───────────────────────────────────────────── */}
       <div className="bg-card border border-border/50 rounded-2xl p-4 space-y-3">
@@ -864,7 +879,7 @@ export function BridgeAggPanel({ walletAddress }: { walletAddress?: string }) {
       {selectedQuote && !builtTx && (
         <button
           onClick={buildTx}
-          disabled={buildingTx || !effectiveWallet || quotesWallet !== effectiveWallet}
+          disabled={!BRIDGE_TRANSACTION_EXECUTION_ENABLED || buildingTx || !effectiveWallet || quotesWallet !== effectiveWallet}
           className="w-full flex items-center justify-center gap-2.5 bg-card border border-primary/40 text-primary font-semibold rounded-xl py-3 text-sm hover:bg-primary/10 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
         >
           {buildingTx ? (
@@ -875,7 +890,9 @@ export function BridgeAggPanel({ walletAddress }: { walletAddress?: string }) {
           ) : (
             <>
               <ArrowRight size={14} />
-                Build Transaction via {providerMeta(selectedQuote.providerId).label}
+                {BRIDGE_TRANSACTION_EXECUTION_ENABLED
+                  ? `Build Transaction via ${providerMeta(selectedQuote.providerId).label}`
+                  : "Bridge transaction execution unavailable"}
             </>
           )}
         </button>

@@ -4,6 +4,7 @@ export interface TradingReadinessResponse {
     allowed: boolean;
     code: string | null;
     error: string | null;
+    counterpartyWarning?: { code: string; error: string } | null;
   };
   pairIdentity: {
     state: "verified" | "unresolved" | "not_listed";

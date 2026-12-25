@@ -95,6 +95,19 @@ test("credit fails closed on existing case-variant duplicates (N3)", async () =>
   assert.equal(db.rows[1].available, "1");
 });
 
+test("canonical credit rejects zero, negative, and exponent amounts before SQL", async () => {
+  const { creditBalanceCanonical } = await loadLib("../src/lib/canonicalCredit.ts");
+  let queried = false;
+  const client = { query: async () => { queried = true; return { rows: [] }; } };
+  for (const amount of ["0", "0.000", "-1", "1e3", "NaN"]) {
+    await assert.rejects(
+      creditBalanceCanonical(client, CHECKSUMMED, "USDT", amount),
+      /INVALID_CANONICAL_CREDIT_AMOUNT/,
+    );
+  }
+  assert.equal(queried, false);
+});
+
 test("owner mint flag waives reserved ban only for exact canonical ids (N7)", () => {
   const { assertLedgerIdentityAllowed } = reservedLedgerIdentity;
   const opts = { allowReservedSystemIdentity: true };

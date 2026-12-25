@@ -9,6 +9,7 @@ import {
 import { ORDERBOOK_ESCROW_ABI, publicClient } from "../lib/evmOrderbookEscrow.js";
 import { formatUnits, parseUnits } from "../lib/money.js";
 import { invalidateMarketOrderCaches } from "./markets.js";
+import { orderExposureLock } from "../lib/orderExposureLock.js";
 
 const router: IRouter = Router();
 const addressPattern = /^0x[a-f\d]{40}$/i;
@@ -67,7 +68,7 @@ router.post("/orders/:id/retry-prepare", async (req, res) => {
 
 // A confirmed public receipt is the authority, not the browser's amounts/status.
 // This endpoint only records a transaction that already happened in the wallet.
-router.post("/orders/:id/retry-sync", async (req, res) => {
+router.post("/orders/:id/retry-sync", orderExposureLock, async (req, res) => {
   const walletAddress = String(req.body.walletAddress ?? "");
   const txHash = String(req.body.txHash ?? "");
   if (!addressPattern.test(walletAddress) || !hashPattern.test(txHash)) {
@@ -145,12 +146,15 @@ router.post("/orders/:id/retry-sync", async (req, res) => {
       if (state.maker.toLowerCase() !== (isBuy ? event.buyer : event.seller).toLowerCase()) {
         throw new Error("Settlement recipient does not match the escrow owner.");
       }
+      const recoveredTotal = parseUnits(String(row.filled_quantity ?? "0"), 18) === 0n
+        ? formatUnits(event.grossQuoteAmount, 18)
+        : null;
       await connection.query(
         `UPDATE orders SET quantity=$1, filled_quantity=$2, remaining_quantity=$3,
-           status=$4, txid=COALESCE(txid,$5), matched_order_id=$6, updated_at=NOW() WHERE id=$7`,
+           status=$4, txid=COALESCE(txid,$5), matched_order_id=$6, total=$7, updated_at=NOW() WHERE id=$8`,
         [formatUnits(state.original, 18), formatUnits(state.original - state.remaining, 18),
          formatUnits(state.remaining, 18), state.remaining === 0n ? "filled" : state.active ? "open" : "cancelled",
-         txHash, orders.find(other => other.id !== row.id)!.id, row.id],
+         txHash, orders.find(other => other.id !== row.id)!.id, recoveredTotal, row.id],
       );
     }
     const order = orders.find(row => row.id === String(req.params.id))!;

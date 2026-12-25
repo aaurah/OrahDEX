@@ -64,7 +64,14 @@ test("production overrides enable pilot only, envelope unchanged", async () => {
   // Deposits/withdrawals stay off in production too.
   assert.equal(env.DEPOSIT_CREDITING_ENABLED, "false");
   assert.equal(env.WITHDRAWALS_ENABLED, "false");
-  assert.equal(spotPilotDecision(env).allowed, true);
+  const singleWalletDecision = spotPilotDecision(env);
+  assert.equal(singleWalletDecision.allowed, true);
+  assert.equal(singleWalletDecision.counterpartyWarning.code, "SPOT_PILOT_COUNTERPARTIES_REQUIRED");
+  assert.equal(singleWalletDecision.counterpartyWarning.error.includes("fills cannot settle"), true);
+  assert.equal(spotPilotDecision({
+    ...env,
+    SPOT_TRADING_USER_ALLOWLIST: `${OWNER},0x${"2".repeat(40)}`,
+  }).allowed, true);
   const order = { symbol: "A8/ETH", walletAddress: OWNER, quantity: "100", price: "0.00001" };
   assert.equal(evaluateOrderLimits(order, env).allowed, true);
   // Over the 0.01 ETH cap, wrong pair, and wrong wallet all refuse.

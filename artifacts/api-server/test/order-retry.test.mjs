@@ -102,8 +102,9 @@ async function harness() {
       else if (sql === "ROLLBACK") { draft = null; }
       else if (sql.startsWith("SELECT * FROM orders")) return { rows: draft };
       else if (sql.includes("UPDATE orders")) {
-        Object.assign(draft.find(row => row.id === params[6]), {
+        Object.assign(draft.find(row => row.id === params[7]), {
           quantity: params[0], filled_quantity: params[1], remaining_quantity: params[2], status: params[3],
+          total: params[6],
         });
       } else if (sql.includes("INSERT INTO trades")) draftTrades.add(params[0]);
       return { rows: [] };
@@ -116,11 +117,12 @@ async function harness() {
     async limit() { return selection++ === 0 ? [buy] : [sell]; },
   };
   await load("../src/routes/orderRetry.ts", {
-    express: { Router: () => ({ post: (path, callback) => handlers.set(path, callback) }) },
+    express: { Router: () => ({ post: (path, ...callbacks) => handlers.set(path, callbacks.at(-1)) }) },
     "@workspace/db": { db: { select: () => select }, pool: { connect: async () => connection } },
     "@workspace/db/schema": { ordersTable: {} },
     "drizzle-orm": Object.fromEntries(["and", "eq", "ne", "asc", "sql"].map(name => [name, (...args) => args])),
     viem, "../lib/evmOrderRetry.js": service,
+    "../lib/orderExposureLock.js": { orderExposureLock: (_req, _res, next) => next() },
     "../lib/evmOrderbookEscrow.js": { ORDERBOOK_ESCROW_ABI: abi, publicClient: () => client },
     "../lib/money.js": money, "./markets.js": { invalidateMarketOrderCaches() {} },
   });

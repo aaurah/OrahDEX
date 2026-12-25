@@ -16,14 +16,37 @@
  * deposit-crediting flag is off).
  */
 
-import { Router } from "express";
+import { Router, type Request, type Response } from "express";
 import { EVM_CHAINS } from "../lib/evmHtlc.js";
 import { pool } from "@workspace/db";
 import { BSV_NET } from "../lib/bsvNetworkConfig.js";
 import { getBsvChainStatus } from "../lib/bsvChainMonitor.js";
 import { spotGateDecision } from "../lib/spotTradingFlags.mjs";
+import { verifyWalletReadProof, type WalletReadScope } from "../lib/walletReadAccess.js";
 
 const router = Router();
+
+function requireDepositReadProof(
+  req: Request,
+  res: Response,
+  walletAddress: string,
+  scope: Extract<WalletReadScope, "deposit-history" | "deposit-pending">,
+): boolean {
+  const signature = typeof req.query.sig === "string" ? req.query.sig : "";
+  const nonce = typeof req.query.nonce === "string" ? req.query.nonce : "";
+  const expiresAt = Number(req.query.expiresAt);
+  try {
+    // Unconditional: verifyWalletReadProof rejects missing/invalid fields.
+    verifyWalletReadProof({ walletAddress, scope, nonce, expiresAt, signature });
+    return true;
+  } catch {
+    res.status(401).json({
+      error: "Signed wallet ownership is required to read deposit history.",
+      instructions: `Request /account/read-challenge with scope=${scope}, sign it, and retry with sig, nonce, and expiresAt.`,
+    });
+    return false;
+  }
+}
 
 // Exchange-account top-ups are disabled for the wallet-to-wallet P2P model.
 // Keep legacy records and pending status readable so users can still audit
@@ -142,6 +165,7 @@ router.get("/deposit/history", async (req, res) => {
     res.status(400).json({ error: "walletAddress is required" });
     return;
   }
+  if (!requireDepositReadProof(req, res, walletAddress, "deposit-history")) return;
 
   try {
     const { rows } = await pool.query<{
@@ -181,6 +205,7 @@ router.get("/deposit/bsv-pending", async (req, res) => {
     res.status(400).json({ error: "walletAddress is required" });
     return;
   }
+  if (!requireDepositReadProof(req, res, walletAddress, "deposit-pending")) return;
 
   try {
     const [chainStatus, { rows }] = await Promise.all([

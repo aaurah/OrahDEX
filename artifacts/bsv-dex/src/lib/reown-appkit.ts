@@ -91,8 +91,8 @@ const appKit = createAppKit({
     analytics:     false,
     email:         false,   // native social login handled in WalletChooserDialog
     socials:       false,   // native social login handled in WalletChooserDialog
-    onramp:        true,
-    swaps:         true,
+    onramp:        false,
+    swaps:         false,
     smartAccounts: true,
     reownBranding: false,
   } as any,
@@ -489,15 +489,8 @@ export async function openReownModal(namespace?: "eip155" | "solana" | "bip122")
   }
 }
 
-export async function openReownOnRamp(namespace: "eip155" | "solana"): Promise<boolean> {
-  try { syncReownTheme(readStoredOrahTheme()); } catch {}
-  try {
-    await appKit.open({ view: "OnRampProviders", namespace });
-    return true;
-  } catch (e) {
-    console.error("[OrahDEX] Failed to open Reown on-ramp:", e);
-    return false;
-  }
+export async function openReownOnRamp(_namespace: "eip155" | "solana"): Promise<boolean> {
+  return false;
 }
 
 export interface ReownSwapCoin {

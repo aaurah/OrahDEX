@@ -648,8 +648,8 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
         body: JSON.stringify({
           from:         fromCoin.symbol,
           to:           toCoin.symbol,
-          network_from: fromCoin.network ?? fromCoin.symbol,
-          network_to:   toCoin.network   ?? toCoin.symbol,
+          network_from: fromCoin.network,
+          network_to:   toCoin.network,
           amount:       parseFloat(amount),
           float:        true,
           ...(effectiveVenue ? { force_venue: effectiveVenue } : {}),
@@ -2352,8 +2352,8 @@ export function LetsExchangePanel({
       const body: Record<string,unknown> = {
         coin_from:           fromCoin.symbol,
         coin_to:             toCoin.symbol,
-        network_from:        fromCoin.network ?? fromCoin.symbol,
-        network_to:          toCoin.network   ?? toCoin.symbol,
+        network_from:        fromCoin.network,
+        network_to:          toCoin.network,
         deposit_amount:      parseFloat(sendAmount),
         withdrawal:          address,
         withdrawal_extra_id: extraId,   // always sent, even if ""

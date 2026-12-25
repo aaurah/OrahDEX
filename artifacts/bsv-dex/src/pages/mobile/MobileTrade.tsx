@@ -4,6 +4,7 @@ import { useLocation } from "wouter";
 import { CoinLogo } from "@/components/CoinLogo";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useSignMessage, useAccount, useBalance, useReadContract } from "wagmi";
+import { getWalletReadQuery } from "@/lib/walletReadProof";
 import { erc20Abi, formatUnits } from "viem";
 import { Bell, Star, Share2, AlignJustify, X, TrendingUp, CheckCircle2, AlertCircle, Info, Zap, Check, Wallet, Clock, ListOrdered, ChevronDown, ChevronRight, Plus, Minus, ShoppingCart, Link2, XCircle, ShieldCheck } from "lucide-react";
 import { Chart } from "@/components/trading/Chart";
@@ -558,7 +559,10 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   const fetchApiBalances = useCallback(async (b: string, q: string, addr: string) => {
     const fetchOne = async (asset: string) => {
       try {
-        const r = await fetch(`${BASE}/api/balances/${asset}?walletAddress=${addr}`, { cache: "no-store" });
+        const r = await fetch(
+          `${BASE}/api/balances/${asset}?walletAddress=${encodeURIComponent(addr)}`,
+          { cache: "no-store" },
+        );
         if (!r.ok) return { available: 0 };
         const j = await r.json();
         return { available: parseFloat(j.available ?? "0") || 0 };
@@ -2107,10 +2111,8 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
         for (let attempt = 0; attempt < 2 && !serverHasOrder; attempt += 1) {
           if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1000));
           try {
-            const response = await fetch(
-              `${BASE}/api/orders?walletAddress=${encodeURIComponent(address)}`,
-              { cache: "no-store" },
-            );
+            const params = await getWalletReadQuery(address, "orders", (message) => signMessageAsync({ message }));
+            const response = await fetch(`${BASE}/api/orders?${params}`, { cache: "no-store" });
             const rows = response.ok ? await response.json() : [];
             serverHasOrder = Array.isArray(rows) && rows.some((order: any) => String(order.nonce) === String(orderNonce));
           } catch { /* leave funds locked if order creation cannot be verified */ }
@@ -3431,6 +3433,14 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   role="status"
                 >
                   {walletOrderbookFailureMessage}
+                </div>
+              )}
+              {walletOrderbookAvailable && tradingReadinessQuery.data?.spotPilot?.counterpartyWarning?.error && (
+                <div
+                  className="flex items-center gap-1.5 text-[10px] text-amber-400/80 leading-tight px-0.5"
+                  role="status"
+                >
+                  {tradingReadinessQuery.data.spotPilot.counterpartyWarning.error}
                 </div>
               )}
               {bnbChainBalanceFailed && (

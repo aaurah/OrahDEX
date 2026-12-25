@@ -1,4 +1,4 @@
-import { Router, type IRouter } from "express";
+import { Router, type IRouter, type Request, type Response } from "express";
 import { db } from "@workspace/db";
 import { marketsTable, futuresPositionsTable } from "@workspace/db/schema";
 import { inArray, eq, and } from "drizzle-orm";

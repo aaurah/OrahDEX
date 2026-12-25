@@ -18,12 +18,26 @@ export function canonicalWalletAddress(addr: string): string {
   return addr.startsWith("0x") || addr.startsWith("0X") ? addr.toLowerCase() : addr;
 }
 
+function assertCreditInput(walletAddress: string, asset: string, amount: string): void {
+  if (typeof walletAddress !== "string" || !walletAddress.trim() || walletAddress.length > 256) {
+    throw new Error("INVALID_CANONICAL_CREDIT_WALLET");
+  }
+  if (typeof asset !== "string" || !/^[A-Z0-9][A-Z0-9._:-]{0,31}$/.test(asset)) {
+    throw new Error("INVALID_CANONICAL_CREDIT_ASSET");
+  }
+  if (typeof amount !== "string" || !/^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(amount) ||
+      !amount.replace(".", "").split("").some((digit) => digit !== "0")) {
+    throw new Error("INVALID_CANONICAL_CREDIT_AMOUNT");
+  }
+}
+
 export async function creditBalanceCanonical(
   client: QueryClient,
   walletAddress: string,
   asset: string,
   amount: string,
 ): Promise<void> {
+  assertCreditInput(walletAddress, asset, amount);
   const canonical = canonicalWalletAddress(walletAddress);
   const { rows } = await client.query(
     `SELECT wallet_address FROM user_balances

@@ -8,6 +8,7 @@ import { quoteFromSS, getSsRange, isSimpleSwapConfigured, SS_COIN_TICKER } from 
 import { getLeCoinNetwork } from "../lib/leCoinNetwork.js";
 import { FALLBACK_PRICES } from "../lib/priceUpdater.js";
 import { ensureStripeOrdersSchema } from "../lib/stripeOrdersSchema.js";
+import { executionSurfaceUnavailable, isExecutionSurfaceAvailable } from "../lib/executionSurfacePolicy.mjs";
 
 /* Small-order threshold: orders with net USDT under this amount route to
    SimpleSwap (≈$10 min). At/above, they route to LetsExchange ($120 min after fee). */
@@ -96,6 +97,11 @@ router.get("/stripe/config", async (_req, res) => {
 
 /* ── POST /api/stripe/create-payment-intent ─────────────────────────────── */
 router.post("/stripe/create-payment-intent", async (req, res) => {
+  if (!isExecutionSurfaceAvailable("stripePaymentIntents")) {
+    const decision = executionSurfaceUnavailable("stripePaymentIntents");
+    res.status(503).json({ code: decision.code, error: decision.error, orderCreated: false });
+    return;
+  }
   try {
     const { coinSymbol, fiatAmountUsd, walletAddress, userWallet } = req.body as {
       coinSymbol?: string;
@@ -507,26 +513,75 @@ router.get("/admin/stripe-orders", requireAdminToken, async (req, res) => {
 
 /* POST /api/admin/stripe-orders/:id/refund — refund the underlying PaymentIntent */
 router.post("/admin/stripe-orders/:id/refund", requireAdminToken, async (req, res) => {
+  const client = await pool.connect();
   try {
-    const { rows } = await pool.query(
-      `SELECT id, stripe_payment_intent_id, status FROM crypto_orders WHERE id = $1`,
+    await client.query("BEGIN");
+    const { rows } = await client.query(
+      `SELECT id, stripe_payment_intent_id, status, fulfillment_state,
+              le_transaction_id, le_deposit_address, ss_transaction_id, ss_deposit_address
+         FROM crypto_orders WHERE id = $1 FOR UPDATE`,
       [req.params.id]
     );
     const order = rows[0];
-    if (!order) { res.status(404).json({ error: "Order not found" }); return; }
-    if (!order.stripe_payment_intent_id) { res.status(400).json({ error: "Order has no Stripe payment intent" }); return; }
+    if (!order) {
+      await client.query("COMMIT");
+      res.status(404).json({ error: "Order not found" });
+      return;
+    }
+    if (!order.stripe_payment_intent_id) {
+      await client.query("COMMIT");
+      res.status(400).json({ error: "Order has no Stripe payment intent" });
+      return;
+    }
+    const hasProviderTransaction = Boolean(
+      order.le_transaction_id || order.le_deposit_address ||
+      order.ss_transaction_id || order.ss_deposit_address
+    );
+    if (
+      hasProviderTransaction ||
+      !["pending", "paid_review"].includes(String(order.status)) ||
+      !["idle", "review"].includes(String(order.fulfillment_state ?? "idle"))
+    ) {
+      await client.query("COMMIT");
+      res.status(409).json({
+        code: "STRIPE_REFUND_REQUIRES_RECONCILIATION",
+        error: "This order may already have provider activity or a competing payment transition. Reconcile it before refunding.",
+      });
+      return;
+    }
+    const reserved = await client.query(
+      `UPDATE crypto_orders
+          SET status = 'refund_pending', fulfillment_state = 'review', updated_at = NOW()
+        WHERE id = $1 AND status = $2 AND COALESCE(fulfillment_state, 'idle') = $3
+        RETURNING id`,
+      [order.id, order.status, order.fulfillment_state ?? "idle"],
+    );
+    if (!reserved.rows.length) {
+      await client.query("ROLLBACK");
+      res.status(409).json({ code: "STRIPE_REFUND_RACE", error: "Order state changed. Refresh and reconcile before retrying." });
+      return;
+    }
+    await client.query("COMMIT");
 
     const stripe = await getUncachableStripeClient();
-    const refund = await stripe.refunds.create({ payment_intent: order.stripe_payment_intent_id });
+    const refund = await stripe.refunds.create(
+      { payment_intent: order.stripe_payment_intent_id },
+      { idempotencyKey: `orahdex-refund-${order.id}` },
+    );
     await pool.query(
-      `UPDATE crypto_orders SET status = 'refunded', updated_at = NOW() WHERE id = $1`,
+      `UPDATE crypto_orders
+          SET status = 'refunded', fulfillment_state = 'review', updated_at = NOW()
+        WHERE id = $1 AND status IN ('refund_pending', 'refunded')`,
       [order.id]
     );
     logger.info({ orderId: order.id, refundId: refund.id }, "admin: stripe order refunded");
     res.json({ ok: true, refundId: refund.id });
   } catch (err: any) {
+    await client.query("ROLLBACK").catch(() => {});
     logger.error({ err: err?.message }, "admin: refund stripe order failed");
     res.status(500).json({ error: "Refund failed" });
+  } finally {
+    client.release();
   }
 });
 

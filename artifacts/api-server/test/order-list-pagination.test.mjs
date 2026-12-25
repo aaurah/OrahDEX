@@ -30,6 +30,13 @@ function fixture(strict = false) {
     router: { get: (_path, callback) => { handler = callback; } }, db, ordersTable: table,
     sql, eq: op("eq"), and: op("and"), desc: op("desc"),
     detectIsEvmAddress: value => /^0x[a-f\d]{40}$/i.test(value),
+    verifyWalletReadProof: ({ walletAddress, scope, signature, nonce, expiresAt }) => {
+      assert.equal(walletAddress.toLowerCase(), wallet.toLowerCase());
+      assert.equal(scope, "orders");
+      assert.equal(signature, "test-signature");
+      assert.equal(nonce, "test-nonce");
+      assert.ok(Number.isSafeInteger(expiresAt));
+    },
     serializeOrder: row => row, process: { env: { REQUIRE_ORDER_READ_SIG: strict ? "true" : "false" } },
   });
   return { queries, async request(query) {
@@ -42,16 +49,21 @@ function fixture(strict = false) {
     return response;
   } };
 }
+const validProof = {
+  sig: "test-signature",
+  nonce: "test-nonce",
+  expiresAt: Math.floor(Date.now() / 1000) + 60,
+};
 test("wallet pages retain array responses and default limits without adding count queries for legacy clients", async () => {
   const f = fixture();
-  const response = await f.request({ walletAddress: wallet });
+  const response = await f.request({ walletAddress: wallet, ...validProof });
   assert.equal(response.code, 200); assert.ok(Array.isArray(response.body));
   assert.equal(f.queries.length, 1); assert.equal(f.queries[0].limit, 50);
   assert.equal(f.queries[0].offset, 0);
 });
 test("selected-pair ranking does not filter other pairs, and counts cover the entire matching wallet", async () => {
   const f = fixture();
-  const response = await f.request({ walletAddress: wallet, prioritizeSymbol: "A8-ETH",
+  const response = await f.request({ walletAddress: wallet, ...validProof, prioritizeSymbol: "A8-ETH",
     includeTotals: "true", offset: "200", limit: "9999" });
   assert.equal(response.headers["X-Orders-Total"], "301");
   assert.equal(response.headers["X-Orders-Active"], "17");
@@ -69,7 +81,7 @@ test("selected-pair ranking does not filter other pairs, and counts cover the en
 });
 test("invalid offsets and missing wallets are rejected before any database reads", async () => {
   for (const offset of ["-1", "1.5", "no", "Infinity"]) {
-    const f = fixture(); assert.equal((await f.request({ walletAddress: wallet, offset })).code, 400);
+    const f = fixture(); assert.equal((await f.request({ walletAddress: wallet, ...validProof, offset })).code, 400);
     assert.equal(f.queries.length, 0);
   }
   const f = fixture(); assert.equal((await f.request({})).code, 400);

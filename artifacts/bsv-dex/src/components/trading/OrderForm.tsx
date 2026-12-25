@@ -36,6 +36,7 @@ import {
 } from "lucide-react";
 import { QRCodeCanvas } from "qrcode.react";
 import { API_BASE } from "@/lib/api";
+import { getWalletReadQuery } from "@/lib/walletReadProof";
 import { useEscrowLocks } from "@/hooks/useEscrowLocks";
 import { getViemAccountForAddress } from "@/lib/walletSigner";
 import { buildOrderIntentMessage } from "@/lib/tradeAuth";
@@ -423,7 +424,7 @@ export function OrderForm({
   const fetchApiBalances = useCallback(async (b: string, q: string, addr: string) => {
     const fetchOne = async (asset: string) => {
       try {
-        const r = await fetch(`${API_BASE}/balances/${asset}?walletAddress=${addr}`);
+        const r = await fetch(`${API_BASE}/balances/${asset}?walletAddress=${encodeURIComponent(addr)}`);
         if (!r.ok) return { available: 0, locked: 0 };
         const j = await r.json();
         return {
@@ -1300,10 +1301,8 @@ export function OrderForm({
         for (let attempt = 0; attempt < 2 && !serverHasOrder; attempt += 1) {
           if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1000));
           try {
-            const response = await fetch(
-              `${API_BASE}/orders?walletAddress=${encodeURIComponent(address)}`,
-              { cache: "no-store" },
-            );
+            const params = await getWalletReadQuery(address, "orders", (message) => signMessageAsync({ message }));
+            const response = await fetch(`${API_BASE}/orders?${params}`, { cache: "no-store" });
             if (!response.ok) continue;
             const rows = await response.json();
             orderCheckSucceeded = true;
@@ -1478,6 +1477,11 @@ export function OrderForm({
           <div className="flex items-start gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/5 px-3 py-2 text-[11px] leading-relaxed text-emerald-300">
             <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <span>Ethereum wallet-funded limit trading is enabled for this pair. Your order may wait for a matching customer order; escrow locks funds until it fills or you cancel it.</span>
+          </div>
+        )}
+        {walletOrderbookAvailable && tradingReadinessQuery.data?.spotPilot?.counterpartyWarning?.error && (
+          <div className="rounded-lg border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-[11px] text-amber-300" role="status">
+            {tradingReadinessQuery.data.spotPilot.counterpartyWarning.error}
           </div>
         )}
         {walletOrderbookNetworkPending && (

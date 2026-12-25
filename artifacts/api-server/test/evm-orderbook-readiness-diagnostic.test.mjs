@@ -43,8 +43,8 @@ test("settlement and readiness normalize key whitespace consistently without cha
   const end = escrowSource.indexOf("type RelayerPreflightAccount", start);
   const account = escrowSource.slice(start, end);
   assert.match(account, /env\.EVM_ORDERBOOK_RELAYER_KEY\?\.trim\(\)/);
-  assert.match(account, /env\.EVM_WALLET_SECRET\?\.trim\(\)/);
-  assert.match(account, /return primary \|\| fallback \|\| undefined/);
+  assert.match(account, /return primary \|\| undefined/);
+  assert.doesNotMatch(account, /EVM_WALLET_SECRET/);
   assert.match(account, /selectActiveRelayerKey\(\) \|\| ""/);
   assert.match(account, /privateKeyToAccount\(key\)/);
   assert.equal((escrowSource.match(/selectActiveRelayerKey\(\)/g) ?? []).length, 3);
@@ -54,6 +54,8 @@ test("settlement and readiness normalize key whitespace consistently without cha
     escrowSource.indexOf("export async function verifyEvmOrderLock"),
   );
   assert.match(config, /checkOrderbookRelayerGasReserve/);
+  assert.match(config, /relayer_is_escrow_owner/);
+  assert.match(config, /account\.address\.toLowerCase\(\) === deployed\.owner\.toLowerCase\(\)/);
   assert.match(config, /relayerStatus !== "ready"/);
   assert.match(config, /available: false/);
   assert.doesNotMatch(config, /sendTransaction|writeContract|sendRawTransaction/);
@@ -104,12 +106,12 @@ test("escrow config names the exact relayer blocker and trims pasted secrets", (
   const fnEnd = escrowSource.indexOf("type RelayerPreflightAccount", fnStart);
   const relayerAccount = escrowSource.slice(fnStart, fnEnd);
   assert.match(relayerAccount, /env\.EVM_ORDERBOOK_RELAYER_KEY\?\.trim\(\)/);
-  assert.match(relayerAccount, /env\.EVM_WALLET_SECRET\?\.trim\(\)/);
-  assert.match(relayerAccount, /primary \|\| fallback/);
+  assert.match(relayerAccount, /primary \|\| undefined/);
+  assert.doesNotMatch(relayerAccount, /EVM_WALLET_SECRET/);
 });
 
 
-test("R20-5 shared relayer selector trims and falls back consistently", async () => {
+test("orderbook relayer selector trims only its dedicated key", async () => {
   const start = escrowSource.indexOf("export function selectActiveRelayerKey");
   const end = escrowSource.indexOf("\nfunction getRelayerAccount()", start);
   assert.ok(start >= 0 && end > start);
@@ -120,8 +122,8 @@ test("R20-5 shared relayer selector trims and falls back consistently", async ()
   );
   const select = selectorModule.selectActiveRelayerKey;
   assert.equal(select({ EVM_ORDERBOOK_RELAYER_KEY: " primary ", EVM_WALLET_SECRET: "fallback" }), "primary");
-  assert.equal(select({ EVM_ORDERBOOK_RELAYER_KEY: "   ", EVM_WALLET_SECRET: " fallback " }), "fallback");
-  assert.equal(select({ EVM_ORDERBOOK_RELAYER_KEY: "", EVM_WALLET_SECRET: "fallback" }), "fallback");
+  assert.equal(select({ EVM_ORDERBOOK_RELAYER_KEY: "   ", EVM_WALLET_SECRET: " fallback " }), undefined);
+  assert.equal(select({ EVM_ORDERBOOK_RELAYER_KEY: "", EVM_WALLET_SECRET: "fallback" }), undefined);
   assert.equal(select({ EVM_ORDERBOOK_RELAYER_KEY: "  ", EVM_WALLET_SECRET: " " }), undefined);
   assert.equal(select({}), undefined);
 });

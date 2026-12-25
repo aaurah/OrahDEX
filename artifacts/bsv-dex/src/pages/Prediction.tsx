@@ -256,7 +256,7 @@ export function PredictionTrading() {
   const fetchBalance = useCallback(async () => {
     if (!address) return;
     try {
-      const res = await fetch(`${API_BASE}/balances/USDT?walletAddress=${address}`);
+      const res = await fetch(`${API_BASE}/balances/USDT?walletAddress=${encodeURIComponent(address)}`);
       if (!res.ok) return;
       const data = await res.json();
       setUsdtBalance(parseFloat(data.available ?? "0"));

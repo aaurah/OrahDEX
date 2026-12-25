@@ -28,6 +28,8 @@ type PayMethod = "card" | "apple" | "google" | "bank";
 type Mode = "buy" | "sell";
 type ReownOnRampNamespace = "eip155" | "solana";
 
+const FIAT_ONRAMP_EXECUTION_ENABLED = false;
+
 const REOWN_ONRAMP_NETWORKS: Record<string, { namespace: ReownOnRampNamespace; chainId?: number }> = {
   Ethereum: { namespace: "eip155", chainId: 1 },
   Polygon: { namespace: "eip155", chainId: 137 },
@@ -116,6 +118,8 @@ interface FeaturedProvider extends Provider {
   sellSupported: boolean;
   tagline: string;
 }
+
+const COINBASE_ONRAMP_ENABLED = false;
 
 async function fetchCoinbaseToken(address?: string): Promise<string | null> {
   try {
@@ -487,6 +491,7 @@ export function FiatBuySellPanel() {
   }
 
   async function handleLaunch() {
+    if (mode === "buy" && !FIAT_ONRAMP_EXECUTION_ENABLED) return;
     if (selectedId === "reown") {
       if (reownCanContinue) setReownReview(true);
       return;
@@ -495,13 +500,15 @@ export function FiatBuySellPanel() {
       setTransakReview(true);
       return;
     }
+    if (selectedFeatured.id === "coinbase" && !COINBASE_ONRAMP_ENABLED) return;
     const url = buildUrl(selectedFeatured);
     if (selectedFeatured.id === "coinbase") {
       setCbLoading(true);
       try {
         const token = await fetchCoinbaseToken(selectedAssetWalletAddress ?? undefined);
+        if (!token) return;
         const sep = url.includes("?") ? "&" : "?";
-        window.open(token ? `${url}${sep}sessionToken=${token}` : url, "_blank", "noopener,noreferrer");
+        window.open(`${url}${sep}sessionToken=${token}`, "_blank", "noopener,noreferrer");
       } finally { setCbLoading(false); }
     } else {
       window.open(url, "_blank", "noopener,noreferrer");
@@ -509,7 +516,7 @@ export function FiatBuySellPanel() {
   }
 
   async function continueWithReown() {
-    if (!reownTarget || !reownCanContinue) return;
+    if (!FIAT_ONRAMP_EXECUTION_ENABLED || !reownTarget || !reownCanContinue) return;
     setReownLoading(true);
     setReownError(null);
     const opened = await openReownOnRamp(reownTarget.namespace);
@@ -556,6 +563,9 @@ export function FiatBuySellPanel() {
 
   return (
     <div className="flex flex-col gap-2">
+      <p className="rounded-xl border border-border/40 bg-muted/20 px-3 py-2 text-[10px] leading-relaxed text-muted-foreground" role="note">
+        Third-party fiat checkout is separate from OrahDEX orderbook readiness and its trading kill switch. Verify the provider, asset, network, destination, and terms before paying.
+      </p>
 
       {/* ── Buy / Sell toggle ── */}
       <div className="flex items-center gap-0.5 p-1 bg-muted/20 rounded-2xl border border-border/30">
@@ -704,7 +714,8 @@ export function FiatBuySellPanel() {
               fp.coins.includes(coin.symbol) &&
               (fp.id === "transak" || fp.methods.includes(payMethod)) &&
               (mode === "buy" || fp.sellSupported) &&
-              (fp.id !== "transak" || hasTransakDestinationAddress);
+              (fp.id !== "transak" || hasTransakDestinationAddress) &&
+              (fp.id !== "coinbase" || COINBASE_ONRAMP_ENABLED);
             const sel = selectedId === fp.id;
             return (
               <button
@@ -786,7 +797,15 @@ export function FiatBuySellPanel() {
       </div>
 
       {/* ── CTA button ── */}
-      {selectedId === "reown" && reownReview && mode === "buy" ? (
+      {mode === "buy" && !FIAT_ONRAMP_EXECUTION_ENABLED ? (
+        <div
+          className="w-full rounded-2xl border border-amber-500/25 bg-amber-500/5 px-4 py-4 text-center text-sm text-amber-200"
+          role="status"
+          data-testid="status-fiat-onramp-unavailable"
+        >
+          Fiat purchases are unavailable until provider delivery, refund, and recovery safeguards are verified. Quotes are informational only; no checkout will open.
+        </div>
+      ) : selectedId === "reown" && reownReview && mode === "buy" ? (
         <div className="space-y-3 rounded-2xl border border-emerald-400/20 bg-emerald-500/5 p-4" data-testid="panel-reown-review">
           <div className="flex items-start justify-between gap-3">
             <div>
@@ -885,6 +904,10 @@ export function FiatBuySellPanel() {
         >
           Connect {coin.network} wallet
         </button>
+      ) : selectedId === "coinbase" && !COINBASE_ONRAMP_ENABLED ? (
+        <div className="w-full py-4 rounded-2xl text-sm text-center bg-muted/50 text-muted-foreground" role="status" data-testid="status-coinbase-onramp-unavailable">
+          Coinbase checkout is unavailable until its destination is bound to an authenticated wallet.
+        </div>
       ) : canLaunch && selectedProviderSupported ? (
         <button
           type="button"

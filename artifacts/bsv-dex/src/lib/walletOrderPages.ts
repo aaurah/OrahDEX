@@ -1,4 +1,5 @@
 import { API_BASE } from "./api";
+import { getWalletReadProof } from "./walletReadProof";
 
 export const ORDER_PAGE_SIZE = 200;
 export type WalletOrder = {
@@ -25,10 +26,19 @@ export function selectedPairFirst(rows: WalletOrder[], symbol: string): WalletOr
     Number(b.symbol === symbol) - Number(a.symbol === symbol) ||
     (Date.parse(b.createdAt ?? "") || 0) - (Date.parse(a.createdAt ?? "") || 0));
 }
-export async function fetchWalletOrderPage(wallets: string[], symbol: string, offset: number, signal?: AbortSignal) {
+export async function fetchWalletOrderPage(
+  wallets: string[],
+  symbol: string,
+  offset: number,
+  signal?: AbortSignal,
+  signMessage?: (message: string) => Promise<string>,
+) {
   const pages = await Promise.all(wallets.map(async wallet => {
+    if (!signMessage) throw new Error("Sign a wallet ownership message to view order history.");
+    const proof = await getWalletReadProof(wallet, "orders", signMessage, signal);
     const params = new URLSearchParams({ walletAddress: wallet, prioritizeSymbol: symbol,
-      offset: String(offset), limit: String(ORDER_PAGE_SIZE), includeTotals: "true" });
+      offset: String(offset), limit: String(ORDER_PAGE_SIZE), includeTotals: "true",
+      sig: proof.sig, nonce: proof.nonce, expiresAt: String(proof.expiresAt) });
     const response = await fetch(`${API_BASE}/orders?${params}`, { cache: "no-store", signal });
     if (!response.ok) throw new Error(`Orders unavailable (${response.status}). Please retry.`);
     const counts = ["X-Orders-Total", "X-Orders-Active", "X-Orders-Selected-Pair"].map(name => {

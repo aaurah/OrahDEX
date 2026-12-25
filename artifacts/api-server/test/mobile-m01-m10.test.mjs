@@ -31,12 +31,15 @@ test("M05/M06/M07/M09 native: no unsigned withdraw, watch-only, no mock orders",
   assert.doesNotMatch(portfolio, /MOCK_ORDERS/);
 });
 
-test("M08/M10 NFT preflight + bridge calldata/simulation guards", async () => {
+test("M08/M10 NFT preflight + bridge execution is code-disabled", async () => {
   const nft = await read("artifacts/bsv-dex/src/pages/mobile/MobileNFT.tsx");
   assert.match(nft, /preflight BEFORE payment/);
   assert.match(nft, /PAID_NFT_DISABLED/);
   const bridge = await read("artifacts/api-server/src/routes/bridgeAgg.ts");
-  assert.match(bridge, /0x095ea7b3/);
+  assert.match(bridge, /executionSurfaceUnavailable\("bridgeTransactions"\)/);
+  assert.doesNotMatch(bridge, /provider\.buildTx|getProvider/);
   const panel = await read("artifacts/bsv-dex/src/components/BridgeAggPanel.tsx");
-  assert.match(panel, /eth_call/);
+  assert.match(panel, /const BRIDGE_TRANSACTION_EXECUTION_ENABLED = false/);
+  const buildRoute = panel.slice(panel.indexOf("async function buildTx()"));
+  assert.ok(buildRoute.indexOf("if (!BRIDGE_TRANSACTION_EXECUTION_ENABLED)") < buildRoute.indexOf("/bridge-agg/build-tx"));
 });
