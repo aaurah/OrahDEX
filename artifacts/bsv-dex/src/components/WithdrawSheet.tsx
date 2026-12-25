@@ -65,6 +65,8 @@ import { getDerivedAddresses, getImportedWallet, listImportedWallets } from "@/l
 import { cn } from "@/lib/utils";
 import { useQuery } from "@tanstack/react-query";
 import { useNotificationStore } from "@/store/useNotificationStore";
+import { useSignMessage } from "wagmi";
+import { getWalletReadProof } from "@/lib/walletReadProof";
 import { useAddressBookStore, WALLET_TYPE_META } from "@/store/useAddressBookStore";
 import { useWalletStore } from "@/store/useWalletStore";
 import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
@@ -395,6 +397,7 @@ export function WithdrawSheet({
   initialNonEvmChain,
 }: WithdrawSheetProps) {
   const { toast } = useToast();
+  const { signMessageAsync } = useSignMessage();
   const { addNotification } = useNotificationStore();
   const { isHardwareWallet, hardwareWalletType, provider: connectedProvider, network: connectedNetwork } = useWalletStore();
   const reownEvmAccount = useAppKitAccount({ namespace: "eip155" });
@@ -408,6 +411,17 @@ export function WithdrawSheet({
       || !!getImportedWallet(walletAddress);
   }, [walletAddress]);
   const localSignerAvailable = passkeyWalletAvailable || isHardwareWallet;
+  const signWalletReadMessage = useCallback(async (message: string) => {
+    if (isOrahWallet && walletAddress) {
+      const account = await getViemAccountForAddress(walletAddress, {
+        title: "Authorize account history",
+        subtitle: "Sign a read-only message to view pending deposits.",
+      });
+      if (!account.signMessage) throw new Error("This wallet cannot sign account-read messages.");
+      return account.signMessage({ message });
+    }
+    return signMessageAsync({ message });
+  }, [isOrahWallet, signMessageAsync, walletAddress]);
   const reownChainId = Number(reownEvmNetwork.chainId);
 
   const isBitcoinFork = ["bsv", "bsv-test", "btc", "bch"].includes(network.toLowerCase());
@@ -646,8 +660,19 @@ export function WithdrawSheet({
       queryKey: ["bsv-pending-deposits", walletAddress],
       queryFn: async () => {
         if (!walletAddress) return [];
+        const proof = await getWalletReadProof(
+          walletAddress,
+          "deposit-pending",
+          signWalletReadMessage,
+        );
+        const params = new URLSearchParams({
+          walletAddress,
+          sig: proof.sig,
+          nonce: proof.nonce,
+          expiresAt: String(proof.expiresAt),
+        });
         const r = await fetch(
-          `${API_BASE}/deposit/bsv-pending?walletAddress=${encodeURIComponent(walletAddress)}`,
+          `${API_BASE}/deposit/bsv-pending?${params}`,
         );
         if (!r.ok) return [];
         return r.json();

@@ -1,7 +1,8 @@
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { WagmiProvider, createConfig, http } from "wagmi";
+import { WagmiProvider, createConfig, http, useConnect } from "wagmi";
+import { injected } from "wagmi/connectors";
 import { mainnet } from "viem/chains";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { OrderForm } from "@/components/trading/OrderForm";
@@ -27,7 +28,7 @@ useWalletStore.setState({
 const wagmiConfig = createConfig({
   chains: [mainnet],
   transports: { [mainnet.id]: http(`${window.location.origin}/api/rpc/1`) },
-  connectors: [],
+  connectors: [injected()],
 });
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -36,6 +37,14 @@ const queryClient = new QueryClient({
 });
 
 function Fixture() {
+  const { connect } = useConnect();
+  const didConnect = useRef(false);
+  useEffect(() => {
+    if (didConnect.current) return;
+    didConnect.current = true;
+    const connector = wagmiConfig.connectors[0];
+    if (connector) connect({ connector });
+  }, [connect]);
   return view === "mobile"
     ? <MobileTrade symbol="A8-ETH" />
     : <div className="mx-auto max-w-md p-4">

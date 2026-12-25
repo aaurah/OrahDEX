@@ -106,6 +106,7 @@ router.post("/swap/route", async (req, res) => {
     res.json({
       source:                decision.source,
       executable:            false,
+      executionStatus:       "quote_only",
       providerQuoteRequired: true,
       fillBehavior:          decision.fillBehavior,
       reason:                decision.reason,
@@ -167,8 +168,10 @@ router.post("/swap/multi-quote", async (req, res) => {
       amountIn: amt,
       inputUsdPrice,
       outputUsdPrice,
-      best:   result.best,
-      all:    result.all,
+      best:   result.best ? { ...result.best, canExecute: false } : null,
+      all:    result.all.map((quote) => ({ ...quote, canExecute: false })),
+      executionStatus: "quote_only",
+      canExecute: false,
       errors: result.errors,
     });
   } catch (err: any) {

@@ -17,6 +17,8 @@ import { CoinLogo } from "@/components/CoinLogo";
 import { useWalletStore } from "@/store/useWalletStore";
 import { API_BASE } from "@/lib/api";
 
+const STRIPE_PAYMENT_INTENTS_ENABLED = false;
+
 /* ── Chain types & address metadata ──────────────────────────────────────── */
 type ChainType = "evm" | "bitcoin" | "bsv" | "solana" | "xrp" | "cardano" | "dogecoin" | "polkadot";
 
@@ -402,7 +404,7 @@ export function DirectBuyModal({
   const isEvm        = coinDef?.chain === "evm";
   const isReady      = !!pubKey && !pubKeyErr;
   const addrValid    = walletAddr.trim().length >= 15 && (coinDef?.addressRegex?.test(walletAddr.trim()) ?? true);
-  const canPreview   = fiatNum >= DIRECT_MIN_USD && addrValid && isReady;
+  const canPreview   = STRIPE_PAYMENT_INTENTS_ENABLED && fiatNum >= DIRECT_MIN_USD && addrValid && isReady;
 
   /* ── Payment method label ────────────────────────────────────────────────── */
   const methodLabel: Record<FiatPayMethod, string> = {
@@ -414,6 +416,10 @@ export function DirectBuyModal({
 
   /* ── Create payment intent ───────────────────────────────────────────────── */
   async function createOrder() {
+    if (!STRIPE_PAYMENT_INTENTS_ENABLED) {
+      setCreateErr("Card checkout is unavailable until payment fulfillment and refund recovery are verified.");
+      return;
+    }
     if (!canPreview) return;
     setCreating(true);
     setCreateErr(null);
@@ -522,6 +528,11 @@ export function DirectBuyModal({
           {/* ════════ STEP 1: AMOUNT ════════ */}
           {step === "amount" && (
             <div className="space-y-4">
+              {!STRIPE_PAYMENT_INTENTS_ENABLED && (
+                <div className="rounded-xl border border-amber-400/20 bg-amber-500/5 px-3 py-2.5 text-xs text-amber-200" role="status">
+                  Card purchases are unavailable until payment fulfillment and refund recovery are verified. No payment intent will be created.
+                </div>
+              )}
 
               {/* Stripe not connected banner */}
               {pubKeyErr && (
@@ -776,6 +787,8 @@ export function DirectBuyModal({
               >
                 {creating ? (
                   <><Loader2 className="w-4 h-4 animate-spin" /> Creating order…</>
+                ) : !STRIPE_PAYMENT_INTENTS_ENABLED ? (
+                  "Card checkout unavailable"
                 ) : !isReady ? (
                   "Stripe not connected"
                 ) : fiatNum < DIRECT_MIN_USD ? (

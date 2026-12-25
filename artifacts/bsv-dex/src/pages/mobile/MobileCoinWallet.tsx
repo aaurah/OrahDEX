@@ -274,7 +274,7 @@ export function MobileCoinWallet({ coin }: Props) {
     queryKey: ["coin-balance", address, coinUpper],
     queryFn: async () => {
       if (!address) return null;
-      const r = await fetch(`${API_BASE}/balances?walletAddress=${address}`);
+        const r = await fetch(`${API_BASE}/balances?walletAddress=${encodeURIComponent(address)}`);
       if (!r.ok) return null;
       const list = await r.json() as Array<{ asset: string; free: number; locked: number }>;
       return list.find(b => b.asset === coinUpper) ?? { free: 0, locked: 0 };

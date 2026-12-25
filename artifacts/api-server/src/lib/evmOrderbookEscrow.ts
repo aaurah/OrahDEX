@@ -32,6 +32,8 @@ const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000" as Address;
 const ZERO_BYTES32 = `0x${"00".repeat(32)}` as Hex;
 const PRICE_SCALE = 10n ** 18n;
 const MIN_CONFIRMATIONS = 3n;
+const MAX_RECOVERY_LOG_SCAN_BLOCKS = 1_000n;
+const MAX_HISTORICAL_LOOKUP_BLOCKS = 50_000n;
 // Recovery scans are user-triggered; retain dormant per-wallet cursors long
 // enough to cover normal usage while bounding abandoned platform settings.
 export const EVM_ORDERBOOK_RECOVERY_CURSOR_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
@@ -405,6 +407,14 @@ export async function getEvmOrderbookEscrowConfig() {
     // A missing or malformed key is a configuration error, not a gas shortage.
     return { chainId: CHAIN_ID, available: false as const, relayerStatus: "relayer_unavailable" as const, reason: "relayer_not_configured" as const };
   }
+  if (account.address.toLowerCase() === deployed.owner.toLowerCase()) {
+    return {
+      chainId: CHAIN_ID,
+      available: false as const,
+      relayerStatus: "relayer_unavailable" as const,
+      reason: "relayer_is_escrow_owner" as const,
+    };
+  }
   try {
     const client = publicClient();
     const authorised = await client.readContract({
@@ -606,6 +616,10 @@ export async function findConfirmedEvmOrderbookCancellation(params: {
   }
 
   const latestBlock = await client.getBlockNumber();
+  const cancellationScanBlocks = latestBlock - lockReceipt.blockNumber + 1n;
+  if (cancellationScanBlocks > MAX_HISTORICAL_LOOKUP_BLOCKS) {
+    throw new Error("Cancellation history exceeds the bounded RPC window; manual reconciliation is required.");
+  }
   const makerTopic = encodeAbiParameters(parseAbiParameters("address"), [params.walletAddress as Address]);
   const logs: Array<{ blockNumber: string; transactionHash: Hex }> = [];
   // Some RPC providers cap eth_getLogs to a 10-block range on free plans.
@@ -699,6 +713,9 @@ export async function findActiveEvmOrderbookOrders(
   const scanFromBlock = deploymentBlock > requestedOrDefaultStart
     ? deploymentBlock
     : requestedOrDefaultStart;
+  const scanToBlock = scanFromBlock + MAX_RECOVERY_LOG_SCAN_BLOCKS - 1n < latestBlock
+    ? scanFromBlock + MAX_RECOVERY_LOG_SCAN_BLOCKS - 1n
+    : latestBlock;
   const logsByTx = new Map<string, { blockNumber: string; transactionHash: Hex }>();
   for (const txHash of knownLockTxHashes) {
     if (!/^0x[0-9a-fA-F]{64}$/.test(txHash)) continue;
@@ -734,8 +751,8 @@ export async function findActiveEvmOrderbookOrders(
   const makerTopic = encodeAbiParameters(parseAbiParameters("address"), [walletAddress as Address]);
 
   // Respect RPC plans that cap eth_getLogs at ten blocks per request.
-  for (let fromBlock = scanFromBlock; fromBlock <= latestBlock;) {
-    const toBlock = fromBlock + 9n < latestBlock ? fromBlock + 9n : latestBlock;
+  for (let fromBlock = scanFromBlock; fromBlock <= scanToBlock;) {
+    const toBlock = fromBlock + 9n < scanToBlock ? fromBlock + 9n : scanToBlock;
     const chunk = await client.request({
       method: "eth_getLogs",
       params: [{
@@ -747,7 +764,7 @@ export async function findActiveEvmOrderbookOrders(
     } as any) as Array<{ blockNumber: string; transactionHash: Hex }>;
     for (const log of chunk) logsByTx.set(log.transactionHash.toLowerCase(), log);
     fromBlock = toBlock + 1n;
-    if (fromBlock <= latestBlock) await new Promise((resolve) => setTimeout(resolve, 75));
+    if (fromBlock <= scanToBlock) await new Promise((resolve) => setTimeout(resolve, 75));
   }
 
   const recovered = new Map<string, {
@@ -832,23 +849,23 @@ export async function findActiveEvmOrderbookOrders(
   }
   return {
     orders: [...recovered.values()],
-    scannedThroughBlock: scanFromBlock <= latestBlock ? latestBlock : null,
+    scannedThroughBlock: scanFromBlock <= latestBlock ? scanToBlock : null,
     orphanedOrderKeys,
   };
 }
 
 /**
  * One active-key selector for settlement, preflight and diagnostics.
- * Secrets are frequently pasted with a trailing newline; trim both values
- * and treat a blank primary as unset so the documented fallback applies.
+ * Secrets are frequently pasted with a trailing newline; trim the dedicated
+ * key and treat a blank value as unset. A generic wallet key is never an
+ * implicit orderbook-relayer fallback.
  * Never log or return the selected value outside this module's signing path.
  */
 export function selectActiveRelayerKey(
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
   const primary = env.EVM_ORDERBOOK_RELAYER_KEY?.trim();
-  const fallback = env.EVM_WALLET_SECRET?.trim();
-  return primary || fallback || undefined;
+  return primary || undefined;
 }
 
 function getRelayerAccount() {
@@ -926,9 +943,10 @@ export async function getEvmOrderbookRelayerPreflight() {
   }
 
   const client = publicClient();
-  const [active, staged] = await Promise.all([
+  const [active, staged, deployed] = await Promise.all([
     inspectRelayerKey(selectActiveRelayerKey(), client),
     inspectRelayerKey(process.env.EVM_ORDERBOOK_RELAYER_KEY_NEXT, client),
+    getDeployedOrderbookEscrowConfig(),
   ]);
 
   return {
@@ -937,6 +955,9 @@ export async function getEvmOrderbookRelayerPreflight() {
     staged,
     sameAddress: active.address && staged.address
       ? active.address.toLowerCase() === staged.address.toLowerCase()
+      : null,
+    relayerIsEscrowOwner: active.address && deployed.available
+      ? active.address.toLowerCase() === deployed.owner.toLowerCase()
       : null,
     transactionSent: false as const,
   };
@@ -964,6 +985,7 @@ export async function getEvmOrderbookLockReadinessDiagnostic() {
     balanceReadable: boolean | null;
     gasPriceReadable: boolean | null;
     balanceMeetsMinimumGas: boolean | null;
+    relayerDistinctFromOwner: boolean | null;
   } = {
     status: process.env.NODE_ENV === "production"
       ? "checked"
@@ -973,6 +995,7 @@ export async function getEvmOrderbookLockReadinessDiagnostic() {
     balanceReadable: null,
     gasPriceReadable: null,
     balanceMeetsMinimumGas: null,
+    relayerDistinctFromOwner: null,
   };
 
   if (process.env.NODE_ENV === "production") {
@@ -990,6 +1013,9 @@ export async function getEvmOrderbookLockReadinessDiagnostic() {
       keyValid: active.valid,
       balanceReadable: active.balanceAvailable,
       gasPriceReadable: gasPriceResult.readable,
+      relayerDistinctFromOwner: deployedEscrow.available && active.address
+        ? active.address.toLowerCase() !== deployedEscrow.owner.toLowerCase()
+        : null,
       balanceMeetsMinimumGas: hasOrderbookRelayerGasReserve(
         active.balanceWei,
         gasPriceResult.value,
@@ -1156,18 +1182,33 @@ export async function getConfirmedEvmOrderSettlement(settlementId: Hex): Promise
     args: [settlementId],
   });
   if (!settled) return null;
-  const logs = await client.getLogs({
-    address: config.address,
-    event: ORDER_SETTLED_EVENT,
-    args: { settlementId },
-    fromBlock: getDeploymentBlock()!,
-  });
+  const latestBlock = await client.getBlockNumber();
+  const deploymentBlock = getDeploymentBlock()!;
+  const historyFloor = latestBlock - deploymentBlock + 1n > MAX_HISTORICAL_LOOKUP_BLOCKS
+    ? latestBlock - MAX_HISTORICAL_LOOKUP_BLOCKS + 1n
+    : deploymentBlock;
+  const logs: Array<{ transactionHash: Hex | null; data: Hex; topics: readonly Hex[] }> = [];
+  // Search newest-first in bounded windows. Fresh settlement callbacks are
+  // found quickly; older proofs are handled by the resumable settlement
+  // discovery cursor rather than one deployment-to-head RPC request.
+  for (let toBlock = latestBlock; toBlock >= historyFloor;) {
+    const fromBlock = toBlock - historyFloor + 1n > MAX_RECOVERY_LOG_SCAN_BLOCKS
+      ? toBlock - MAX_RECOVERY_LOG_SCAN_BLOCKS + 1n
+      : historyFloor;
+    const chunk = await client.getLogs({
+      address: config.address,
+      event: ORDER_SETTLED_EVENT,
+      args: { settlementId },
+      fromBlock,
+      toBlock,
+    });
+    logs.push(...chunk);
+    if (logs.length > 0 || fromBlock === historyFloor) break;
+    toBlock = fromBlock - 1n;
+  }
   const log = logs[0];
   if (!log?.transactionHash) return null;
-  const [receipt, latestBlock] = await Promise.all([
-    client.getTransactionReceipt({ hash: log.transactionHash }),
-    client.getBlockNumber(),
-  ]);
+  const receipt = await client.getTransactionReceipt({ hash: log.transactionHash });
   if (receipt.status !== "success" || latestBlock - receipt.blockNumber + 1n < MIN_CONFIRMATIONS) {
     return null;
   }
@@ -1175,7 +1216,7 @@ export async function getConfirmedEvmOrderSettlement(settlementId: Hex): Promise
     abi: ORDERBOOK_ESCROW_ABI,
     eventName: "OrderSettled",
     data: log.data,
-    topics: log.topics,
+    topics: [...log.topics] as [Hex, ...Hex[]],
   });
   return {
     txHash: log.transactionHash,

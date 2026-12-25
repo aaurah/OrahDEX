@@ -51,7 +51,7 @@ router.get("/external-swap/quote", async (req, res) => {
     // Build onchain quote from LI.FI if available
     const onchainQuote = lifiResult && lifiResult.toAmount > 0 ? {
       venue:           "lifi",
-      executionType:   "onchain",
+      executionType:   "quote_only",
       from,
       to,
       amount,
@@ -59,7 +59,7 @@ router.get("/external-swap/quote", async (req, res) => {
       rate:            lifiResult.toAmount / amount,
       gasCostUsd:      lifiResult.gasCostUsd,
       tool:            lifiResult.tool,
-      note:            "Non-custodial: user signs the swap transaction directly",
+      note:            "Comparison estimate only; OrahDEX does not build or execute this route.",
     } : null;
 
     if (best && best.expectedOutput > 0) {
@@ -72,7 +72,8 @@ router.get("/external-swap/quote", async (req, res) => {
         rate:            best.expectedOutput / amount,
         minAmount:       best.minAmount,
         maxAmount:       best.maxAmount,
-        canExecute:      best.canExecute,
+        canExecute:      false,
+        executionStatus: "quote_only",
         onchainQuote,   // LI.FI non-custodial alternative (may be null)
       });
       return;
@@ -80,7 +81,13 @@ router.get("/external-swap/quote", async (req, res) => {
 
     // No custodial quote — but LI.FI might still work
     if (onchainQuote) {
-      res.json({ ...onchainQuote, canExecute: true, minAmount: null, maxAmount: null });
+      res.json({
+        ...onchainQuote,
+        canExecute: false,
+        executionStatus: "quote_only",
+        minAmount: null,
+        maxAmount: null,
+      });
       return;
     }
 
@@ -149,10 +156,6 @@ router.get("/external-swap/:swapId", async (req, res) => {
     }
 
     if (liveStatus !== row.status) {
-      pool.query(
-        `UPDATE external_swaps SET status=$1, updated_at=now() WHERE id=$2`,
-        [liveStatus, swapId]
-      ).catch(() => {});
     }
   }
 
@@ -163,9 +166,6 @@ router.get("/external-swap/:swapId", async (req, res) => {
     toCoin:         row.to_coin,
     fromAmount:     parseFloat(row.from_amount  ?? "0"),
     expectedOutput: parseFloat(row.to_amount    ?? "0"),
-    depositAddress: row.deposit_address,
-    depositExtraId: row.deposit_extra_id,
-    outputAddress:  row.output_address,
     status:         liveStatus,
   });
 });

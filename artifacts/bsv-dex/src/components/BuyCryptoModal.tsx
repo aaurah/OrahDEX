@@ -10,6 +10,9 @@ import { useWalletStore } from "@/store/useWalletStore";
 import { TransakCheckoutAction } from "@/components/TransakCheckoutAction";
 import { validateClientTransakPurchase } from "@/lib/transakCheckout";
 
+const COINBASE_ONRAMP_ENABLED = false;
+const FIAT_ONRAMP_EXECUTION_ENABLED = false;
+
 interface Props {
   open: boolean;
   onClose: () => void;
@@ -324,6 +327,7 @@ export function BuyCryptoModal({ open, onClose, defaultCoin = "BTC", defaultPayM
   const [cbLoading, setCbLoading] = useState(false);
 
   async function openCoinbase(baseUrl: string) {
+    if (!COINBASE_ONRAMP_ENABLED) return;
     setCbLoading(true);
     try {
       const r = await fetch("/api/coinbase/onramp-token", {
@@ -332,10 +336,11 @@ export function BuyCryptoModal({ open, onClose, defaultCoin = "BTC", defaultPayM
         body: JSON.stringify(effectiveAddr ? { address: effectiveAddr } : {}),
       });
       const d = await r.json() as { token?: string };
+      if (!r.ok || !d.token) return;
       const sep = baseUrl.includes("?") ? "&" : "?";
-      window.open(d.token ? `${baseUrl}${sep}sessionToken=${d.token}` : baseUrl, "_blank", "noopener,noreferrer");
+      window.open(`${baseUrl}${sep}sessionToken=${d.token}`, "_blank", "noopener,noreferrer");
     } catch {
-      window.open(baseUrl, "_blank", "noopener,noreferrer");
+      return;
     } finally { setCbLoading(false); }
   }
 
@@ -628,6 +633,9 @@ export function BuyCryptoModal({ open, onClose, defaultCoin = "BTC", defaultPayM
         </div>
 
         <div className="overflow-y-auto flex-1">
+          <p className="mx-4 mt-4 rounded-xl border border-border/40 bg-muted/20 px-3 py-2 text-[10px] leading-relaxed text-muted-foreground" role="note">
+            External provider checkout is separate from OrahDEX orderbook readiness and its trading kill switch. Verify the provider, asset, network, destination, and terms before paying.
+          </p>
 
           {/* ═══ STEP 1: Connect Wallet ═══ */}
           {step === "connect" && (
@@ -1310,7 +1318,15 @@ export function BuyCryptoModal({ open, onClose, defaultCoin = "BTC", defaultPayM
               </div>
 
               {/* Primary CTA */}
-              {selectedProvider.id === "transak" ? (
+              {!FIAT_ONRAMP_EXECUTION_ENABLED ? (
+                <div
+                  className="rounded-xl border border-amber-500/25 bg-amber-500/5 px-4 py-4 text-center text-sm text-amber-200"
+                  role="status"
+                  data-testid="status-fiat-onramp-unavailable"
+                >
+                  Fiat purchases are unavailable until provider delivery, refund, and recovery safeguards are verified. No provider checkout will open.
+                </div>
+              ) : selectedProvider.id === "transak" ? (
                 <TransakCheckoutAction
                   purchase={{
                     asset: coin,
@@ -1324,14 +1340,17 @@ export function BuyCryptoModal({ open, onClose, defaultCoin = "BTC", defaultPayM
                   testId="button-transak-checkout"
                 />
               ) : (
-                <button type="button" disabled={cbLoading}
+                <button type="button" disabled={!FIAT_ONRAMP_EXECUTION_ENABLED || cbLoading || (selectedProvider.id === "coinbase" && !COINBASE_ONRAMP_ENABLED)}
                   onClick={() => {
+                    if (!FIAT_ONRAMP_EXECUTION_ENABLED) return;
                     const url = getProviderUrl(selectedProvider.id);
                     if (selectedProvider.id === "coinbase") openCoinbase(url);
                     else window.open(url, "_blank", "noopener,noreferrer");
                   }}
                   className="flex items-center justify-center gap-2 w-full bg-primary text-primary-foreground py-4 rounded-xl font-black text-sm hover:opacity-90 transition-opacity shadow-lg shadow-primary/20 disabled:opacity-60">
-                  {cbLoading && selectedProvider.id === "coinbase"
+                  {selectedProvider.id === "coinbase" && !COINBASE_ONRAMP_ENABLED
+                    ? "Coinbase checkout unavailable"
+                    : cbLoading && selectedProvider.id === "coinbase"
                     ? <><RefreshCw className="w-4 h-4 animate-spin"/>Connecting to Coinbase…</>
                     : <><span className="text-xl">{selectedProvider.badge}</span>Buy {coin} via {selectedProvider.name}<ExternalLink className="w-4 h-4"/></>
                   }
@@ -1353,15 +1372,17 @@ export function BuyCryptoModal({ open, onClose, defaultCoin = "BTC", defaultPayM
                           <span className="text-xs text-muted-foreground">{p.fee}</span>
                         </button>
                       ) : (
-                        <button key={p.id} type="button"
+                         <button key={p.id} type="button"
+                         disabled={!FIAT_ONRAMP_EXECUTION_ENABLED || (p.id === "coinbase" && !COINBASE_ONRAMP_ENABLED)}
                           onClick={() => {
+                             if (!FIAT_ONRAMP_EXECUTION_ENABLED) return;
                             const url = getProviderUrl(p.id);
                             if (p.id === "coinbase") openCoinbase(url);
                             else window.open(url, "_blank", "noopener,noreferrer");
                           }}
-                          className="flex items-center gap-3 w-full bg-secondary/40 border border-border py-2.5 px-3.5 rounded-xl text-sm hover:border-primary/50 transition-colors">
+                           className="flex items-center gap-3 w-full bg-secondary/40 border border-border py-2.5 px-3.5 rounded-xl text-sm hover:border-primary/50 transition-colors disabled:cursor-not-allowed disabled:opacity-50">
                           <span className="text-lg">{p.badge}</span>
-                          <span className="flex-1 font-medium text-left">{p.name}</span>
+                           <span className="flex-1 font-medium text-left">{p.id === "coinbase" && !COINBASE_ONRAMP_ENABLED ? "Coinbase unavailable" : p.name}</span>
                           <span className="text-xs text-muted-foreground">{p.fee}</span>
                           <ExternalLink className="w-3 h-3 text-muted-foreground"/>
                         </button>

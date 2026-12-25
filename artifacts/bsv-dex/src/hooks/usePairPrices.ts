@@ -61,8 +61,8 @@ export function usePairPrices(fromCoin: Coin | null, toCoin: Coin | null): PairP
         body: JSON.stringify({
           from:         fromCoin.symbol,
           to:           toCoin.symbol,
-          network_from: fromCoin.network ?? fromCoin.symbol,
-          network_to:   toCoin.network   ?? toCoin.symbol,
+          network_from: fromCoin.network,
+          network_to:   toCoin.network,
           amount:       refAmt,
           float:        true,
         }),

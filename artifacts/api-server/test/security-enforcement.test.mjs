@@ -31,6 +31,8 @@ test("API key parsing rejects malformed and conflicting explicit credentials", (
   assert.deepEqual(readPresentedApiKey("orah_pub_abc", undefined), { kind: "key", value: "orah_pub_abc" });
   assert.deepEqual(readPresentedApiKey(undefined, "Bearer orah_prv_abc"), { kind: "key", value: "orah_prv_abc" });
   assert.deepEqual(readPresentedApiKey("not-a-key", undefined), { kind: "invalid" });
+  assert.deepEqual(readPresentedApiKey(undefined, "Bearer ORAH_prv_abc"), { kind: "invalid" });
+  assert.deepEqual(readPresentedApiKey("ORAH_pub_abc", undefined), { kind: "invalid" });
   assert.deepEqual(readPresentedApiKey("orah_pub_abc", "Bearer orah_prv_other"), { kind: "invalid" });
 });
 

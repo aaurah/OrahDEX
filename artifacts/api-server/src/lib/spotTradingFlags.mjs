@@ -150,6 +150,11 @@ export function spotReadinessStatus(env = {}) {
           perUserOverrides: Object.keys(limits.perUser).length,
           pairAllowlistSize: limits.pairAllowlist.length,
           userAllowlistSize: limits.userAllowlist.length,
+          distinctEvmPilotWallets: countDistinctEvmPilotWallets(limits.userAllowlist),
+          distinctCounterpartiesRequired: 2,
+          counterpartyWarning: countDistinctEvmPilotWallets(limits.userAllowlist) < 2
+            ? "Only one distinct Ethereum pilot wallet is allowlisted; the escrow contract rejects self-matches, so fills cannot settle."
+            : null,
           maxWalletAggregateNotional: limits.maxWalletAggregateNotional,
           maxSystemAggregateNotional: limits.maxSystemAggregateNotional,
         },
@@ -465,6 +470,13 @@ export function parseSpotLimitConfig(env = {}) {
   };
 }
 
+function countDistinctEvmPilotWallets(wallets = []) {
+  const evmWallets = wallets
+    .map((wallet) => String(wallet ?? "").trim().toLowerCase())
+    .filter((wallet) => /^0x[0-9a-f]{40}$/.test(wallet));
+  return new Set(evmWallets).size;
+}
+
 /** Tightest finite cap for one (pair, user); null = explicitly unlimited. */
 function effectiveCapRawFor(config, normalized, user) {
   const caps = [config.maxOrderNotionalRaw];
@@ -660,7 +672,13 @@ export function spotPilotDecision(env = {}) {
       !config.maxWalletAggregateNotionalRaw || !config.maxSystemAggregateNotionalRaw) {
     return { allowed: false, code: "SPOT_PILOT_LIMITS_REQUIRED", error: "Explicit finite nonzero per-order, per-wallet aggregate and system aggregate notional caps and nonempty wallet/pair allowlists are required." };
   }
-  return { allowed: true, code: null, error: null };
+  const counterpartyWarning = countDistinctEvmPilotWallets(config.userAllowlist) < 2
+    ? {
+        code: "SPOT_PILOT_COUNTERPARTIES_REQUIRED",
+        error: "Only one distinct Ethereum pilot wallet is allowlisted; the escrow contract rejects self-matches, so fills cannot settle.",
+      }
+    : null;
+  return { allowed: true, code: null, error: null, counterpartyWarning };
 }
 
 /**
@@ -690,6 +708,12 @@ export function pilotReadinessEligibility({ symbol, walletAddress } = {}, env = 
       error: `Spot limit configuration is invalid: ${config.error}`,
     };
   }
+  const counterpartyWarning = countDistinctEvmPilotWallets(config.userAllowlist) < 2
+    ? {
+        code: "SPOT_PILOT_COUNTERPARTIES_REQUIRED",
+        error: "Only one distinct Ethereum pilot wallet is allowlisted; the escrow contract rejects self-matches, so fills cannot settle.",
+      }
+    : null;
   const normalized = normalizePairSymbol(symbol);
   const pairAllowed = Boolean(normalized && config.pairAllowlist.includes(normalized));
   const walletAllowed = suppliedWallet
@@ -701,6 +725,7 @@ export function pilotReadinessEligibility({ symbol, walletAddress } = {}, env = 
       pairAllowed: false,
       walletAllowed,
       code: "PAIR_NOT_IN_ROLLOUT",
+      counterpartyWarning,
       error: normalized
         ? `Pair ${normalized} is not in the current spot rollout.`
         : "Invalid pair symbol.",
@@ -712,6 +737,7 @@ export function pilotReadinessEligibility({ symbol, walletAddress } = {}, env = 
       pairAllowed: true,
       walletAllowed: null,
       code: "PILOT_WALLET_REQUIRED",
+      counterpartyWarning,
       error: "Connect the allowlisted pilot wallet on Ethereum mainnet.",
     };
   }
@@ -721,10 +747,18 @@ export function pilotReadinessEligibility({ symbol, walletAddress } = {}, env = 
       pairAllowed: true,
       walletAllowed: false,
       code: "USER_NOT_IN_ROLLOUT",
+      counterpartyWarning,
       error: "This wallet is not in the current spot rollout.",
     };
   }
-  return { pilotAllowed: true, pairAllowed: true, walletAllowed: true, code: null, error: null };
+  return {
+    pilotAllowed: true,
+    pairAllowed: true,
+    walletAllowed: true,
+    code: null,
+    error: null,
+    counterpartyWarning,
+  };
 }
 
 /**

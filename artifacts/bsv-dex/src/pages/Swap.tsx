@@ -43,6 +43,8 @@ import { SorRouteDisplay } from "@/components/SorRouteDisplay";
 import { makeSorQuoteDebouncer } from "@/lib/sorClient";
 import type { SorQuoteResponse } from "@/lib/sorClient";
 
+const ONCHAIN_AMM_EXECUTION_ENABLED = false;
+
 // ─── Chain config ────────────────────────────────────────────────────────────
 
 const DEX_CHAINS = [
@@ -466,6 +468,9 @@ async function executeSwap(
   userAddress: `0x${string}`,
   routerOverride?: `0x${string}`,
 ): Promise<`0x${string}`> {
+  if (!ONCHAIN_AMM_EXECUTION_ENABLED) {
+    throw new Error("On-chain DEX execution is unavailable. Quotes are display-only.");
+  }
   const routerAddr = routerOverride ?? SWAP_ROUTER[chainId];
   const weth       = WETH[chainId];
   // The minimal config in reown.ts intentionally has no wallet connectors.
@@ -556,6 +561,9 @@ async function executeSwapWithLocalAccount(
   nativeSymbol: string,
   routerOverride?: `0x${string}`,
 ): Promise<`0x${string}`> {
+  if (!ONCHAIN_AMM_EXECUTION_ENABLED) {
+    throw new Error("On-chain DEX execution is unavailable. Quotes are display-only.");
+  }
   const routerAddr = routerOverride ?? SWAP_ROUTER[chainId];
   const weth       = WETH[chainId];
   const rpcUrl     = CHAIN_RPC_URLS[chainId];
@@ -1316,7 +1324,7 @@ function ExchangeSwapPanel({
   const loadBalances = useCallback(async () => {
     if (!address) return;
     try {
-      const r = await fetch(`${API_BASE}/balances?walletAddress=${address}`);
+      const r = await fetch(`${API_BASE}/balances?walletAddress=${encodeURIComponent(address)}`);
       if (r.ok) {
         const data = await r.json();
         setBalances(Array.isArray(data) ? data : (data.balances ?? []));
@@ -1746,7 +1754,7 @@ function BuyCryptoPanel({
   const fetchInternalBal = useCallback(async () => {
     if (!address) { setInternalBal(null); setInternalBalLoaded(false); return; }
     try {
-      const r = await fetch(`${API_BASE}/balances?walletAddress=${address}`);
+      const r = await fetch(`${API_BASE}/balances?walletAddress=${encodeURIComponent(address)}`);
       if (r.ok) {
         const data = await r.json();
         const rows: { asset: string; available: string }[] = Array.isArray(data) ? data : (data.balances ?? []);
@@ -2458,6 +2466,14 @@ export function Swap() {
   };
 
   const handleSwap = async () => {
+    if (!ONCHAIN_AMM_EXECUTION_ENABLED) {
+      toast({
+        title: "DEX execution unavailable",
+        description: "This route is currently quote-only. No wallet request was sent.",
+        variant: "destructive",
+      });
+      return;
+    }
     if (!address || !quote || !amountIn) return;
     setSwapping(true);
     setTxHash(null);
@@ -2870,10 +2886,12 @@ export function Swap() {
                   )}
                   <button
                     onClick={handleSwap}
-                    disabled={swapping}
+                    disabled={!ONCHAIN_AMM_EXECUTION_ENABLED || swapping}
                     className="w-full py-3.5 rounded-xl font-bold text-sm bg-gradient-to-r from-violet-500 to-fuchsia-600 text-white shadow-lg hover:shadow-xl hover:-translate-y-0.5 active:translate-y-0 transition-all disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-2"
                   >
-                    {swapping
+                    {!ONCHAIN_AMM_EXECUTION_ENABLED
+                      ? "DEX execution unavailable · quotes only"
+                      : swapping
                       ? <><Loader2 className="w-4 h-4 animate-spin" /> Swapping…</>
                       : isOrahWallet
                         ? <><Fingerprint className="w-4 h-4" /> Swap {fromToken.symbol} → {toToken.symbol}</>
@@ -2887,7 +2905,7 @@ export function Swap() {
             <div className="flex items-start gap-2 px-3 py-2.5 rounded-xl border border-border/40 bg-muted/20 text-xs text-muted-foreground">
               <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
               <span>
-                <b className="text-foreground">On-Chain DEX:</b> Swaps execute on {chainConfig.name}. {isOrahWallet ? "Your passkey signs this transaction from the connected wallet." : "Your connected wallet signs this transaction directly."} Review the displayed contract and route before signing.
+                <b className="text-foreground">On-Chain DEX:</b> Quotes are display-only; wallet execution is unavailable and is not covered by the OrahDEX orderbook readiness gate.
               </span>
             </div>
           </>

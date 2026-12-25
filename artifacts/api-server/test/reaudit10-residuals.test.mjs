@@ -66,7 +66,7 @@ test("developer api grant cannot mint private keys or rewrite routing", () => {
   );
 });
 
-test("webhook secret and Transak token cache are envelope-encrypted at rest", async () => {
+test("webhook secret stays encrypted and disabled Transak routes never access credentials or cache", async () => {
   const admin = await readFile(new URL("../src/routes/admin.ts", import.meta.url), "utf8");
   assert.match(admin, /encryptPlatformSecret\("api_config::webhookSecret", value\.trim\(\)\)/);
   // REAUDIT11: GET never returns the decrypted secret.
@@ -74,6 +74,7 @@ test("webhook secret and Transak token cache are envelope-encrypted at rest", as
   assert.match(admin, /_configuredSecrets: \{ webhookSecret: webhookSecretConfigured \}/);
 
   const transak = await readFile(new URL("../src/routes/transak.ts", import.meta.url), "utf8");
-  assert.match(transak, /encryptPlatformSecret\(CACHE_KEY, JSON\.stringify\(cache\)\)/);
-  assert.match(transak, /decryptPlatformSecret\(CACHE_KEY, rows\[0\]\.value\)/);
+  assert.match(transak, /executionSurfaceUnavailable\("thirdPartyFiatOnramps"\)/);
+  assert.match(transak, /router\.post\("\/transak\/widget-session"/);
+  assert.doesNotMatch(transak, /pool\.query|decryptPlatformSecret|encryptPlatformSecret|fetch\(/);
 });

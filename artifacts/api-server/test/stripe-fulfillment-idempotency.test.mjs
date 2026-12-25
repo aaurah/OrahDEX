@@ -335,7 +335,10 @@ test("production routes persist event claims and never reset provider-backed ord
   assert.match(schemaSource, /crypto_orders_fulfillment_event_uidx/);
   assert.match(schemaSource, /fulfillment_event_id/);
   assert.match(schemaSource, /fulfillment_attempt_id/);
-  assert.match(webhookSource, /await fulfillOrder\(pi\.id, orderId, pi\.amount,[\s\S]*?eventId: event\.id/);
+  assert.match(webhookSource, /status = 'paid_review'/);
+  assert.match(webhookSource, /charge\.refunded/);
+  assert.match(webhookSource, /charge\.dispute\.created/);
+  assert.doesNotMatch(webhookSource, /await fulfillOrder\(pi\.id/);
   assert.doesNotMatch(webhookSource, /void fulfillOrder/);
   assert.match(appSource, /instanceof StripeSignatureVerificationError \? 400 : 500/);
   assert.doesNotMatch(checkoutSource, /SET status = 'pending', error_message = NULL/);

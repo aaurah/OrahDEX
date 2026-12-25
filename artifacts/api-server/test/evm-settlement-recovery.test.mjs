@@ -22,6 +22,33 @@ function evaluate(source, dependencies = {}, globals = {}) {
   });
   return exports;
 }
+function settlementLockDependencies(state = { locked: false, calls: [] }) {
+  return {
+    calls: state.calls,
+    "@workspace/db": {
+      pool: {
+        async connect() {
+          return {
+            async query(sql) {
+              state.calls.push(sql);
+              if (sql.includes("pg_try_advisory_lock")) {
+                if (state.locked) return { rows: [{ locked: false }] };
+                state.locked = true;
+                return { rows: [{ locked: true }] };
+              }
+              if (sql.includes("pg_advisory_unlock")) {
+                state.locked = false;
+                return { rows: [{ pg_advisory_unlock: true }] };
+              }
+              throw new Error(`Unexpected settlement-lock SQL: ${sql}`);
+            },
+            release() {},
+          };
+        },
+      },
+    },
+  };
+}
 const address = n => `0x${n.repeat(40)}`, hash = n => `0x${n.repeat(64)}`;
 const escrow = address("1"), buyer = address("2"), seller = address("3"), token = address("4");
 const buyKey = hash("a"), sellKey = hash("b"), settlementId = hash("d");
@@ -129,7 +156,7 @@ function harness() {
     },
     "./money.js": { formatUnits: viem.formatUnits, parseUnits: viem.parseUnits },
   });
-  const queue = evaluate(queueSource);
+  const queue = evaluate(queueSource, settlementLockDependencies());
   const settle = evaluate(settleSource, {}, {
     spotPilotDecision, evaluateOrderLimits, planExecutionCappedFill,
     process: { env: { TRADING_ENABLED: "true", get TRADING_KILL_SWITCH() { return setup.killSwitch ? "true" : "false"; }, EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED: "true", SPOT_MAX_ORDER_NOTIONAL: "50", SPOT_MAX_WALLET_AGGREGATE_NOTIONAL: "5000", SPOT_MAX_SYSTEM_AGGREGATE_NOTIONAL: "50000", SPOT_TRADING_PAIR_ALLOWLIST: "A8/ETH", SPOT_TRADING_USER_ALLOWLIST: buyer + "," + seller } },
@@ -269,13 +296,39 @@ test("an older incoming proof is recovered without overwriting a counter-order's
 });
 
 test("submission nonce queue remains serialized after a failed submission", async () => {
-  const { serializedSettlementSubmission: submit } = evaluate(queueSource);
+  const lockDependencies = settlementLockDependencies();
+  const { serializedSettlementSubmission: submit } = evaluate(queueSource, lockDependencies);
   const order = [];
   const first = submit(async () => { order.push("first"); await new Promise(r => setTimeout(r, 10)); throw Error("fail"); });
   const second = submit(async () => { order.push("second"); return 2; });
   await assert.rejects(first);
   assert.equal(await second, 2);
   assert.deepEqual(order, ["first", "second"]);
+  assert.equal(lockDependencies.calls.filter((sql) => sql.includes("pg_try_advisory_lock")).length, 2);
+  assert.equal(lockDependencies.calls.filter((sql) => sql.includes("pg_advisory_unlock")).length, 2);
+});
+
+test("settlement submission lock rejects a concurrent API instance", async () => {
+  const shared = { locked: false, calls: [] };
+  const firstSubmit = evaluate(queueSource, settlementLockDependencies(shared)).serializedSettlementSubmission;
+  const secondSubmit = evaluate(queueSource, settlementLockDependencies(shared)).serializedSettlementSubmission;
+  let enteredSubmit;
+  let finishSubmit;
+  const entered = new Promise((resolve) => { enteredSubmit = resolve; });
+  const hold = new Promise((resolve) => { finishSubmit = resolve; });
+  const first = firstSubmit(async () => {
+    enteredSubmit();
+    await hold;
+    return "sent";
+  });
+  await entered;
+  await assert.rejects(
+    secondSubmit(async () => "must not send"),
+    /Another API instance is submitting/,
+  );
+  finishSubmit();
+  assert.equal(await first, "sent");
+  assert.equal(shared.locked, false);
 });
 
 test("a lost callback for the exact 375 A8 fill is recovered with integer amounts and its original block time", async () => {
