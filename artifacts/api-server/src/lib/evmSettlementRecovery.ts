@@ -168,11 +168,21 @@ export async function reconcileSettlementProof(
       // cancellation from a settlement receipt; its refund needs separate proof.
       if (row.status === "cancelled") continue;
       const status = state.remaining === 0n ? "filled" : "open";
+      // The settled event proves this fill's gross quote value. If the order
+      // had earlier fills, the historical cumulative total cannot be rebuilt
+      // from a single receipt, so leave it unknown and make cap admission fail
+      // closed until an operator reconciles the full history.
+      const previousFilledRaw = parseUnits(String(row.filled_quantity ?? "0"), 18);
+      const recoveredExecutedNotional = receipt.status !== "success"
+        ? row.total ?? null
+        : previousFilledRaw === 0n
+          ? formatUnits(event!.grossQuoteAmount, 18)
+          : null;
       await connection.query(
         `UPDATE orders SET quantity=$1,filled_quantity=$2,remaining_quantity=$3,status=$4,
-           txid=COALESCE(txid,$6),updated_at=NOW() WHERE id=$5`,
+           total=$7,txid=COALESCE(txid,$6),updated_at=NOW() WHERE id=$5`,
         [formatUnits(state.original, 18), formatUnits(state.original - state.remaining, 18),
-         formatUnits(state.remaining, 18), status, row.id, txHash],
+         formatUnits(state.remaining, 18), status, row.id, txHash, recoveredExecutedNotional],
       );
     }
     if (receipt.status === "success") {

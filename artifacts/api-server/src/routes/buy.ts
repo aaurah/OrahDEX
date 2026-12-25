@@ -191,6 +191,8 @@ router.post("/buy/quote", async (req, res) => {
 
     res.json({
       route:              "letsexchange",
+      executionStatus:    "quote_only",
+      canExecute:         false,
       coinToSpend:        from,
       coinToBuy:          to,
       amountToSpend:      amt.toFixed(8),

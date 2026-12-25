@@ -3,7 +3,6 @@ import { db, pool } from "@workspace/db";
 import { ordersTable, marketsTable, tradesTable } from "@workspace/db/schema";
 import { eq, and, lte, gte, ne, isNotNull, isNull, like, notLike, or, desc, asc, sql } from "drizzle-orm";
 import crypto from "node:crypto";
-import { recoverMessageAddress } from "viem";
 import { BOT_ADDRESS } from "../lib/liquidityBot.js";
 import { getBsvChainStatus, queryHtlcStatus } from "../lib/bsvChainMonitor.js";
 import { pushNotification } from "../lib/notifQueue.js";
@@ -55,9 +54,12 @@ import {
 } from "../lib/walletAuth.js";
 import { invalidateMarketOrderCaches } from "./markets.js";
 import { requireFinancialActionProof } from "../lib/financialActionAuth.js";
+import { issueWalletReadChallenge, verifyWalletReadProof } from "../lib/walletReadAccess.js";
 import orderRetryRouter from "./orderRetry.js";
 import { ownSettlementOrders, retainSettlementProof } from "../lib/evmSettlementRecovery.js";
 import { appendTradeExecutionEvent, orderStatusEvent } from "./tradeExecution.js";
+import { orderExposureLock } from "../lib/orderExposureLock.js";
+import { requireAdminToken } from "../middleware/adminAuth.js";
 import {
   spotGateDecision,
   spotPilotDecision,
@@ -70,15 +72,6 @@ import {
 const router: IRouter = Router();
 router.use(orderRetryRouter);
 
-// ── Order-read challenge store ────────────────────────────────────────────────
-// Wallets that want to prove ownership before reading their orders request a
-// nonce via GET /orders/challenge, sign it with their private key, and pass
-// `sig` + `nonce` as query params to GET /orders.
-//
-// Enforcement is opt-in via the REQUIRE_ORDER_READ_SIG env var so the change
-// can be rolled out without breaking existing integrations immediately.
-const _readChallenges = new BoundedMap<string, { nonce: string; expiresAt: number }>(10_000);
-const READ_CHALLENGE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const evmRecoveryLastAttempt = new BoundedMap<string, number>(1_000);
 const EVM_RECOVERY_COOLDOWN_MS = 15_000;
 const cancelActionNonces = new BoundedMap<string, number>(10_000);
@@ -314,15 +307,44 @@ router.get("/orders/challenge", (req, res) => {
     res.status(400).json({ error: "walletAddress is required" });
     return;
   }
-  const nonce     = crypto.randomBytes(16).toString("hex");
-  const expiresAt = Date.now() + READ_CHALLENGE_TTL_MS;
-  _readChallenges.set(walletAddress.toLowerCase(), { nonce, expiresAt });
+  const challenge = issueWalletReadChallenge(walletAddress, "orders");
   res.json({
-    message:    `OrahDEX order read authorization for ${walletAddress}\nnonce: ${nonce}`,
-    nonce,
-    expiresAt,
-    instructions: "Sign this message with your wallet (EVM: personal_sign / eth_signMessage) and pass sig + nonce as query params to GET /orders.",
+    ...challenge,
+    instructions: "Sign this message with the wallet that owns these orders, then pass sig, nonce, and expiresAt to GET /orders.",
   });
+});
+
+// Stale matcher claims are surfaced for manual chain reconciliation only.
+// Without proof about a possibly broadcast transaction, do not reopen or retry.
+router.get("/orders/stale-pending", requireAdminToken, async (req, res) => {
+  try {
+    const { rows } = await pool.query<{
+      id: string;
+      symbol: string;
+      wallet_address: string;
+      updated_at: Date;
+      txid: string | null;
+      matched_order_id: string | null;
+      funding_ref: string | null;
+    }>(
+      `SELECT id, symbol, wallet_address, updated_at, txid, matched_order_id, funding_ref
+         FROM orders
+        WHERE status = 'pending'
+          AND updated_at < NOW() - INTERVAL '15 minutes'
+        ORDER BY updated_at ASC
+        LIMIT 50`,
+    );
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      requiresManualReconciliation: rows.length > 0,
+      automaticRetry: false,
+      note: "Do not reopen or retry a stale claim until its settlement status is reconciled against chain evidence.",
+      orders: rows,
+    });
+  } catch (error: any) {
+    req.log.warn({ err: error?.message }, "Could not load stale matcher claims");
+    res.status(503).json({ error: "Stale matcher claims could not be checked. Do not retry uncertain settlements." });
+  }
 });
 
 // ── GET /orders ───────────────────────────────────────────────────────────────
@@ -335,42 +357,28 @@ router.get("/orders", async (req, res) => {
       return;
     }
 
-    // ── Ownership proof (T005) ──────────────────────────────────────────────
-    // If `sig` + `nonce` are supplied, verify the caller owns this wallet.
-    // If REQUIRE_ORDER_READ_SIG=true, signature is mandatory for EVM wallets.
+    // Account history is private: require a short-lived ownership proof for
+    // every supported wallet type, independent of environment flags.
     const sig      = req.query.sig  as string | undefined;
     const sigNonce = req.query.nonce as string | undefined;
-    const isEvmWallet = /^0x[0-9a-fA-F]{40}$/.test(walletAddress);
-
-    if (sig && sigNonce) {
-      const challenge = _readChallenges.get(walletAddress.toLowerCase());
-      if (!challenge || challenge.nonce !== sigNonce || Date.now() > challenge.expiresAt) {
-        res.status(401).json({
-          error: "Invalid or expired ownership challenge. Request a fresh one via GET /orders/challenge.",
-        });
-        return;
-      }
-      if (isEvmWallet) {
-        try {
-          const message   = `OrahDEX order read authorization for ${walletAddress}\nnonce: ${sigNonce}`;
-          const recovered = await recoverMessageAddress({ message, signature: sig as `0x${string}` });
-          if (recovered.toLowerCase() !== walletAddress.toLowerCase()) {
-            res.status(401).json({ error: "Signature does not match wallet address." });
-            return;
-          }
-        } catch {
-          res.status(401).json({ error: "Invalid signature format." });
-          return;
-        }
-      }
-      // Challenge consumed — one-time use
-      _readChallenges.delete(walletAddress.toLowerCase());
-    } else if (process.env.REQUIRE_ORDER_READ_SIG === "true" && isEvmWallet) {
-      // Strict mode: enforce signature for EVM wallets
+    const expiresAt = Number(req.query.expiresAt);
+    if (!sig || !sigNonce || !Number.isSafeInteger(expiresAt)) {
       res.status(401).json({
-        error:        "Ownership proof required to read orders.",
-        instructions: "Call GET /orders/challenge?walletAddress=<addr> to get a nonce, sign it, then pass sig and nonce here.",
+        error: "Signed wallet ownership is required to read order history.",
+        instructions: "Request GET /orders/challenge, sign its message, and pass sig, nonce, and expiresAt.",
       });
+      return;
+    }
+    try {
+      verifyWalletReadProof({
+        walletAddress,
+        scope: "orders",
+        nonce: sigNonce,
+        expiresAt,
+        signature: sig,
+      });
+    } catch {
+      res.status(401).json({ error: "Invalid or expired wallet ownership proof." });
       return;
     }
 
@@ -477,7 +485,7 @@ router.post("/orders/sol-challenge", (req, res) => {
 // The canonical message is built server-side from the order parameters.
 // On match, a BSV OP_RETURN settlement transaction is generated and both orders
 // are marked filled with the txid.
-router.post("/orders", async (req, res) => {
+router.post("/orders", orderExposureLock, async (req, res) => {
   const releaseSettlementOwners: Array<() => void> = [];
   try {
     // Handler-level re-check of the Tranche 3B spot flag (the central
@@ -1388,19 +1396,26 @@ router.post("/orders", async (req, res) => {
         // valuation on partial rows, which over-counts — fail-closed.
         // A query failure yields "unknown", which the planner refuses
         // whenever aggregate caps are configured (pilot requires them).
-        let aggregatePriors: { incoming: string; maker: string; system: string } =
-          { incoming: "unknown", maker: "unknown", system: "unknown" };
+        let aggregatePriors: { incoming: string; maker: string; system: string; unknown: string } =
+          { incoming: "unknown", maker: "unknown", system: "unknown", unknown: "1" };
         try {
-          const { rows: aggRows } = await pool.query<{ incoming: string; maker: string; system: string }>(
+          const quoteAssetForExposure = symbol.split("/")[1] ?? "";
+          const { rows: aggRows } = await pool.query<{ incoming: string; maker: string; system: string; unknown: string }>(
             `SELECT
                COALESCE(SUM(total) FILTER (WHERE LOWER(wallet_address) = LOWER($1)), 0)::text AS incoming,
                COALESCE(SUM(total) FILTER (WHERE LOWER(wallet_address) = LOWER($2)), 0)::text AS maker,
-               COALESCE(SUM(total), 0)::text AS system
+               COALESCE(SUM(total), 0)::text AS system,
+               COUNT(*) FILTER (WHERE total IS NULL)::text AS unknown
              FROM orders
-             WHERE filled_quantity > 0 AND total IS NOT NULL`,
-            [body.walletAddress, match.walletAddress],
+             WHERE filled_quantity > 0
+               AND UPPER(split_part(symbol, '/', 2)) = UPPER($3)`,
+            [body.walletAddress, match.walletAddress, quoteAssetForExposure],
           );
-          if (aggRows[0]) aggregatePriors = aggRows[0];
+          if (aggRows[0]) {
+            aggregatePriors = Number(aggRows[0].unknown) > 0
+              ? { incoming: "unknown", maker: "unknown", system: "unknown", unknown: aggRows[0].unknown }
+              : aggRows[0];
+          }
         } catch (aggErr: any) {
           req.log.warn({ err: aggErr?.message }, "orders: aggregate exposure lookup failed — failing closed");
         }
@@ -3243,10 +3258,9 @@ router.post("/orders/recover-evm", async (req, res) => {
       const remainingQuantity = formatUnits(remainingRaw, 18);
       const filledQuantity = formatUnits(originalRaw - remainingRaw, 18);
       const price = formatUnits(priceRaw, 18);
-      const total = formatUnits(
-        mulDiv(originalRaw, priceRaw, 1_000_000_000_000_000_000n, "floor"),
-        18,
-      );
+      const total = originalRaw === remainingRaw
+        ? formatUnits(mulDiv(originalRaw, priceRaw, 1_000_000_000_000_000_000n, "floor"), 18)
+        : null;
       const symbol = `${baseSymbol}/${quoteSymbol}`;
       const fundingRef = `evm-order:1:${chainOrder.escrowAddress}:${chainOrder.orderKey}:${chainOrder.lockTxHash}`;
       const recoveredAt = new Date();

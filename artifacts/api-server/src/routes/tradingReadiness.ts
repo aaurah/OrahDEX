@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { and, eq, gt, like, ne, or } from "drizzle-orm";
-import { db } from "@workspace/db";
+import { db, pool } from "@workspace/db";
 import { marketsTable, ordersTable } from "@workspace/db/schema";
 import { BOT_ADDRESS } from "../lib/liquidityBot.js";
 import { EVM_CHAINS } from "../lib/evmHtlc.js";
@@ -16,7 +16,7 @@ import {
   evaluateEthereumOrderbookReadiness,
   resolvePairNetworkIdentity,
 } from "../lib/tradingReadinessPolicy.js";
-import { spotReadinessStatus, spotPilotDecision, pilotReadinessEligibility } from "../lib/spotTradingFlags.mjs";
+import { spotReadinessStatus, spotPilotDecision, pilotReadinessEligibility, parseSpotLimitConfig } from "../lib/spotTradingFlags.mjs";
 import { unverifiedMoneyPathStatus } from "../lib/unverifiedMoneyPaths.mjs";
 
 const router = Router();
@@ -251,6 +251,73 @@ router.get(["/trading/readiness", "/order-engine/status"], async (req, res) => {
       verifiedEthereumAssets: ethereumAssets,
     });
     const spotPilot = spotPilotDecision(process.env);
+    const aggregateCaps = parseSpotLimitConfig(process.env);
+    const aggregateHeadroom = await (async () => {
+      const walletAggregateCap = aggregateCaps.error ? null : aggregateCaps.maxWalletAggregateNotional;
+      const systemAggregateCap = aggregateCaps.error ? null : aggregateCaps.maxSystemAggregateNotional;
+      try {
+        const { rows } = await pool.query<{
+          system_headroom: string | null;
+          system_unknown: number;
+          wallet_headroom: string | null;
+          wallet_unknown: number;
+        }>(
+          `SELECT
+             CASE WHEN $2::numeric IS NULL OR COUNT(*) FILTER (
+               WHERE filled_quantity::numeric > 0
+                 AND (total IS NULL OR id LIKE 'evm-recovered:%')
+             ) > 0 THEN NULL
+             ELSE GREATEST($2::numeric - COALESCE(SUM(total::numeric) FILTER (
+               WHERE filled_quantity::numeric > 0
+             ), 0), 0)::text END AS system_headroom,
+             COUNT(*) FILTER (
+               WHERE filled_quantity::numeric > 0
+                 AND (total IS NULL OR id LIKE 'evm-recovered:%')
+             )::int AS system_unknown,
+             CASE WHEN $3::numeric IS NULL OR $4::text IS NULL OR COUNT(*) FILTER (
+               WHERE lower(wallet_address) = lower($4)
+                 AND filled_quantity::numeric > 0
+                 AND (total IS NULL OR id LIKE 'evm-recovered:%')
+             ) > 0 THEN NULL
+             ELSE GREATEST($3::numeric - COALESCE(SUM(total::numeric) FILTER (
+               WHERE lower(wallet_address) = lower($4)
+                 AND filled_quantity::numeric > 0
+             ), 0), 0)::text END AS wallet_headroom,
+             COUNT(*) FILTER (
+               WHERE lower(wallet_address) = lower($4)
+                 AND filled_quantity::numeric > 0
+                 AND (total IS NULL OR id LIKE 'evm-recovered:%')
+             )::int AS wallet_unknown
+           FROM orders
+           WHERE funding_ref LIKE 'evm-order:1:%'
+             AND upper(split_part(symbol, '/', 2)) = upper($1)`,
+          [quote, systemAggregateCap, walletAggregateCap, walletAddress],
+        );
+        const row = rows[0];
+        return {
+          quoteAsset: quote,
+          snapshotOnly: true,
+          system: {
+            cap: systemAggregateCap,
+            headroom: row?.system_headroom ?? null,
+            reliable: systemAggregateCap !== null && Number(row?.system_unknown ?? 0) === 0,
+          },
+          wallet: {
+            cap: walletAggregateCap,
+            headroom: row?.wallet_headroom ?? null,
+            reliable: Boolean(walletAddress) && walletAggregateCap !== null &&
+              Number(row?.wallet_unknown ?? 0) === 0,
+          },
+        };
+      } catch {
+        return {
+          quoteAsset: quote,
+          snapshotOnly: true,
+          system: { cap: systemAggregateCap, headroom: null, reliable: false },
+          wallet: { cap: walletAggregateCap, headroom: null, reliable: false },
+        };
+      }
+    })();
     const pilotEligibility = pilotReadinessEligibility(
       { symbol, walletAddress },
       process.env,
@@ -346,6 +413,7 @@ router.get(["/trading/readiness", "/order-engine/status"], async (req, res) => {
       // Re-audit 15 A1 hard-disabled surfaces (env cannot re-enable).
       unverifiedPaths: unverifiedMoneyPathStatus(process.env),
       spotPilot,
+      aggregateHeadroom,
       activation: {
         matcherEnabled,
         escrowEnabled,
@@ -407,6 +475,11 @@ router.get(["/trading/readiness", "/order-engine/status"], async (req, res) => {
           reason: providerMarket
             ? "Provider quotes may be shown for comparison, but provider swap execution is hard-disabled and is not executable orderbook depth."
             : "Provider swap execution is hard-disabled; quotes and existing-order status do not create executable depth.",
+        },
+        bridgeExecution: {
+          available: false,
+          quoteOnly: true,
+          reason: "Bridge quotes remain display-only; transaction construction and signing are unavailable.",
         },
         crossChainOrderbook: {
           available: false,

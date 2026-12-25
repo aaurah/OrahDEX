@@ -24,6 +24,30 @@ import {
 import { toAtomicAmount } from "../lib/exactTokenAmount.js";
 
 const router = Router();
+
+function quoteOnlyDisplay(quote: Awaited<ReturnType<typeof getLifiQuote>>) {
+  if (!quote) return null;
+  return {
+    id: quote.id,
+    tool: quote.tool,
+    toolDetails: quote.toolDetails,
+    fromChain: quote.fromChain,
+    toChain: quote.toChain,
+    fromSymbol: quote.fromSymbol,
+    toSymbol: quote.toSymbol,
+    fromAmount: quote.fromAmount,
+    fromAmountAtomic: quote.fromAmountAtomic,
+    toAmount: quote.toAmount,
+    toAmountMin: quote.toAmountMin,
+    gasCostUsd: quote.gasCostUsd,
+    feeCostUsd: quote.feeCostUsd,
+    executionTime: quote.executionTime,
+    steps: quote.steps,
+    quoteOnly: true,
+    canExecute: false,
+    executionReady: false,
+  };
+}
 function validAmount(amount: string, decimals: number): boolean {
   if (amount.length > 110 || !/^(0|[1-9]\d*)(?:\.\d+)?$/.test(amount)) return false;
   try { toAtomicAmount(amount, decimals); return true; } catch { return false; }
@@ -74,14 +98,14 @@ router.get("/lifi/quote", async (req, res) => {
     }
 
     res.json({
-      ...quote,
+      ...quoteOnlyDisplay(quote),
       source: "lifi",
-      executionType: "onchain",
+      executionType: "quote_only",
       fromChain: fromToken.chain,
       toChain: toToken.chain,
       quoteOnly: true,
       executionVerified: false,
-      note: "A provider quote is not settlement confirmation. Wallet authorization, live route validation, approvals and transaction execution remain required.",
+      note: "Comparison estimate only. Transaction calldata and approval instructions are not returned.",
     });
   } catch (err: any) {
     res.status(502).json({ error: "LI.FI API unavailable", detail: err?.message });
@@ -116,13 +140,13 @@ router.get("/lifi/routes", async (req, res) => {
     });
 
     res.json({
-      routes,
+      routes: routes.map(quoteOnlyDisplay).filter(Boolean),
       count:         routes.length,
       fromSymbol,
       toSymbol,
       fromAmount:    Number(amtRaw),
       source:        "lifi",
-      executionType: "onchain",
+      executionType: "quote_only",
       quoteOnly: true,
       executionVerified: false,
       fromChain: fromToken.chain,

@@ -4,12 +4,13 @@ import { readFile } from "node:fs/promises";
 import { spotPilotDecision, evaluateOrderLimits, escrowPilotAdmission } from "../src/lib/spotTradingFlags.mjs";
 
 const wallet = "0x" + "1".repeat(40);
+const wallet2 = "0x" + "2".repeat(40);
 const approved = {
   TRADING_ENABLED: "true", TRADING_KILL_SWITCH: "false",
   EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED: "true",
   SPOT_MAX_ORDER_NOTIONAL: "50", SPOT_MAX_WALLET_AGGREGATE_NOTIONAL: "200",
   SPOT_MAX_SYSTEM_AGGREGATE_NOTIONAL: "1000", SPOT_TRADING_PAIR_ALLOWLIST: "A8/ETH",
-  SPOT_TRADING_USER_ALLOWLIST: wallet,
+  SPOT_TRADING_USER_ALLOWLIST: `${wallet},${wallet2}`,
 };
 test("spot pilot requires explicit approval, finite cap, both allowlists and no ledger flags", () => {
   assert.equal(spotPilotDecision(approved).allowed, true);

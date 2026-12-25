@@ -360,6 +360,7 @@ test("R20-3 recovery discovery and activation are both trading-gated", () => {
 
 test("R20-1 pilot readiness eligibility is pair- and wallet-bound without echoing allowlists", () => {
   const owner = "0x" + "1".repeat(40);
+  const counterparty = "0x" + "2".repeat(40);
   const env = {
     TRADING_ENABLED: "true",
     TRADING_KILL_SWITCH: "false",
@@ -370,15 +371,16 @@ test("R20-1 pilot readiness eligibility is pair- and wallet-bound without echoin
     SPOT_MAX_WALLET_AGGREGATE_NOTIONAL: "0.05",
     SPOT_MAX_SYSTEM_AGGREGATE_NOTIONAL: "0.05",
     SPOT_TRADING_PAIR_ALLOWLIST: "A8/ETH",
-    SPOT_TRADING_USER_ALLOWLIST: owner,
+    SPOT_TRADING_USER_ALLOWLIST: `${owner},${counterparty}`,
   };
   assert.deepEqual(pilotReadinessEligibility({ symbol: "A8/ETH", walletAddress: owner.toUpperCase().replace("0X", "0x") }, env), {
     pilotAllowed: true, pairAllowed: true, walletAllowed: true, code: null, error: null,
+    counterpartyWarning: null,
   });
   assert.equal(pilotReadinessEligibility({ symbol: "A8/ETH" }, env).code, "PILOT_WALLET_REQUIRED");
   assert.equal(pilotReadinessEligibility({ symbol: "A8/ETH" }, env).walletAllowed, null);
   assert.equal(pilotReadinessEligibility({ symbol: "BTC/ETH", walletAddress: owner }, env).code, "PAIR_NOT_IN_ROLLOUT");
-  assert.equal(pilotReadinessEligibility({ symbol: "A8/ETH", walletAddress: "0x" + "2".repeat(40) }, env).code, "USER_NOT_IN_ROLLOUT");
+  assert.equal(pilotReadinessEligibility({ symbol: "A8/ETH", walletAddress: "0x" + "3".repeat(40) }, env).code, "USER_NOT_IN_ROLLOUT");
   for (const patch of [
     { TRADING_KILL_SWITCH: "true" }, { TRADING_ENABLED: "false" },
     { EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED: "false" },

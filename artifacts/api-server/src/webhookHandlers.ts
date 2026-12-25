@@ -24,6 +24,7 @@ import { STRIPE_API_VERSION } from "./lib/stripeVersion.js";
 import { classifyProviderFailure, claimAndRunStripeFulfillment } from "./lib/stripeFulfillmentCore.js";
 import { stripeFulfillmentStore } from "./lib/stripeFulfillmentRepository.js";
 import { ensureStripeOrdersSchema } from "./lib/stripeOrdersSchema.js";
+import { executionSurfaceUnavailable } from "./lib/executionSurfacePolicy.mjs";
 
 // LE_COIN_NETWORK is imported from lib/leCoinNetwork.ts (single source-of-truth)
 
@@ -38,6 +39,15 @@ export async function fulfillOrder(
     retryRejected?: boolean;
   } = {},
 ) {
+  const fulfillmentUnavailable = executionSurfaceUnavailable("stripeProviderFulfillment");
+  if (!fulfillmentUnavailable.available) {
+    return {
+      action: "review" as const,
+      orderId,
+      attemptId: "not-created",
+      detail: fulfillmentUnavailable.error,
+    };
+  }
   await ensureStripeOrdersSchema();
   if (!paymentIntentId || !orderId || !Number.isSafeInteger(paidAmountCents) || paidAmountCents <= 0) {
     logger.warn({ orderId, paymentIntentId }, "Fulfillment: invalid payment or order identity");
@@ -292,12 +302,70 @@ export class WebhookHandlers {
 
     if (event.type === "payment_intent.succeeded") {
       const pi       = event.data.object as Stripe.PaymentIntent;
-      const orderId = pi.metadata?.orderId ?? "";
-      if (!event.id) throw new Error("Stripe event id is required for fulfillment idempotency.");
-      await fulfillOrder(pi.id, orderId, pi.amount, {
-        eventId: event.id,
-        source: "stripe_webhook",
-      });
+      await pool.query(
+        `UPDATE crypto_orders
+            SET status = 'paid_review',
+                fulfillment_state = 'review',
+                fulfillment_event_id = COALESCE($2, fulfillment_event_id),
+                error_message = $3,
+                updated_at = NOW()
+          WHERE stripe_payment_intent_id = $1
+            AND status NOT IN ('refund_pending', 'refunded', 'disputed', 'refund_review', 'dispute_review')`,
+        [pi.id, event.id ?? null, executionSurfaceUnavailable("stripeProviderFulfillment").error],
+      );
+      logger.warn({ paymentIntentId: pi.id }, "Stripe payment recorded for manual review; provider fulfillment is disabled");
+      return;
+    }
+
+    if (event.type === "charge.refunded" || event.type === "charge.dispute.created") {
+      const paymentEvent = event.data.object as Stripe.Charge | Stripe.Dispute;
+      const paymentIntent = paymentEvent.payment_intent;
+      const paymentIntentId = typeof paymentIntent === "string"
+        ? paymentIntent
+        : paymentIntent?.id;
+      if (!paymentIntentId) {
+        logger.warn({ eventId: event.id, type: event.type }, "Stripe refund or dispute has no payment intent to reconcile");
+        return;
+      }
+      const disputed = event.type === "charge.dispute.created";
+      const reviewStatus = disputed ? "dispute_review" : "refund_review";
+      const finalStatus = disputed ? "disputed" : "refunded";
+      await pool.query(
+        `UPDATE crypto_orders
+            SET status = CASE
+                  WHEN le_transaction_id IS NOT NULL OR ss_transaction_id IS NOT NULL THEN $2
+                  ELSE $3
+                END,
+                fulfillment_state = 'review',
+                fulfillment_event_id = COALESCE($4, fulfillment_event_id),
+                error_message = $5,
+                updated_at = NOW()
+          WHERE stripe_payment_intent_id = $1
+            AND status NOT IN ('refunded', 'disputed')`,
+        [
+          paymentIntentId,
+          reviewStatus,
+          finalStatus,
+          event.id ?? null,
+          disputed
+            ? "Stripe dispute received; reconcile payment and any provider activity."
+            : "Stripe refund received; reconcile payment and any provider activity.",
+        ],
+      );
+      return;
+    }
+
+    if (event.type === "payment_intent.payment_failed") {
+      const pi = event.data.object as Stripe.PaymentIntent;
+      await pool.query(
+        `UPDATE crypto_orders
+            SET status = 'failed', fulfillment_state = 'review',
+                fulfillment_event_id = COALESCE($2, fulfillment_event_id),
+                updated_at = NOW()
+          WHERE stripe_payment_intent_id = $1
+            AND status NOT IN ('refund_pending', 'refunded', 'disputed', 'refund_review', 'dispute_review')`,
+        [pi.id, event.id ?? null],
+      );
     }
   }
 }

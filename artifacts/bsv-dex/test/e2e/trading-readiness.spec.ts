@@ -88,6 +88,7 @@ async function installMocks(
         if (["eth_accounts", "eth_chainId", "eth_requestAccounts"].includes(method)) {
           return method === "eth_chainId" ? `0x${chainId.toString(16)}` : [address];
         }
+        if (method === "personal_sign") return `0x${"11".repeat(65)}`;
         const callData = String((params?.[0] as { data?: string } | undefined)?.data ?? "").toLowerCase();
         if (method === "eth_getBalance") return lowGas ? "0x5af3107a4000" : "0xde0b6b3a7640000";
         if (method === "eth_call") {
@@ -101,7 +102,7 @@ async function installMocks(
         if (method === "eth_maxPriorityFeePerGas") return "0x59682f00";
         if (method === "eth_blockNumber") return "0x1";
         if (method === "eth_getTransactionCount") return "0x0";
-        if (/sign|send|switchEthereumChain/i.test(method)) {
+        if (/^(eth_sendTransaction|eth_sendRawTransaction|eth_signTransaction|eth_signTypedData.*|wallet_switchEthereumChain)$/i.test(method)) {
           target.__walletForbiddenMethods?.push(method);
         }
         throw new Error(`Blocked wallet method in integration test: ${method}`);
@@ -120,6 +121,16 @@ async function installMocks(
     await route.fulfill({
       contentType: "application/json",
       body: JSON.stringify(readiness(options.flags ?? readyFlags)),
+    });
+  });
+  await page.route("**/api/account/read-challenge?**", async (route) => {
+    await route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({
+        message: "OrahDEX test-only account read challenge",
+        nonce: "test-read-nonce",
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      }),
     });
   });
   await page.route("**/api/orders/evm-settlement/config", async (route) => {
@@ -247,6 +258,7 @@ async function installMocks(
     const pathname = new URL(route.request().url()).pathname;
     if (
       pathname.endsWith("/trading/readiness") ||
+      pathname.endsWith("/account/read-challenge") ||
       pathname.endsWith("/orders/evm-settlement/config") ||
       pathname.endsWith("/orders") ||
       pathname.includes("/rpc/") ||
@@ -258,7 +270,7 @@ async function installMocks(
   });
   return {
     rpcMethods,
-    async expectNoWalletSigning() {
+    async expectNoTransactionSigning() {
       await expect.poll(async () => page.evaluate(() =>
         (window as typeof window & { __walletForbiddenMethods?: string[] }).__walletForbiddenMethods ?? [],
       )).toEqual([]);
@@ -302,7 +314,7 @@ for (const view of ["mobile", "desktop"]) {
     await expect(max).toBeEnabled({ timeout: 15_000 });
     await expect(submit).toBeEnabled({ timeout: 15_000 });
     await expect(page.getByText(/Wallet [Bb]alance · [Tt]rading [Pp]aused/)).toHaveCount(0);
-    await mocks.expectNoWalletSigning();
+    await mocks.expectNoTransactionSigning();
   });
 }
 
@@ -321,7 +333,7 @@ test.describe("desktop Trade order form", () => {
     await expect(page.getByTestId("order-submit-btn")).toBeEnabled({ timeout: 5_000 });
     await page.getByTestId("order-side-buy").click();
     await expect(page.getByTestId("order-submit-btn")).toBeEnabled({ timeout: 5_000 });
-    await mocks.expectNoWalletSigning();
+    await mocks.expectNoTransactionSigning();
   });
 
   for (const flag of Object.keys(readyFlags) as (keyof typeof readyFlags)[]) {
@@ -333,7 +345,7 @@ test.describe("desktop Trade order form", () => {
       await expect(page.getByTestId("status-wallet-orderbook-unavailable")).toBeVisible({ timeout: 5_000 });
       await expect(page.getByText(flag === "relayerGasReady" ? /Trading Paused/ : /View Only/)).toBeVisible({ timeout: 5_000 });
       await expect(page.getByTestId("order-submit-btn")).toBeDisabled({ timeout: 5_000 });
-      await mocks.expectNoWalletSigning();
+      await mocks.expectNoTransactionSigning();
     });
   }
 
@@ -342,7 +354,7 @@ test.describe("desktop Trade order form", () => {
     await page.goto("/test/e2e/fixture.html?view=desktop&chain=56", { waitUntil: "domcontentloaded" });
     await expect(page.getByTestId("status-ethereum-wallet-wrong-chain")).toBeVisible({ timeout: 5_000 });
     await expect(page.getByTestId("order-submit-btn")).toBeDisabled({ timeout: 5_000 });
-    await mocks.expectNoWalletSigning();
+    await mocks.expectNoTransactionSigning();
   });
 
   test("low ETH disables Sell with the exact warning but leaves MIN/MAX enabled", async ({ page }) => {
@@ -359,7 +371,7 @@ test.describe("desktop Trade order form", () => {
     await expect(page.getByTestId("order-amount-75")).toBeEnabled();
     await expect(page.getByTestId("order-amount-max")).toBeEnabled();
     await expect(page.getByTestId("order-submit-btn")).toBeDisabled();
-    await mocks.expectNoWalletSigning();
+    await mocks.expectNoTransactionSigning();
   });
 });
 
@@ -382,7 +394,7 @@ test.describe("mobile Trade order form", () => {
     await expect(page.getByTestId("status-pair-network")).toBeVisible({ timeout: 5_000 });
     await page.getByTestId("trade-amount-input").fill("1");
     await expect(page.getByTestId("mobile-order-submit")).toBeDisabled();
-    await mocks.expectNoWalletSigning();
+    await mocks.expectNoTransactionSigning();
   });
 
   test("ready route enables wallet balance, amount shortcuts, and Sell", async ({ page }) => {
@@ -401,7 +413,7 @@ test.describe("mobile Trade order form", () => {
     await expect(page.getByTestId("order-form-sheet")).toBeVisible();
     await page.getByTestId("trade-amount-input").fill("1");
     await expect(page.getByTestId("mobile-order-submit")).toBeEnabled({ timeout: 5_000 });
-    await mocks.expectNoWalletSigning();
+    await mocks.expectNoTransactionSigning();
   });
 
   test("low ETH disables a new Sell but preserves open-order cancellation", async ({ page }) => {
@@ -421,7 +433,7 @@ test.describe("mobile Trade order form", () => {
     await page.getByTestId("close-order-form").click();
     await page.getByRole("button", { name: /My Orders/ }).click();
     await expect(page.getByRole("button", { name: "Cancel", exact: true })).toBeEnabled({ timeout: 5_000 });
-    await mocks.expectNoWalletSigning();
+    await mocks.expectNoTransactionSigning();
   });
 
   for (const flag of Object.keys(readyFlags) as (keyof typeof readyFlags)[]) {
@@ -441,7 +453,7 @@ test.describe("mobile Trade order form", () => {
         await page.getByRole("button", { name: /My Orders/ }).click();
         await expect(page.getByRole("button", { name: "Cancel", exact: true })).toBeEnabled({ timeout: 5_000 });
       }
-      await mocks.expectNoWalletSigning();
+      await mocks.expectNoTransactionSigning();
     });
   }
 
@@ -451,6 +463,6 @@ test.describe("mobile Trade order form", () => {
     await openMobileSellForm(page);
     await expect(page.getByTestId("status-ethereum-wallet-wrong-chain")).toBeVisible({ timeout: 5_000 });
     await expect(page.getByTestId("mobile-order-submit")).toBeDisabled({ timeout: 5_000 });
-    await mocks.expectNoWalletSigning();
+    await mocks.expectNoTransactionSigning();
   });
 });
