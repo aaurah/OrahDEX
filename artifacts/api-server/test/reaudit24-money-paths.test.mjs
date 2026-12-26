@@ -138,3 +138,12 @@ test("LetsExchange status reads one exact provider and do not mutate local swap 
   assert.match(statusRoute, /normalizeStatus\(String\(result\.status/);
   assert.doesNotMatch(statusRoute, /db\.update|recordBridgeFee|for \(const venue/);
 });
+
+test("Stripe delete challenge resource is issuable by wallet-request route", async () => {
+  const index = await read("../src/routes/index.ts");
+  const challengeRoute = index.slice(
+    index.indexOf('router.post("/wallet-request/challenge"'),
+    index.indexOf('router.get("/notifications"'),
+  );
+  assert.match(challengeRoute, /"stripe-order-delete"/);
+});

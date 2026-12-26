@@ -763,8 +763,7 @@ export function pilotReadinessEligibility({ symbol, walletAddress } = {}, env = 
 
 /**
  * Escrow-only pilot admission for one order. These are order parameters,
- * not credentials: admission additionally requires the signed order and
- * on-chain escrow lock verification in the route, so supplying conforming
+ * not credentials: admission additionally requires on-chain escrow lock verification in the route, so supplying conforming
  * parameters cannot bypass authentication or funding proof.
  */
 export function escrowPilotAdmission({ walletSourceClaim, isEvmAddress, orderType, chainId, hasLockTxHash } = {}) {
@@ -776,5 +775,5 @@ export function escrowPilotAdmission({ walletSourceClaim, isEvmAddress, orderTyp
     hasLockTxHash === true;
   return allowed
     ? { allowed: true, code: null, error: null }
-    : { allowed: false, code: "SPOT_ESCROW_ONLY", error: "Only signed Ethereum mainnet escrow-backed limit orders are available in this pilot." };
+    : { allowed: false, code: "SPOT_ESCROW_ONLY", error: "Only Ethereum mainnet escrow-backed limit orders are available in this pilot." };
 }

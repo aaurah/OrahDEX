@@ -36,7 +36,7 @@ function requireDepositReadProof(
   const nonce = typeof req.query.nonce === "string" ? req.query.nonce : "";
   const expiresAt = Number(req.query.expiresAt);
   try {
-    if (!signature || !nonce || !Number.isSafeInteger(expiresAt)) throw new Error("missing proof");
+    // Unconditional: verifyWalletReadProof rejects missing/invalid fields.
     verifyWalletReadProof({ walletAddress, scope, nonce, expiresAt, signature });
     return true;
   } catch {

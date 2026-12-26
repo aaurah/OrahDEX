@@ -381,7 +381,7 @@ test("source contract: new scope is explicitly allowed, receipt uses an allowlis
   const index = await readFile(new URL("../src/routes/index.ts", import.meta.url), "utf8");
   const route = await readFile(new URL("../src/routes/tradeExecution.ts", import.meta.url), "utf8");
   const tracker = await readFile(new URL("../../bsv-dex/src/components/trading/TradeExecutionTracker.tsx", import.meta.url), "utf8");
-  assert.match(index, /"personal-api-keys", "trade-execution-events", "financial-action", "connect-session", "internal-wallet"\]\.includes/);
+  assert.match(index, /"personal-api-keys", "trade-execution-events", "financial-action", "connect-session", "internal-wallet", "stripe-order-delete"\]\.includes/);
   assert.match(route, /events: rows\.map\(safeEvent\)/);
   assert.doesNotMatch(route, /signedTx:|secret:|privateKey:|redeemScript:/);
   assert.match(tracker, /Authorization: `Bearer \$\{accessToken\}`/);
