@@ -84,7 +84,7 @@ test("invalid offsets and missing wallets are rejected before any database reads
     const f = fixture(); assert.equal((await f.request({ walletAddress: wallet, ...validProof, offset })).code, 400);
     assert.equal(f.queries.length, 0);
   }
-  const f = fixture(); assert.equal((await f.request({})).code, 400);
+  const f = fixture(); assert.equal((await f.request({})).code, 401); assert.equal(f.queries.length, 0);
 });
 test("pagination never bypasses required wallet ownership proof", async () => {
   const f = fixture(true);

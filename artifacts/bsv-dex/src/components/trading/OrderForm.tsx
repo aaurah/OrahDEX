@@ -40,6 +40,7 @@ import { getWalletReadQuery } from "@/lib/walletReadProof";
 import { useEscrowLocks } from "@/hooks/useEscrowLocks";
 import { getViemAccountForAddress } from "@/lib/walletSigner";
 import { buildOrderIntentMessage, signWalletMessage } from "@/lib/tradeAuth";
+import { trimOrderQuantity } from "@/lib/eip5792Batch.mjs";
 import { formatExactOrderAmount, isPositiveOrderAmount, subtractExactOrderAmounts } from "@/lib/orderAmountDisplay";
 import {
   CHAIN_DISPLAY, ADDRESS_PLACEHOLDERS,
@@ -846,12 +847,12 @@ export function OrderForm({
         } else {
           toast({
             title: "Order Open",
-            description: `${fillProgressCopy} ${side.toUpperCase()} ${orderQtyText} ${base} @ $${price} · waiting for match`,
+            description: `${fillProgressCopy} ${side.toUpperCase()} ${trimOrderQuantity(orderQtyText)} ${base} @ ${formatPrice(parseFloat(price))} ${quote} · waiting for match`,
           });
           addNotification({
             type: "order_placed",
             title: `${side.toUpperCase()} Order Placed`,
-            body: `${fillProgressCopy} ${orderQtyText} ${base} @ $${price || "market"} · open, waiting for match`,
+            body: price ? `${fillProgressCopy} ${trimOrderQuantity(orderQtyText)} ${base} @ ${formatPrice(parseFloat(price))} ${quote} · open, waiting for match` : `${fillProgressCopy} ${trimOrderQuantity(orderQtyText)} ${base} · open, waiting for match`,
             pair: symbol,
             side: side as "buy" | "sell",
           });
@@ -1095,55 +1096,58 @@ export function OrderForm({
       orderNonce  = Array.from(nonceBytes).map(b => b.toString(16).padStart(2, "0")).join("");
       orderExpiry = String(Math.floor(Date.now() / 1000) + 5 * 60);
 
-      const timeInForce = type === "market" ? "IOC" : "GTC";
-      const orderMsg = buildOrderIntentMessage({
-        walletAddress: address,
-        symbol,
-        side,
-          quantity: walletOrderbookAvailable ? orderAmountText : parseFloat(amount).toString(),
-        type,
-          price: type !== "market"
-            ? walletOrderbookAvailable ? orderLimitPriceText : parseFloat(price).toString()
-            : "",
-        stopPrice: type === "stop" ? parseFloat(stopPrice).toString() : "",
-        chainId: isEvm && chainId ? String(chainId) : "",
-        timeInForce,
-        nonce: orderNonce,
-        expiry: orderExpiry,
-      });
+      // Verified escrow lock replaces redundant personal_sign (API verifies
+      // maker/pair/side/amounts/price/expiry/nonce from the confirmed lock).
+      if (!walletOrderbookAvailable) {
+        const timeInForce = type === "market" ? "IOC" : "GTC";
+        const orderMsg = buildOrderIntentMessage({
+          walletAddress: address,
+          symbol,
+          side,
+            quantity: walletOrderbookAvailable ? orderAmountText : parseFloat(amount).toString(),
+          type,
+            price: type !== "market"
+              ? walletOrderbookAvailable ? orderLimitPriceText : parseFloat(price).toString()
+              : "",
+          stopPrice: type === "stop" ? parseFloat(stopPrice).toString() : "",
+          chainId: isEvm && chainId ? String(chainId) : "",
+          timeInForce,
+          nonce: orderNonce,
+          expiry: orderExpiry,
+        });
 
-      try {
-        setSigningOrder(true);
-        if (isOrahWallet) {
-          // Self-custody Orah wallet: sign with the in-app key (PIN/passkey unlock)
-          const account = await getViemAccountForAddress(address!, {
-            title:    "Authorize trade",
-            subtitle: `${side.toUpperCase()} ${amount} ${base} on ${symbol}`,
-          });
-          evmSignature = await account.signMessage!({ message: orderMsg });
-        } else {
-          // Sign only through the selected connection that still exposes this
-          // exact account; never prompt a different injected wallet as fallback.
-          evmSignature = await signWalletMessage(
-            address!,
-            provider ?? undefined,
-            orderMsg,
-            async ({ message }) => signMessageAsync({ message }),
-          );
+        try {
+          setSigningOrder(true);
+          if (isOrahWallet) {
+            const account = await getViemAccountForAddress(address!, {
+              title:    "Authorize trade",
+              subtitle: `${side.toUpperCase()} ${amount} ${base} on ${symbol}`,
+            });
+            evmSignature = await account.signMessage!({ message: orderMsg });
+          } else {
+            // Non-escrow paths only: sign through the selected connection
+            // that still exposes this exact account; never prompt another
+            // injected wallet as fallback. Escrow orders skip this prompt.
+            evmSignature = await signWalletMessage(
+              address!,
+              provider ?? undefined,
+              orderMsg,
+              async ({ message }) => signMessageAsync({ message }),
+            );
+          }
+        } catch (signErr: any) {
+          const code = signErr?.code;
+          const msg: string = signErr?.message ?? "";
+          if (code === 4001 || code === "ACTION_REJECTED" ||
+              msg.includes("rejected") || msg.includes("denied") || msg.includes("cancel")) {
+            toast({ title: "Signature rejected", description: "You must sign the order to proceed.", variant: "destructive" });
+          } else {
+            toast({ title: "Signing failed", description: msg || "Could not sign the order.", variant: "destructive" });
+          }
+          return;
+        } finally {
+          setSigningOrder(false);
         }
-      } catch (signErr: any) {
-        setSigningOrder(false);
-        const code = signErr?.code;
-        const msg: string = signErr?.message ?? "";
-        if (code === 4001 || code === "ACTION_REJECTED" ||
-            msg.includes("rejected") || msg.includes("denied") || msg.includes("cancel")) {
-          toast({ title: "Signature rejected", description: "You must sign the order to proceed.", variant: "destructive" });
-        } else {
-          toast({ title: "Signing failed", description: msg || "Could not sign the order.", variant: "destructive" });
-        }
-        return;
-      } finally {
-        setSigningOrder(false);
       }
     }
 
@@ -1163,12 +1167,15 @@ export function OrderForm({
         if (isCloudflareOrderbook) {
           await verifyCloudflareOrderbookBeforeLock(API_BASE, symbol, walletChainId, evmOrderbookConfigQuery.data!);
         }
-        const pilotPreflight = await fetch(`${API_BASE}/orders/spot-pilot-preflight`, {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ symbol, walletAddress: address, quantity: orderAmountText, price: orderLimitPriceText, chainId: 1, type: "limit" }),
-        });
-        const pilotResult = await pilotPreflight.json().catch(() => null);
-        if (!pilotPreflight.ok || pilotResult?.ok !== true) throw new Error(pilotResult?.error ?? "Spot pilot preflight failed; no escrow lock was sent.");
+        const runPilotPreflight = async () => {
+          const pilotPreflight = await fetch(`${API_BASE}/orders/spot-pilot-preflight`, {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ symbol, walletAddress: address, quantity: orderAmountText, price: orderLimitPriceText, chainId: 1, type: "limit" }),
+          });
+          const pilotResult = await pilotPreflight.json().catch(() => null);
+          if (!pilotPreflight.ok || pilotResult?.ok !== true) throw new Error(pilotResult?.error ?? "Spot pilot preflight failed; no escrow lock was sent.");
+        };
+        await runPilotPreflight();
         const lock = await lockOrderbookOrder({
           escrowAddress,
           nonce: orderNonce,
@@ -1183,6 +1190,7 @@ export function OrderForm({
           isOrahWallet,
           provider: provider ?? undefined,
           onStage: setEscrowStage,
+          beforeLock: runPilotPreflight,
           onSubmitted: (transaction) => {
             const pending: PendingOrderbookTx = {
               ...transaction,
@@ -1246,9 +1254,9 @@ export function OrderForm({
           autoBorrow,
           // EVM signature + matching nonce/expiry — server reconstructs the same
           // canonical message and recovers the signer to verify ownership
-          evmSignature,
+          evmSignature: walletOrderbookAvailable ? undefined : evmSignature,
           nonce:  orderNonce,
-          expiry: orderExpiry,
+          expiry: walletOrderbookAvailable ? undefined : orderExpiry,
           chainId: isEvm ? chainId : undefined,
           orderbookLockTxHash,
           orderbookExpiresAt,

@@ -10,7 +10,10 @@ const compile = source => ts.transpileModule(source, {
 const wallet = `0x${"a".repeat(40)}`, other = `0x${"b".repeat(40)}`;
 function load(fetch = () => { throw Error("Unexpected fetch"); }) {
   const exports = {};
-  vm.runInNewContext(compile(source), { exports, URLSearchParams, fetch, require: () => ({ API_BASE: "/api" }) });
+  vm.runInNewContext(compile(source), { exports, URLSearchParams, fetch, require: name =>
+    name.includes("walletReadProof")
+      ? { getWalletReadProof: async () => ({ sig: "0xsig", nonce: "test-nonce", expiresAt: 9999999999 }) }
+      : { API_BASE: "/api" } });
   return exports;
 }
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -55,8 +58,8 @@ test("pages request all pairs, bounded limits and accurate total counts beyond t
     assert.equal(options.cache, "no-store");
     return response([order(String(requests), "A8/ETH")], 301, 27);
   });
-  const first = await api.fetchWalletOrderPage([wallet], "A8/ETH", 0);
-  const next = await api.fetchWalletOrderPage([wallet], "A8/ETH", 200);
+  const first = await api.fetchWalletOrderPage([wallet], "A8/ETH", 0, undefined, async () => "0xsig");
+  const next = await api.fetchWalletOrderPage([wallet], "A8/ETH", 200, undefined, async () => "0xsig");
   assert.equal(first.total, 301);
   assert.equal(first.active, 27);
   assert.equal(first.more, true);
@@ -65,9 +68,9 @@ test("pages request all pairs, bounded limits and accurate total counts beyond t
 });
 test("a complete final page and an empty wallet do not offer endless loading", async () => {
   const first = load(async () => response([order("last", "BTC/USDT")], 201, 1));
-  assert.equal((await first.fetchWalletOrderPage([wallet], "A8/ETH", 200)).more, false);
+  assert.equal((await first.fetchWalletOrderPage([wallet], "A8/ETH", 200, undefined, async () => "0xsig")).more, false);
   const empty = load(async () => response([], 0, 0));
-  const page = await empty.fetchWalletOrderPage([wallet], "A8/ETH", 0);
+  const page = await empty.fetchWalletOrderPage([wallet], "A8/ETH", 0, undefined, async () => "0xsig");
   assert.equal(page.total, 0); assert.equal(page.more, false);
 });
 test("alternate wallets retain individual owners and totals without mixing ownership", async () => {
@@ -75,14 +78,14 @@ test("alternate wallets retain individual owners and totals without mixing owner
     const requested = new URL(url, "https://fixture.invalid").searchParams.get("walletAddress");
     return response([{ ...order(requested, "A8/ETH"), walletAddress: requested }], requested === wallet ? 5 : 9, 2);
   });
-  const page = await api.fetchWalletOrderPage([wallet, other], "A8/ETH", 0);
+  const page = await api.fetchWalletOrderPage([wallet, other], "A8/ETH", 0, undefined, async () => "0xsig");
   assert.equal(page.total, 14); assert.equal(page.active, 4);
   assert.deepEqual(plain(page.orders).map(o => o.ownerWalletAddress), [wallet, other]);
 });
 test("outages, missing totals and foreign wallet rows fail explicitly rather than appearing as zero orders", async () => {
-  await assert.rejects(() => load(async () => ({ ok: false, status: 503 })).fetchWalletOrderPage([wallet], "A8/ETH", 0), /503/);
-  await assert.rejects(() => load(async () => ({ ...response([]), headers: new Headers() })).fetchWalletOrderPage([wallet], "A8/ETH", 0), /totals/);
-  await assert.rejects(() => load(async () => response([{ ...order("foreign", "A8/ETH"), walletAddress: other }])).fetchWalletOrderPage([wallet], "A8/ETH", 0), /invalid wallet/);
+  await assert.rejects(() => load(async () => ({ ok: false, status: 503 })).fetchWalletOrderPage([wallet], "A8/ETH", 0, undefined, async () => "0xsig"), /503/);
+  await assert.rejects(() => load(async () => ({ ...response([]), headers: new Headers() })).fetchWalletOrderPage([wallet], "A8/ETH", 0, undefined, async () => "0xsig"), /totals/);
+  await assert.rejects(() => load(async () => response([{ ...order("foreign", "A8/ETH"), walletAddress: other }])).fetchWalletOrderPage([wallet], "A8/ETH", 0, undefined, async () => "0xsig"), /invalid wallet/);
 });
 test("only the first page polls; older history is on demand and merged orders are memoized", async () => {
   const source = await readFile(new URL("../src/hooks/useWalletOrderPages.ts", import.meta.url), "utf8");
@@ -95,6 +98,10 @@ test("only the first page polls; older history is on demand and merged orders ar
     if (name === "@tanstack/react-query") return {
       useQuery: options => { headOptions = options; return head; },
       useInfiniteQuery: options => { olderOptions = options; return older; },
+    };
+    if (name === "wagmi") return {
+      useAccount: () => ({ address: wallet }),
+      useSignMessage: () => ({ signMessageAsync: async () => "0xsig" }),
     };
     return load();
   } });
@@ -118,6 +125,10 @@ test("retry also recovers a failed first request for older orders", async () => 
       useQuery: () => ({ refetch: async () => calls.push("head") }),
       useInfiniteQuery: () => ({ isError: true, refetch: async () => calls.push("older") }),
     };
+    if (name === "wagmi") return {
+      useAccount: () => ({ address: wallet }),
+      useSignMessage: () => ({ signMessageAsync: async () => "0xsig" }),
+    };
     return load();
   } });
   await exports.useWalletOrderPages([wallet], "A8/ETH").refetch();
@@ -135,6 +146,10 @@ test("older pages become refreshable only after the customer requests them, inde
     if (name === "@tanstack/react-query") return {
       useQuery: () => ({}),
       useInfiniteQuery: value => { options = value; return { fetchNextPage: async () => { requests++; } }; },
+    };
+    if (name === "wagmi") return {
+      useAccount: () => ({ address: wallet }),
+      useSignMessage: () => ({ signMessageAsync: async () => "0xsig" }),
     };
     return load();
   } });

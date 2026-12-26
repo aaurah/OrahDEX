@@ -20,6 +20,14 @@ import { CHAIN_RPC_URLS, CHAIN_RPC_FALLBACKS, getWagmiConfig } from "./reown";
 import { getAppKitWagmiConfig } from "./reown-appkit";
 import { getViemAccountForAddress } from "./walletSigner";
 import { assertTradingApiReady } from "./tradingApiReady";
+import {
+  atomicBatchSupported,
+  buildAtomicSendCallsParams,
+  extractCallsId,
+  isUnsupportedBatchError,
+  isWalletRejection,
+  parseCallsStatus,
+} from "./eip5792Batch.mjs";
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
@@ -710,6 +718,7 @@ async function sendOrderbookWalletTx(params: {
   confirmations?: number;
   onStage?: (stage: string) => void;
   onSubmitted?: (hash: `0x${string}`) => void;
+  walletClient?: any;
 }): Promise<`0x${string}`> {
   // Check actual transaction value plus live native gas before asking a wallet
   // to sign. A MAX chosen before a fee increase must not spend the gas reserve.
@@ -731,7 +740,7 @@ async function sendOrderbookWalletTx(params: {
   let txHash: `0x${string}`;
   params.onStage?.("Preparing wallet transaction…");
   if (params.isOrahWallet) {
-    const client = await getOrahWalletClient(params.from, params.chainId, params.authorization);
+    const client = params.walletClient ?? await getOrahWalletClient(params.from, params.chainId, params.authorization);
     const nonce = await freshNonce(params.chainId, params.from);
     const gas = await estimateGasForReown({
       from: params.from,
@@ -910,6 +919,170 @@ export async function estimateErc20OrderbookSellGas(params: {
   }, params.quantityRaw);
 }
 
+
+async function collectWalletProviders(selectedProvider?: string): Promise<any[]> {
+  // Batch prompts must go only to the wallet the user selected. Never probe
+  // or prompt a different injected/connector wallet as a fallback.
+  if (selectedProvider === "metamask") {
+    const injected = (window as any).ethereum;
+    const candidates = Array.isArray(injected?.providers) ? injected.providers : [injected];
+    return candidates.filter((candidate: any) => candidate?.request && candidate?.isMetaMask);
+  }
+  if (selectedProvider === "reown") {
+    const providers: any[] = [];
+    const config = getAppKitWagmiConfig();
+    for (const connector of (config as any)?.connectors ?? []) {
+      try {
+        const provider = await (connector as any).getProvider?.();
+        if (provider?.request && !providers.includes(provider)) providers.push(provider);
+      } catch { /* selected connector unavailable */ }
+    }
+    return providers;
+  }
+  return [];
+}
+
+async function providerMatchesSelection(provider: any, from: string, chainId: number): Promise<boolean> {
+  try {
+    const [currentHex, accounts] = await Promise.all([
+      provider.request({ method: "eth_chainId" }),
+      provider.request({ method: "eth_accounts" }),
+    ]);
+    return parseInt(currentHex, 16) === chainId &&
+      Array.isArray(accounts) &&
+      accounts.some((account: unknown) =>
+        typeof account === "string" && account.toLowerCase() === from.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * One-confirmation exact approve + openOrder via EIP-5792 when the selected
+ * wallet advertises atomic batching. Returns null only when no selected
+ * provider supports it before submission; rejection or an ambiguous
+ * post-submission failure is thrown so callers never fall back and duplicate.
+ */
+async function tryAtomicApproveAndLock(params: {
+  from: `0x${string}`;
+  chainId: number;
+  approveTo: `0x${string}`;
+  approveData: `0x${string}`;
+  lockTo: `0x${string}`;
+  lockData: `0x${string}`;
+  lockValue?: bigint;
+  escrowAmount: bigint;
+  provider?: string;
+  onStage?: (stage: string) => void;
+  onSubmitted?: (hash: `0x${string}`) => void;
+}): Promise<`0x${string}` | null> {
+  const providers = await collectWalletProviders(params.provider);
+  for (const provider of providers) {
+    if (!await providerMatchesSelection(provider, params.from, params.chainId)) continue;
+    let capabilities: unknown;
+    try {
+      capabilities = await provider.request({
+        method: "wallet_getCapabilities",
+        params: [params.from, [`0x${params.chainId.toString(16)}`]],
+      });
+    } catch {
+      continue;
+    }
+    if (!atomicBatchSupported(capabilities, params.chainId)) continue;
+
+    // Verify combined gas headroom before the single wallet prompt. The lock
+    // cannot be simulated until approval exists, so the existing budget uses
+    // its conservative lock estimate plus the live exact-approval estimate.
+    params.onStage?.("Checking Ethereum network fees…");
+    const publicClient = getPublicClient(params.chainId);
+    let gasBudget: Awaited<ReturnType<typeof readErc20SellGasBudget>>;
+    try {
+      if (await publicClient.getChainId() !== params.chainId) throw new Error("RPC chain mismatch");
+      gasBudget = await readErc20SellGasBudget({
+        readAllowance: async () => 0n,
+        estimateApprovalGas: () => publicClient.estimateGas({
+          account: params.from, to: params.approveTo, data: params.approveData,
+        }),
+        estimateLockGas: () => publicClient.estimateGas({
+          account: params.from, to: params.lockTo, data: params.lockData, value: params.lockValue,
+        }),
+        estimateFeesPerGas: () => publicClient.estimateFeesPerGas(),
+        getGasPrice: () => publicClient.getGasPrice(),
+        getNativeBalance: () => publicClient.getBalance({ address: params.from, blockTag: "pending" }),
+      }, params.escrowAmount);
+    } catch {
+      throw new Error("Ethereum network fees could not be verified. No wallet transaction was requested; retry when fees are available.");
+    }
+    if ((params.lockValue ?? 0n) + gasBudget.reserve > gasBudget.nativeBalance) {
+      throw new Error("Not enough ETH remains for network fees. Token approvals, cancellations and refunds also require ETH in your own wallet.");
+    }
+    if (!await providerMatchesSelection(provider, params.from, params.chainId)) {
+      throw new Error("The connected wallet account or network changed before signing. No transaction was requested.");
+    }
+
+    params.onStage?.("Confirm approval and escrow lock in wallet…");
+    let callsId: string | null;
+    try {
+      const result = await provider.request({
+        method: "wallet_sendCalls",
+        params: buildAtomicSendCallsParams({
+          from: params.from,
+          chainId: params.chainId,
+          calls: [
+            { to: params.approveTo, data: params.approveData },
+            { to: params.lockTo, data: params.lockData, value: params.lockValue },
+          ],
+        }),
+      });
+      callsId = extractCallsId(result);
+    } catch (error) {
+      if (isWalletRejection(error)) throw error;
+      if (isUnsupportedBatchError(error)) continue;
+      throw error;
+    }
+    if (!callsId) {
+      throw new Error("Wallet did not return a batch ID. Check the wallet before retrying; do not submit a duplicate order.");
+    }
+
+    params.onStage?.("Waiting for Ethereum confirmation…");
+    const deadline = Date.now() + 180_000;
+    while (Date.now() < deadline) {
+      let statusResult: unknown;
+      try {
+        statusResult = await provider.request({
+          method: "wallet_getCallsStatus",
+          params: [callsId],
+        });
+      } catch (error) {
+        if (isUnsupportedBatchError(error)) {
+          throw new Error("Wallet submitted the batch but cannot report its status. Check the wallet before retrying; do not submit a duplicate order.");
+        }
+        throw error;
+      }
+      const parsed = parseCallsStatus(statusResult);
+      if (parsed.state === "failed") {
+        throw new Error("The wallet batch failed or reverted. No escrow order was opened.");
+      }
+      if (parsed.state === "success") {
+        if (!parsed.txHash) {
+          throw new Error("Wallet reported batch success without a transaction hash. Check the wallet before retrying; do not submit a duplicate order.");
+        }
+        params.onSubmitted?.(parsed.txHash);
+        const receipt = await publicClient.waitForTransactionReceipt({
+          hash: parsed.txHash,
+          confirmations: 3,
+          timeout: 180_000,
+        });
+        if (receipt.status !== "success") throw new Error("Ethereum order escrow transaction reverted");
+        return parsed.txHash;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+    }
+    throw new Error("Wallet batch confirmation timed out. Check the wallet before retrying; do not submit a duplicate order.");
+  }
+  return null;
+}
+
 export async function lockOrderbookOrder(params: {
   escrowAddress: string;
   nonce: string;
@@ -924,8 +1097,8 @@ export async function lockOrderbookOrder(params: {
   isOrahWallet: boolean;
   provider?: string;
   onStage?: (stage: string) => void;
-  /** M03: re-run pilot preflight + signature-expiry check after any token
-   *  approval, immediately before the funding transaction is sent. */
+  /** Re-run pilot preflight before the wallet prompt and, in the fallback
+   *  path, again after approval immediately before the funding tx. */
   beforeLock?: () => Promise<void>;
   onSubmitted?: (transaction: {
     hash: `0x${string}`;
@@ -954,32 +1127,6 @@ export async function lockOrderbookOrder(params: {
   const escrow = params.escrowAddress as `0x${string}`;
   const from = params.from as `0x${string}`;
 
-  if (!escrowToken.native) {
-    params.onStage?.("Checking token approval…");
-    const pub = getPublicClient(params.chainId);
-    const allowance = await pub.readContract({
-      address: escrowToken.address,
-      abi: erc20Abi,
-      functionName: "allowance",
-      args: [from, escrow],
-    });
-    if (allowance < escrowAmount) {
-      const approveData = buildApproveCalldata(escrow, escrowAmount);
-      params.onStage?.("Approve token in wallet…");
-      await sendOrderbookWalletTx({
-        from, to: escrowToken.address, data: approveData,
-        chainId: params.chainId, isOrahWallet: params.isOrahWallet,
-        provider: params.provider,
-        onStage: params.onStage,
-        onSubmitted: (hash) => params.onSubmitted?.({
-          hash,
-          explorerUrl: explorerTxUrl(params.chainId, hash),
-          kind: "approval",
-        }),
-      });
-    }
-  }
-
   const orderKey = orderbookOrderKey({
     nonce: params.nonce, maker: from, escrowAddress: escrow,
   });
@@ -997,17 +1144,92 @@ export async function lockOrderbookOrder(params: {
       BigInt(params.expiresAt),
     ],
   });
-  // Approval can take minutes. Recheck before the separate funding transaction.
+  const lockValue = params.side === "buy" && quoteAsset.native ? quoteAmount : undefined;
+  let approvalRequired = false;
+  let approveData: `0x${string}` | null = null;
+  if (!escrowToken.native) {
+    params.onStage?.("Checking token approval…");
+    const pub = getPublicClient(params.chainId);
+    const allowance = await pub.readContract({
+      address: escrowToken.address,
+      abi: erc20Abi,
+      functionName: "allowance",
+      args: [from, escrow],
+    });
+    approvalRequired = allowance < escrowAmount;
+    if (approvalRequired) approveData = buildApproveCalldata(escrow, escrowAmount);
+  }
+
+  // Pilot preflight runs before any wallet prompt. In the fallback path it
+  // runs again after approval, immediately before the separate lock.
   await assertTradingApiReady();
   await params.beforeLock?.();
+
+  if (approvalRequired && approveData && !params.isOrahWallet) {
+    const batchHash = await tryAtomicApproveAndLock({
+      from,
+      chainId: params.chainId,
+      approveTo: escrowToken.address,
+      approveData,
+      lockTo: escrow,
+      lockData: data,
+      lockValue,
+      escrowAmount,
+      provider: params.provider,
+      onStage: params.onStage,
+      onSubmitted: (hash) => params.onSubmitted?.({
+        hash,
+        explorerUrl: explorerTxUrl(params.chainId, hash),
+        kind: "lock",
+      }),
+    });
+    if (batchHash) {
+      return {
+        orderKey,
+        txHash: batchHash,
+        explorerUrl: explorerTxUrl(params.chainId, batchHash),
+      };
+    }
+  }
+
+  // In-app wallet: resolve/unlock the signer once for approve + lock.
+  const walletClient = params.isOrahWallet
+    ? await getOrahWalletClient(from, params.chainId, {
+        title: "Authorize trade",
+        subtitle: approvalRequired
+          ? "Approve the exact token amount and lock it in Ethereum escrow."
+          : "Lock funds in Ethereum escrow.",
+      })
+    : undefined;
+
+  if (approvalRequired && approveData) {
+    params.onStage?.("Approve token in wallet…");
+    await sendOrderbookWalletTx({
+      from, to: escrowToken.address, data: approveData,
+      chainId: params.chainId, isOrahWallet: params.isOrahWallet,
+      walletClient,
+      provider: params.provider,
+      onStage: params.onStage,
+      onSubmitted: (hash) => params.onSubmitted?.({
+        hash,
+        explorerUrl: explorerTxUrl(params.chainId, hash),
+        kind: "approval",
+      }),
+    });
+    // Approval can take minutes. Recheck before the separate funding tx.
+    await assertTradingApiReady();
+    await params.beforeLock?.();
+  }
+
   params.onStage?.("Confirm escrow lock in wallet…");
   const txHash = await sendOrderbookWalletTx({
     from,
     to: escrow,
     data,
-    value: params.side === "buy" && quoteAsset.native ? quoteAmount : undefined,
+    value: lockValue,
     chainId: params.chainId,
     isOrahWallet: params.isOrahWallet,
+    walletClient,
     provider: params.provider,
     confirmations: 3,
     onStage: params.onStage,
