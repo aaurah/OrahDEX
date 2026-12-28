@@ -61,6 +61,7 @@ import orderRetryRouter from "./orderRetry.js";
 import { ownSettlementOrders, retainSettlementProof } from "../lib/evmSettlementRecovery.js";
 import { appendTradeExecutionEvent, orderStatusEvent } from "./tradeExecution.js";
 import { acquireOrderExposureLock } from "../lib/orderExposureLock.js";
+import { isFundingRefUniqueViolation } from "../lib/escrowRelayerGuard.mjs";
 import { requireAdminToken } from "../middleware/adminAuth.js";
 import {
   spotGateDecision,
@@ -1144,6 +1145,12 @@ router.post("/orders", async (req, res) => {
         },
       );
     } catch (insertErr: unknown) {
+      // R24-A1: escrow funding is consumed atomically by unique index;
+      // a duplicate registration of the same lock is rejected, never matched.
+      if (isFundingRefUniqueViolation(insertErr)) {
+        res.status(409).json({ error: "This escrow lock already funds an order. Duplicate registration rejected.", code: "FUNDING_REF_ALREADY_CONSUMED" });
+        return;
+      }
       // Catch unique constraint violations on (wallet_address, nonce) — orders_wallet_nonce_uidx
       if (isNonceUniqueViolation(insertErr)) {
         // The funding lock happens before the order insert. If another server
@@ -1796,6 +1803,8 @@ router.post("/orders", async (req, res) => {
                 symbol,
                 buyerAddress,
                 sellerAddress,
+                buyerOrderId: side === "buy" ? id : match.id,
+                sellerOrderId: side === "sell" ? id : match.id,
                 fillPrice: fillPriceStr,
                 buyerPriorExecutedNotional: formatUnits(
                   side === "buy" ? totalFillValueRaw : makerPriorExecutedRaw, LEDGER_DECIMALS),

@@ -108,7 +108,7 @@ test("preflight and fill apply pilot gates and escrow proof, including maker lim
   assert.match(orders,/walletAddress: match\.walletAddress, quantity: match\.quantity/);
   assert.match(orders,/router\.post\("\/orders\/spot-pilot-preflight"/);
   const escrow = await read("../src/lib/evmOrderbookEscrow.ts");
-  assert.match(escrow,/assertSettlementPolicy\(params\); \/\/ before broadcast preparation/);
+  assert.match(escrow,/broadcastAfterProof/);
   assert.match(escrow,/waitForTransactionReceipt/);
 });
 test("mobile mint hard stops before wallet payment and both spot clients preflight before lock", async () => {

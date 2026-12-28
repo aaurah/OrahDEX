@@ -1,4 +1,5 @@
 import { spotPilotDecision, evaluateOrderLimits, planExecutionCappedFill } from "../src/lib/spotTradingFlags.mjs";
+import { validateSettlementBinding, assertPriorsNotUndercounted, broadcastAfterProof, decideNonceAllocation } from "../src/lib/escrowRelayerGuard.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
@@ -25,8 +26,15 @@ function evaluate(source, dependencies = {}, globals = {}) {
 function settlementLockDependencies(state = { locked: false, calls: [] }) {
   return {
     calls: state.calls,
+    "./escrowRelayerGuard.mjs": { decideNonceAllocation },
     "@workspace/db": {
       pool: {
+        async query(sql) {
+          state.calls.push(sql);
+          if (sql.includes("INSERT INTO evm_settlement_submissions")) return { rows: [{ settlement_id: "x" }] };
+          if (sql.includes("evm_settlement_submissions")) return { rows: [] };
+          throw new Error(`Unexpected settlement-journal SQL: ${sql}`);
+        },
         async connect() {
           return {
             async query(sql) {
@@ -108,7 +116,13 @@ function harness() {
   });
   const client = {
     getChainId: async () => setup.chainId,
-    readContract: async ({ functionName } = {}) => functionName === "settledFillHashes"
+    getTransactionCount: async () => 7,
+    readContract: async ({ functionName, args } = {}) => functionName === "orders"
+      ? (() => { const buy = args[0] === buyKey; return [
+          buy ? buyer : seller, token, address("0"),
+          viem.parseUnits("1000", 18), viem.parseUnits("1000", 18), viem.parseUnits("1000", 18),
+          setup.limitPrice, 2_000_000_000n, buy ? 0 : 1, true]; })()
+      : functionName === "settledFillHashes"
       ? (setup.wasSettled
         ? viem.keccak256(viem.encodeAbiParameters(
             viem.parseAbiParameters("bytes32, bytes32, bytes32, uint256, uint256"),
@@ -163,7 +177,7 @@ function harness() {
     getEvmOrderbookEscrowConfig: async () => ({ available: true, address: escrow }),
     publicClient: () => client, ORDERBOOK_ESCROW_ABI: abi,
     getConfirmedEvmOrderSettlement: async () => ({ txHash, feeAmount: "0.00000098196" }),
-    assetDetails: () => ({ decimals: 18 }),
+    assetDetails: (symbol) => ({ decimals: 18, address: symbol === "ETH" ? address("0") : token }),
     toUnits: (value, decimals) => viem.parseUnits(String(value), decimals),
     getRelayerAccount: () => ({ address: address("5") }),
     getEthRpcUrl: () => "https://stub.invalid", http: () => ({}), mainnet: {},
@@ -171,8 +185,14 @@ function harness() {
     encodeAbiParameters: viem.encodeAbiParameters, formatUnits: viem.formatUnits,
     parseAbiParameters: viem.parseAbiParameters,
     serializedSettlementSubmission: queue.serializedSettlementSubmission,
+    assertRelayerNonceClear: queue.assertRelayerNonceClear,
+    recordSignedSettlement: queue.recordSignedSettlement,
+    markSettlementSubmission: queue.markSettlementSubmission,
+    validateSettlementBinding, assertPriorsNotUndercounted, broadcastAfterProof,
+    pool: { query: async () => ({ rows: [{ buyer: "0", seller: "0", system: "0",
+      buyer_unknown: "0", seller_unknown: "0", system_unknown: "0" }] }) },
     createWalletClient: () => ({
-      prepareTransactionRequest: async request => request,
+      prepareTransactionRequest: async request => ({ ...request, nonce: 7 }),
       signTransaction: async () => signed,
       sendRawTransaction: async () => {
         setup.calls.push(["broadcast"]);
@@ -186,7 +206,7 @@ function harness() {
   const params = { settlementId, buyOrderKey: buyKey, sellOrderKey: sellKey,
     base: "A8", quote: "ETH", baseAmount: "374.08", grossQuoteAmount: "0.000392784",
     // E01: signer requires full policy context and revalidates caps.
-    context: { symbol: "A8/ETH", buyerAddress: buyer, sellerAddress: seller,
+    context: { symbol: "A8/ETH", buyerAddress: buyer, sellerAddress: seller, buyerOrderId: "buy", sellerOrderId: "sell",
       fillPrice: "0.00000105", buyerPriorExecutedNotional: "0", sellerPriorExecutedNotional: "0",
       buyerAggregatePriorNotional: "0", sellerAggregatePriorNotional: "0",
       systemAggregatePriorNotional: "0" } };
