@@ -137,6 +137,11 @@ const server = http.createServer((req, res) => {
     res.end(JSON.stringify({ status: apiReady ? "ok" : "degraded", apiReady, uptime: Math.floor((Date.now() - START_TIME) / 1000) }));
     return;
   }
+  if (urlPath === "/nft" || urlPath.startsWith("/nft/")) {
+    res.writeHead(410, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "X-Robots-Tag": "noindex", ...SECURITY_HEADERS });
+    res.end(req.method === "HEAD" ? undefined : "NFT surface removed");
+    return;
+  }
   if (urlPath === "/ready") {
     res.writeHead(apiReady ? 200 : 503, { "Content-Type": "application/json", "Cache-Control": "no-store", ...SECURITY_HEADERS });
     res.end(JSON.stringify({ ready: apiReady }));

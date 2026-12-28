@@ -379,7 +379,7 @@ test("withdrawal asset/network mismatches fail before signature checks or balanc
     },
     "../lib/walletRequestAuth.js": { verifyWalletRequestProof() {} },
     "../lib/boundedMap.js": { BoundedMap: class extends Map { constructor(_limit) { super(); } } },
-  }, { process: { env: { WITHDRAWALS_ENABLED: "true" } } });
+  }, { process: { env: { WITHDRAWALS_ENABLED: "true", TRADING_KILL_SWITCH: "false" } } });
   const res = response();
   await harness.routes.get("POST /withdrawals")({
     body: {

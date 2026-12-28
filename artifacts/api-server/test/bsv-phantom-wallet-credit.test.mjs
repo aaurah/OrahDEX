@@ -37,7 +37,7 @@ async function load(relativePath, dependencies, globals = {}, transformSource) {
     console,
     crypto,
     // Harness simulates an active watcher, so deposit crediting is enabled too.
-    process: { env: { DEPOSIT_CREDITING_ENABLED: "true", DEPOSIT_CREDIT_MAX_PER_EVENT: "1000000" } },
+    process: { env: { DEPOSIT_CREDITING_ENABLED: "true", DEPOSIT_CREDIT_MAX_PER_EVENT: "1000000", TRADING_KILL_SWITCH: "false" } },
     setTimeout,
     clearTimeout,
     require(name) {

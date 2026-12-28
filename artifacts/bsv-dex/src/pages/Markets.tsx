@@ -116,13 +116,13 @@ export function Markets() {
     title: "Live Crypto Market References",
     description: "Browse currently priced market references from configured market and provider feeds. A displayed quote does not mean OrahDEX trading is enabled for that pair.",
     keywords: "crypto markets, bitcoin price, ethereum price, BSV price, live crypto prices, spot trading pairs, OrahDEX markets",
-    url: "/",
+    url: "/markets",
     jsonLd: {
       "@context": "https://schema.org",
       "@type": "ItemList",
       "name": "OrahDEX Cryptocurrency Markets",
       "description": "Priced cryptocurrency market references; route availability is checked separately.",
-      "url": "https://orahdex.com/"
+      "url": "https://orahdex.com/markets"
     }
   });
 

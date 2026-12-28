@@ -4,7 +4,7 @@
 
 > **Status (20 December 2026):** OrahDEX is under active security remediation. Real-fund trading is **not enabled** and the platform is **not yet cleared as safe for real user funds**. The target model is a decentralised, non-custodial, wallet-to-wallet spot orderbook, rolled out as a restricted pilot (Ethereum escrow limit orders, allowlisted pairs/users, finite caps, kill switch) only after operator gates close and a final re-audit passes. See the [whitepaper](docs/WHITEPAPER.md) and [spot-only readiness](docs/spot-only-readiness.md).
 
-OrahDEX is an open-source multi-chain exchange project that combines market discovery, swap aggregation, wallet-signed transaction routes, order-book infrastructure, and route-specific settlement. It also includes bridge, portfolio, wallet, futures, liquidity, CopyVault, P2P and NFT components.
+OrahDEX is an open-source multi-chain exchange project that combines market discovery, swap aggregation, wallet-signed transaction routes, order-book infrastructure, and route-specific settlement. It also contains experimental, informational and disabled components including bridge, portfolio, wallet, futures, liquidity, CopyVault and P2P. Availability must be verified separately for each route; the NFT surface has been removed.
 
 **Copyright (c) 2026 Aaurah.** The original OrahDEX software and associated documentation are distributed under the MIT License, subject to the notices and exceptions described in [NOTICE.md](NOTICE.md).
 
@@ -23,7 +23,8 @@ OrahDEX is an open-source multi-chain exchange project that combines market disc
 | Multichain wallet | EVM, BSV, TRON, Bitcoin and Solana integrations vary by route; native Android seed creation/import is disabled. |
 | CopyVault | Interface and API present; live-fund deposits, withdrawals, mirrored execution and proofs are not independently verified. |
 | P2P | Posting and fills are disabled; legacy unfunded records cannot be filled. |
-| OrahNFT | In development; do not assume on-chain publication or trading is available. |
+| Prediction | Betting and claims are disabled; reference rounds are not funded markets or withdrawable winnings. |
+| NFT | Surface removed; NFT API routes return 410, with signed recovery/cancellation exits preserved. |
 | Fiat on-ramp | Partial, provider-dependent integration. |
 | AI and analytics | Integration components; capabilities depend on configured services. |
 

@@ -47,12 +47,10 @@ export function useSEO({
 }: SEOOptions) {
   useEffect(() => {
     const fullTitle = `${title} | ${SITE_NAME}`;
-    const runtimeSiteUrl =
-      typeof window !== "undefined" ? normalizeBaseUrl(window.location.origin) : CONFIGURED_SITE_URL;
-    const resolvedUrl = url ?? (typeof window !== "undefined" ? `${window.location.pathname}${window.location.search}` : "/");
+    const resolvedUrl = (url ?? (typeof window !== "undefined" ? window.location.pathname : "/")).split(/[?#]/)[0];
     const fullUrl = /^https?:\/\//.test(resolvedUrl)
       ? resolvedUrl
-      : `${runtimeSiteUrl}${resolvedUrl.startsWith("/") ? resolvedUrl : `/${resolvedUrl}`}`;
+      : `${CONFIGURED_SITE_URL}${resolvedUrl.startsWith("/") ? resolvedUrl : `/${resolvedUrl}`}`;
 
     document.title = fullTitle;
 

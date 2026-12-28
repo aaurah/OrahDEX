@@ -197,9 +197,10 @@ function RoundCard({
 
 export function PredictionTrading() {
   useSEO({
-    title: "Prediction Markets — OrahDEX",
-    description: "Predict price movements on OrahDEX prediction markets. Bet on BSV, BTC, ETH and 900+ assets with on-chain settlement via Bitcoin SV.",
-    keywords: "prediction markets, crypto prediction, price betting, OrahDEX predict, BSV prediction, binary options crypto",
+    title: "Prediction Betting Unavailable — OrahDEX",
+    description: "OrahDEX prediction betting and claims are unavailable. Historical or reference information does not represent funded markets or withdrawable winnings.",
+    keywords: "OrahDEX prediction status",
+    url: "/prediction",
   });
   const [symbol, setSymbol] = useState("BSV-USDT");
   const [rounds, setRounds] = useState<Round[]>([]);
@@ -359,7 +360,7 @@ export function PredictionTrading() {
         toast({ title: "Claim Failed", description: data.error, variant: "destructive" });
         return;
       }
-      toast({ title: "Winnings Claimed!", description: `+$${data.payout.toFixed(2)} USDT` });
+      toast({ title: "Prediction payouts unavailable", description: "Claims are disabled pending independent funding and settlement verification." });
       fetchHistory();
       fetchBalance();
     } catch {} finally { setClaiming(false); }
@@ -387,9 +388,9 @@ export function PredictionTrading() {
               <Target className="w-8 h-8 text-primary" />
             </div>
           </div>
-          <h2 className="text-2xl font-black mb-2">Prediction Trading</h2>
+          <h2 className="text-2xl font-black mb-2">Prediction betting unavailable</h2>
           <p className="text-sm text-muted-foreground max-w-md">
-            Predict if the price will go UP or DOWN. Win up to 100x with leverage.
+            Prediction trading is disabled. No funded betting, leverage or payout service is currently available.
           </p>
         </div>
         <div className="flex flex-col gap-3 w-full max-w-xs">
@@ -400,14 +401,14 @@ export function PredictionTrading() {
             <Wallet className="w-4 h-4" /> Connect Wallet
           </button>
           <p className="text-[10px] text-muted-foreground text-center">
-            Connect wallet to start trading
+            Prediction trading is unavailable. Wallet connection does not enable betting.
           </p>
         </div>
         <div className="grid grid-cols-3 gap-3 w-full max-w-sm mt-2">
           {[
-            { icon: Zap, label: "Up to 100x", sub: "Leverage" },
-            { icon: Shield, label: "Secure", sub: "On-chain" },
-            { icon: ArrowRightLeft, label: "5-min Rounds", sub: "Fast trades" },
+            { icon: Zap, label: "Unavailable", sub: "Betting disabled" },
+            { icon: Shield, label: "No payouts", sub: "Claims disabled" },
+            { icon: ArrowRightLeft, label: "Reference only", sub: "Not funded markets" },
           ].map(({ icon: Icon, label, sub }) => (
             <div key={label} className="flex flex-col items-center gap-1 bg-card rounded-xl py-3 px-2 border border-border/50">
               <Icon className="w-4 h-4 text-primary" />
@@ -586,10 +587,10 @@ export function PredictionTrading() {
                         {b.won && !b.claimed && (
                           <button
                             onClick={() => claimWinnings(b.roundId)}
-                            disabled={claiming}
+                            disabled
                             className="px-3 py-1.5 rounded-lg bg-green-500 text-white text-xs font-bold hover:bg-green-600 transition-colors disabled:opacity-60"
                           >
-                            {claiming ? <Loader2 size={12} className="animate-spin" /> : "Claim"}
+                            "Payouts disabled"
                           </button>
                         )}
                         {b.won && b.claimed && (
@@ -647,7 +648,8 @@ export function PredictionTrading() {
           )}
 
           <div className="p-4 flex-1 overflow-auto">
-            <h3 className="text-sm font-bold mb-3">Place Prediction</h3>
+            <h3 className="text-sm font-bold mb-3">Prediction betting unavailable</h3>
+            <p className="text-xs text-muted-foreground mb-3">Betting and claims are disabled. Reference rounds do not represent funded markets or withdrawable winnings.</p>
 
             {selectedRound && selectedRound.status === "live" ? (
               <div className="space-y-3">
@@ -748,7 +750,7 @@ export function PredictionTrading() {
 
                 <button
                   onClick={placeBet}
-                  disabled={placing || effectiveAmount <= 0}
+                  disabled
                   className={cn(
                     "w-full py-3 rounded-xl font-bold text-sm transition-all disabled:opacity-60",
                     position === "bull"
@@ -780,8 +782,8 @@ export function PredictionTrading() {
               {[
                 { icon: Target, title: "Predict", desc: "UP or DOWN before lock" },
                 { icon: Clock, title: "Wait", desc: "5-min round resolves" },
-                { icon: Trophy, title: "Win", desc: "Claim payout if correct" },
-                { icon: Zap, title: "Leverage", desc: "Up to 100x multiplier" },
+                { icon: Trophy, title: "Payouts", desc: "Claims disabled" },
+                { icon: Zap, title: "Leverage", desc: "Unavailable" },
               ].map(({ icon: Icon, title, desc }) => (
                 <div key={title} className="flex items-center gap-2">
                   <div className="w-5 h-5 rounded bg-primary/10 flex items-center justify-center shrink-0">
