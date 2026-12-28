@@ -13,23 +13,31 @@
  * the user sends funds to the provider's deposit address.
  */
 
-// Curated from leCoinNetwork.ts (LetsExchange coin/network codes) — only
-// coin+network pairs with an executor adapter may be selectable. A8 is
-// deliberately absent: no provider lists it; A8/ETH trades on the orderbook.
-export const PROVIDER_SWAP_SUPPORTED = Object.freeze({
-  BTC: ["BTC"], ETH: ["ETH"], BSV: ["BSV"], BCH: ["BCH"], LTC: ["LTC"],
-  ADA: ["ADA"], DOT: ["DOT"], SOL: ["SOL"],
-  DOGE: ["DOGE"], TRX: ["TRC20"], AVAX: ["AVAX"],
-  NEAR: ["NEAR"], ALGO: ["ALGO"], FIL: ["FIL"], ETC: ["ETC"],
-  DASH: ["DASH"], ZEC: ["ZEC"], XMR: ["XMR"],
-  APT: ["APTOS"], SUI: ["SUI"], BNB: ["BEP20"], MATIC: ["POL"],
-  POL: ["POL"], ARB: ["ARBITRUM"], OP: ["OPTIMISM"],
-  USDT: ["ERC20"], USDC: ["ERC20"], DAI: ["ERC20"],
+// LetsExchange ceased operations 2026-10-01 (closed). SimpleSwap is the
+// replacement execution venue: its provider ticker IS the network binding
+// (e.g. usdterc20 = USDT on ERC20), so only coin+network pairs with a
+// verified exact ticker below may be selectable. A8 is deliberately absent:
+// no provider lists it; A8/ETH trades on the orderbook.
+export const SIMPLESWAP_TICKERS = Object.freeze({
+  "BTC:BTC": "btc", "ETH:ETH": "eth", "BSV:BSV": "bsv",
+  "BNB:BEP20": "bnb-bsc", "SOL:SOL": "sol", "ADA:ADA": "ada",
+  "DOGE:DOGE": "doge", "AVAX:AVAX": "avaxc", "MATIC:POL": "pol",
+  "POL:POL": "pol", "USDT:ERC20": "usdterc20", "USDC:ERC20": "usdc",
+  "LINK:ERC20": "link", "UNI:ERC20": "uni",
 });
+export const PROVIDER_SWAP_SUPPORTED = Object.freeze(Object.fromEntries(
+  [...new Set(Object.keys(SIMPLESWAP_TICKERS).map((k) => k.split(":")[0]))]
+    .map((coin) => [coin, Object.keys(SIMPLESWAP_TICKERS)
+      .filter((k) => k.startsWith(`${coin}:`)).map((k) => k.split(":")[1])]),
+));
+export function simpleSwapTicker(coin, network) {
+  return SIMPLESWAP_TICKERS[`${String(coin ?? "").toUpperCase()}:${String(network ?? "").toUpperCase()}`] ?? null;
+}
 
-// F4: only LetsExchange binds exact coin+network AND refund in its client.
-// Other venues are quote-only until per-venue network/refund/memo proof lands.
-export const PROVIDER_SWAP_VENUES = Object.freeze(["letsexchange"]);
+// F4: only SimpleSwap binds exact ticker(=network) AND refund in its client.
+// LetsExchange is closed; other venues are quote-only until per-venue
+// network/refund/memo proof lands.
+export const PROVIDER_SWAP_VENUES = Object.freeze(["simpleswap"]);
 
 const EVM_NETWORKS = new Set(["ETH", "ERC20", "BEP20", "POL", "ARBITRUM", "OPTIMISM", "AVAX", "ETC"]);
 const ADDRESS_RE = {
@@ -126,12 +134,15 @@ export function applyServerQuote(value, quote, now = Date.now()) {
   const estimatedOutput = Number(quote?.estimatedOutput);
   const minAmount = Number(quote?.minAmount);
   const maxAmount = Number(quote?.maxAmount);
+  // SimpleSwap is floating-rate: no rate_id. Freshness is the server
+  // re-quote itself (60s expiry below); min/max come from /get_ranges and
+  // max may be unbounded (null) — USD caps still bound the order.
   const rateId = quote?.rateId ? String(quote.rateId) : null;
-  if (!(estimatedOutput > 0) || !(minAmount > 0) || !(maxAmount > 0) || !rateId) {
+  if (minAmount > 0 && value.amount < minAmount) return fail("PROVIDER_SWAP_AMOUNT_BELOW_MIN", `Amount is below the provider minimum ${minAmount} ${value.coinFrom}.`);
+  if (maxAmount > 0 && value.amount > maxAmount) return fail("PROVIDER_SWAP_AMOUNT_ABOVE_MAX", `Amount exceeds the provider maximum ${maxAmount} ${value.coinFrom}.`);
+  if (!(estimatedOutput > 0) || !(minAmount > 0)) {
     return fail("PROVIDER_SWAP_QUOTE_INVALID", "Server quote is incomplete; no exchange created.");
   }
-  if (value.amount < minAmount) return fail("PROVIDER_SWAP_AMOUNT_BELOW_MIN", `Amount is below the provider minimum ${minAmount} ${value.coinFrom}.`);
-  if (value.amount > maxAmount) return fail("PROVIDER_SWAP_AMOUNT_ABOVE_MAX", `Amount exceeds the provider maximum ${maxAmount} ${value.coinFrom}.`);
   const minReceived = value.clientMinReceived ?? estimatedOutput * 0.99;
   if (minReceived > estimatedOutput || minReceived < estimatedOutput * 0.9) {
     return fail("PROVIDER_SWAP_QUOTE_INVALID", "minReceived is outside the server quote tolerance.");

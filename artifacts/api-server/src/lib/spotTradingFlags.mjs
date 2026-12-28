@@ -201,7 +201,7 @@ const WITHDRAWAL_ROUTES = [
 const PROVIDER_SWAP_EXECUTION_ROUTES = [
   /^\/swap\/execute$/,
   /^\/buy\/execute$/,
-  /^\/letsexchange\/exchange$/,
+  /^\/provider-swap\/exchange$/,
   /^\/external-swap\/execute$/,
 ];
 const WITHDRAWAL_STATUS_ROUTES = [
@@ -249,7 +249,8 @@ export function providerSwapExecutionDecision(env = {}) {
       orderCreated: false, retrySafe: true };
   }
   // Default OFF: only exact "true" enables, and only the journal-wired
-  // LetsExchange route (middleware permanently disables latent siblings).
+  // SimpleSwap journal route (middleware permanently disables latent siblings;
+  // LetsExchange closed 2026-10-01, its legacy path returns 410 in handler).
   if (env?.[PROVIDER_SWAP_EXECUTION_ENV] !== "true") {
     return { allowed: false, code: "PROVIDER_SWAP_EXECUTION_DISABLED",
       error: "Provider swap execution is disabled.",
@@ -303,7 +304,7 @@ export function spotReadinessGate(envProvider = () => process.env) {
         return res.status(503).json({ code: decision.code, error: decision.error,
           orderCreated: decision.orderCreated, retrySafe: decision.retrySafe });
       }
-      if (normalizeSpotPath(req.path) !== "/letsexchange/exchange") {
+      if (normalizeSpotPath(req.path) !== "/provider-swap/exchange") {
         return res.status(503).json({ code: "PROVIDER_SWAP_ROUTE_DISABLED",
           error: "This provider execution route is permanently disabled; use the journal-wired exchange route.",
           orderCreated: false, retrySafe: true });

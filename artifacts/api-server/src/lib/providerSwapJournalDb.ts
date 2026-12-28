@@ -14,7 +14,8 @@ import {
   createProviderSwapAdapters,
   type ProviderSwapJournalRow,
 } from "./providerSwapJournal.mjs";
-import { leRequest, AFFILIATE_ID } from "./lePriceCache.js";
+import { createSsExchangePair, getSsExchange, quoteFromSSPair } from "./simpleswap.js";
+import { simpleSwapTicker } from "./providerSwapExecution.mjs";
 
 export const providerSwapJournalStore = createJournalProviderSwapStore({
   async insert(row: ProviderSwapJournalRow): Promise<boolean> {
@@ -41,71 +42,59 @@ export const providerSwapJournalStore = createJournalProviderSwapStore({
   },
 });
 
-async function createLetsExchange(args: Record<string, unknown>) {
-  const body: Record<string, unknown> = {
-    float: false,
-    coin_from: String(args.from),
-    coin_to: String(args.to),
-    network_from: String(args.networkFrom),
-    network_to: String(args.networkTo),
-    deposit_amount: Number(args.amount),
-    withdrawal: String(args.address),
-    withdrawal_extra_id: "",
-    affiliate_id: AFFILIATE_ID,
-  };
-  if (args.refundAddress) body["return"] = String(args.refundAddress);
-  if (args.rateId) body["rate_id"] = String(args.rateId);
-  const { ok, data, status } = await leRequest("/v1/transaction", "POST", body);
-  const d = (data ?? {}) as Record<string, unknown>;
-  if (!ok || !d.transaction_id || !d.deposit) {
-    return {
-      ok: false as const,
-      error: typeof d.error === "string" ? d.error : `LetsExchange HTTP ${status}`,
-      status,
-    };
+async function createSimpleSwap(args: Record<string, unknown>) {
+  const tickerFrom = simpleSwapTicker(args.from, args.networkFrom);
+  const tickerTo = simpleSwapTicker(args.to, args.networkTo);
+  if (!tickerFrom || !tickerTo || !args.refundAddress) {
+    return { ok: false as const, error: "Exact SimpleSwap ticker/refund binding unavailable", status: 422 };
+  }
+  const result = await createSsExchangePair({
+    from: String(args.from), to: String(args.to), amount: Number(args.amount),
+    address: String(args.address), refundAddress: String(args.refundAddress),
+    providerTickerFrom: tickerFrom, providerTickerTo: tickerTo,
+  });
+  if (!result.ok) {
+    // No HTTP status + request may have reached provider = unknown outcome.
+    return { ok: false as const, error: result.error,
+      status: result.status > 0 ? result.status : (result.requestMayHaveReachedProvider ? 502 : 422) };
   }
   return {
     ok: true as const,
     exchange: {
-      id: String(d.transaction_id),
-      depositAddress: String(d.deposit),
-      depositExtraId: d.deposit_extra_id ? String(d.deposit_extra_id) : null,
-      estimatedAmount: d.withdrawal_amount == null ? null : Number(d.withdrawal_amount),
+      id: result.exchange.id,
+      depositAddress: result.exchange.depositAddress,
+      depositExtraId: result.exchange.depositExtraId,
+      estimatedAmount: result.exchange.withdrawalAmount == null
+        ? null : Number(result.exchange.withdrawalAmount),
     },
   };
 }
 
-async function getLetsExchangeStatus(id: string) {
-  const { ok, data } = await leRequest(`/v1/transaction/${encodeURIComponent(id)}`);
-  if (!ok || !data || typeof data !== "object") return null;
-  const d = data as Record<string, unknown>;
-  return { status: String(d.status ?? "unknown") };
+async function getSimpleSwapStatus(id: string) {
+  const live = await getSsExchange(id);
+  return live ? { status: live.status || "unknown" } : null;
 }
 
 export const providerSwapAdapters = createProviderSwapAdapters({
-  letsexchange: { create: createLetsExchange, status: getLetsExchangeStatus },
+  simpleswap: { create: createSimpleSwap, status: getSimpleSwapStatus },
 });
 
-/** F3 fresh server quote: fixed-rate info call, rate_id bound to create. */
-export async function quoteLetsExchangeForSwap(value: {
+/** F3 fresh server re-quote via exact SimpleSwap tickers (floating rate). */
+export async function quoteSimpleSwapForSwap(value: {
   coinFrom: string; coinTo: string; networkFrom: string; networkTo: string; amount: number;
 }) {
-  const { ok, data } = await leRequest("/v1/info", "POST", {
-    from: value.coinFrom, to: value.coinTo,
-    network_from: value.networkFrom, network_to: value.networkTo,
-    amount: value.amount, affiliate_id: AFFILIATE_ID, float: false,
-  }, 8_000);
-  if (!ok || !data || typeof data !== "object") return null;
-  const d = data as Record<string, unknown>;
-  const expRaw = d.rate_id_expired_at;
-  const expiresAt = typeof expRaw === "number" ? expRaw
-    : typeof expRaw === "string" ? Date.parse(expRaw) : NaN;
+  const tickerFrom = simpleSwapTicker(value.coinFrom, value.networkFrom);
+  const tickerTo = simpleSwapTicker(value.coinTo, value.networkTo);
+  if (!tickerFrom || !tickerTo) return null;
+  const q = await quoteFromSSPair(value.coinFrom, value.coinTo, value.amount,
+    { from: tickerFrom, to: tickerTo });
+  if (!q) return null;
   return {
-    estimatedOutput: Number(d.estimated_to ?? d.to_amount),
-    minAmount: d.min_amount == null ? NaN : Number(d.min_amount),
-    maxAmount: d.max_amount == null ? NaN : Number(d.max_amount),
-    rateId: d.rate_id ? String(d.rate_id) : null,
-    expiresAt: Number.isFinite(expiresAt) ? expiresAt : undefined,
+    estimatedOutput: q.estimatedAmount,
+    minAmount: q.minAmount ?? NaN,
+    maxAmount: q.maxAmount ?? NaN,
+    rateId: null,
+    expiresAt: Date.now() + 60_000,
   };
 }
 

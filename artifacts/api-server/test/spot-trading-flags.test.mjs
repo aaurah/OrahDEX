@@ -311,11 +311,11 @@ test("R20-2 provider execution default-off; kill distinct; latent routes never r
   const paths = [
     "/swap/execute",
     "/buy/execute",
-    "/letsexchange/exchange",
+    "/provider-swap/exchange",
     "/external-swap/execute",
     "/SWAP/EXECUTE/",
     "//buy//execute//",
-    "/letsexchange%2fexchange",
+    "/provider-swap%2fexchange",
     "/external-swap/./execute",
     "/swap/../buy/execute",
   ];
@@ -331,6 +331,8 @@ test("R20-2 provider execution default-off; kill distinct; latent routes never r
       assert.equal(res.body.retrySafe, true, path);
     }
   }
+  // LetsExchange closed: legacy path is not an execution route; handler 410s.
+  assert.equal(classifySpotRoute("POST", "/letsexchange/exchange"), null);
   assert.deepEqual(providerSwapExecutionDecision(), {
     allowed: false,
     code: "PROVIDER_SWAP_EXECUTION_DISABLED",

@@ -15,7 +15,7 @@ const NOW = 1_800_000_000_000;
 const EVM = "0x1111111111111111111111111111111111111111";
 const EVM2 = "0x2222222222222222222222222222222222222222";
 const base = {
-  venue: "letsexchange", coinFrom: "ETH", networkFrom: "ETH",
+  venue: "simpleswap", coinFrom: "ETH", networkFrom: "ETH",
   coinTo: "USDT", networkTo: "ERC20", amount: 0.1,
   recipient: EVM, refundAddress: EVM2,
   idempotencyKey: "journal-key-1234567890", ownerWallet: EVM,
@@ -52,7 +52,7 @@ function mockClients(behavior = {}) {
   return {
     calls,
     clients: {
-      letsexchange: make("letsexchange"), changenow: make("changenow"),
+      simpleswap: make("simpleswap"), changenow: make("changenow"),
       stealthex: make("stealthex"), changelly: make("changelly"),
     },
   };
@@ -70,7 +70,7 @@ test("journal row lands before the one provider call; duplicate/conflict safe", 
   assert.equal(first.status, 201);
   assert.equal(journaledBeforeCall, true);
   assert.equal(first.intent.state, "created");
-  assert.equal(first.intent.providerId, "letsexchange-1");
+  assert.equal(first.intent.providerId, "simpleswap-1");
   assert.match(first.disclosure, /Custodial third-party/);
   const row = [...executor.rows.values()][0];
   assert.equal(row.state, "created");
@@ -87,8 +87,8 @@ test("journal row lands before the one provider call; duplicate/conflict safe", 
   assert.equal(calls.length, 1);
 });
 
-test("LE-only adapter maps exact network+refund+rate; other venues rejected", async () => {
-  for (const venue of ["letsexchange"]) {
+test("SimpleSwap-only adapter maps exact network+refund; other venues rejected", async () => {
+  for (const venue of ["simpleswap"]) {
     const store = createJournalProviderSwapStore(fakeExecutor());
     const { calls, clients } = mockClients();
     const adapters = createProviderSwapAdapters(clients);
@@ -101,13 +101,13 @@ test("LE-only adapter maps exact network+refund+rate; other venues rejected", as
     assert.equal(calls[0].venue, venue);
     assert.equal(calls[0].args.refundAddress, EVM2);
     assert.equal(calls[0].args.address, EVM);
-    if (venue === "letsexchange") {
+    if (venue === "simpleswap") {
       assert.equal(calls[0].args.networkFrom, "ETH");
       assert.equal(calls[0].args.networkTo, "ERC20");
     }
   }
-  assert.deepEqual(Object.keys(PROVIDER_SWAP_KEY_NAMES), ["letsexchange"]);
-  for (const venue of ["changenow", "stealthex", "changelly"]) {
+  assert.deepEqual(Object.keys(PROVIDER_SWAP_KEY_NAMES), ["simpleswap"]);
+  for (const venue of ["changenow", "stealthex", "changelly", "letsexchange"]) {
     const r = await executeProviderSwapIntent({ gate: openGate,
       store: createJournalProviderSwapStore(fakeExecutor()),
       adapters: createProviderSwapAdapters(mockClients().clients),
@@ -183,7 +183,7 @@ test("status bound to journaled key + provider id + venue", async () => {
   const adapters = createProviderSwapAdapters(clients);
   await executeProviderSwapIntent({ gate: openGate, store, adapters, request: base, quoteProvider, envelope, now: NOW });
   const ok = await providerSwapIntentStatus({
-    store, adapters, idempotencyKey: base.idempotencyKey, providerId: "letsexchange-1", ownerWallet: EVM,
+    store, adapters, idempotencyKey: base.idempotencyKey, providerId: "simpleswap-1", ownerWallet: EVM,
   });
   assert.equal(ok.ok, true);
   assert.equal(ok.providerStatus, "waiting");

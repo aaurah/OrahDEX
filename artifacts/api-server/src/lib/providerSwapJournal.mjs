@@ -23,7 +23,7 @@ export const PROVIDER_SWAP_DISCLOSURE =
 
 /** Operator key names to verify present (names only, never values). */
 export const PROVIDER_SWAP_KEY_NAMES = Object.freeze({
-  letsexchange: ["LETSEXCHANGE_API_KEY"],
+  simpleswap: ["SIMPLESWAP_API_KEY"],
 });
 
 const num = (v) => (v == null ? null : Number(v));
@@ -141,17 +141,17 @@ function createdOrThrow(result, venue) {
  * {ok:false, error, status?}; status(id) resolves {status} or null.
  */
 export function createProviderSwapAdapters(clients) {
-  // F4: LetsExchange only. Other venue clients are not execution adapters.
-  const client = clients.letsexchange;
+  // F4: SimpleSwap only (LetsExchange closed 2026-10-01). Other venue
+  // clients are not execution adapters.
+  const client = clients.simpleswap;
   return {
-    letsexchange: {
+    simpleswap: {
       async create(value) {
         return createdOrThrow(await client.create({
           from: value.coinFrom, to: value.coinTo, amount: value.amount,
           address: value.recipient, refundAddress: value.refundAddress,
           networkFrom: value.networkFrom, networkTo: value.networkTo,
-          rateId: value.rateId ?? null,
-        }), "letsexchange");
+        }), "simpleswap");
       },
       async status(providerId) {
         const live = await client.status(providerId);

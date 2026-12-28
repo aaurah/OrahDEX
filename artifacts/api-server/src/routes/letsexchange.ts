@@ -29,37 +29,16 @@ import {
   type NormalisedCoin,
 } from "../lib/lePriceCache.js";
 import { fetchGatePairPrices, fetchMarketUsdPrices, getCoinChangeMap } from "../lib/priceUpdater.js";
-import { getBuiltInLeCoins } from "../lib/leAllCoins.js";
 import { getBestExternalQuote, type ExternalVenue } from "../lib/metaRouter.js";
 import { fetchSSCurrencies, quoteFromSSPair } from "../lib/simpleswap.js";
 import { getExchangePairCounts } from "../lib/marketPairCounts.js";
 import { providerSwapExecutionDecision } from "../lib/spotTradingFlags.mjs";
 import { executeProviderSwapIntent, providerSwapIntentStatus } from "../lib/providerSwapJournal.mjs";
-import { providerSwapJournalStore, providerSwapAdapters, quoteLetsExchangeForSwap, providerSwapDailyUsdUsed } from "../lib/providerSwapJournalDb.js";
+import { providerSwapJournalStore, providerSwapAdapters, quoteSimpleSwapForSwap, providerSwapDailyUsdUsed } from "../lib/providerSwapJournalDb.js";
 import { requireFinancialActionProof } from "../lib/financialActionAuth.js";
 
 const router: IRouter = Router();
 
-
-/**
- * Returns the built-in coin catalog as NormalisedCoin[] stubs.
- * Used as an ultimate fallback when the LE API is unreachable or when the
- * LETSEXCHANGE_API_KEY environment variable has not been configured yet.
- * The stubs carry null network/image/hasExtraId so they still render in every
- * coin picker and market list; live metadata is filled in once the API key is set.
- */
-function builtInCoinsAsFallback(): NormalisedCoin[] {
-  return getBuiltInLeCoins().map(symbol => ({
-    symbol,
-    name: symbol,
-    network: null,
-    networkName: null,
-    image: null,
-    hasExtraId: false,
-    minAmount: null,
-    maxAmount: null,
-  }));
-}
 
 const CACHE_TTL = 30 * 60 * 1000; // 30 min — coins list changes rarely
 interface CacheEntry { data: unknown; ts: number }
@@ -113,48 +92,17 @@ export function clearSwapCaches(): void {
 }
 
 async function fetchAndCacheCurrencies(): Promise<NormalisedCoin[]> {
-  if (currenciesInflight) return currenciesInflight;
-  currenciesInflight = (async () => {
-    try {
-      // Per the official API contract this is a complete, non-paginated array.
-      // leRequest injects the required affiliate_id query parameter.
-      const { ok, data, status } = await leRequest("/v2/coins");
-      if (!ok) throw new Error(`LE /v2/coins returned ${status}`);
-      const fullCatalog = Array.isArray(data) ? data : [];
-      if (fullCatalog.length === 0) throw new Error("LE /v2/coins returned an empty catalog");
-
-      const metaMap = await loadCoinMetaMap();
-      const raw = normaliseV2Coins(fullCatalog);
-      const coins = raw.map(c => ({
-        ...c,
-        image: c.image ?? metaMap.get(c.symbol.toUpperCase()) ?? null,
-      }));
-      setCache("currencies", coins);
-      leCurrenciesBackup = coins; // persist beyond TTL — never go back to built-in fallback
-
-      logger.info(
-        { assets: fullCatalog.length, networkVariants: coins.length },
-        "LE full coin catalog loaded",
-      );
-      return coins;
-    } finally {
-      currenciesInflight = null;
-    }
-  })();
-  return currenciesInflight;
+  return []; // LetsExchange closed 2026-10-01; no catalog to fetch.
 }
 
 /** Pre-warm the currencies cache at server startup. */
 export async function warmCurrenciesCache(): Promise<void> {
-  try { await fetchAndCacheCurrencies(); }
-  catch (err) { logger.warn({ err }, "LE currencies warm-up failed (non-fatal)"); }
+  // No-op: LetsExchange closed; SimpleSwap catalog is fetched on demand.
 }
 
 /** Non-blocking read of the LE currencies cache. Returns built-in fallback if not yet loaded. */
 export function getCachedLECurrencies(): NormalisedCoin[] {
-  const hit = cached("currencies") as NormalisedCoin[] | null;
-  if (hit && hit.length > 0) return hit;
-  return builtInCoinsAsFallback();
+  return []; // LetsExchange closed; never present its stale catalog.
 }
 
 // ── Coin normalisation ─────────────────────────────────────────────────────────
@@ -209,43 +157,11 @@ function normaliseV2Coins(raw: unknown[]): NormalisedCoin[] {
 // timer instead of N separate timers all firing simultaneously.
 let _timedCurrencyRace: Promise<NormalisedCoin[]> | null = null;
 
-router.get("/letsexchange/currencies", async (_req, res) => {
-  // 1. Hot cache hit — fastest path (< 1 ms)
-  const hit = cached("currencies") as NormalisedCoin[] | null;
-  if (hit && hit.length > 0) { res.json(hit); return; }
-
-  // 2. Cache expired but we have a stale backup from a previous successful
-  //    fetch — serve it immediately (no timeout, no warning) and refresh in bg.
-  if (leCurrenciesBackup && leCurrenciesBackup.length > 0) {
-    res.json(leCurrenciesBackup);
-    // Background refresh so next request gets a fresh TTL entry
-    if (await isLetsExchangeConfigured()) {
-      fetchAndCacheCurrencies().catch(() => { /* silent — backup still valid */ });
-    }
-    return;
-  }
-
-  // 3. True cold-start (first boot, no backup yet) — try live data within 12 s.
-  if (await isLetsExchangeConfigured()) {
-    try {
-      if (!_timedCurrencyRace) {
-        _timedCurrencyRace = Promise.race([
-          fetchAndCacheCurrencies(),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error("timeout")), 12000)
-          ),
-        ]).finally(() => { _timedCurrencyRace = null; });
-      }
-      const coins = await _timedCurrencyRace;
-      res.json(coins);
-      return;
-    } catch {
-      // Only reaches here on very first boot if LE API is unreachable for >12 s
-      logger.warn("letsexchange cold-start fetch timed out — serving built-in fallback");
-    }
-  }
-
-  res.json(builtInCoinsAsFallback());
+router.get("/letsexchange/currencies", (_req, res) => {
+  // LetsExchange ceased operations 2026-10-01: never serve its stale catalog.
+  res.status(410).json({ code: "PROVIDER_VENUE_CLOSED",
+    error: "LetsExchange is closed. Use /api/simpleswap/currencies.",
+    replacement: "/api/simpleswap/currencies" });
 });
 
 // ── GET /api/letsexchange/usd-prices — coin→USD price map from LE cache ──────
@@ -253,13 +169,9 @@ router.get("/letsexchange/currencies", async (_req, res) => {
 // Always responds immediately — never blocks on a live LE API call.
 // A background refresh is kicked off when the cache is cold so the next
 // request (after ~8-10 s) will get fresh data.
-router.get("/letsexchange/usd-prices", (_req, res) => {
-  const cached = getCachedLEPrices();
-  res.json(cached);
-  // If cache is cold, warm it in the background — fire and forget
-  if (Object.keys(cached).length === 0) {
-    fetchLEKeyPricesIfNeeded().catch(() => {});
-  }
+router.get("/letsexchange/usd-prices", async (_req, res) => {
+  const prices = await fetchMarketUsdPrices().catch(() => ({}));
+  res.json(Object.fromEntries(Object.entries(prices).map(([k, v]) => [k, v.usd])));
 });
 
 // ── GET /api/letsexchange/pairs ───────────────────────────────────────────────
@@ -416,19 +328,7 @@ router.get("/letsexchange/pairs", async (req, res) => {
 
     // Layer 0 (pre-seed): built-in catalog ensures we never serve an empty list
     // even when the LE API key is missing or the API is temporarily unreachable.
-    buildPairs(builtInCoinsAsFallback()).forEach(p => mergeMap.set(p.symbol as string, p));
-
-    // Layer 1: live LE API buildPairs (fresh coin list, 14 quotes)
-    try {
-      coins = cached("currencies") as NormalisedCoin[] | null;
-      if (!coins) coins = await fetchAndCacheCurrencies();
-      if (coins && coins.length >= 100) {
-        buildPairs(coins).forEach(p => mergeMap.set(p.symbol as string, p));
-        logger.debug({ live: mergeMap.size, coins: coins.length }, "letsexchange /pairs: live layer loaded");
-      }
-    } catch (err: any) {
-      logger.warn({ err }, "letsexchange /pairs: live API layer failed (non-fatal)");
-    }
+    // LetsExchange layers removed (closed): DB + native pairs only below.
 
     // Layer 2: DB all-to-all pairs — only update price fields; keep live API metadata
     // (network, networkName, image, hasExtraId, minAmount, maxAmount) from Layer 1.
@@ -848,12 +748,7 @@ router.get("/letsexchange/pairs/count", async (req, res) => {
       // Mirrors /pairs: Layer 0 (built-in) + Layer 1 (live API) + Layer 2 (DB)
       const mergeMap = new Map<string, Record<string, unknown>>();
       // Layer 0: built-in catalog ensures a non-zero count even without API key / DB
-      buildPairs(builtInCoinsAsFallback()).forEach(p => mergeMap.set(p.symbol as string, p));
-      try {
-        coins = cached("currencies") as NormalisedCoin[] | null;
-        if (!coins) coins = await fetchAndCacheCurrencies();
-        if (coins && coins.length >= 100) buildPairs(coins).forEach(p => mergeMap.set(p.symbol as string, p));
-      } catch { /* non-fatal */ }
+      // LetsExchange layers removed (closed): DB pairs only below.
       try {
         const dbPairs = await fetchLEPairsFromDB();
         dbPairs.forEach(p => {
@@ -979,11 +874,17 @@ router.post("/letsexchange/estimate", async (req, res) => {
     }
   }
 
+  if (forceVenueRaw === "letsexchange") {
+    res.status(410).json({ code: "PROVIDER_VENUE_CLOSED", error: "LetsExchange is closed; no quote available." });
+    return;
+  }
   try {
-    // Query all configured venues in parallel via the meta-router
-    const lePrices = getCachedLEPrices();
-    const inUsd  = lePrices[from]  ?? 1;
-    const outUsd = lePrices[to]    ?? 1;
+    const marketPrices = await fetchMarketUsdPrices().catch(() => ({} as Record<string, { usd: number }>));
+    const inUsd  = marketPrices[from]?.usd  ?? 0;
+    const outUsd = marketPrices[to]?.usd    ?? 0;
+    if (!(inUsd > 0) || !(outUsd > 0)) {
+      res.status(503).json({ error: "Verified USD reference prices are unavailable" }); return;
+    }
 
     // When force_venue is provided, pin to that single provider only
     const ALL_VENUES: ExternalVenue[] = ["letsexchange", "simpleswap", "changenow", "stealthex", "changelly", "swapzone"];
@@ -1067,57 +968,12 @@ router.post("/letsexchange/estimate", async (req, res) => {
         });
         return;
       }
-      // All live venues failed — check DB for a cached rate as last resort.
-      // This keeps every pair quotable even during complete API outages.
-      try {
-        const [cachedRow] = await db
-          .select({ lastPrice: marketsTable.lastPrice })
-          .from(marketsTable)
-          .where(eq(marketsTable.symbol, `${from}/${to}`))
-          .limit(1);
-        const cachedRate = parseFloat(cachedRow?.lastPrice ?? "0");
-        if (cachedRate > 0) {
-          logger.info({ from, to, cachedRate }, "estimate: all venues failed — serving cached DB rate");
-          res.json({
-            amount:             String(cachedRate * amt),
-            rate:               String(cachedRate),
-            min_amount:         "",
-            max_amount:         "",
-            rate_id:            null,
-            rate_id_expired_at: null,
-            withdrawal_fee:     "0",
-            best_venue:         "cached",
-            stale:              true,
-            executionStatus:    "quote_only",
-            canExecute:         false,
-            network_from,
-            network_to,
-            networkVerified:    false,
-            venue_quotes:       [],
-          });
-          return;
-        }
-      } catch { /* non-fatal — fall through to 503 */ }
+      // No stale/cached rate fallback: a dead venue must read unavailable.
       res.status(503).json({ error: `No rate available for ${from}→${to}`, detail: errDetails }); return;
     }
 
-    // For LetsExchange winner: fetch rate_id for optional fixed-rate locking
-    let rate_id: string | null = null;
-    let rate_id_expired_at: string | null = null;
-    if (best.venue === "letsexchange" && !isFloat && await isLetsExchangeConfigured()) {
-      try {
-        const leBody: Record<string, unknown> = {
-          from, to, network_from, network_to, amount: amt,
-          affiliate_id: AFFILIATE_ID, float: isFloat ?? false,
-        };
-        const { ok: leOk, data: leData } = await leRequest("/v1/info", "POST", leBody);
-        if (leOk && leData && typeof leData === "object") {
-          const d = leData as Record<string, unknown>;
-          rate_id = d.rate_id ? String(d.rate_id) : null;
-          rate_id_expired_at = d.rate_id_expired_at ? String(d.rate_id_expired_at) : null;
-        }
-      } catch { /* non-fatal — proceed with floating rate */ }
-    }
+    const rate_id: string | null = null;
+    const rate_id_expired_at: string | null = null;
 
     const estimatedOutput = best.expectedOutput;
     const rate = amt > 0 ? estimatedOutput / amt : 0;
@@ -1154,7 +1010,7 @@ router.post("/letsexchange/estimate", async (req, res) => {
       canExecute:         false,
       network_from,
       network_to,
-      networkVerified:    best.venue === "letsexchange",
+      networkVerified:    best.venue === "simpleswap",
       venue_status,
       venue_quotes,
     };
@@ -1181,7 +1037,7 @@ router.post("/letsexchange/estimate", async (req, res) => {
 // the exchange), exact coin+network, recipient + refund required, fresh
 // quote + idempotency key required. Execution stays hard-gated OFF until
 // migration publish, key verification, re-audit and a tiny live test land.
-router.post("/letsexchange/exchange", async (req, res) => {
+router.post("/provider-swap/exchange", async (req, res) => {
   const providerDecision = providerSwapExecutionDecision(process.env);
   const body = req.body ?? {};
   if (!providerDecision.allowed) {
@@ -1190,7 +1046,7 @@ router.post("/letsexchange/exchange", async (req, res) => {
     return;
   }
   // F5: authenticated allowlisted owner only (wallet-signature proof bound
-  // to this create), server-valued USD caps, LetsExchange only.
+  // to this create), server-valued USD caps, SimpleSwap only.
   const ownerWallet = String(body.owner_wallet ?? "").trim().toLowerCase();
   if (!/^0x[0-9a-f]{40}$/.test(ownerWallet)) {
     res.status(401).json({ code: "PROVIDER_SWAP_OWNER_REQUIRED", error: "Authenticated owner wallet required.", orderCreated: false });
@@ -1207,20 +1063,21 @@ router.post("/letsexchange/exchange", async (req, res) => {
   try {
     const coinFrom = String(body.coin_from ?? "").toUpperCase();
     const amount = Number(body.deposit_amount);
-    const usdPrice = ["USDT", "USDC", "DAI"].includes(coinFrom) ? 1 : (getCachedLEPrices()[coinFrom] ?? 0);
+    const marketPrices = await fetchMarketUsdPrices().catch(() => ({} as Record<string, { usd: number }>));
+    const usdPrice = ["USDT", "USDC"].includes(coinFrom) ? 1 : (marketPrices[coinFrom]?.usd ?? 0);
     const amountUsd = usdPrice > 0 && amount > 0 ? amount * usdPrice : NaN;
     const result = await executeProviderSwapIntent({
       gate: providerDecision,
       store: providerSwapJournalStore,
       adapters: providerSwapAdapters,
-      quoteProvider: quoteLetsExchangeForSwap,
+      quoteProvider: quoteSimpleSwapForSwap,
       envelope: {
         amountUsd,
         dailyUsdUsed: await providerSwapDailyUsdUsed(ownerWallet),
         env: process.env,
       },
       request: {
-        venue: "letsexchange",
+        venue: "simpleswap",
         coinFrom: body.coin_from,
         coinTo: body.coin_to,
         networkFrom: body.network_from,
@@ -1265,7 +1122,7 @@ router.post("/letsexchange/exchange", async (req, res) => {
       disclosure: result.disclosure,
     });
   } catch (err: any) {
-    logger.error({ err }, "letsexchange /exchange failed");
+    logger.error({ err }, "provider-swap /exchange failed");
     res.status(502).json({ error: "Failed to reach exchange provider", orderCreated: false, retrySafe: false });
   }
 });
@@ -1273,7 +1130,7 @@ router.post("/letsexchange/exchange", async (req, res) => {
 // ── GET /api/letsexchange/intent-status ──────────────────────────────────────
 // Status bound to the journaled intent: both the idempotency key and the
 // recorded provider id must match, so status cannot probe other exchanges.
-router.get("/letsexchange/intent-status", async (req, res) => {
+router.get("/provider-swap/intent-status", async (req, res) => {
   const idempotencyKey = typeof req.query.idempotency_key === "string" ? req.query.idempotency_key : "";
   const providerId = typeof req.query.provider_id === "string" ? req.query.provider_id : "";
   const ownerWallet = typeof req.query.owner_wallet === "string" ? req.query.owner_wallet.trim().toLowerCase() : "";
@@ -1305,9 +1162,20 @@ router.get("/letsexchange/intent-status", async (req, res) => {
       best_venue: result.intent.venue,
     });
   } catch (err: any) {
-    logger.error({ err }, "letsexchange /intent-status failed");
+    logger.error({ err }, "provider-swap /intent-status failed");
     res.status(502).json({ error: "Failed to reach exchange provider" });
   }
+});
+
+// Legacy LetsExchange paths: venue closed 2026-10-01, never executable.
+router.post("/letsexchange/exchange", (_req, res) => {
+  res.status(410).json({ code: "PROVIDER_VENUE_CLOSED",
+    error: "LetsExchange is closed. Use /api/provider-swap/exchange.",
+    orderCreated: false, retrySafe: true });
+});
+router.get("/letsexchange/intent-status", (_req, res) => {
+  res.status(410).json({ code: "PROVIDER_VENUE_CLOSED",
+    error: "LetsExchange is closed. Use /api/provider-swap/intent-status." });
 });
 
 // ── GET /api/letsexchange/status/:id ─────────────────────────────────────────
@@ -1323,18 +1191,7 @@ router.get("/letsexchange/status/:id", (_req, res) => {
 // Returns the affiliate ID derived from the JWT so the frontend can construct
 // the widget iframe URL without exposing the raw API key.
 router.get("/letsexchange/config", (_req, res) => {
-  res.json({ affiliateId: AFFILIATE_ID || null });
+  res.status(410).json({ code: "PROVIDER_VENUE_CLOSED", error: "LetsExchange is closed.", affiliateId: null });
 });
-
-// Pre-warm LE coin + price cache at startup.
-// fetchAndCacheCurrencies() fetches the first 1 000 coins immediately, then
-// kicks off background pagination for the remaining 5 000+ pages so the full
-// list is available within ~30–60 s without blocking any request.
-(async () => {
-  try {
-    const coins = await fetchAndCacheCurrencies();
-    if (coins.length > 0) await fetchLEPricesUSD(coins);
-  } catch { /* non-fatal */ }
-})();
 
 export default router;

@@ -33,6 +33,8 @@ import { quoteFromSX, isStealthExConfigured }                  from "./stealthex
 import { quoteFromChangelly, isChangellyConfigured }           from "./changelly.js";
 import { quoteFromSZ, isSwapzoneConfigured }                   from "./swapzone.js";
 import { estimateVenueFeeUsd, hasExactProviderNetworks } from "./providerQuotePolicy.mjs";
+// @ts-ignore .mjs core declaration covers ticker helper
+import { simpleSwapTicker } from "./providerSwapExecution.mjs";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -190,13 +192,19 @@ async function quoteSimpleSwap(
   from:   string,
   to:     string,
   amount: number,
+  networkFrom?: string,
+  networkTo?: string,
 ): Promise<{ quote: RouteQuote | null; error: string | null }> {
   if (!isSimpleSwapConfigured()) {
     return { quote: null, error: "SIMPLESWAP_API_KEY not configured" };
   }
-
+  const tickerFrom = simpleSwapTicker(from, networkFrom);
+  const tickerTo = simpleSwapTicker(to, networkTo);
+  if (!tickerFrom || !tickerTo) {
+    return { quote: null, error: "Exact SimpleSwap ticker/network not supported for this pair" };
+  }
   try {
-    const result = await quoteFromSSPair(from, to, amount);
+    const result = await quoteFromSSPair(from, to, amount, { from: tickerFrom, to: tickerTo });
     if (!result) return { quote: null, error: "SimpleSwap returned no result" };
 
     const canExecute =
@@ -410,8 +418,8 @@ export async function getBestExternalQuote(
   const fromU = from.toUpperCase();
   const toU   = to.toUpperCase();
   const emptyErrors: Record<ExternalVenue, string | null> = {
-    letsexchange: "Exact network selections are required for a provider quote",
-    simpleswap: "Exact network routing is not verified for this provider",
+    letsexchange: "LetsExchange ceased operations 2026-10-01 (closed)",
+    simpleswap: "Exact network selections are required for a provider quote",
     changenow: "Exact network routing is not verified for this provider",
     stealthex: "Exact network routing is not verified for this provider",
     changelly: "Exact network routing is not verified for this provider",
@@ -427,15 +435,14 @@ export async function getBestExternalQuote(
     return {
       best: null,
       all: [],
-      errors: { ...emptyErrors, letsexchange: "Verified USD reference prices are unavailable" },
+      errors: { ...emptyErrors, simpleswap: "Verified USD reference prices are unavailable" },
       lowestMin: null,
     };
   }
 
-  // Prefer LetsExchange slightly by default (affiliate + proven reliability)
   const defaultPrefs = {
     ...prefs,
-    preferredVenues: prefs?.preferredVenues ?? ["letsexchange"],
+    preferredVenues: prefs?.preferredVenues ?? ["simpleswap"],
   };
 
   // If the caller pinned a venue (for example, because the selected coin is
@@ -466,15 +473,15 @@ export async function getBestExternalQuote(
     });
   };
 
-  // Only LetsExchange currently accepts both exact network selections here.
-  // Other venues stay out until their quote adapters bind the same network data.
-  const leR = await queryVenue("letsexchange", () => quoteLetsExchange(
+  // SimpleSwap exact ticker (=network) is the only verified quote venue;
+  // LetsExchange is closed. Other venues stay out until network proof lands.
+  const ssR = await queryVenue("simpleswap", () => quoteSimpleSwap(
     fromU, toU, amount, networkFrom, networkTo,
   ));
 
   const errors: Record<ExternalVenue, string | null> = {
-    letsexchange: leR.error,
-    simpleswap:   emptyErrors.simpleswap,
+    letsexchange: emptyErrors.letsexchange,
+    simpleswap:   ssR.error,
     changenow:    emptyErrors.changenow,
     stealthex:    emptyErrors.stealthex,
     changelly:    emptyErrors.changelly,
@@ -482,7 +489,7 @@ export async function getBestExternalQuote(
   };
 
   // Score each successful quote
-  const rawQuotes = leR.quote ? [leR.quote] : [];
+  const rawQuotes = ssR.quote ? [ssR.quote] : [];
 
   const scored = rawQuotes.map(q => {
     const priced = {
@@ -527,7 +534,7 @@ export async function getBestExternalQuote(
 }
 
 /**
- * Quick helper that returns just the winning venue name, or "letsexchange"
+ * Quick helper that returns just the winning venue name, or "simpleswap"
  * as a safe fallback when no quotes are available.
  */
 export async function pickExternalVenue(
@@ -539,8 +546,8 @@ export async function pickExternalVenue(
 ): Promise<ExternalVenue> {
   try {
     const { best } = await getBestExternalQuote(from, to, amount, inputUsdPrice, outputUsdPrice);
-    return best?.venue ?? "letsexchange";
+    return best?.venue ?? "simpleswap";
   } catch {
-    return "letsexchange";
+    return "simpleswap";
   }
 }

@@ -16,7 +16,7 @@ const OWNER = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const EVM = "0x1111111111111111111111111111111111111111";
 const EVM2 = "0x2222222222222222222222222222222222222222";
 const base = {
-  venue: "letsexchange", coinFrom: "ETH", networkFrom: "ETH",
+  venue: "simpleswap", coinFrom: "ETH", networkFrom: "ETH",
   coinTo: "USDT", networkTo: "ERC20", amount: 0.01,
   recipient: EVM, refundAddress: EVM2, ownerWallet: OWNER,
   idempotencyKey: "f1f5-key-1234567890",
@@ -37,17 +37,17 @@ function fakeExecutor() {
     async selectByKey(k) { return rows.get(k) ?? null; },
     async updateByKey(k, patch) { rows.set(k, { ...rows.get(k), ...patch }); } };
 }
-function mockLE(behavior = {}) {
+function mockSS(behavior = {}) {
   const calls = [];
-  return { calls, clients: { letsexchange: {
+  return { calls, clients: { simpleswap: {
     async create(args) { calls.push(args);
       if (behavior.result) return behavior.result;
-      return { ok: true, exchange: { id: "le-1", depositAddress: EVM2, estimatedAmount: 30 } }; },
+      return { ok: true, exchange: { id: "ss-1", depositAddress: EVM2, estimatedAmount: 30 } }; },
     async status() { return { status: "waiting" }; } } } };
 }
 const run = (over = {}) => executeProviderSwapIntent({
   gate: openGate, store: createJournalProviderSwapStore(fakeExecutor()),
-  adapters: createProviderSwapAdapters(mockLE().clients),
+  adapters: createProviderSwapAdapters(mockSS().clients),
   request: base, quoteProvider: serverQuote, envelope, now: NOW, ...over,
 });
 
@@ -61,29 +61,28 @@ test("F2/F1 gate: default OFF, kill beats flip, middleware latent routes never r
       { status(c) { status = c; return { json: () => {} }; } }, () => { nexted = true; });
     return { status, nexted }; };
   const flip = { PROVIDER_SWAP_EXECUTION_ENABLED: "true" };
-  assert.deepEqual(drive(mw(flip), "/letsexchange/exchange"), { status: null, nexted: true });
+  assert.deepEqual(drive(mw(flip), "/provider-swap/exchange"), { status: null, nexted: true });
   for (const p of ["/swap/execute", "/buy/execute", "/external-swap/execute", "/SWAP//execute"]) {
     assert.equal(drive(mw(flip), p).status, 503, p);
   }
-  assert.equal(drive(mw({ ...flip, TRADING_KILL_SWITCH: "true" }), "/letsexchange/exchange").status, 503);
-  assert.equal(drive(mw({}), "/letsexchange/exchange").status, 503);
+  assert.equal(drive(mw({ ...flip, TRADING_KILL_SWITCH: "true" }), "/provider-swap/exchange").status, 503);
+  assert.equal(drive(mw({}), "/provider-swap/exchange").status, 503);
 });
 
-test("F3 server quote only: client quote ignored, rate_id bound, min/max enforced", async () => {
-  const { calls, clients } = mockLE();
+test("F3 server quote only: client quote ignored, floating quote, min/max enforced", async () => {
+  const { calls, clients } = mockSS();
   const executor = fakeExecutor();
   const res = await run({ store: createJournalProviderSwapStore(executor),
     adapters: createProviderSwapAdapters(clients) });
   assert.equal(res.status, 201);
   assert.equal(res.intent.estimatedOutput, 30);
-  assert.equal(calls[0].rateId, "rate-1");
   assert.equal(calls[0].networkFrom, "ETH"); assert.equal(calls[0].refundAddress, EVM2);
   const row = [...executor.rows.values()][0];
   assert.equal(row.ownerWallet, OWNER); assert.equal(row.amountUsd, "20");
   assert.ok(row.idempotencyKey.startsWith(`${OWNER}:`));
-  // No rate_id / below min / fabricated minReceived all reject pre-journal.
-  for (const q of [async () => ({ estimatedOutput: 30, minAmount: 0.001, maxAmount: 1 }),
-                   async () => ({ estimatedOutput: 30, minAmount: 1, maxAmount: 2, rateId: "r" })]) {
+  // Incomplete / below-min quotes reject pre-journal (floating: no rate_id).
+  for (const q of [async () => ({ estimatedOutput: 0, minAmount: 0.001, maxAmount: 1 }),
+                   async () => ({ estimatedOutput: 30, minAmount: 1, maxAmount: 2 })]) {
     const ex = fakeExecutor();
     const r = await run({ store: createJournalProviderSwapStore(ex), quoteProvider: q });
     assert.equal(r.ok, false); assert.equal(ex.rows.size, 0);
@@ -92,10 +91,10 @@ test("F3 server quote only: client quote ignored, rate_id bound, min/max enforce
   assert.equal(bad.code, "PROVIDER_SWAP_QUOTE_INVALID");
 });
 
-test("F4 LE-only, memo coins excluded, extra-id rejected", async () => {
-  assert.deepEqual(Object.keys(PROVIDER_SWAP_KEY_NAMES), ["letsexchange"]);
+test("F4 SimpleSwap-only (LetsExchange closed), memo coins excluded, extra-id rejected", async () => {
+  assert.deepEqual(Object.keys(PROVIDER_SWAP_KEY_NAMES), ["simpleswap"]);
   for (const coin of ["XRP", "XLM", "ATOM", "TON", "A8"]) assert.ok(!(coin in PROVIDER_SWAP_SUPPORTED), coin);
-  for (const venue of ["changenow", "stealthex", "changelly", "simpleswap"]) {
+  for (const venue of ["changenow", "stealthex", "changelly", "letsexchange"]) {
     assert.equal(validateProviderSwapRequest({ ...base, venue }, NOW).code, "PROVIDER_SWAP_VENUE_UNSUPPORTED");
   }
   assert.equal(validateProviderSwapRequest({ ...base, recipientExtraId: "123" }, NOW).code,
@@ -113,17 +112,17 @@ test("F5 envelope: allowlist, pair, order+daily caps, owner-namespaced keys", as
     "PROVIDER_SWAP_PAIR_NOT_ALLOWLISTED");
   // Same client key, different owner: separate intent, no read-back.
   const executor = fakeExecutor(); const store = createJournalProviderSwapStore(executor);
-  const { clients } = mockLE(); const adapters = createProviderSwapAdapters(clients);
+  const { clients } = mockSS(); const adapters = createProviderSwapAdapters(clients);
   await run({ store, adapters });
   const other = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
   const r2 = await run({ store, adapters, request: { ...base, ownerWallet: other },
     envelope: { amountUsd: 20, env: { PROVIDER_SWAP_WALLET_ALLOWLIST: `${OWNER},${other}` } } });
   assert.equal(r2.status, 201); assert.equal(executor.rows.size, 2);
   const st = await providerSwapIntentStatus({ store, adapters,
-    idempotencyKey: base.idempotencyKey, providerId: "le-1", ownerWallet: other });
+    idempotencyKey: base.idempotencyKey, providerId: "ss-1", ownerWallet: other });
   assert.equal(st.ok, true); // own intent
   const stWrong = await providerSwapIntentStatus({ store, adapters,
-    idempotencyKey: base.idempotencyKey, providerId: "le-1",
+    idempotencyKey: base.idempotencyKey, providerId: "ss-1",
     ownerWallet: "0xcccccccccccccccccccccccccccccccccccccccc" });
   assert.equal(stWrong.status, 404);
 });
@@ -131,7 +130,7 @@ test("F5 envelope: allowlist, pair, order+daily caps, owner-namespaced keys", as
 test("F6 definite narrow: 429 unknown, duplicate truthful, output-below-min withheld", async () => {
   for (const [status, code] of [[422, "PROVIDER_SWAP_REJECTED"], [429, "PROVIDER_SWAP_UNKNOWN_SUBMISSION"],
                                 [408, "PROVIDER_SWAP_UNKNOWN_SUBMISSION"], [504, "PROVIDER_SWAP_UNKNOWN_SUBMISSION"]]) {
-    const { clients } = mockLE({ result: { ok: false, error: "x", status } });
+    const { clients } = mockSS({ result: { ok: false, error: "x", status } });
     const executor = fakeExecutor();
     const args = { store: createJournalProviderSwapStore(executor),
       adapters: createProviderSwapAdapters(clients) };
@@ -139,7 +138,7 @@ test("F6 definite narrow: 429 unknown, duplicate truthful, output-below-min with
     const dup = await run(args);
     assert.equal(dup.ok, false); assert.equal(dup.code, code);
   }
-  const low = mockLE({ result: { ok: true, exchange: { id: "le-9", depositAddress: EVM2, estimatedAmount: 1 } } });
+  const low = mockSS({ result: { ok: true, exchange: { id: "ss-9", depositAddress: EVM2, estimatedAmount: 1 } } });
   const r = await run({ adapters: createProviderSwapAdapters(low.clients) });
   assert.equal(r.code, "PROVIDER_SWAP_PROVIDER_RETURN_INVALID");
   assert.equal(r.intent.depositAddress, null);
@@ -157,7 +156,10 @@ test("F1/F8/F9 source: latent handlers deleted, legacy status off, no creation c
   assert.match(le, /PROVIDER_SWAP_LEGACY_STATUS_DISABLED/);
   assert.doesNotMatch(le, /recordBridgeFee|bridge_pending/);
   assert.match(le, /requireFinancialActionProof/);
-  assert.match(le, /quoteLetsExchangeForSwap/);
+  assert.match(le, /quoteSimpleSwapForSwap/);
+  assert.match(le, /\/provider-swap\/exchange/);
+  assert.match(le, /PROVIDER_VENUE_CLOSED/);
+  assert.doesNotMatch(le, /best_venue:\s*"cached"|serving cached DB rate/);
   const sql = read("../../../lib/db/drizzle/0005_provider_swap_owner_caps.sql");
   assert.match(sql, /ADD COLUMN IF NOT EXISTS "owner_wallet"/);
   assert.doesNotMatch(sql, /\b(DROP|DELETE|TRUNCATE)\b/i);

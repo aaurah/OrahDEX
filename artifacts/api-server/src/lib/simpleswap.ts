@@ -152,10 +152,11 @@ export async function createSsExchangePair(args: {
   to:         string;
   amount:     number;
   address:    string;
+  refundAddress?: string;
   extraId?:   string;
   providerTickerFrom?: string;
   providerTickerTo?:   string;
-}): Promise<{ ok: true; exchange: SsExchange } | { ok: false; error: string }> {
+}): Promise<{ ok: true; exchange: SsExchange } | { ok: false; error: string; status: number; requestMayHaveReachedProvider: boolean }> {
   const tickerFrom = args.providerTickerFrom?.trim().toLowerCase() || toSsTicker(args.from);
   const tickerTo   = args.providerTickerTo?.trim().toLowerCase() || toSsTicker(args.to);
 
@@ -166,23 +167,24 @@ export async function createSsExchangePair(args: {
     amount:               parseFloat(args.amount.toFixed(8)),
     address_to:           args.address.trim(),
     extra_id_to:          args.extraId ?? "",
-    user_refund_address:  "",
+    user_refund_address:  args.refundAddress?.trim() ?? "",
     user_refund_extra_id: "",
   };
 
-  const { ok, status, data } = await ssRequest("/create_exchange", {}, "POST", body);
+  const { ok, status, data, requestMayHaveReachedProvider } = await ssRequest("/create_exchange", {}, "POST", body);
   if (!ok || !data || typeof data !== "object") {
     const d = data as Record<string, unknown> | null;
     const msg = (d?.message as string) ?? (d?.error as string) ?? `SimpleSwap HTTP ${status}`;
-    logger.error({ msg, body }, "SimpleSwap: create_exchange (pair) failed");
-    return { ok: false, error: msg };
+    logger.error({ msg, status }, "SimpleSwap: create_exchange (pair) failed");
+    return { ok: false, error: msg, status, requestMayHaveReachedProvider };
   }
 
   const d = data as Record<string, unknown>;
   const id = String(d.id ?? "");
   const depositAddress = String(d.address_from ?? "");
   if (!id || !depositAddress) {
-    return { ok: false, error: "SimpleSwap response missing id or address_from" };
+    // Response received but unusable: exchange may exist — unknown, no retry.
+    return { ok: false, error: "SimpleSwap response missing id or address_from", status: 502, requestMayHaveReachedProvider: true };
   }
   return {
     ok: true,

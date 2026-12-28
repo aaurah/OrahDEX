@@ -27,9 +27,9 @@ test("provider execution handlers refuse before provider, DB or nonce work", asy
   // while closed — proven behaviourally in provider-swap-journal.test.mjs).
   // No venue create call or auto-fallback loop remains in the route itself.
   const le = await readFile(new URL("../src/routes/letsexchange.ts", import.meta.url), "utf8");
-  const routeAt = le.indexOf('router.post("/letsexchange/exchange"');
+  const routeAt = le.indexOf('router.post("/provider-swap/exchange"');
   assert.ok(routeAt >= 0);
-  const handler = le.slice(routeAt, le.indexOf('router.get("/letsexchange/intent-status"', routeAt));
+  const handler = le.slice(routeAt, le.indexOf('router.get("/provider-swap/intent-status"', routeAt));
   assert.match(handler, /providerSwapExecutionDecision\(process\.env\)/);
   assert.match(handler, /executeProviderSwapIntent\(\{\s*gate: providerDecision,/);
   assert.ok(handler.indexOf("providerSwapExecutionDecision(process.env)") < handler.indexOf("executeProviderSwapIntent"));

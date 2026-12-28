@@ -77,6 +77,13 @@ router.get("/lifi/quote", async (req, res) => {
     res.status(400).json({ error: "amount must be a positive number" });
     return;
   }
+  if (!/^0x[0-9a-fA-F]{40}$/.test(fromAddress) || /^0x0{40}$/.test(fromAddress)) {
+    // LI.FI quote needs a real sender; without it the old code returned a
+    // misleading 404 "no route" for registry-supported pairs like ETH/USDT.
+    res.status(400).json({ code: "LIFI_FROM_ADDRESS_REQUIRED",
+      error: "fromAddress (connected EVM wallet) is required for a LI.FI quote" });
+    return;
+  }
 
   try {
     const quote = await getLifiQuote({

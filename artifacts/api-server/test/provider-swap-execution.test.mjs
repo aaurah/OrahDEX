@@ -14,7 +14,7 @@ const NOW = 1_800_000_000_000;
 const EVM = "0x1111111111111111111111111111111111111111";
 const EVM2 = "0x2222222222222222222222222222222222222222";
 const base = {
-  venue: "letsexchange", coinFrom: "ETH", networkFrom: "ETH",
+  venue: "simpleswap", coinFrom: "ETH", networkFrom: "ETH",
   coinTo: "USDT", networkTo: "ERC20", amount: 0.1,
   recipient: EVM, refundAddress: EVM2,
   idempotencyKey: "test-key-1234567890", ownerWallet: EVM,
@@ -56,8 +56,9 @@ test("validation: recipient/refund, quote expiry, min/max, venue, key", () => {
   const v = validateProviderSwapRequest(base, NOW).value;
   assert.equal(applyServerQuote(v, { estimatedOutput: 300, minAmount: 1, maxAmount: 10, rateId: "r" }, NOW).code, "PROVIDER_SWAP_AMOUNT_BELOW_MIN");
   assert.equal(applyServerQuote(v, { estimatedOutput: 300, minAmount: 0.01, maxAmount: 0.05, rateId: "r" }, NOW).code, "PROVIDER_SWAP_AMOUNT_ABOVE_MAX");
-  assert.equal(applyServerQuote(v, { estimatedOutput: 300, minAmount: 0.01, maxAmount: 10 }, NOW).code, "PROVIDER_SWAP_QUOTE_INVALID");
-  assert.equal(validateProviderSwapRequest({ ...base, venue: "simpleswap" }, NOW).code, "PROVIDER_SWAP_VENUE_UNSUPPORTED");
+  assert.equal(applyServerQuote(v, { estimatedOutput: 300, minAmount: 0.01, maxAmount: null }, NOW).ok, true); // floating, unbounded max, caps bound
+  assert.equal(applyServerQuote(v, { estimatedOutput: 0, minAmount: 0.01, maxAmount: 10 }, NOW).code, "PROVIDER_SWAP_QUOTE_INVALID");
+  assert.equal(validateProviderSwapRequest({ ...base, venue: "letsexchange" }, NOW).code, "PROVIDER_SWAP_VENUE_UNSUPPORTED");
   assert.equal(validateProviderSwapRequest({ ...base, idempotencyKey: "short" }, NOW).code, "PROVIDER_SWAP_IDEMPOTENCY_KEY_INVALID");
   assert.equal(applyServerQuote(validateProviderSwapRequest({ ...base, minReceived: 301 }, NOW).value, { estimatedOutput: 300, minAmount: 0.01, maxAmount: 10, rateId: "r" }, NOW).code, "PROVIDER_SWAP_QUOTE_INVALID");
 });
