@@ -186,7 +186,7 @@ const GOOD_BODY = {
   reason: "incident 42 manual reconciliation",
   reference: "INC-42",
 };
-const ENABLED = { PRIVILEGED_LEDGER_MUTATIONS_ENABLED: "true" };
+const ENABLED = { PRIVILEGED_LEDGER_MUTATIONS_ENABLED: "true", TRADING_KILL_SWITCH: "false" };
 
 test("privileged ledger mutations default off, ambiguous enable is off", () => {
   for (const env of [{}, { PRIVILEGED_LEDGER_MUTATIONS_ENABLED: "false" },

@@ -16,7 +16,7 @@ let policy;
 vm.runInNewContext(source.slice(start, end), {
   router: { use: (handler) => { policy = handler; } },
   spotGateDecision,
-  process: { env: {} }, // DEPOSIT_CREDITING_ENABLED unset = off (default)
+  process: { env: { TRADING_KILL_SWITCH: "false" } }, // crediting unset = off
 });
 assert.equal(typeof policy, "function");
 

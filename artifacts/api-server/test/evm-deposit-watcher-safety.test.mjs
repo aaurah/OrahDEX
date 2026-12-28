@@ -83,7 +83,7 @@ async function loadDepositAddressHelpers() {
   vm.runInNewContext(compile(source), {
     exports,
     Buffer,
-    process: { env: {} },
+    process: { env: { TRADING_KILL_SWITCH: "false" } },
     require(name) {
       if (name === "@noble/secp256k1") return {};
       if (name === "@noble/hashes/sha3.js") return { keccak_256() { throw new Error("unused in this test"); } };
