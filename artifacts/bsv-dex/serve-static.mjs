@@ -66,8 +66,18 @@ function proxyToApi(req, res) {
     headers:  { ...req.headers, host: `localhost:${API_PORT}` },
   };
 
+  const proxyStartedAt = Date.now();
   const proxyReq = http.request(options, (proxyRes) => {
-    res.writeHead(proxyRes.statusCode, { ...proxyRes.headers, ...SECURITY_HEADERS });
+    const ttfbMs = Date.now() - proxyStartedAt;
+    const upstreamTiming = proxyRes.headers["server-timing"];
+    const serverTiming = `${upstreamTiming ? `${upstreamTiming}, ` : ""}proxy_ttfb;dur=${ttfbMs}`;
+    res.once("finish", () => {
+      const totalMs = Date.now() - proxyStartedAt;
+      if (req.method !== "GET" && totalMs >= 2000) {
+        console.warn(JSON.stringify({ msg: "Slow non-GET request (proxy stage)", method: req.method, path: (req.url ?? "").split("?")[0], statusCode: proxyRes.statusCode, proxyTtfbMs: ttfbMs, totalMs }));
+      }
+    });
+    res.writeHead(proxyRes.statusCode, { ...proxyRes.headers, "Server-Timing": serverTiming, ...SECURITY_HEADERS });
     proxyRes.pipe(res, { end: true });
   });
 

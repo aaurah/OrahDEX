@@ -14,6 +14,8 @@ import fs from "fs";
 import router from "./routes";
 import v1Router from "./routes/v1.js";
 import { docsRouter, rpcRouter } from "./routes/docs.js";
+import quicknodeRouter from "./routes/quicknode.js";
+import { isSlowPost, mergeServerTiming, slowPostLogFields } from "./lib/requestTiming.mjs";
 import { logger } from "./lib/logger";
 import { startPriceUpdater } from "./lib/priceUpdater.js";
 import { startHlWebSocket } from "./lib/hyperliquidWs.js";
@@ -356,6 +358,26 @@ function assertWebhookMiddlewareOrder(order: string[]): void {
  * Enables accurate rate-limiting and X-Forwarded-For header parsing. ────────── */
 app.set("trust proxy", 1);
 
+/* Stage timing: Server-Timing app;dur + slow non-GET log (path only, no
+ * query/body/headers) so POST latency can be split edge/proxy vs app. */
+app.use((req, res, next) => {
+  const startedAt = Date.now();
+  const writeHead = res.writeHead.bind(res);
+  res.writeHead = ((...args: unknown[]) => {
+    if (!res.headersSent) {
+      res.setHeader("Server-Timing", mergeServerTiming(res.getHeader("Server-Timing") as string | undefined, "app", Date.now() - startedAt));
+    }
+    return (writeHead as (...a: unknown[]) => typeof res)(...args);
+  }) as typeof res.writeHead;
+  res.once("finish", () => {
+    const durationMs = Date.now() - startedAt;
+    if (isSlowPost(req.method, durationMs)) {
+      logger.warn(slowPostLogFields({ method: req.method, path: req.path, statusCode: res.statusCode, durationMs }), "Slow non-GET request (app stage)");
+    }
+  });
+  next();
+});
+
 /* ── Security headers (helmet) ───────────────────────────────────────────────
  * Sets X-Frame-Options, X-Content-Type-Options, HSTS, X-DNS-Prefetch-Control,
  * Referrer-Policy, and more. CSP is disabled here because the same server also
@@ -563,6 +585,16 @@ const globalLimiter = rateLimit({
   handler: (_req, res) => res.status(429).json({ error: "Too many requests — please slow down." }),
 });
 app.use(globalLimiter);
+
+/* Early-mount read-only RPC proxy: browser pre-popup reads should not
+ * traverse every limiter/router below. Same global rate limit (above),
+ * same query-key rejection + apiKeyAuth, same read-only method allowlist
+ * inside quicknodeRouter; no-store preserved for POST. */
+app.use("/api/rpc", rejectQueryParamApiKey, apiKeyAuth, (_req: Request, res: Response, next: NextFunction) => {
+  res.setHeader("Cache-Control", "no-store");
+  next();
+});
+app.use("/api", quicknodeRouter);
 
 /* Stricter limit for financial write operations. Use the verified client IP;
  * request-body wallet strings are attacker-controlled and trivially rotated. */

@@ -65,7 +65,6 @@ import handcashRouter from "./handcash.js";
 import tokensRouter from "./tokens.js";
 import externalSwapRouter from "./externalSwap.js";
 import lifiRouter from "./lifi.js";
-import quicknodeRouter from "./quicknode.js";
 import awsRouter from "./aws.js";
 import { db, pool } from "@workspace/db";
 import { requireAdminToken } from "../middleware/adminAuth.js";
@@ -230,7 +229,7 @@ router.use(kycRouter);
 router.use("/wallet", walletRouter);
 router.use(quantumAuthRouter);
 router.use("/overlay", overlayRouter);
-router.use(quicknodeRouter);
+// quicknodeRouter is early-mounted in app.ts (RPC POST latency); do not re-mount here.
 router.use(hyperliquidRouter);
 
 
