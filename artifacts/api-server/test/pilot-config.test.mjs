@@ -4,6 +4,9 @@ import { readFile } from "node:fs/promises";
 import { parseSpotLimitConfig, spotPilotDecision, evaluateOrderLimits } from "../src/lib/spotTradingFlags.mjs";
 
 const OWNER = "0xEEEB1f1e14532E81151BF01355ef237AFAD47F15";
+// Named second pilot wallet for the controlled self-test fill only
+// (not organic liquidity); temporary — remove after the fill test.
+const SECOND = "0x1b6eE849f0336c6891f3Be11b90eb3C7d778781A";
 
 // Section-aware .replit parser: [userenv.shared] is the base envelope,
 // [userenv.production] overrides it in production only. Same-name
@@ -33,14 +36,14 @@ test("shared/dev pilot config: flags off, kill switch on, envelope exact", async
   ]) assert.equal(env[name], "false", name);
   assert.equal(env.TRADING_KILL_SWITCH, "true");
   assert.equal(env.SPOT_TRADING_PAIR_ALLOWLIST, "A8/ETH");
-  assert.equal(env.SPOT_TRADING_USER_ALLOWLIST, OWNER);
+  assert.equal(env.SPOT_TRADING_USER_ALLOWLIST, `${OWNER},${SECOND}`);
   const config = parseSpotLimitConfig(env);
   assert.equal(config.error, null);
   assert.equal(config.maxOrderNotional, "0.01");
   assert.equal(config.maxWalletAggregateNotional, "0.05");
   assert.equal(config.maxSystemAggregateNotional, "0.05");
   assert.deepEqual(config.pairAllowlist, ["A8/ETH"]);
-  assert.deepEqual(config.userAllowlist, [OWNER.toLowerCase()]);
+  assert.deepEqual(config.userAllowlist, [OWNER.toLowerCase(), SECOND.toLowerCase()]);
   // Shared/development as committed must refuse the pilot.
   assert.equal(spotPilotDecision(env).allowed, false);
 });
@@ -64,16 +67,19 @@ test("production overrides enable pilot only, envelope unchanged", async () => {
   // Deposits/withdrawals stay off in production too.
   assert.equal(env.DEPOSIT_CREDITING_ENABLED, "false");
   assert.equal(env.WITHDRAWALS_ENABLED, "false");
-  const singleWalletDecision = spotPilotDecision(env);
-  assert.equal(singleWalletDecision.allowed, true);
-  assert.equal(singleWalletDecision.counterpartyWarning.code, "SPOT_PILOT_COUNTERPARTIES_REQUIRED");
-  assert.equal(singleWalletDecision.counterpartyWarning.error.includes("fills cannot settle"), true);
-  assert.equal(spotPilotDecision({
-    ...env,
-    SPOT_TRADING_USER_ALLOWLIST: `${OWNER},0x${"2".repeat(40)}`,
-  }).allowed, true);
+  const twoWalletDecision = spotPilotDecision(env);
+  assert.equal(twoWalletDecision.allowed, true);
+  // Owner + named second pilot wallet: distinct counterparties exist,
+  // so the single-wallet counterparty warning is gone.
+  assert.equal(twoWalletDecision.counterpartyWarning, null);
   const order = { symbol: "A8/ETH", walletAddress: OWNER, quantity: "100", price: "0.00001" };
   assert.equal(evaluateOrderLimits(order, env).allowed, true);
+  // Second wallet allowed at the same 0.01 cap, refused over it.
+  assert.equal(evaluateOrderLimits({ ...order, walletAddress: SECOND }, env).allowed, true);
+  assert.equal(
+    evaluateOrderLimits({ ...order, walletAddress: SECOND, quantity: "2000" }, env).allowed,
+    false,
+  );
   // Over the 0.01 ETH cap, wrong pair, and wrong wallet all refuse.
   assert.equal(evaluateOrderLimits({ ...order, quantity: "2000" }, env).allowed, false);
   assert.equal(evaluateOrderLimits({ ...order, symbol: "ETH/USDT" }, env).allowed, false);
