@@ -515,10 +515,10 @@ export function StatusPage() {
             {pairCounts !== null && (
               <div className="pl-0.5" data-testid="status-exchange-pair-counts">
                 <div className="text-[10px] text-muted-foreground/80">
-                  {pairCounts.active.toLocaleString()} active / {pairCounts.total.toLocaleString()} configured exchange pairs
+                  {pairCounts.active.toLocaleString()} active / {pairCounts.total.toLocaleString()} configured market pairs
                 </div>
                 <div className="text-[9px] text-muted-foreground/60">
-                  Spot, futures and perpetuals; external swap routes excluded
+                  Configured counts do not establish that order execution is available
                 </div>
               </div>
             )}
@@ -557,7 +557,7 @@ export function StatusPage() {
           <div>
             <h1 className="text-2xl font-bold text-foreground">{overallLabel}</h1>
           <p className="text-sm text-muted-foreground mt-1">
-            {overall === "operational"  ? "All available background service checks are healthy."
+            {overall === "operational"  ? "Monitored service checks are healthy. Service health does not mean trading, deposits, withdrawals or provider execution are enabled — they may remain disabled independently."
                : overall === "degraded"  ? "Some services are experiencing issues. Our team is investigating."
                : overall === "outage"    ? "We are aware of the issue and working to restore service."
                : loading ? "Fetching live status data…"
@@ -566,7 +566,14 @@ export function StatusPage() {
             </p>
           </div>
           <div className="flex items-center gap-3 text-xs text-muted-foreground mt-1">
-            <span>Updated: {relativeTime(lastUpdated)}</span>
+            <span>
+              {(() => {
+                const serverTime = health?.timestamp ? new Date(health.timestamp) : null;
+                const serverValid = serverTime !== null && !Number.isNaN(serverTime.getTime());
+                const stale = serverValid && Date.now() - serverTime.getTime() > 90_000;
+                return `Server observed: ${serverValid ? relativeTime(serverTime) : "unavailable"}${stale ? " (stale)" : ""} · Retrieved by your browser: ${relativeTime(lastUpdated)}`;
+              })()}
+            </span>
             <button
               onClick={() => { void fetchHealth(true); setStatusRefreshKey(key => key + 1); }}
               disabled={refreshing}

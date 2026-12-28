@@ -50,11 +50,11 @@ const GUIDES: Guide[] = [
     id: "swap-bridge-dex",
     category: "Routes & quotes",
     title: "Compare Swap, Bridge, and DEX routes",
-    summary: "Each tab can use a different route and confirmation flow. Read the quote before continuing.",
+    summary: "Each tab can use a different route and confirmation flow. Some routes may be disabled, quote-only or illustrative — check availability before continuing.",
     duration: "5 min",
     icon: Route,
     steps: [
-      { title: "Choose a flow", body: "Open Exchange and select Swap, Bridge, or DEX. Swap and Bridge may present provider-based quotes or order flows; the DEX tab presents an on-chain route when one is available.", href: "/swap", linkLabel: "Open Exchange" },
+      { title: "Check availability first", body: "Availability warning: a guide, quote or tab does not mean execution is enabled. If the page says execution is disabled or quote-only, do not send funds. Open Exchange and select Swap, Bridge, or DEX. Swap and Bridge may present provider-based quotes or order flows; the DEX tab presents an on-chain route when one is available.", href: "/swap", linkLabel: "Open Exchange" },
       { title: "Set the assets and networks", body: "Select the exact input and output assets, source and destination chains where applicable, and the amount. Check that the destination chain can receive the asset." },
       { title: "Inspect quote and route", body: "Review the estimated output, rate, route or provider, minimum received or slippage, and displayed fees. A quote can change or become unavailable; availability depends on the route/provider and current conditions." },
       { title: "Understand who handles the flow", body: "Provider-based Swap/Bridge flows are handled through the selected provider's quoted flow and may require provider-specific steps. DEX swaps are wallet-signed on-chain transactions: your wallet asks you to approve the transaction on the selected chain." },
