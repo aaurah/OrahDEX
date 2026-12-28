@@ -162,7 +162,7 @@ test("closed gate and kill switch: zero store/provider calls; A8 rejected pre-jo
     assert.equal(executor.rows.size, 0);
   }
   assert.equal(providerSwapExecutionDecision({ TRADING_KILL_SWITCH: "true" }).code, "SPOT_KILL_SWITCH_ACTIVE");
-  assert.equal(providerSwapExecutionDecision({}).code, "PROVIDER_SWAP_EXECUTION_DISABLED");
+  assert.equal(providerSwapExecutionDecision({}).code, "SPOT_KILL_SWITCH_ACTIVE");
 
   const executor = fakeExecutor();
   const { calls, clients } = mockClients();

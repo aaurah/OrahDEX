@@ -15,8 +15,8 @@
  *   WITHDRAWALS_ENABLED        creating / processing withdrawals
  *   TRADING_KILL_SWITCH        "true" blocks all three, whatever the
  *                              individual flags say (emergency stop).
- *                              Only unset or exactly "false" means the
- *                              switch is off: an operator who typed
+ *                              Only exactly "false" releases the halt;
+ *                              unset/malformed fail closed. An operator who typed
  *                              "TRUE", "1", "yes", " true" or any other
  *                              ambiguous value intended to stop trading,
  *                              so every other present value is treated
@@ -60,16 +60,13 @@ function flagOn(env, name) {
 }
 
 /**
- * Kill-switch parsing is deliberately asymmetric (A6): enabling a
- * capability requires exactly "true", but DISABLING the kill switch
- * requires exactly "false" (or the var being unset). Any other present
- * value — "TRUE", "1", "yes", "on", " true", "", "0", garbage — is an
- * ambiguous operator intent and fails closed as KILLED, never as live.
+ * Kill-switch parsing is deliberately asymmetric: enabling a capability
+ * requires exactly "true", and releasing the emergency halt requires
+ * exactly "false". Unset, "TRUE", "1", "yes", "on", " true", "", "0"
+ * and garbage all fail closed as KILLED, never as live (KS-01).
  */
 export function spotKillSwitchActive(env = {}) {
-  const value = env?.[SPOT_KILL_SWITCH_ENV];
-  if (value === undefined || value === "false") return false;
-  return true;
+  return env?.[SPOT_KILL_SWITCH_ENV] !== "false";
 }
 
 /** True when the kill switch is active only because its value is ambiguous. */
@@ -139,11 +136,9 @@ export function spotReadinessStatus(env = {}) {
       // An ambiguous value (not unset/"false"/"true") also kills; surface
       // that so the operator fixes the spelling instead of guessing.
       ambiguous: spotKillSwitchAmbiguous(env),
-      // Unset is treated as off (pilot .replit sets it explicitly);
-      // surface that so production never relies on an implicit value.
       explicit: env?.[SPOT_KILL_SWITCH_ENV] === "true" || env?.[SPOT_KILL_SWITCH_ENV] === "false",
       warning: env?.[SPOT_KILL_SWITCH_ENV] === undefined
-        ? "TRADING_KILL_SWITCH is unset and treated as off; set it explicitly to \"false\" (live) or \"true\" (halted)."
+        ? "TRADING_KILL_SWITCH is unset and fail-closed halted; set it explicitly to \"false\" (live) or \"true\" (halted)."
         : null,
     },
     capabilities: caps,
@@ -164,6 +159,20 @@ export function spotReadinessStatus(env = {}) {
           maxWalletAggregateNotional: limits.maxWalletAggregateNotional,
           maxSystemAggregateNotional: limits.maxSystemAggregateNotional,
         },
+    execution: {
+      orderbook: { allowed: caps.trading.allowed },
+      providerSwap: { allowed: providerSwapExecutionDecision(env).allowed },
+      stripe: {
+        buy: { allowed: false },
+        sell: { allowed: false },
+        fulfillment: { allowed: false },
+      },
+      depositCrediting: { allowed: caps.depositCrediting.allowed },
+      withdrawals: { allowed: caps.withdrawals.allowed },
+      relayer: { broadcastAllowed: spotPilotDecision(env).allowed },
+      watchers: { creditAllowed: caps.depositCrediting.allowed },
+      reconciliation: { allowed: true },
+    },
     note: "Flags default off and never resurrect hard-disabled paths (CR-1 futures/staking/LP/P2P, removed deposit endpoints, paused watchers).",
   };
 }
@@ -235,7 +244,8 @@ export function normalizeSpotPath(path) {
 }
 
 /**
- * Public provider execution has no env re-enable. The validated core
+ * Public provider execution is env-gated (exact PROVIDER_SWAP_EXECUTION_ENABLED=true
+ * plus explicit kill release). The validated core
  * (providerSwapExecution.mjs) plus durable intent journal and single-venue
  * adapters (providerSwapJournal.mjs, additive provider_swap_intents
  * migration) are implemented and mock-tested, but live creation stays

@@ -203,7 +203,7 @@ export function createProviderSwapAdapters(clients) {
  * zero store/provider calls; validation rejects unsupported/A8 pairs before
  * journaling; the journal row lands before the one provider call.
  */
-export async function executeProviderSwapIntent({ gate, store, adapters, request, quoteProvider, envelope, now = Date.now() }) {
+export async function executeProviderSwapIntent({ gate, gateProvider, store, adapters, request, quoteProvider, envelope, now = Date.now() }) {
   if (!gate?.allowed) {
     return { ok: false, status: 503, code: gate?.code ?? "PROVIDER_SWAP_EXECUTION_DISABLED",
       error: gate?.error ?? "Provider swap execution is disabled.",
@@ -234,7 +234,7 @@ export async function executeProviderSwapIntent({ gate, store, adapters, request
   const quoted = applyServerQuote(validated.value, quote, now);
   if (!quoted.ok) return { ...quoted, status: 422, intent: null, disclosure: PROVIDER_SWAP_DISCLOSURE };
   const value = { ...quoted.value, amountUsd: envCheck.amountUsd, maxDailyUsd: envCheck.maxDailyUsd };
-  const result = await createProviderSwap({ gate, store, provider, value, now });
+  const result = await createProviderSwap({ gate, gateProvider, store, provider, value, now });
   return { ...result, disclosure: PROVIDER_SWAP_DISCLOSURE };
 }
 

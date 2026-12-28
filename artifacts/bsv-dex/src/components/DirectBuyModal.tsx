@@ -393,7 +393,7 @@ export function DirectBuyModal({
     fetch(`${API_BASE}/stripe/config`)
       .then(r => r.json())
       .then(d => {
-        if (d.publishableKey) { setPubKey(d.publishableKey); setPubKeyErr(false); }
+        if (d.publishableKey && d.availability?.buy?.allowed === true) { setPubKey(d.publishableKey); setPubKeyErr(false); }
         else setPubKeyErr(true);
       })
       .catch(() => setPubKeyErr(true));
