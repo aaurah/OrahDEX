@@ -34,7 +34,7 @@ import { fetchSSCurrencies, quoteFromSSPair } from "../lib/simpleswap.js";
 import { getExchangePairCounts } from "../lib/marketPairCounts.js";
 import { providerSwapExecutionDecision } from "../lib/spotTradingFlags.mjs";
 import { executeProviderSwapIntent, providerSwapIntentStatus } from "../lib/providerSwapJournal.mjs";
-import { providerSwapJournalStore, providerSwapAdapters, quoteSimpleSwapForSwap, providerSwapDailyUsdUsed } from "../lib/providerSwapJournalDb.js";
+import { providerSwapJournalStore, providerSwapAdapters, quoteProviderForSwap, providerSwapDailyUsdUsed } from "../lib/providerSwapJournalDb.js";
 import { requireFinancialActionProof } from "../lib/financialActionAuth.js";
 
 const router: IRouter = Router();
@@ -887,7 +887,7 @@ router.post("/letsexchange/estimate", async (req, res) => {
     }
 
     // When force_venue is provided, pin to that single provider only
-    const ALL_VENUES: ExternalVenue[] = ["letsexchange", "simpleswap", "changenow", "stealthex", "changelly", "swapzone"];
+    const ALL_VENUES: ExternalVenue[] = ["letsexchange", "simpleswap", "changenow", "stealthex", "changelly", "swapzone", "lifi", "openocean"];
     const routePrefs = {
       networkFrom: network_from,
       networkTo: network_to,
@@ -932,15 +932,15 @@ router.post("/letsexchange/estimate", async (req, res) => {
         rate_id: null,
         rate_id_expired_at: null,
         withdrawal_fee: "0",
-        best_venue: "simpleswap",
+        best_venue: typeof body.venue === "string" ? body.venue.toLowerCase() : "simpleswap",
         executionStatus: "quote_only",
         canExecute: false,
         network_from,
         network_to,
         networkVerified: false,
-        venue_status: [{ venue: "simpleswap", hasQuote: true }],
+        venue_status: [{ venue: typeof body.venue === "string" ? body.venue.toLowerCase() : "simpleswap", hasQuote: true }],
         venue_quotes: [{
-          venue: "simpleswap",
+          venue: typeof body.venue === "string" ? body.venue.toLowerCase() : "simpleswap",
           rate: String(rate),
           output: String(ss.estimatedAmount),
           minAmount: ss.minAmount != null ? String(ss.minAmount) : null,
@@ -992,9 +992,13 @@ router.post("/letsexchange/estimate", async (req, res) => {
       maxAmount:  q.maxAmount != null ? String(q.maxAmount) : null,
       canExecute: false,
     }));
+    const EXECUTION_VENUES = ["simpleswap", "changenow", "changelly"];
     const venue_status = ALL_VENUES.map(venue => ({
       venue,
       hasQuote: all.some(quote => quote.venue === venue),
+      executionCapable: EXECUTION_VENUES.includes(venue),
+      quoteOnly: !EXECUTION_VENUES.includes(venue),
+      error: venue === "letsexchange" ? "LetsExchange ceased operations 2026-10-01 (closed)" : undefined,
     }));
 
     const responseBody = {
@@ -1010,7 +1014,7 @@ router.post("/letsexchange/estimate", async (req, res) => {
       canExecute:         false,
       network_from,
       network_to,
-      networkVerified:    best.venue === "simpleswap",
+      networkVerified:    ["simpleswap", "changenow", "changelly", "openocean"].includes(best.venue),
       venue_status,
       venue_quotes,
     };
@@ -1070,14 +1074,14 @@ router.post("/provider-swap/exchange", async (req, res) => {
       gate: providerDecision,
       store: providerSwapJournalStore,
       adapters: providerSwapAdapters,
-      quoteProvider: quoteSimpleSwapForSwap,
+      quoteProvider: (v: Record<string, unknown>) => quoteProviderForSwap(v as never),
       envelope: {
         amountUsd,
         dailyUsdUsed: await providerSwapDailyUsdUsed(ownerWallet),
         env: process.env,
       },
       request: {
-        venue: "simpleswap",
+        venue: typeof body.venue === "string" ? body.venue.toLowerCase() : "simpleswap",
         coinFrom: body.coin_from,
         coinTo: body.coin_to,
         networkFrom: body.network_from,

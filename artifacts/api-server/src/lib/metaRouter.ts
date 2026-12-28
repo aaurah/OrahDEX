@@ -44,7 +44,9 @@ export type ExternalVenue =
   | "changenow"
   | "stealthex"
   | "changelly"
-  | "swapzone";
+  | "swapzone"
+  | "lifi"
+  | "openocean";
 
 export interface RouteQuote {
   venue:           ExternalVenue;
@@ -90,7 +92,9 @@ export const VENUE_FEE_RATIOS: Record<ExternalVenue, number> = {
   changenow:    0.0040, // ~0.4%
   stealthex:    0.0040, // ~0.4%
   changelly:    0.0050, // ~0.5%
-  swapzone:     0.0045, // ~0.45% (meta-aggregator; routes through best sub-exchange)
+  swapzone:     0.0045,
+  lifi:         0.0030,
+  openocean:    0.0030,
 };
 
 // ─── Scoring ─────────────────────────────────────────────────────────────────
@@ -238,13 +242,18 @@ async function quoteChangeNow(
   from:   string,
   to:     string,
   amount: number,
+  networkFrom?: string,
+  networkTo?: string,
 ): Promise<{ quote: RouteQuote | null; error: string | null }> {
   if (!(await isChangeNowConfigured())) {
     return { quote: null, error: "CHANGENOW_API_KEY not configured" };
   }
-
+  const { venueNetwork } = await import("./providerSwapExecution.mjs");
+  const nf = venueNetwork("changenow", from, networkFrom);
+  const nt = venueNetwork("changenow", to, networkTo);
+  if (!nf || !nt) return { quote: null, error: "Exact ChangeNOW network not supported for this pair" };
   try {
-    const result = await quoteFromCN(from, to, amount);
+    const result = await quoteFromCN(from, to, amount, { from: nf, to: nt });
     if (!result) return { quote: null, error: "ChangeNOW returned no result" };
 
     const canExecute =
@@ -315,13 +324,18 @@ async function quoteChangelly(
   from:   string,
   to:     string,
   amount: number,
+  networkFrom?: string,
+  networkTo?: string,
 ): Promise<{ quote: RouteQuote | null; error: string | null }> {
   if (!isChangellyConfigured()) {
-    return { quote: null, error: "CHANGELLY_API_KEY or CHANGELLY_API_SECRET not configured" };
+    return { quote: null, error: "CHANGELLY_API_KEY or CHANGELLY_PRIVATE_KEY not configured" };
   }
-
+  const { venueTicker } = await import("./providerSwapExecution.mjs");
+  const tf = venueTicker("changelly", from, networkFrom);
+  const tt = venueTicker("changelly", to, networkTo);
+  if (!tf || !tt) return { quote: null, error: "Exact Changelly ticker not supported for this pair" };
   try {
-    const result = await quoteFromChangelly(from, to, amount);
+    const result = await quoteFromChangelly(from, to, amount, { from: tf, to: tt });
     if (!result) return { quote: null, error: "Changelly returned no result" };
 
     const canExecute = result.minAmount == null || amount >= result.minAmount;
@@ -388,6 +402,32 @@ async function quoteSwapzone(
   }
 }
 
+const OO_TOKENS: Record<string, { address: string; decimals: number }> = {
+  "ETH:ETH": { address: "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE", decimals: 18 },
+  "USDT:ERC20": { address: "0xdAC17F958D2ee523a2206206994597C13D831ec7", decimals: 6 },
+  "USDC:ERC20": { address: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", decimals: 6 },
+};
+async function quoteOpenOcean(from: string, to: string, amount: number,
+  networkFrom?: string, networkTo?: string): Promise<{ quote: RouteQuote | null; error: string | null }> {
+  const a = OO_TOKENS[`${from}:${networkFrom}`], b = OO_TOKENS[`${to}:${networkTo}`];
+  if (!a || !b) return { quote: null, error: "OpenOcean quote-only: pair not in verified token registry" };
+  try {
+    const atomic = BigInt(Math.round(amount * 10 ** Math.min(a.decimals, 8))) * 10n ** BigInt(Math.max(0, a.decimals - 8));
+    const params = new URLSearchParams({ inTokenAddress: a.address, outTokenAddress: b.address,
+      amount: atomic.toString(), slippage: "1", gasPrice: "5" });
+    const res = await fetch(`https://open-api.openocean.finance/v3/eth/quote?${params}`,
+      { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(8_000) });
+    const d = await res.json() as Record<string, any>;
+    const outRaw = d?.data?.outAmount;
+    const expected = outRaw ? Number(outRaw) / 10 ** b.decimals : 0;
+    if (!res.ok || !(expected > 0)) return { quote: null, error: `OpenOcean HTTP ${res.status}` };
+    return { quote: { venue: "openocean", inputToken: from, outputToken: to, inputAmount: amount,
+      expectedOutput: expected, networkFeeUsd: 0, venueFeeUsd: amount * VENUE_FEE_RATIOS.openocean,
+      venueFeeRatio: VENUE_FEE_RATIOS.openocean, slippageBps: 100, minAmount: null, maxAmount: null,
+      canExecute: false, score: 0, raw: { quoteOnly: true } }, error: null };
+  } catch (err: any) { return { quote: null, error: err?.message ?? "OpenOcean error" }; }
+}
+
 // ─── Public API ───────────────────────────────────────────────────────────────
 
 /**
@@ -422,8 +462,10 @@ export async function getBestExternalQuote(
     simpleswap: "Exact network selections are required for a provider quote",
     changenow: "Exact network routing is not verified for this provider",
     stealthex: "Exact network routing is not verified for this provider",
-    changelly: "Exact network routing is not verified for this provider",
-    swapzone: "Exact network routing is not verified for this provider",
+    changelly: "Exact network selections are required for a provider quote",
+    swapzone: "Quote-only: exact network binding not verified in client",
+    lifi: "Quote-only: connected wallet address required; calldata withheld",
+    openocean: "Quote-only: calldata withheld pending safety proof",
   };
   const networkFrom = prefs?.networkFrom?.trim();
   const networkTo = prefs?.networkTo?.trim();
@@ -473,23 +515,32 @@ export async function getBestExternalQuote(
     });
   };
 
-  // SimpleSwap exact ticker (=network) is the only verified quote venue;
-  // LetsExchange is closed. Other venues stay out until network proof lands.
-  const ssR = await queryVenue("simpleswap", () => quoteSimpleSwap(
-    fromU, toU, amount, networkFrom, networkTo,
-  ));
+  // Quote comparison across all venues in parallel. Execution-capable:
+  // simpleswap/changenow/changelly (exact network+refund). Quote-only:
+  // stealthex/swapzone/lifi/openocean (labelled, canExecute stays false
+  // for DEX venues; custodial quote-only venues are never execution adapters).
+  const [ssR, cnR, sxR, chR, szR, ooR] = await Promise.all([
+    queryVenue("simpleswap", () => quoteSimpleSwap(fromU, toU, amount, networkFrom, networkTo)),
+    queryVenue("changenow", () => quoteChangeNow(fromU, toU, amount, networkFrom, networkTo)),
+    queryVenue("stealthex", () => quoteStealthEx(fromU, toU, amount)),
+    queryVenue("changelly", () => quoteChangelly(fromU, toU, amount, networkFrom, networkTo)),
+    queryVenue("swapzone", () => quoteSwapzone(fromU, toU, amount)),
+    queryVenue("openocean", () => quoteOpenOcean(fromU, toU, amount, networkFrom, networkTo)),
+  ]);
 
   const errors: Record<ExternalVenue, string | null> = {
     letsexchange: emptyErrors.letsexchange,
     simpleswap:   ssR.error,
-    changenow:    emptyErrors.changenow,
-    stealthex:    emptyErrors.stealthex,
-    changelly:    emptyErrors.changelly,
-    swapzone:     emptyErrors.swapzone,
+    changenow:    cnR.error,
+    stealthex:    sxR.error,
+    changelly:    chR.error,
+    swapzone:     szR.error,
+    lifi:         emptyErrors.lifi,
+    openocean:    ooR.error,
   };
 
-  // Score each successful quote
-  const rawQuotes = ssR.quote ? [ssR.quote] : [];
+  const rawQuotes = [ssR, cnR, sxR, chR, szR, ooR]
+    .map(r => r.quote).filter((q): q is RouteQuote => q != null);
 
   const scored = rawQuotes.map(q => {
     const priced = {

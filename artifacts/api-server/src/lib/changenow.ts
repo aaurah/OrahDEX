@@ -112,6 +112,7 @@ export async function quoteFromCN(
   from: string,
   to: string,
   amount: number,
+  networks?: { from?: string; to?: string },
 ): Promise<CnQuoteResult | null> {
   try {
     // Fire estimate + min-amount in parallel — the estimated-amount endpoint
@@ -123,8 +124,10 @@ export async function quoteFromCN(
         fromAmount:   amount,
         type:         "direct",
         flow:         "standard",
+        ...(networks?.from ? { fromNetwork: networks.from } : {}),
+        ...(networks?.to ? { toNetwork: networks.to } : {}),
       }),
-      getCnMinAmount(from, to),
+      getCnMinAmount(from, to, networks),
     ]);
 
     if (!estimateRes.ok || !estimateRes.data || typeof estimateRes.data !== "object") return null;
@@ -154,12 +157,15 @@ export async function quoteFromCN(
 export async function getCnMinAmount(
   from: string,
   to: string,
+  networks?: { from?: string; to?: string },
 ): Promise<number | null> {
   try {
     const { ok, data } = await cnRequest("/exchange/min-amount", "GET", undefined, {
       fromCurrency: from.toLowerCase(),
       toCurrency:   to.toLowerCase(),
       flow:         "standard",
+      ...(networks?.from ? { fromNetwork: networks.from } : {}),
+      ...(networks?.to ? { toNetwork: networks.to } : {}),
     });
     if (!ok || !data || typeof data !== "object") return null;
     const d = data as Record<string, unknown>;
@@ -188,6 +194,8 @@ export async function createCNExchange(args: {
   extraId?:       string;
   refundAddress?: string;
   rateId?:        string;
+  networkFrom?:   string;
+  networkTo?:     string;
 }): Promise<{ ok: true; exchange: CnExchange } | { ok: false; error: string; status?: number }> {
   const body: Record<string, unknown> = {
     fromCurrency:    args.from.toLowerCase(),
@@ -196,6 +204,8 @@ export async function createCNExchange(args: {
     address:         args.address.trim(),
     flow:            "standard",
   };
+  if (args.networkFrom) body["fromNetwork"] = args.networkFrom;
+  if (args.networkTo)   body["toNetwork"]   = args.networkTo;
   if (args.extraId)       body["extraId"]       = args.extraId;
   if (args.refundAddress) body["refundAddress"]  = args.refundAddress;
   if (args.rateId)        body["rateId"]         = args.rateId;
@@ -212,7 +222,7 @@ export async function createCNExchange(args: {
   const id = String(d.id ?? "");
   const depositAddress = String(d.payinAddress ?? d.depositAddress ?? "");
   if (!id || !depositAddress) {
-    return { ok: false, error: "ChangeNOW response missing id or depositAddress" };
+    return { ok: false, error: "ChangeNOW response missing id or depositAddress", status: 502 };
   }
 
   return {

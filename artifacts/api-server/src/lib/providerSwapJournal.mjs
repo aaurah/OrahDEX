@@ -24,6 +24,8 @@ export const PROVIDER_SWAP_DISCLOSURE =
 /** Operator key names to verify present (names only, never values). */
 export const PROVIDER_SWAP_KEY_NAMES = Object.freeze({
   simpleswap: ["SIMPLESWAP_API_KEY"],
+  changenow: ["CHANGENOW_API_KEY"],
+  changelly: ["CHANGELLY_API_KEY", "CHANGELLY_PRIVATE_KEY"],
 });
 
 const num = (v) => (v == null ? null : Number(v));
@@ -141,24 +143,28 @@ function createdOrThrow(result, venue) {
  * {ok:false, error, status?}; status(id) resolves {status} or null.
  */
 export function createProviderSwapAdapters(clients) {
-  // F4: SimpleSwap only (LetsExchange closed 2026-10-01). Other venue
-  // clients are not execution adapters.
-  const client = clients.simpleswap;
-  return {
-    simpleswap: {
+  // Execution venues only; quote-only venues get no adapter, so a flip
+  // cannot revive them. Exactly one venue per intent, no fallback.
+  const adapters = {};
+  for (const venue of ["simpleswap", "changenow", "changelly"]) {
+    const client = clients[venue];
+    if (!client) continue;
+    adapters[venue] = {
       async create(value) {
         return createdOrThrow(await client.create({
           from: value.coinFrom, to: value.coinTo, amount: value.amount,
           address: value.recipient, refundAddress: value.refundAddress,
           networkFrom: value.networkFrom, networkTo: value.networkTo,
-        }), "simpleswap");
+          rateId: value.rateId ?? null,
+        }), venue);
       },
       async status(providerId) {
         const live = await client.status(providerId);
         return { status: live?.status ?? "unknown" };
       },
-    },
-  };
+    };
+  }
+  return adapters;
 }
 
 /**

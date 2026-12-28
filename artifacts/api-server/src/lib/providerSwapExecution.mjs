@@ -34,10 +34,39 @@ export function simpleSwapTicker(coin, network) {
   return SIMPLESWAP_TICKERS[`${String(coin ?? "").toUpperCase()}:${String(network ?? "").toUpperCase()}`] ?? null;
 }
 
-// F4: only SimpleSwap binds exact ticker(=network) AND refund in its client.
-// LetsExchange is closed; other venues are quote-only until per-venue
-// network/refund/memo proof lands.
-export const PROVIDER_SWAP_VENUES = Object.freeze(["simpleswap"]);
+// Execution venues bind exact network AND refund: SimpleSwap (ticker),
+// ChangeNOW (currency+network), Changelly (network-specific ticker).
+// LetsExchange is closed. Quote-only venues cannot prove refund/network/
+// calldata safety in their clients and must never be fake-enabled.
+export const PROVIDER_SWAP_VENUES = Object.freeze(["simpleswap", "changenow", "changelly"]);
+export const PROVIDER_SWAP_QUOTE_ONLY = Object.freeze({
+  stealthex: "No refund-address field in client; quote comparison only.",
+  swapzone: "No exact network binding in client (ticker only); quote comparison only.",
+  lifi: "Non-custodial calldata withheld pending approval/calldata safety proof; quote only.",
+  openocean: "Non-custodial calldata withheld pending approval/calldata safety proof; quote only.",
+  letsexchange: "LetsExchange ceased operations 2026-10-01 (closed).",
+});
+export const CHANGENOW_NETWORKS = Object.freeze({
+  "ETH:ETH": "eth", "USDT:ERC20": "eth", "USDC:ERC20": "eth",
+  "LINK:ERC20": "eth", "UNI:ERC20": "eth", "BTC:BTC": "btc",
+  "SOL:SOL": "sol", "DOGE:DOGE": "doge", "ADA:ADA": "ada",
+});
+export const CHANGELLY_TICKERS = Object.freeze({
+  "ETH:ETH": "eth", "USDT:ERC20": "usdt20", "USDC:ERC20": "usdc",
+  "LINK:ERC20": "link", "UNI:ERC20": "uni", "BTC:BTC": "btc",
+  "SOL:SOL": "sol", "DOGE:DOGE": "doge", "ADA:ADA": "ada",
+});
+export function venueTicker(venue, coin, network) {
+  const key = `${String(coin ?? "").toUpperCase()}:${String(network ?? "").toUpperCase()}`;
+  if (venue === "simpleswap") return SIMPLESWAP_TICKERS[key] ?? null;
+  if (venue === "changelly") return CHANGELLY_TICKERS[key] ?? null;
+  if (venue === "changenow") return CHANGENOW_NETWORKS[key] ? String(coin).toLowerCase() : null;
+  return null;
+}
+export function venueNetwork(venue, coin, network) {
+  const key = `${String(coin ?? "").toUpperCase()}:${String(network ?? "").toUpperCase()}`;
+  return venue === "changenow" ? (CHANGENOW_NETWORKS[key] ?? null) : null;
+}
 
 const EVM_NETWORKS = new Set(["ETH", "ERC20", "BEP20", "POL", "ARBITRUM", "OPTIMISM", "AVAX", "ETC"]);
 const ADDRESS_RE = {
@@ -90,7 +119,8 @@ export function validateProviderSwapRequest(input = {}, now = Date.now()) {
   if (!PROVIDER_SWAP_VENUES.includes(venue)) {
     return fail("PROVIDER_SWAP_VENUE_UNSUPPORTED", `Venue ${venue || "(missing)"} has no verified execution adapter.`);
   }
-  if (!isSupportedProviderPair(coinFrom, networkFrom, coinTo, networkTo)) {
+  if (!venueTicker(venue, coinFrom, networkFrom) || !venueTicker(venue, coinTo, networkTo)
+      || coinFrom === coinTo) {
     return fail(
       "PROVIDER_SWAP_PAIR_UNSUPPORTED",
       `${coinFrom || "?"} (${networkFrom || "?"}) → ${coinTo || "?"} (${networkTo || "?"}) is not a provider-supported coin+network pair. A8 is not provider-listed; trade A8/ETH on the orderbook.`,

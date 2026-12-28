@@ -92,9 +92,9 @@ test("F3 server quote only: client quote ignored, floating quote, min/max enforc
 });
 
 test("F4 SimpleSwap-only (LetsExchange closed), memo coins excluded, extra-id rejected", async () => {
-  assert.deepEqual(Object.keys(PROVIDER_SWAP_KEY_NAMES), ["simpleswap"]);
+  assert.deepEqual(Object.keys(PROVIDER_SWAP_KEY_NAMES), ["simpleswap", "changenow", "changelly"]);
   for (const coin of ["XRP", "XLM", "ATOM", "TON", "A8"]) assert.ok(!(coin in PROVIDER_SWAP_SUPPORTED), coin);
-  for (const venue of ["changenow", "stealthex", "changelly", "letsexchange"]) {
+  for (const venue of ["stealthex", "swapzone", "lifi", "openocean", "letsexchange"]) {
     assert.equal(validateProviderSwapRequest({ ...base, venue }, NOW).code, "PROVIDER_SWAP_VENUE_UNSUPPORTED");
   }
   assert.equal(validateProviderSwapRequest({ ...base, recipientExtraId: "123" }, NOW).code,
@@ -156,7 +156,7 @@ test("F1/F8/F9 source: latent handlers deleted, legacy status off, no creation c
   assert.match(le, /PROVIDER_SWAP_LEGACY_STATUS_DISABLED/);
   assert.doesNotMatch(le, /recordBridgeFee|bridge_pending/);
   assert.match(le, /requireFinancialActionProof/);
-  assert.match(le, /quoteSimpleSwapForSwap/);
+  assert.match(le, /quoteProviderForSwap/);
   assert.match(le, /\/provider-swap\/exchange/);
   assert.match(le, /PROVIDER_VENUE_CLOSED/);
   assert.doesNotMatch(le, /best_venue:\s*"cached"|serving cached DB rate/);

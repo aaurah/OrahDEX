@@ -106,8 +106,8 @@ test("SimpleSwap-only adapter maps exact network+refund; other venues rejected",
       assert.equal(calls[0].args.networkTo, "ERC20");
     }
   }
-  assert.deepEqual(Object.keys(PROVIDER_SWAP_KEY_NAMES), ["simpleswap"]);
-  for (const venue of ["changenow", "stealthex", "changelly", "letsexchange"]) {
+  assert.deepEqual(Object.keys(PROVIDER_SWAP_KEY_NAMES), ["simpleswap", "changenow", "changelly"]);
+  for (const venue of ["stealthex", "swapzone", "lifi", "openocean", "letsexchange"]) {
     const r = await executeProviderSwapIntent({ gate: openGate,
       store: createJournalProviderSwapStore(fakeExecutor()),
       adapters: createProviderSwapAdapters(mockClients().clients),

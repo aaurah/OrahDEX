@@ -102,11 +102,12 @@ export interface ChangellyQuoteResult {
 export async function getChangellyMinAmount(
   from: string,
   to: string,
+  tickers?: { from?: string; to?: string },
 ): Promise<number | null> {
   try {
     const { ok, data } = await changellyRequest("getMinAmount", {
-      from: from.toLowerCase(),
-      to:   to.toLowerCase(),
+      from: tickers?.from ?? from.toLowerCase(),
+      to:   tickers?.to ?? to.toLowerCase(),
     });
     if (!ok) return null;
     const result = extractResult(data);
@@ -125,14 +126,15 @@ export async function quoteFromChangelly(
   from: string,
   to: string,
   amount: number,
+  tickers?: { from?: string; to?: string },
 ): Promise<ChangellyQuoteResult | null> {
   try {
     const [minResult, quoteResult] = await Promise.all([
-      getChangellyMinAmount(from, to),
+      getChangellyMinAmount(from, to, tickers),
       changellyRequest("getExchangeAmount", {
-        from:   from.toLowerCase(),
-        to:     to.toLowerCase(),
-        amount: String(amount),
+        from:       tickers?.from ?? from.toLowerCase(),
+        to:         tickers?.to ?? to.toLowerCase(),
+        amountFrom: String(amount),
       }),
     ]);
 
@@ -179,12 +181,14 @@ export async function createChangellyExchange(args: {
   address:         string;
   extraId?:        string;
   refundAddress?:  string;
+  tickerFrom?:     string;
+  tickerTo?:       string;
 }): Promise<{ ok: true; exchange: ChangellyExchange } | { ok: false; error: string; status?: number }> {
   const params: Record<string, unknown> = {
-    from:    args.from.toLowerCase(),
-    to:      args.to.toLowerCase(),
-    amount:  String(args.amount),
-    address: args.address.trim(),
+    from:       args.tickerFrom ?? args.from.toLowerCase(),
+    to:         args.tickerTo ?? args.to.toLowerCase(),
+    amountFrom: String(args.amount),
+    address:    args.address.trim(),
   };
   if (args.extraId)       params["extraId"]       = args.extraId;
   if (args.refundAddress) params["refundAddress"]  = args.refundAddress;
@@ -207,7 +211,7 @@ export async function createChangellyExchange(args: {
   const id = String(r.id ?? "");
   const depositAddress = String(r.payinAddress ?? "");
   if (!id || !depositAddress) {
-    return { ok: false, error: "Changelly response missing id or payinAddress" };
+    return { ok: false, error: "Changelly response missing id or payinAddress", status: 502 };
   }
 
   return {

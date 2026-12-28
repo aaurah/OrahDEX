@@ -15,7 +15,9 @@ import {
   type ProviderSwapJournalRow,
 } from "./providerSwapJournal.mjs";
 import { createSsExchangePair, getSsExchange, quoteFromSSPair } from "./simpleswap.js";
-import { simpleSwapTicker } from "./providerSwapExecution.mjs";
+import { simpleSwapTicker, venueTicker, venueNetwork } from "./providerSwapExecution.mjs";
+import { createCNExchange, getCNExchange, quoteFromCN } from "./changenow.js";
+import { createChangellyExchange, getChangellyExchange, quoteFromChangelly } from "./changelly.js";
 
 export const providerSwapJournalStore = createJournalProviderSwapStore({
   async insert(row: ProviderSwapJournalRow): Promise<boolean> {
@@ -75,28 +77,86 @@ async function getSimpleSwapStatus(id: string) {
   return live ? { status: live.status || "unknown" } : null;
 }
 
+async function createChangeNow(args: Record<string, unknown>) {
+  const networkFrom = venueNetwork("changenow", args.from, args.networkFrom);
+  const networkTo = venueNetwork("changenow", args.to, args.networkTo);
+  if (!networkFrom || !networkTo || !args.refundAddress) {
+    return { ok: false as const, error: "Exact ChangeNOW network/refund binding unavailable", status: 422 };
+  }
+  const result = await createCNExchange({
+    from: String(args.from), to: String(args.to), amount: Number(args.amount),
+    address: String(args.address), refundAddress: String(args.refundAddress),
+    networkFrom, networkTo, rateId: args.rateId ? String(args.rateId) : undefined,
+  });
+  if (!result.ok) return { ok: false as const, error: result.error, status: result.status ?? 502 };
+  return { ok: true as const, exchange: {
+    id: result.exchange.id, depositAddress: result.exchange.depositAddress,
+    depositExtraId: result.exchange.depositExtraId,
+    estimatedAmount: result.exchange.estimatedAmount == null ? null : Number(result.exchange.estimatedAmount),
+  } };
+}
+
+async function createChangelly(args: Record<string, unknown>) {
+  const tickerFrom = venueTicker("changelly", args.from, args.networkFrom);
+  const tickerTo = venueTicker("changelly", args.to, args.networkTo);
+  if (!tickerFrom || !tickerTo || !args.refundAddress) {
+    return { ok: false as const, error: "Exact Changelly ticker/refund binding unavailable", status: 422 };
+  }
+  const result = await createChangellyExchange({
+    from: String(args.from), to: String(args.to), amount: Number(args.amount),
+    address: String(args.address), refundAddress: String(args.refundAddress),
+    tickerFrom, tickerTo,
+  });
+  if (!result.ok) return { ok: false as const, error: result.error, status: result.status ?? 502 };
+  return { ok: true as const, exchange: {
+    id: result.exchange.id, depositAddress: result.exchange.depositAddress,
+    depositExtraId: result.exchange.depositExtraId,
+    estimatedAmount: result.exchange.estimatedAmount == null ? null : Number(result.exchange.estimatedAmount),
+  } };
+}
+
 export const providerSwapAdapters = createProviderSwapAdapters({
   simpleswap: { create: createSimpleSwap, status: getSimpleSwapStatus },
+  changenow: { create: createChangeNow,
+    status: async (id: string) => { const l = await getCNExchange(id); return l ? { status: l.status || "unknown" } : null; } },
+  changelly: { create: createChangelly,
+    status: async (id: string) => { const l = await getChangellyExchange(id); return l ? { status: l.status || "unknown" } : null; } },
 });
 
-/** F3 fresh server re-quote via exact SimpleSwap tickers (floating rate). */
-export async function quoteSimpleSwapForSwap(value: {
-  coinFrom: string; coinTo: string; networkFrom: string; networkTo: string; amount: number;
+/** F3 fresh server re-quote per execution venue, exact network/ticker. */
+export async function quoteProviderForSwap(value: {
+  venue: string; coinFrom: string; coinTo: string;
+  networkFrom: string; networkTo: string; amount: number;
 }) {
-  const tickerFrom = simpleSwapTicker(value.coinFrom, value.networkFrom);
-  const tickerTo = simpleSwapTicker(value.coinTo, value.networkTo);
-  if (!tickerFrom || !tickerTo) return null;
-  const q = await quoteFromSSPair(value.coinFrom, value.coinTo, value.amount,
-    { from: tickerFrom, to: tickerTo });
+  let q: { estimatedAmount: number; minAmount: number | null; maxAmount?: number | null; rateId?: string } | null = null;
+  if (value.venue === "simpleswap") {
+    const tickerFrom = simpleSwapTicker(value.coinFrom, value.networkFrom);
+    const tickerTo = simpleSwapTicker(value.coinTo, value.networkTo);
+    if (!tickerFrom || !tickerTo) return null;
+    q = await quoteFromSSPair(value.coinFrom, value.coinTo, value.amount, { from: tickerFrom, to: tickerTo });
+  } else if (value.venue === "changenow") {
+    const from = venueNetwork("changenow", value.coinFrom, value.networkFrom);
+    const to = venueNetwork("changenow", value.coinTo, value.networkTo);
+    if (!from || !to) return null;
+    q = await quoteFromCN(value.coinFrom, value.coinTo, value.amount, { from, to });
+  } else if (value.venue === "changelly") {
+    const from = venueTicker("changelly", value.coinFrom, value.networkFrom);
+    const to = venueTicker("changelly", value.coinTo, value.networkTo);
+    if (!from || !to) return null;
+    q = await quoteFromChangelly(value.coinFrom, value.coinTo, value.amount, { from, to });
+  } else return null;
   if (!q) return null;
   return {
     estimatedOutput: q.estimatedAmount,
     minAmount: q.minAmount ?? NaN,
     maxAmount: q.maxAmount ?? NaN,
-    rateId: null,
+    rateId: q.rateId ?? null,
     expiresAt: Date.now() + 60_000,
   };
 }
+export const quoteSimpleSwapForSwap = (value: {
+  coinFrom: string; coinTo: string; networkFrom: string; networkTo: string; amount: number;
+}) => quoteProviderForSwap({ venue: "simpleswap", ...value });
 
 /** F5 daily aggregate (USD, last 24h, excluding definite failures). */
 export async function providerSwapDailyUsdUsed(ownerWallet: string): Promise<number> {
