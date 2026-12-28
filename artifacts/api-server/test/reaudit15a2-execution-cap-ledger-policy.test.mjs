@@ -46,8 +46,8 @@ const privileged = await loadTsModule("../src/lib/privilegedLedgerMutation.ts", 
 
 // ── A6: kill-switch parsing ─────────────────────────────────────────────────
 
-test("A6 kill switch: only unset/exact-false is off, ambiguous values kill", () => {
-  assert.equal(spotKillSwitchActive({}), false);
+test("A6/KS-01 kill switch: only exact-false releases, unset/ambiguous kill", () => {
+  assert.equal(spotKillSwitchActive({}), true);
   assert.equal(spotKillSwitchActive({ TRADING_KILL_SWITCH: "false" }), false);
   assert.equal(spotKillSwitchActive({ TRADING_KILL_SWITCH: "true" }), true);
   for (const value of ["TRUE", "True", "1", "yes", "on", " true", "true ", "", " ", "0", "off", "kill"]) {
@@ -186,7 +186,7 @@ const GOOD_BODY = {
   reason: "incident 42 manual reconciliation",
   reference: "INC-42",
 };
-const ENABLED = { PRIVILEGED_LEDGER_MUTATIONS_ENABLED: "true" };
+const ENABLED = { PRIVILEGED_LEDGER_MUTATIONS_ENABLED: "true", TRADING_KILL_SWITCH: "false" };
 
 test("privileged ledger mutations default off, ambiguous enable is off", () => {
   for (const env of [{}, { PRIVILEGED_LEDGER_MUTATIONS_ENABLED: "false" },

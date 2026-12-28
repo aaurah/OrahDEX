@@ -60,7 +60,7 @@ test("aggregate: in-flight settlement counts, concurrent rows sum, no wallet sup
 
 test("kill switch unset warns explicit, false/true explicit no warning", () => {
   const unset = spotReadinessStatus({}).killSwitch;
-  assert.equal(unset.active, false);
+  assert.equal(unset.active, true);
   assert.equal(unset.explicit, false);
   assert.match(unset.warning, /unset/);
   assert.equal(spotReadinessStatus({ TRADING_KILL_SWITCH: "false" }).killSwitch.warning, null);

@@ -14,6 +14,7 @@ import {
 } from "../src/lib/spotTradingFlags.mjs";
 
 const ALL_ON = {
+  TRADING_KILL_SWITCH: "false",
   TRADING_ENABLED: "true",
   DEPOSIT_CREDITING_ENABLED: "true",
   WITHDRAWALS_ENABLED: "true",
@@ -45,15 +46,15 @@ test("all three spot flags default OFF and only exact \"true\" enables", () => {
     }
     assert.equal(spotGateDecision(capability, ALL_ON).allowed, true, capability);
   }
-  assert.equal(spotGateDecision("trading", {}).code, "SPOT_TRADING_DISABLED");
-  assert.equal(spotGateDecision("depositCrediting", {}).code, "DEPOSIT_CREDITING_DISABLED");
-  assert.equal(spotGateDecision("withdrawals", {}).code, "WITHDRAWALS_DISABLED");
+  assert.equal(spotGateDecision("trading", { TRADING_KILL_SWITCH: "false" }).code, "SPOT_TRADING_DISABLED");
+  assert.equal(spotGateDecision("depositCrediting", { TRADING_KILL_SWITCH: "false" }).code, "DEPOSIT_CREDITING_DISABLED");
+  assert.equal(spotGateDecision("withdrawals", { TRADING_KILL_SWITCH: "false" }).code, "WITHDRAWALS_DISABLED");
   // Unknown capability fails closed, never open.
   assert.equal(spotGateDecision("futures", ALL_ON).allowed, false);
 });
 
 test("flags are separate: enabling one does not enable the others", () => {
-  const env = { TRADING_ENABLED: "true" };
+  const env = { TRADING_ENABLED: "true", TRADING_KILL_SWITCH: "false" };
   assert.equal(spotGateDecision("trading", env).allowed, true);
   assert.equal(spotGateDecision("depositCrediting", env).allowed, false);
   assert.equal(spotGateDecision("withdrawals", env).allowed, false);
@@ -68,14 +69,14 @@ test("kill switch blocks all three even when every flag is on", () => {
     assert.equal(d.flagEnabled, true, "flag state still reported honestly");
   }
   // A6: ambiguous kill-switch values fail closed as KILLED; only
-  // unset or exactly "false" means the switch is off.
+  // only exactly "false" releases the halt; unset also kills.
   for (const value of ["1", "TRUE", "yes", " true", "true ", "", "0", "off"]) {
     const d = spotGateDecision("trading", { ...ALL_ON, TRADING_KILL_SWITCH: value });
     assert.equal(d.allowed, false, `kill=${JSON.stringify(value)}`);
     assert.equal(d.code, "SPOT_KILL_SWITCH_ACTIVE", `kill=${JSON.stringify(value)}`);
   }
   assert.equal(spotGateDecision("trading", { ...ALL_ON, TRADING_KILL_SWITCH: "false" }).allowed, true);
-  assert.equal(spotGateDecision("trading", ALL_ON).allowed, true);
+  assert.equal(spotGateDecision("trading", { ...ALL_ON, TRADING_KILL_SWITCH: undefined }).allowed, false);
 });
 
 test("gate middleware rejects spot mutations when off, before handlers", () => {
@@ -101,7 +102,7 @@ test("gate middleware rejects spot mutations when off, before handlers", () => {
   ];
   for (const [method, path, code] of blocked) {
     const body = method === "PATCH" ? { status: "completed" } : undefined;
-    const { res, nextCalled } = runGate({}, method, path, body);
+    const { res, nextCalled } = runGate({ TRADING_KILL_SWITCH: "false" }, method, path, body);
     assert.equal(res.statusCode, 503, `${method} ${path}`);
     assert.equal(res.body.code, code, `${method} ${path}`);
     assert.equal(nextCalled, false, `${method} ${path} must not reach its handler`);
@@ -125,15 +126,15 @@ test("exit paths and reads stay reachable while flags are off / kill switch on",
   ];
   for (const [method, path, body] of open) {
     assert.equal(runGate(env, method, path, body).nextCalled, true, `${method} ${path}`);
-    assert.equal(runGate({}, method, path, body).nextCalled, true, `${method} ${path} (flags off)`);
+    assert.equal(runGate({ TRADING_KILL_SWITCH: "false" }, method, path, body).nextCalled, true, `${method} ${path} (flags off)`);
   }
 });
 
 test("gate middleware passes gated routes only when their own flag is on", () => {
   assert.equal(runGate(ALL_ON, "POST", "/orders").nextCalled, true);
   assert.equal(runGate(ALL_ON, "POST", "/withdrawals").nextCalled, true);
-  assert.equal(runGate({ TRADING_ENABLED: "true" }, "POST", "/orders").nextCalled, true);
-  assert.equal(runGate({ TRADING_ENABLED: "true" }, "POST", "/withdrawals").nextCalled, false);
+  assert.equal(runGate({ TRADING_ENABLED: "true", TRADING_KILL_SWITCH: "false" }, "POST", "/orders").nextCalled, true);
+  assert.equal(runGate({ TRADING_ENABLED: "true", TRADING_KILL_SWITCH: "false" }, "POST", "/withdrawals").nextCalled, false);
   const killed = runGate({ ...ALL_ON, TRADING_KILL_SWITCH: "true" }, "POST", "/orders");
   assert.equal(killed.res.statusCode, 503);
   assert.equal(killed.res.body.code, "SPOT_KILL_SWITCH_ACTIVE");
@@ -259,7 +260,7 @@ test("malformed limit config fails closed instead of dropping caps", () => {
 
 test("readiness status reports defaults honestly and never echoes allowlist wallets", () => {
   const status = spotReadinessStatus({});
-  assert.equal(status.killSwitch.active, false);
+  assert.equal(status.killSwitch.active, true);
   for (const cap of Object.values(status.capabilities)) {
     assert.equal(cap.flagEnabled, false);
     assert.equal(cap.allowed, false);
@@ -326,7 +327,7 @@ test("R20-2 provider execution default-off; kill distinct; latent routes never r
       assert.equal(nextCalled, false, path);
       assert.equal(res.statusCode, 503, path);
       assert.equal(res.body.code,
-        env.TRADING_KILL_SWITCH ? "SPOT_KILL_SWITCH_ACTIVE" : "PROVIDER_SWAP_EXECUTION_DISABLED", path);
+        env.TRADING_KILL_SWITCH === "false" ? "PROVIDER_SWAP_EXECUTION_DISABLED" : "SPOT_KILL_SWITCH_ACTIVE", path);
       assert.equal(res.body.orderCreated, false, path);
       assert.equal(res.body.retrySafe, true, path);
     }
@@ -335,8 +336,8 @@ test("R20-2 provider execution default-off; kill distinct; latent routes never r
   assert.equal(classifySpotRoute("POST", "/letsexchange/exchange"), null);
   assert.deepEqual(providerSwapExecutionDecision(), {
     allowed: false,
-    code: "PROVIDER_SWAP_EXECUTION_DISABLED",
-    error: "Provider swap execution is disabled.",
+    code: "SPOT_KILL_SWITCH_ACTIVE",
+    error: "The spot trading kill switch is active. Provider swap creation is halted.",
     orderCreated: false,
     retrySafe: true,
   });
@@ -352,7 +353,7 @@ test("R20-2 provider execution default-off; kill distinct; latent routes never r
 test("R20-3 recovery discovery and activation are both trading-gated", () => {
   assert.equal(classifySpotRoute("POST", "/orders/recover-evm", {}), "trading");
   assert.equal(classifySpotRoute("POST", "/orders/recover-evm", { activateOrderKey: "0xabc" }), "trading");
-  assert.equal(runGate({}, "POST", "/orders/recover-evm", {}).res.body.code, "SPOT_TRADING_DISABLED");
+  assert.equal(runGate({}, "POST", "/orders/recover-evm", {}).res.body.code, "SPOT_KILL_SWITCH_ACTIVE");
   const killed = runGate({ ...ALL_ON, TRADING_KILL_SWITCH: "true" }, "POST", "/orders/recover-evm", {});
   assert.equal(killed.nextCalled, false);
   assert.equal(killed.res.body.code, "SPOT_KILL_SWITCH_ACTIVE");

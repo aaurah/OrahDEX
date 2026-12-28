@@ -103,6 +103,7 @@ export interface ProviderSwapExecuteResult {
 }
 export function executeProviderSwapIntent(args: {
   gate: { allowed: boolean; code?: string; error?: string };
+  gateProvider?: () => { allowed: boolean; code?: string; error?: string };
   store: ProviderSwapStore;
   adapters: Record<string, ProviderSwapAdapter>;
   request: Record<string, unknown>;
