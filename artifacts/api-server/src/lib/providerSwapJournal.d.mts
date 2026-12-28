@@ -22,6 +22,8 @@ export interface ProviderSwapIntent {
   depositExtraId: string | null;
   providerError: string | null;
   ownerWallet?: string | null;
+  assetFrom?: string | null;
+  assetTo?: string | null;
   amountUsd?: number | null;
   createdAt?: number | null;
   updatedAt?: number | null;
@@ -110,7 +112,11 @@ export function executeProviderSwapIntent(args: {
   adapters: Record<string, ProviderSwapAdapter>;
   request: Record<string, unknown>;
   quoteProvider: (value: Record<string, unknown>) => Promise<Record<string, unknown> | null>;
-  envelope: { amountUsd: number; dailyUsdUsed?: number; env?: Record<string, string | undefined> };
+  envelope: {
+    valuation?: Record<string, unknown> | null;
+    valuationProvider?: (value: Record<string, unknown>) => Promise<Record<string, unknown> | null>;
+    dailyUsdUsed?: number; env?: Record<string, string | undefined>;
+  };
   now?: number;
   nowProvider?: () => number;
 }): Promise<ProviderSwapExecuteResult>;
@@ -121,4 +127,4 @@ export function providerSwapIntentStatus(args: {
   idempotencyKey: string;
   providerId: string;
   ownerWallet?: string;
-}): Promise<{ ok: boolean; status: number; code?: string; error?: string; intent?: ProviderSwapIntent; providerStatus?: string; recovery?: boolean }>;
+}): Promise<{ ok: boolean; status: number; code?: string; error?: string; intent?: ProviderSwapIntent; providerStatus?: string; recovery?: boolean; terminal?: boolean; funding?: { allowed: boolean; reason: string | null; expiresAt: number | null } }>;

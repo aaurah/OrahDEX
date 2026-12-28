@@ -19,6 +19,16 @@ import { eq } from "drizzle-orm";
 import { decryptPlatformSecret } from "./platformSecrets.js";
 
 const CN_BASE = "https://api.changenow.io/v2";
+// PS-R10: provider-confirmed expiry only. Parse ISO / epoch-seconds /
+// epoch-ms provider fields; never fabricate a local expiry.
+function parseProviderExpiryMs(raw: unknown): number | undefined {
+  if (raw == null || raw === "") return undefined;
+  const n = Number(raw);
+  if (Number.isFinite(n) && n > 0) return n > 1e12 ? n : n * 1000;
+  const t = Date.parse(String(raw));
+  return Number.isFinite(t) ? t : undefined;
+}
+
 
 /* ── API key resolution: env var → DB (with 60s cache) ─────────────────────
    Secrets added mid-session may not reach process.env until container
@@ -144,15 +154,14 @@ export async function quoteFromCN(
     const inlineMax = d.maxAmount != null ? parseFloat(String(d.maxAmount)) || null : null;
 
     const rateId = d.rateId ? String(d.rateId) : undefined;
-    if (opts?.fixed && !rateId) return null; // PS-01 no lock, no execution
-    const expRaw = d.validUntil ?? d.rateIdExpiredAt;
-    const exp = expRaw ? Date.parse(String(expRaw)) : NaN;
+    const expiresAt = parseProviderExpiryMs(d.validUntil ?? d.rateIdExpiredAt ?? d.expiresAt);
+    if (opts?.fixed && (!rateId || !expiresAt)) return null; // PS-01/PS-R10 no lock+expiry, no execution
     return {
       estimatedAmount: estimated,
       minAmount:       inlineMin ?? minRes,
       maxAmount:       inlineMax,
       rateId,
-      ...(opts?.fixed ? { rateType: "fixed", expiresAt: Number.isFinite(exp) ? exp : Date.now() + 60_000 } : {}),
+      ...(opts?.fixed ? { rateType: "fixed", expiresAt } : {}),
     };
   } catch (err) {
     logger.warn({ err }, "ChangeNOW: quoteFromCN failed");

@@ -28,15 +28,19 @@ import {
   isLetsExchangeConfigured,
   type NormalisedCoin,
 } from "../lib/lePriceCache.js";
-import { fetchGatePairPrices, fetchMarketUsdPrices, getCoinChangeMap } from "../lib/priceUpdater.js";
+import { fetchGatePairPricesWithMeta, fetchMarketUsdPrices, getCoinChangeMap } from "../lib/priceUpdater.js";
 import { getBestExternalQuote, type ExternalVenue } from "../lib/metaRouter.js";
 import { fetchSSCurrencies, quoteFromSSPair } from "../lib/simpleswap.js";
 import { getExchangePairCounts } from "../lib/marketPairCounts.js";
 import { providerSwapExecutionDecision } from "../lib/spotTradingFlags.mjs";
 import { executeProviderSwapIntent, providerSwapIntentStatus } from "../lib/providerSwapJournal.mjs";
-import { providerSwapJournalStore, providerSwapAdapters, quoteProviderForSwap, providerSwapDailyUsdUsed } from "../lib/providerSwapJournalDb.js";
+import { providerSwapJournalStore, providerSwapAdapters, quoteProviderForSwap, providerSwapDailyUsdUsed, providerSwapUsdValuation } from "../lib/providerSwapJournalDb.js";
 import { requireFinancialActionProof } from "../lib/financialActionAuth.js";
 import { providerSwapPairClassification } from "../lib/providerSwapExecution.mjs";
+import {
+  normalizeSimpleSwapCurrency, dedupeCatalogCoins, catalogPairIdentityKey,
+  canonicalCatalogAssetId, canonicalContractAddress, pickUsdPrice,
+} from "../lib/catalogUsdSync.mjs";
 
 const router: IRouter = Router();
 
@@ -86,7 +90,8 @@ async function loadCoinMetaMap(): Promise<Map<string, string>> {
 /** Clear LE currencies + SS pairs caches so the next request re-builds with fresh logos. */
 export function clearSwapCaches(): void {
   cache.delete("currencies");
-  cache.delete("ss_pairs_v1");
+  cache.delete("ss_pairs_v3");
+  cache.delete("ss_currencies_v2");
   leCurrenciesBackup = null;
   ssPairsBackup      = null;
   logger.info("swap caches cleared (LE currencies + SS pairs)");
@@ -120,29 +125,33 @@ function normaliseV2Coins(raw: unknown[]): NormalisedCoin[] {
     const minAmount = (c.min_amount ?? null) as string|null;
     const maxAmount = (c.max_amount ?? null) as string|null;
     const networks  = Array.isArray(c.networks) ? c.networks as Record<string,unknown>[] : [];
-    if (!networks.length) {
-      const key = `${symbol}::`;
-      if (!seen.has(key)) { seen.add(key); result.push({ symbol, name, network:null, networkName:null, image, hasExtraId:false, minAmount, maxAmount }); }
-    } else {
-      for (const net of networks) {
-        // Do NOT skip is_active===0 networks — they are "temporarily unavailable" on
-        // LetsExchange but the multi-venue router will fall back to SimpleSwap / other
-        // venues automatically.  Filtering them out here hides coins like A8 from the
-        // picker entirely even though SS can still swap them.
-        const netCode = (net.code ?? "") as string;
-        const key = `${symbol}::${netCode}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        result.push({
-          symbol, name,
-          network:     netCode || null,
-          networkName: (net.name ?? null) as string|null,
-          image:       (net.icon ?? image) as string|null,
-          hasExtraId:  !!(net.has_extra_id ?? net.has_extra),
-          minAmount, maxAmount,
-        });
-      }
-    }
+    const pushCoin = (net: Record<string, unknown> | null) => {
+      const netCode = net ? ((net.code ?? "") as string) : "";
+      const contractRaw = net?.contract_address ?? net?.contractAddress ?? net?.token_address
+        ?? c.contract_address ?? c.contractAddress ?? c.token_address ?? c.address;
+      const contractAddress = canonicalContractAddress(netCode || null,
+        typeof contractRaw === "string" ? contractRaw : null);
+      // CT-10: identity is chain + provider ticker + contract, never symbol.
+      const assetId = canonicalCatalogAssetId({
+        source: "letsexchange-legacy", network: netCode || symbol,
+        providerTicker: symbol.toLowerCase(), contractAddress,
+      });
+      if (seen.has(assetId)) return;
+      seen.add(assetId);
+      result.push({
+        assetId, providerTicker: symbol.toLowerCase(), contractAddress,
+        identityStatus: contractAddress ? "provider_contract_unverified" : "provider_ticker_unverified",
+        settlementVerified: false,
+        symbol, name,
+        network:     netCode || null,
+        networkName: net ? ((net.name ?? null) as string|null) : null,
+        image:       net ? ((net.icon ?? image) as string|null) : image,
+        hasExtraId:  net ? !!(net.has_extra_id ?? net.has_extra) : false,
+        minAmount, maxAmount,
+      });
+    };
+    if (!networks.length) pushCoin(null);
+    else for (const net of networks) pushCoin(net);
   }
   return result;
 }
@@ -170,9 +179,25 @@ router.get("/letsexchange/currencies", (_req, res) => {
 // Always responds immediately — never blocks on a live LE API call.
 // A background refresh is kicked off when the cache is cold so the next
 // request (after ~8-10 s) will get fresh data.
-router.get("/letsexchange/usd-prices", async (_req, res) => {
+router.get("/letsexchange/usd-prices", async (req, res) => {
   const prices = await fetchMarketUsdPrices().catch(() => ({}));
-  res.json(Object.fromEntries(Object.entries(prices).map(([k, v]) => [k, v.usd])));
+  // CT-11: cached entries keep observedAt/source/nominal. Bare map (legacy
+  // shape) carries only fresh observed prices; ?meta=1 exposes provenance
+  // incl. stale-labelled entries. Nominal pegs are never served as market.
+  const meta: Record<string, unknown> = {};
+  const bare: Record<string, number> = {};
+  for (const sym of Object.keys(prices)) {
+    const hit = pickUsdPrice(sym, [{ source: "gate/coingecko", prices }],
+      { allowNominal: false, allowStale: true });
+    if (!hit) continue;
+    meta[sym] = hit;
+    if (!hit.stale && hit.observed) bare[sym] = hit.price;
+  }
+  if (req.query.meta === "1" || req.query.meta === "true") {
+    res.json({ prices: meta });
+    return;
+  }
+  res.json(bare);
 });
 
 // ── GET /api/letsexchange/pairs ───────────────────────────────────────────────
@@ -215,11 +240,16 @@ function buildPairs(coins: NormalisedCoin[]) {
   for (const coin of coins) {
     for (const q of LE_PAIR_QUOTES) {
       if (coin.symbol === q) continue;
-      const key = `${coin.symbol}/${q}::${coin.network ?? ""}`;
+      const key = catalogPairIdentityKey({ ...coin, quoteAsset: q });
       if (seen.has(key)) continue;
       seen.add(key);
       pairs.push({
         symbol:                `${coin.symbol}/${q}`,
+        baseAssetId:           coin.assetId ?? null,
+        providerTicker:        coin.providerTicker ?? null,
+        contractAddress:       coin.contractAddress ?? null,
+        identityStatus:        coin.identityStatus ?? "provider_ticker_unverified",
+        settlementVerified:    false,
         baseAsset:             coin.symbol,
         quoteAsset:            q,
         network:               coin.network,
@@ -263,6 +293,11 @@ async function fetchLEPairsFromDB(): Promise<Record<string, unknown>[]> {
   const changeMap = getCoinChangeMap();
   return rows.map(r => ({
     symbol:                r.symbol,
+    // DB rows carry no chain/contract identity: label, never invent one.
+    baseAssetId:           null,
+    contractAddress:       null,
+    identityStatus:        "legacy_symbol_only",
+    settlementVerified:    false,
     baseAsset:             r.baseAsset,
     quoteAsset:            r.quoteAsset,
     network:               null,
@@ -294,6 +329,10 @@ async function fetchNativeMarkets(): Promise<Record<string, unknown>[]> {
   return rows
     .map(r => ({
       symbol:               r.symbol,
+      baseAssetId:          null,
+      contractAddress:      null,
+      identityStatus:       "native_symbol_only",
+      settlementVerified:   false,
       baseAsset:            r.baseAsset,
       quoteAsset:           r.quoteAsset,
       lastPrice:            parseFloat(String(r.lastPrice)) || 0,
@@ -311,7 +350,6 @@ router.get("/letsexchange/pairs", async (req, res) => {
 
   const cacheKey = "le_pairs_all";
   let cachedResult = cached(cacheKey) as Record<string, unknown>[] | null;
-  let coins: NormalisedCoin[] | null | undefined;
 
   if (!cachedResult) {
     // ── Merge DB catalog + live API for maximum pair coverage ──────────────
@@ -337,18 +375,18 @@ router.get("/letsexchange/pairs", async (req, res) => {
     try {
       const dbPairs = await fetchLEPairsFromDB();
       dbPairs.forEach(p => {
-        const existing = mergeMap.get(p.symbol as string);
+        // CT-10: merge by canonical pair identity, never display symbol.
+        const key = catalogPairIdentityKey(p);
+        const existing = mergeMap.get(key);
         if (existing) {
-          // Merge: keep live API metadata, update only price-related fields from DB
-          mergeMap.set(p.symbol as string, {
+          mergeMap.set(key, {
             ...existing,
             lastPrice:             (p.lastPrice as number) > 0 ? p.lastPrice : existing.lastPrice,
             priceChangePercent24h: p.priceChangePercent24h != null ? p.priceChangePercent24h : existing.priceChangePercent24h,
             volume:                p.volume != null ? p.volume : existing.volume,
           });
         } else {
-          // DB-only pair (not in live API): insert as-is
-          mergeMap.set(p.symbol as string, p);
+          mergeMap.set(key, p);
         }
       });
       logger.debug({ db: dbPairs.length, total: mergeMap.size }, "letsexchange /pairs: DB layer merged (price-only)");
@@ -379,98 +417,47 @@ router.get("/letsexchange/pairs", async (req, res) => {
     logger.warn({ err }, "letsexchange /pairs: could not fetch native markets (non-fatal)");
   }
 
-  // Final dedup: native DEX pairs override LE pairs when symbol matches
-  const bySymbol = new Map<string, Record<string, unknown>>();
-  lePairs.forEach(p => { bySymbol.set(p.symbol as string, p); });
-  nativePairs.forEach(p => { bySymbol.set(p.symbol as string, p); }); // native wins on price
+  // CT-10: dedup by canonical pair identity. Native symbol-only rows may
+  // replace legacy symbol-only rows, never distinct chain/contract assets.
+  const byIdentity = new Map<string, Record<string, unknown>>();
+  lePairs.forEach(p => { byIdentity.set(catalogPairIdentityKey(p), p); });
+  nativePairs.forEach(p => { byIdentity.set(catalogPairIdentityKey(p), p); });
 
-  // ── Cross-rate enrichment ────────────────────────────────────────────────
-  // Priority (highest → lowest):
-  //   1. DB native USDT/USDC pair prices (most accurate, real-time)
-  //   2. CoinGecko live prices for top ~500 coins (fetched async, cached 1 h)
-  //   3. Static fallback table (always available, covers major coins)
-  //   4. Stablecoins pinned at $1 (override everything)
+  // ── Cross-rate enrichment (CT-11) ─────────────────────────────────────
+  // Observed symbol-keyed references only, with their original
+  // observedAt/source preserved. No static fallback table, no stablecoin
+  // peg pinned as a market price, no closed-venue cached rates: pairs
+  // without an observed reference keep lastPrice 0 / priceReference null.
+  const livePrices = await fetchMarketUsdPrices().catch(() => ({}));
+  const usdRefOf = (sym: string) => pickUsdPrice(sym,
+    [{ source: "gate/coingecko", prices: livePrices }],
+    { allowNominal: false, allowStale: true });
+  const direct = await fetchGatePairPricesWithMeta()
+    .catch(() => ({ prices: {} as Record<string, number>, observedAt: null, source: "gate" }));
 
-  const STABLES: Record<string, number> = {
-    USDT: 1, USDC: 1, TUSD: 1, USDD: 1, BUSD: 1, DAI: 1, FDUSD: 1,
-    PYUSD: 1, USDE: 1, USDM: 1, CRVUSD: 1, FRAX: 1, LUSD: 1, MIM: 0.998,
-    SUSD: 1, USDP: 1, EURC: 1.09, USDN: 1,
-  };
-  const FALLBACK_USD: Record<string, number> = {
-    BTC: 103000, ETH: 2500,  BNB: 620,   BSV: 18,    BCH: 340,  SOL: 165,
-    XRP: 2.30,   DOGE: 0.20, LTC: 88,    TRX: 0.26,  ADA: 0.72, DOT: 4.8,
-    LINK: 14,    MATIC: 0.22, AVAX: 22,  UNI: 6.2,   AAVE: 180, MKR: 1600,
-    SNX: 1.5,    SUSHI: 0.6, COMP: 48,   YFI: 5200,  CRV: 0.28,
-    "1INCH": 0.20, FTM: 0.48, CRO: 0.10, OP: 0.78,  ARB: 0.38,
-    IMX: 0.72,   APT: 5.8,   SUI: 3.50,  NEAR: 2.8,  FIL: 3.2,
-    ICP: 5.4,    ATOM: 4.0,  ALGO: 0.18, MANA: 0.22, SAND: 0.24,
-    AXS: 4.2,    THETA: 0.78, VET: 0.025, ETC: 19,   XLM: 0.28,
-    ZIL: 0.012,  ENJ: 0.10,  BAT: 0.14,  ZRX: 0.26,  GRT: 0.12,
-    LRC: 0.12,   DYDX: 0.60, PEPE: 0.000013, SHIB: 0.000015,
-    FLOKI: 0.00011, BONK: 0.000022, WIF: 1.2,  POPCAT: 0.32,
-    TON: 3.4,    NOT: 0.0060, HMSTR: 0.0015, DOGS: 0.00020,
-    INJ: 9.8,    SEI: 0.22,  TIA: 3.2,   PYTH: 0.20, JUP: 0.52,
-    RNDR: 4.2,   WLD: 1.10,  FET: 0.72,  AGIX: 0.48, OCEAN: 0.38,
-    TAO: 380,    ROSE: 0.052, CFX: 0.090, STX: 0.82, AR: 8.2,
-    KAS: 0.088,  JASMY: 0.018, ACH: 0.020, MAGIC: 0.34, GMX: 14,
-    PERP: 0.38,  BICO: 0.10, BAND: 0.90, REN: 0.038, NMR: 13,
-    RAY: 2.2,    MNGO: 0.010, ORCA: 0.30, JTO: 1.8,
-    RSR: 0.0055, LQTY: 0.68, ALCX: 9, SPELL: 0.00048, CVX: 2.0, BAL: 1.4,
-    ANKR: 0.020, SKL: 0.022, CTSI: 0.072, STORJ: 0.38, OGN: 0.060,
-    DOGINME: 0.0001, LMWR: 0.018, TURBO: 0.0088, MOG: 0.0000090,
-    MEW: 0.0062, NEIRO: 0.00052, MEME: 0.011, EIGEN: 2.60,
-  };
-
-  // Layer 1: static fallbacks
-  const usdPrices: Record<string, number> = { ...FALLBACK_USD };
-
-  // Layer 2: cached live USD prices from supported market feeds.
-  // Shared caches keep this all-pairs endpoint from fetching per token/pair.
-  try {
-    const livePrices = await fetchMarketUsdPrices();
-    for (const [symbol, price] of Object.entries(livePrices)) {
-      if (price.usd > 0) usdPrices[symbol.toUpperCase()] = price.usd;
-    }
-  } catch (err) {
-    logger.warn({ err }, "letsexchange /pairs: CoinGecko prices unavailable; keeping cached and fallback prices");
-  }
-  let directPairPrices: Record<string, number> = {};
-  try {
-    directPairPrices = await fetchGatePairPrices();
-  } catch (err) {
-    logger.warn({ err }, "letsexchange /pairs: direct market prices unavailable");
-  }
-
-  // Layer 3: LE live rates from shared cache (non-blocking).
-  // getCachedLEPrices() returns {} on a cold cache; kick off a refresh for next time.
-  // When serving from DB we may not have coins loaded — skip the background warmup
-  // if coins isn't available (it will be warmed on the next live-fallback cycle).
-  const lePrices = getCachedLEPrices();
-  if (Object.keys(lePrices).length === 0 && coins) fetchLEPricesUSD(coins).catch(() => {});
-  Object.assign(usdPrices, lePrices); // LE rates overwrite static fallbacks
-
-  // Layer 4: DB native USDT/USDC prices (most accurate)
-  for (const p of nativePairs) {
-    const q     = p.quoteAsset as string;
-    const price = p.lastPrice  as number;
-    if ((q === "USDT" || q === "USDC") && price > 0) {
-      usdPrices[(p.baseAsset as string).toUpperCase()] = price;
-    }
-  }
-
-  // Layer 5: stablecoins always pinned at $1
-  Object.assign(usdPrices, STABLES);
-
-  // Enrich LE-only pairs that still have lastPrice === 0
-  let allPairs = Array.from(bySymbol.values()).map(p => {
-    if ((p.lastPrice as number) > 0) return p; // already has a real price
+  const allPairs = Array.from(byIdentity.values()).map(p => {
+    if ((p.lastPrice as number) > 0) return p;
     const pairSymbol = `${p.baseAsset}/${p.quoteAsset}`.toUpperCase();
-    const directPrice = directPairPrices[pairSymbol];
-    if (directPrice && directPrice > 0) return { ...p, lastPrice: directPrice };
-    const baseUsd  = usdPrices[(p.baseAsset  as string)?.toUpperCase()];
-    const quoteUsd = usdPrices[(p.quoteAsset as string)?.toUpperCase()];
-    if (!baseUsd || !quoteUsd) return p;
-    return { ...p, lastPrice: baseUsd / quoteUsd };
+    const directPrice = direct.prices[pairSymbol];
+    if (directPrice && directPrice > 0) {
+      const ageMs = direct.observedAt ? Math.max(0, Date.now() - direct.observedAt) : null;
+      return { ...p, lastPrice: directPrice, priceReference: {
+        source: direct.source, observedAt: direct.observedAt, ageMs,
+        stale: ageMs === null || ageMs > 2 * 60 * 60 * 1000,
+        nominal: false, observed: true, symbolKeyed: true, settlementEvidence: false,
+      } };
+    }
+    const baseRef = usdRefOf(String(p.baseAsset ?? ""));
+    const quoteRef = usdRefOf(String(p.quoteAsset ?? ""));
+    if (!baseRef || !quoteRef) return { ...p, priceReference: null };
+    return { ...p, lastPrice: baseRef.price / quoteRef.price, priceReference: {
+      source: baseRef.source, quoteSource: quoteRef.source,
+      observedAt: Math.min(baseRef.observedAt ?? Infinity, quoteRef.observedAt ?? Infinity) === Infinity
+        ? null : Math.min(baseRef.observedAt ?? Infinity, quoteRef.observedAt ?? Infinity),
+      ageMs: Math.max(baseRef.ageMs ?? 0, quoteRef.ageMs ?? 0),
+      stale: baseRef.stale || quoteRef.stale,
+      nominal: false, observed: true, symbolKeyed: true, settlementEvidence: false,
+    } };
   });
 
   let result = allPairs;
@@ -485,51 +472,37 @@ router.get("/letsexchange/pairs", async (req, res) => {
   res.json(result);
 });
 
-const SS_TO_CANONICAL: Record<string, string> = {
-  usdterc20: "USDT", usdttrc20: "USDT", usdtbsc: "USDT", usdtsol: "USDT",
-  usdtmatic: "USDT", usdtton: "USDT", usdtop: "USDT", usdtarb: "USDT",
-  usdtavax: "USDT", usdtalgo: "USDT", usdtkava: "USDT", usdtcelo: "USDT",
-  usdcerc20: "USDC", usdcbsc: "USDC", usdcsol: "USDC", usdcmatic: "USDC",
-  usdcop: "USDC", usdcarb: "USDC", usdcbase: "USDC", usdcavax: "USDC",
-  usdcton: "USDC", "bnb-bsc": "BNB", bnbbsc: "BNB", pol: "MATIC",
-  avaxc: "AVAX", etharb: "ETH", ethop: "ETH", ethbase: "ETH",
-  ethlinea: "ETH", ethscroll: "ETH", ethbsc: "ETH",
-  wbtcerc20: "WBTC", wbtcbsc: "WBTC", daierc20: "DAI", daibsc: "DAI",
-  daimatic: "DAI", daiarb: "DAI", linkbsc: "LINK", unibsc: "UNI",
-};
-
-function normalizeSsSymbol(ticker: string): string | null {
-  if (!ticker) return null;
-  const mapped = SS_TO_CANONICAL[ticker.toLowerCase()];
-  if (mapped) return mapped;
-  const cleaned = ticker.toUpperCase().replace(/[^A-Z0-9]/g, "");
-  return cleaned.length >= 1 && cleaned.length <= 12 ? cleaned : null;
-}
-
 // ── GET /api/simpleswap/currencies ────────────────────────────────────────────
 // Keeps every provider ticker/network variant so picker selections can route
 // back to the exact SimpleSwap asset rather than guessing from a display symbol.
 router.get("/simpleswap/currencies", async (_req, res) => {
-  const cacheKey = "ss_currencies_v1";
+  const cacheKey = "ss_currencies_v2";
   let items = cached(cacheKey, 5 * 60 * 1000) as Record<string, unknown>[] | null;
   if (!items) {
     const currencies = await fetchSSCurrencies();
-    items = currencies.flatMap(c => {
-      const symbol = normalizeSsSymbol(c.symbol);
-      if (!symbol) return [];
-      return [{
-        symbol,
-        name: c.name || symbol,
-        network: c.network,
-        networkName: c.network,
-        image: c.image,
-        hasExtraId: c.hasExtraId,
-        minAmount: null,
-        maxAmount: null,
-        provider: "simpleswap",
-        providerTicker: c.symbol.toLowerCase(),
-      }];
-    });
+    // CT-10: canonical catalog identity (provider ticker + network +
+    // contract); same-symbol distinct assets are all preserved, and
+    // conflicting duplicates are quarantined by dedupeCatalogCoins.
+    const normalized = currencies
+      .map(c => normalizeSimpleSwapCurrency(c))
+      .filter((c): c is NonNullable<typeof c> => Boolean(c?.symbol));
+    const { coins } = dedupeCatalogCoins(normalized);
+    items = coins.map(c => ({
+      assetId: c.assetId,
+      symbol: c.symbol,
+      name: c.name,
+      network: c.network,
+      networkName: c.network_name,
+      image: c.image,
+      hasExtraId: c.has_extra_id,
+      minAmount: null,
+      maxAmount: null,
+      provider: "simpleswap",
+      providerTicker: c.providerTicker,
+      contractAddress: c.contractAddress,
+      identityStatus: c.identityStatus,
+      settlementVerified: false,
+    }));
     if (items.length > 0) setCache(cacheKey, items);
   }
   if (!items.length) {
@@ -548,44 +521,18 @@ router.get("/simpleswap/pairs", async (req, res) => {
   const filterQuote = typeof req.query.quote === "string" ? req.query.quote.toUpperCase() : null;
   const returnAll   = req.query.all === "true" || req.query.all === "1";
 
-  // SS ticker → canonical OrahDEX symbol (network-specific tickers collapse to base symbol)
-  const SS_TO_SYMBOL: Record<string, string> = {
-    usdterc20: "USDT",  usdttrc20: "USDT", usdtbsc:   "USDT", usdtsol:   "USDT",
-    usdtmatic: "USDT",  usdtton:   "USDT", usdtop:    "USDT", usdtarb:   "USDT",
-    usdtavax:  "USDT",  usdtalgo:  "USDT", usdtkava:  "USDT", usdtcelo:  "USDT",
-    usdcerc20: "USDC",  usdcbsc:   "USDC", usdcsol:   "USDC", usdcmatic: "USDC",
-    usdcop:    "USDC",  usdcarb:   "USDC", usdcbase:  "USDC", usdcavax:  "USDC",
-    usdcton:   "USDC",
-    "bnb-bsc": "BNB",   bnbbsc:    "BNB",
-    pol:       "MATIC",
-    avaxc:     "AVAX",
-    etharb:    "ETH",   ethop:     "ETH",  ethbase:   "ETH",  ethlinea:  "ETH",
-    ethscroll: "ETH",   ethbsc:    "ETH",
-    wbtcerc20: "WBTC",  wbtcbsc:   "WBTC",
-    daierc20:  "DAI",   daibsc:    "DAI",  daimatic:  "DAI",  daiarb:    "DAI",
-    linkbsc:   "LINK",  unibsc:    "UNI",
-  };
-
-  function normalizeSsSymbol(ticker: string): string | null {
-    if (!ticker) return null;
-    const mapped = SS_TO_SYMBOL[ticker.toLowerCase()];
-    if (mapped) return mapped;
-    const cleaned = ticker.toUpperCase().replace(/[^A-Z0-9]/g, "");
-    if (cleaned.length < 1 || cleaned.length > 12) return null;
-    return cleaned;
-  }
-
   const SS_PAIRS_TTL = 5 * 60 * 1000;
-  const cacheKey = "ss_pairs_v2";
+  const cacheKey = "ss_pairs_v3";
   let builtPairs = cached(cacheKey, SS_PAIRS_TTL) as Record<string, unknown>[] | null;
 
   if (!builtPairs) {
-    // Priority order (lower applied first, higher overrides):
-    //   0. DB stored SS pairs  — stable, survives restarts, has real prices
-    //   1. Live SS API         — newer coins, enriches metadata (image, hasExtraId)
+    // CT-10: pair identity is base assetId (chain+contract) + quote.
+    // DB rows are symbol-only price references: they enrich canonical
+    // entries by symbol/quote (labelled symbolKeyed) and remain as
+    // legacy_symbol_only entries only when no canonical coin covers them.
     const mergeMap = new Map<string, Record<string, unknown>>();
+    const dbPriceBySymbolPair = new Map<string, Record<string, unknown>>();
 
-    // Layer 0: DB — always available even when SS API is down
     try {
       const dbRows = await db.select({
         symbol:                marketsTable.symbol,
@@ -598,56 +545,70 @@ router.get("/simpleswap/pairs", async (req, res) => {
       );
       const changeMap = getCoinChangeMap();
       for (const r of dbRows) {
-        mergeMap.set(r.symbol, {
+        const row = {
           symbol: r.symbol, baseAsset: r.baseAsset, quoteAsset: r.quoteAsset,
+          baseAssetId: null, contractAddress: null,
+          identityStatus: "legacy_symbol_only", settlementVerified: false,
           network: null, networkName: null, image: null, hasExtraId: false,
           minAmount: null, maxAmount: null,
           lastPrice:             parseFloat(String(r.lastPrice)) || 0,
           priceChangePercent24h: parseFloat(String(r.priceChangePercent24h)) || (changeMap[r.baseAsset] ?? 0),
           volume: 0, type: "simpleswap", ssSource: true, leSource: false,
-        });
+        };
+        dbPriceBySymbolPair.set(`${r.baseAsset}/${r.quoteAsset}`, row);
+        mergeMap.set(catalogPairIdentityKey(row), row);
       }
       logger.debug({ rows: dbRows.length }, "simpleswap /pairs: DB layer loaded");
     } catch (err: any) {
       logger.warn({ err }, "simpleswap /pairs: DB layer failed (non-fatal)");
     }
 
-    // Layer 1: Live SS API — adds newer coins and enriches metadata
     const currencies = await fetchSSCurrencies();
     if (currencies.length > 0) {
-      const seenSymbols = new Set<string>();
-      const uniqueCoins: { symbol: string; providerTicker: string; name: string; network: string | null; image: string | null; hasExtraId: boolean }[] = [];
-      for (const c of currencies) {
-        const sym = normalizeSsSymbol(c.symbol);
-        if (!sym || seenSymbols.has(sym)) continue;
-        seenSymbols.add(sym);
-        uniqueCoins.push({ symbol: sym, providerTicker: c.symbol.toLowerCase(), name: c.name, network: c.network, image: c.image, hasExtraId: c.hasExtraId });
-      }
-      const QUOTES_SET = new Set(LE_PAIR_QUOTES);
+      const normalized = currencies
+        .map(c => normalizeSimpleSwapCurrency(c))
+        .filter((c): c is NonNullable<typeof c> => Boolean(c?.symbol));
+      // Distinct assetIds sharing a symbol all survive; conflicts quarantine.
+      const { coins: uniqueCoins } = dedupeCatalogCoins(normalized);
+      const coveredSymbolPairs = new Set<string>();
       for (const coin of uniqueCoins) {
-        if (QUOTES_SET.has(coin.symbol)) continue;
         for (const q of LE_PAIR_QUOTES) {
           if (coin.symbol === q) continue;
           const sym = `${coin.symbol}/${q}`;
-          const existing = mergeMap.get(sym);
-          mergeMap.set(sym, {
-            ...(existing ?? {}),
+          coveredSymbolPairs.add(sym);
+          const dbRef = dbPriceBySymbolPair.get(sym);
+          const pair = {
             symbol: sym, baseAsset: coin.symbol, quoteAsset: q,
+            baseAssetId: coin.assetId,
             providerTicker: coin.providerTicker,
-            network: coin.network, networkName: null, image: coin.image,
-            hasExtraId: coin.hasExtraId, minAmount: null, maxAmount: null,
-            lastPrice:             (existing?.lastPrice as number) || 0,
-            priceChangePercent24h: (existing?.priceChangePercent24h as number) || 0,
-            volume: (existing?.volume as number) || 0,
-            type: "simpleswap", ssSource: true, leSource: false,
-          });
+            contractAddress: coin.contractAddress,
+            identityStatus: coin.identityStatus,
+            settlementVerified: false,
+            network: coin.network, networkName: coin.network_name,
+            image: coin.image, hasExtraId: coin.has_extra_id,
+            minAmount: null, maxAmount: null,
+            // Symbol-keyed DB price is a display reference for this asset,
+            // not identity evidence; labelled as such.
+            lastPrice:             (dbRef?.lastPrice as number) || 0,
+            priceChangePercent24h: (dbRef?.priceChangePercent24h as number) || 0,
+            priceReference: dbRef && (dbRef.lastPrice as number) > 0
+              ? { source: "markets-db", symbolKeyed: true, settlementEvidence: false } : null,
+            volume: 0, type: "simpleswap", ssSource: true, leSource: false,
+          };
+          mergeMap.set(catalogPairIdentityKey(pair), pair);
+        }
+      }
+      // Drop legacy symbol-only rows now covered by canonical asset(s):
+      // keeping them would present an unidentified duplicate as an asset.
+      for (const [key, row] of [...mergeMap.entries()]) {
+        if (row.baseAssetId == null && coveredSymbolPairs.has(row.symbol as string)) {
+          mergeMap.delete(key);
         }
       }
       logger.debug({ coins: uniqueCoins.length }, "simpleswap /pairs: live API layer merged");
     }
 
     builtPairs = Array.from(mergeMap.values());
-    // Enrich missing logos from coin_metadata (CoinPaprika data)
     if (builtPairs.length > 0) {
       const metaMap = await loadCoinMetaMap();
       builtPairs = builtPairs.map(p => ({
@@ -660,14 +621,12 @@ router.get("/simpleswap/pairs", async (req, res) => {
     logger.info({ total: builtPairs.length }, "simpleswap /pairs: built");
   }
 
-  // Fall back to stale in-memory backup if build produced nothing
   const source = (builtPairs && builtPairs.length > 0) ? builtPairs : ssPairsBackup;
   if (!source) {
     res.status(503).json({ error: "SimpleSwap currencies unavailable" });
     return;
   }
 
-  // Filter admin-hidden symbols
   const visible = hiddenPairSymbols.size > 0
     ? source.filter((p: Record<string, unknown>) => !hiddenPairSymbols.has(String(p.baseAsset ?? "")))
     : source;
@@ -696,7 +655,8 @@ router.post("/admin/hidden-pairs", (req, res) => {
   if (!sym) { res.status(400).json({ error: "symbol required" }); return; }
   hiddenPairSymbols.add(sym);
   // Invalidate SS cache so next request rebuilds without hidden coin
-  cache.delete("ss_pairs_v1");
+  cache.delete("ss_pairs_v3");
+  cache.delete("ss_currencies_v2");
   logger.info({ sym }, "admin: pair hidden");
   res.json({ hidden: sym, total: hiddenPairSymbols.size });
 });
@@ -704,7 +664,8 @@ router.post("/admin/hidden-pairs", (req, res) => {
 router.delete("/admin/hidden-pairs/:sym", (req, res) => {
   const sym = req.params.sym?.toUpperCase() ?? "";
   hiddenPairSymbols.delete(sym);
-  cache.delete("ss_pairs_v1");
+  cache.delete("ss_pairs_v3");
+  cache.delete("ss_currencies_v2");
   logger.info({ sym }, "admin: pair unhidden");
   res.json({ unhidden: sym, total: hiddenPairSymbols.size });
 });
@@ -743,7 +704,6 @@ router.get("/letsexchange/pairs/count", async (req, res) => {
   try {
     const cacheKey = "le_pairs_all";
     let lePairs = cached(cacheKey) as Record<string, unknown>[] | null;
-    let coins: NormalisedCoin[] | null | undefined;
 
     if (!lePairs) {
       // Mirrors /pairs: Layer 0 (built-in) + Layer 1 (live API) + Layer 2 (DB)
@@ -782,11 +742,11 @@ router.get("/letsexchange/pairs/count", async (req, res) => {
       nativePairs = [];
     }
 
-    const bySymbol = new Map<string, Record<string, unknown>>();
-    lePairs.forEach(p => { bySymbol.set(p.symbol as string, p); });
-    nativePairs.forEach(p => { bySymbol.set(p.symbol as string, p); }); // native wins on price
+    const byIdentity = new Map<string, Record<string, unknown>>();
+    lePairs.forEach(p => { byIdentity.set(catalogPairIdentityKey(p), p); });
+    nativePairs.forEach(p => { byIdentity.set(catalogPairIdentityKey(p), p); });
 
-    const allPairs = Array.from(bySymbol.values());
+    const allPairs = Array.from(byIdentity.values());
     let filtered = allPairs;
     if (!returnAll && filterQuote) {
       filtered = allPairs.filter(p => p.quoteAsset === filterQuote);
@@ -881,8 +841,12 @@ router.post("/letsexchange/estimate", async (req, res) => {
   }
   try {
     const marketPrices = await fetchMarketUsdPrices().catch(() => ({} as Record<string, { usd: number }>));
-    const inUsd  = marketPrices[from]?.usd  ?? 0;
-    const outUsd = marketPrices[to]?.usd    ?? 0;
+    // CT-11: preserve cached observedAt/source; nominal peg only as a
+    // labelled stale scoring reference, never a fresh observation.
+    const inRef  = pickUsdPrice(from, [{ source: "gate/coingecko", prices: marketPrices }]);
+    const outRef = pickUsdPrice(to, [{ source: "gate/coingecko", prices: marketPrices }]);
+    const inUsd  = inRef?.price ?? 0;
+    const outUsd = outRef?.price ?? 0;
     if (!(inUsd > 0) || !(outUsd > 0)) {
       res.status(503).json({ error: "Verified USD reference prices are unavailable" }); return;
     }
@@ -1018,6 +982,7 @@ router.post("/letsexchange/estimate", async (req, res) => {
       networkVerified:    ["simpleswap", "changenow", "changelly", "openocean"].includes(best.venue),
       venue_status,
       venue_quotes,
+      usdReference: { from: inRef, to: outRef },
     };
 
     // Store in cache (only non-force_venue calls; rate_id is short-lived but still useful)
@@ -1071,14 +1036,12 @@ router.post("/provider-swap/exchange", async (req, res) => {
     networkTo: String(body.network_to ?? ""),
     refundAddress: String(body.return ?? body.refund_address ?? ""),
     minReceived: body.min_received == null ? "" : String(body.min_received),
+    assetFrom: String(body.asset_from ?? ""),
+    assetTo: String(body.asset_to ?? ""),
   });
   if (!proofOk) return;
   try {
-    const coinFrom = String(body.coin_from ?? "").toUpperCase();
     const amount = Number(body.deposit_amount);
-    const marketPrices = await fetchMarketUsdPrices().catch(() => ({} as Record<string, { usd: number }>));
-    const usdPrice = ["USDT", "USDC"].includes(coinFrom) ? 1 : (marketPrices[coinFrom]?.usd ?? 0);
-    const amountUsd = usdPrice > 0 && amount > 0 ? amount * usdPrice : NaN;
     const result = await executeProviderSwapIntent({
       gate: providerDecision,
       gateProvider: () => providerSwapExecutionDecision(process.env),
@@ -1086,7 +1049,9 @@ router.post("/provider-swap/exchange", async (req, res) => {
       adapters: providerSwapAdapters,
       quoteProvider: (v: Record<string, unknown>) => quoteProviderForSwap(v as never),
       envelope: {
-        amountUsd,
+        // PS-R08: fresh identity-bound observed price, fetched only after
+        // allowlist/route checks; no nominal/stable/symbol-only valuation.
+        valuationProvider: (v: Record<string, unknown>) => providerSwapUsdValuation(v as never),
         dailyUsdUsed: await providerSwapDailyUsdUsed(ownerWallet),
         env: process.env,
       },
@@ -1103,6 +1068,8 @@ router.post("/provider-swap/exchange", async (req, res) => {
         idempotencyKey: body.idempotency_key,
         ownerWallet,
         minReceived: body.min_received,
+        assetFrom: body.asset_from ?? undefined,
+        assetTo: body.asset_to ?? undefined,
       },
     });
     if (!result.ok || !result.intent) {
@@ -1138,6 +1105,10 @@ router.post("/provider-swap/exchange", async (req, res) => {
       coin_to: intent.coinTo,
       coin_from_network: intent.networkFrom,
       coin_to_network: intent.networkTo,
+      asset_from: intent.assetFrom ?? null,
+      asset_to: intent.assetTo ?? null,
+      owner_wallet: intent.ownerWallet,
+      quote_expires_at: intent.quoteExpiresAt ?? null,
       best_venue: intent.venue,
       disclosure: result.disclosure,
     });
@@ -1176,16 +1147,31 @@ router.get("/provider-swap/intent-status", async (req, res) => {
       return;
     }
     res.set("Cache-Control", "no-store");
+    // FE-R07: deposit instructions leave the server only on a fresh
+    // fundable provider status before the provider-confirmed expiry,
+    // for the proof-bound owner. Otherwise they are withheld entirely.
+    const funding = result.funding ?? { allowed: false, reason: "fresh_provider_status_required", expiresAt: null };
     res.json({
       transaction_id: result.intent.providerId,
       intent_state: result.intent.state,
       status: result.providerStatus ?? "unknown",
       recovery: result.recovery ?? false,
+      terminal: result.terminal ?? false,
+      owner_wallet: result.intent.ownerWallet,
+      idempotency_key: idempotencyKey,
+      checked_at: Date.now(),
+      funding_allowed: funding.allowed === true,
+      funding_reason: funding.reason ?? null,
+      funding_expires_at: funding.expiresAt ?? null,
+      quote_expires_at: result.intent.quoteExpiresAt ?? null,
       best_venue: result.intent.venue,
       coin_from: result.intent.coinFrom, coin_to: result.intent.coinTo,
       coin_from_network: result.intent.networkFrom, coin_to_network: result.intent.networkTo,
+      asset_from: result.intent.assetFrom ?? null,
+      asset_to: result.intent.assetTo ?? null,
       deposit_amount: String(result.intent.amount),
-      deposit: result.intent.state === "created" ? result.intent.depositAddress : null,
+      deposit: funding.allowed ? result.intent.depositAddress : null,
+      deposit_extra_id: funding.allowed ? result.intent.depositExtraId : null,
       withdrawal: result.intent.recipient, refund_address: result.intent.refundAddress,
       min_received: result.intent.minReceived == null ? null : String(result.intent.minReceived),
       accepted_output: result.intent.acceptedOutput == null ? null : String(result.intent.acceptedOutput),

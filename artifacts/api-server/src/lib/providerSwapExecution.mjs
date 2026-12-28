@@ -94,6 +94,50 @@ export function venueNetwork(venue, coin, network) {
   return venue === "changenow" ? (CHANGENOW_NETWORKS[key] ?? null) : null;
 }
 
+// PS-R07: exact asset identity for every executable coin+network. Funding
+// and provider creation bind chain + contract + decimals + the venue's
+// provider asset (ticker/network), never symbol alone. A fake/custom token
+// sharing a symbol cannot match this registry. priceId is the identity-bound
+// USD observation source id (PS-R08); stable marks depeg-checked assets.
+export const PROVIDER_ASSET_IDENTITIES = Object.freeze({
+  "BTC:BTC": { chainId: null, contractAddress: null, decimals: 8, priceId: "bitcoin" },
+  "ETH:ETH": { chainId: 1, contractAddress: null, decimals: 18, priceId: "ethereum" },
+  "BSV:BSV": { chainId: null, contractAddress: null, decimals: 8, priceId: "bitcoin-sv" },
+  "BNB:BEP20": { chainId: 56, contractAddress: null, decimals: 18, priceId: "binancecoin" },
+  "SOL:SOL": { chainId: null, contractAddress: null, decimals: 9, priceId: "solana" },
+  "ADA:ADA": { chainId: null, contractAddress: null, decimals: 6, priceId: "cardano" },
+  "DOGE:DOGE": { chainId: null, contractAddress: null, decimals: 8, priceId: "dogecoin" },
+  "AVAX:AVAX": { chainId: 43114, contractAddress: null, decimals: 18, priceId: "avalanche-2" },
+  "MATIC:POL": { chainId: 137, contractAddress: null, decimals: 18, priceId: "polygon-ecosystem-token" },
+  "POL:POL": { chainId: 137, contractAddress: null, decimals: 18, priceId: "polygon-ecosystem-token" },
+  "USDT:ERC20": { chainId: 1, contractAddress: "0xdac17f958d2ee523a2206206994597c13d831ec7", decimals: 6, priceId: "tether", stable: true },
+  "USDC:ERC20": { chainId: 1, contractAddress: "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", decimals: 6, priceId: "usd-coin", stable: true },
+  "LINK:ERC20": { chainId: 1, contractAddress: "0x514910771af9ca656af840dff83e8264ecf986ca", decimals: 18, priceId: "chainlink" },
+  "UNI:ERC20": { chainId: 1, contractAddress: "0x1f9840a85d5af5bf1d1762f925bdaddc4201f984", decimals: 18, priceId: "uniswap" },
+  "DAI:ERC20": { chainId: 1, contractAddress: "0x6b175474e89094c44da98b954eedeac495271d0f", decimals: 18, priceId: "dai", stable: true },
+  "WBTC:ERC20": { chainId: 1, contractAddress: "0x2260fac5e5542a773aa44fbcdf7c193bc2c599", decimals: 8, priceId: "wrapped-bitcoin" },
+});
+export function providerAssetIdentity(venue, coin, network) {
+  const v = String(venue ?? "").toLowerCase();
+  const c = String(coin ?? "").toUpperCase();
+  const n = String(network ?? "").toUpperCase();
+  const base = PROVIDER_ASSET_IDENTITIES[`${c}:${n}`];
+  const providerAsset = venueTicker(v, c, n);
+  if (!base || !providerAsset) return null;
+  const providerNetwork = venueNetwork(v, c, n);
+  return { venue: v, coin: c, network: n, chainId: base.chainId,
+    contractAddress: base.contractAddress, decimals: base.decimals,
+    priceId: base.priceId, stable: base.stable === true,
+    providerAsset, providerNetwork };
+}
+export function providerAssetIdentityString(venue, coin, network) {
+  const id = providerAssetIdentity(venue, coin, network);
+  if (!id) return null;
+  return [id.venue, id.coin, id.network, id.chainId ?? "-",
+    id.contractAddress ?? "-", id.decimals, id.providerAsset,
+    id.providerNetwork ?? "-"].join("|");
+}
+
 const EVM_NETWORKS = new Set(["ETH", "ERC20", "BEP20", "POL", "ARBITRUM", "OPTIMISM", "AVAX", "ETC"]);
 const ADDRESS_RE = {
   evm: /^0x[0-9a-fA-F]{40}$/,
@@ -168,17 +212,32 @@ export function validateProviderSwapRequest(input = {}, now = Date.now()) {
   if (input.recipientExtraId || input.refundExtraId || input.withdrawalExtraId) {
     return fail("PROVIDER_SWAP_EXTRA_ID_UNSUPPORTED", "Memo/tag pairs are not supported for provider swap execution.");
   }
-  // F3: client quote fields are ignored entirely. Server re-quote is applied
-  // by applyServerQuote() before journaling; minReceived is only a floor the
-  // caller will accept, checked against the server quote.
-  const clientMinReceived = input.minReceived == null ? null : Number(input.minReceived);
-  if (clientMinReceived != null && !(clientMinReceived > 0)) {
-    return fail("PROVIDER_SWAP_QUOTE_INVALID", "minReceived must be positive when supplied.");
+  // PS-R07: exact asset identities are server-derived from the registry
+  // and, when the signed request carries them, must match exactly. A
+  // fake/custom contract, wrong chain or wrong decimals never matches.
+  const assetFrom = providerAssetIdentityString(venue, coinFrom, networkFrom);
+  const assetTo = providerAssetIdentityString(venue, coinTo, networkTo);
+  if (!assetFrom || !assetTo) {
+    return fail("PROVIDER_SWAP_ASSET_IDENTITY_MISMATCH",
+      "Exact chain/contract/decimals/provider-asset identity is unavailable for this pair.");
+  }
+  if ((input.assetFrom != null && String(input.assetFrom) !== assetFrom)
+      || (input.assetTo != null && String(input.assetTo) !== assetTo)) {
+    return fail("PROVIDER_SWAP_ASSET_IDENTITY_MISMATCH",
+      "Signed asset identity does not match the verified chain/contract/decimals/provider asset.");
+  }
+  // PS-R10: minReceived is an explicit user-signed floor. It is never
+  // optional and never server-derived from the estimate.
+  const clientMinReceived = input.minReceived == null || input.minReceived === ""
+    ? null : Number(input.minReceived);
+  if (!(clientMinReceived > 0) || !Number.isFinite(clientMinReceived)) {
+    return fail("PROVIDER_SWAP_MIN_RECEIVED_REQUIRED",
+      "An explicit positive minReceived floor, signed by the user, is required.");
   }
   const value = {
     venue, coinFrom, coinTo, networkFrom, networkTo, amount,
     recipient, refundAddress, idempotencyKey, ownerWallet,
-    clientMinReceived,
+    assetFrom, assetTo, clientMinReceived,
     // Owner-namespaced journal key (F5): another owner cannot squat/read it.
     journalKey: `${ownerWallet}:${idempotencyKey}`,
   };
@@ -205,7 +264,12 @@ export function applyServerQuote(value, quote, now = Date.now()) {
   if (quote?.rateType !== "fixed" || !rateId) {
     return fail("PROVIDER_SWAP_FIXED_RATE_UNAVAILABLE", "Fixed-rate provider quote unavailable; floating-rate execution cannot enforce minReceived.");
   }
-  const minReceived = value.clientMinReceived ?? estimatedOutput * 0.99;
+  // PS-R10: explicit signed floor only; no server-derived 99% default.
+  if (!(value.clientMinReceived > 0)) {
+    return fail("PROVIDER_SWAP_MIN_RECEIVED_REQUIRED",
+      "An explicit positive minReceived floor, signed by the user, is required.");
+  }
+  const minReceived = value.clientMinReceived;
   if (minReceived > estimatedOutput || minReceived < estimatedOutput * 0.9) {
     return fail("PROVIDER_SWAP_QUOTE_INVALID", "minReceived is outside the server quote tolerance.");
   }
@@ -218,12 +282,46 @@ export function applyServerQuote(value, quote, now = Date.now()) {
   out.fingerprint = JSON.stringify([
     out.ownerWallet, out.venue, out.coinFrom, out.networkFrom, out.coinTo,
     out.networkTo, out.amount, out.recipient, out.refundAddress, out.minReceived,
+    out.assetFrom, out.assetTo,
   ]);
   return { ok: true, value: out };
 }
 
+export const PROVIDER_SWAP_USD_MAX_AGE_MS = 5 * 60_000;
+export const PROVIDER_SWAP_STABLE_DEPEG_BAND = 0.01;
+
+/**
+ * PS-R08: USD cap valuation from a fresh, identity-bound observed price.
+ * Nominal stable pegs, static fallbacks, symbol-only prices, stale/future
+ * observations and depegged stables all fail closed. The observation must
+ * name the exact signed asset identity and its price-source id.
+ */
+export function validateProviderSwapUsdValuation({ value, valuation, now = Date.now() }) {
+  const identity = providerAssetIdentity(value.venue, value.coinFrom, value.networkFrom);
+  const price = Number(valuation?.priceUsd);
+  const observedAt = Number(valuation?.observedAt);
+  if (!identity || !valuation || valuation.nominal === true
+      || valuation.assetIdentity !== value.assetFrom
+      || valuation.priceId !== identity.priceId
+      || typeof valuation.source !== "string" || !valuation.source
+      || /nominal|fallback|static/i.test(valuation.source)
+      || !(price > 0) || !Number.isFinite(price)
+      || !Number.isFinite(observedAt)
+      || observedAt > now + 60_000
+      || now - observedAt > PROVIDER_SWAP_USD_MAX_AGE_MS) {
+    return fail("PROVIDER_SWAP_USD_VALUATION_UNAVAILABLE",
+      "Fresh identity-bound observed USD price unavailable; provider swap caps cannot be verified.");
+  }
+  if (identity.stable && Math.abs(price - 1) > PROVIDER_SWAP_STABLE_DEPEG_BAND) {
+    return fail("PROVIDER_SWAP_USD_DEPEG",
+      "Stablecoin USD price is outside the depeg band; provider swap execution fails closed.");
+  }
+  return { ok: true, priceUsd: price, amountUsd: value.amount * price,
+    observedAt, source: valuation.source };
+}
+
 /** F5 tiny-test envelope: allowlisted owner, pair allowlist, hard USD caps. */
-export function validateProviderSwapEnvelope({ value, amountUsd, dailyUsdUsed = 0, env = {} }) {
+export function validateProviderSwapEnvelope({ value, valuation, dailyUsdUsed = 0, env = {}, now = Date.now() }) {
   const list = (raw) => String(raw ?? "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
   // PS-R06: provider-swap authorization is independent — spot allowlist
   // never authorizes this surface; missing/empty config denies.
@@ -238,23 +336,70 @@ export function validateProviderSwapEnvelope({ value, amountUsd, dailyUsdUsed = 
   if (!routes.length || !routes.includes(route)) {
     return fail("PROVIDER_SWAP_PAIR_NOT_ALLOWLISTED", "This venue/pair/network route is not allowlisted for provider swap execution.");
   }
+  // PS-R08: amountUsd is derived only from the validated observation;
+  // a caller-supplied amountUsd is never trusted.
+  const valued = validateProviderSwapUsdValuation({ value, valuation, now });
+  if (!valued.ok) return valued;
+  const amountUsd = valued.amountUsd;
   const cap = (raw, dflt) => { const n = raw == null || raw === "" ? dflt : Number(raw); return Number.isFinite(n) && n > 0 && n <= 1000 ? n : null; };
   const maxOrder = cap(env.PROVIDER_SWAP_MAX_ORDER_USD, 25);
   const maxDaily = cap(env.PROVIDER_SWAP_MAX_DAILY_USD, 50);
-  if (maxOrder == null || maxDaily == null || !(Number(amountUsd) > 0)) {
+  if (maxOrder == null || maxDaily == null || !(amountUsd > 0)) {
     return fail("PROVIDER_SWAP_CAP_CONFIG_INVALID", "Provider swap caps/valuation are not safely configured.");
   }
-  if (Number(amountUsd) > maxOrder) return fail("PROVIDER_SWAP_ORDER_CAP_EXCEEDED", `Amount exceeds the $${maxOrder} provider-swap order cap.`);
-  if (Number(dailyUsdUsed) + Number(amountUsd) > maxDaily) return fail("PROVIDER_SWAP_DAILY_CAP_EXCEEDED", `Amount exceeds the $${maxDaily} provider-swap daily cap.`);
-  return { ok: true, amountUsd: Number(amountUsd), maxOrderUsd: maxOrder, maxDailyUsd: maxDaily };
+  if (amountUsd > maxOrder) return fail("PROVIDER_SWAP_ORDER_CAP_EXCEEDED", `Amount exceeds the $${maxOrder} provider-swap order cap.`);
+  if (Number(dailyUsdUsed) + amountUsd > maxDaily) return fail("PROVIDER_SWAP_DAILY_CAP_EXCEEDED", `Amount exceeds the $${maxDaily} provider-swap daily cap.`);
+  return { ok: true, amountUsd, maxOrderUsd: maxOrder, maxDailyUsd: maxDaily,
+    usdPrice: valued.priceUsd, usdObservedAt: valued.observedAt, usdSource: valued.source };
 }
 
-const IMMUTABLE_FIELDS = ["ownerWallet","venue","coinFrom","networkFrom","coinTo","networkTo","amount","recipient","refundAddress"];
+const IMMUTABLE_FIELDS = ["ownerWallet","venue","coinFrom","networkFrom","coinTo","networkTo","amount","recipient","refundAddress","assetFrom","assetTo"];
+
+// PS-R09: exposure is retained until a definite terminal state. A created
+// but unsettled exchange still counts — it does not age out after 24h.
+export const PROVIDER_SWAP_TERMINAL_STATES = Object.freeze(
+  ["failed_definite", "terminal_settled", "terminal_failed"]);
+export function isProviderSwapTerminalState(state) {
+  return PROVIDER_SWAP_TERMINAL_STATES.includes(String(state ?? ""));
+}
+export function isProviderSwapExposureState(state) {
+  return !isProviderSwapTerminalState(state);
+}
+const PROVIDER_TERMINAL_STATUS = Object.freeze({
+  finished: "terminal_settled", success: "terminal_settled",
+  done: "terminal_settled", completed: "terminal_settled",
+  failed: "terminal_failed", error: "terminal_failed",
+  expired: "terminal_failed", overdue: "terminal_failed",
+  refunded: "terminal_failed", refund: "terminal_failed",
+  cancelled: "terminal_failed", canceled: "terminal_failed",
+});
+export function providerSwapTerminalStateForStatus(status) {
+  return PROVIDER_TERMINAL_STATUS[String(status ?? "").trim().toLowerCase()] ?? null;
+}
+export const PROVIDER_SWAP_FUNDABLE_STATUSES = Object.freeze(
+  ["wait", "waiting", "pending", "new", "awaiting_deposit", "awaiting-deposit"]);
+/** FE-R07/PS-R09: deposit instructions are fundable only on a fresh
+ *  fundable provider status, before the provider-confirmed expiry. */
+export function providerSwapFundingDecision(intent, providerStatus, now = Date.now()) {
+  const expiresAt = Number(intent?.quoteExpiresAt);
+  const status = String(providerStatus ?? "").trim().toLowerCase();
+  if (!intent || intent.state !== "created" || !intent.depositAddress) {
+    return { allowed: false, reason: "intent_not_created", expiresAt: Number.isFinite(expiresAt) ? expiresAt : null };
+  }
+  if (!PROVIDER_SWAP_FUNDABLE_STATUSES.includes(status)) {
+    return { allowed: false, reason: "provider_status_not_fundable", expiresAt: Number.isFinite(expiresAt) ? expiresAt : null };
+  }
+  if (!Number.isFinite(expiresAt) || expiresAt <= now) {
+    return { allowed: false, reason: "funding_expired", expiresAt: Number.isFinite(expiresAt) ? expiresAt : null };
+  }
+  return { allowed: true, reason: null, expiresAt };
+}
 export function sameImmutableIntent(existing, value) {
   if (!existing || !value) return false;
   for (const f of IMMUTABLE_FIELDS) {
     const a = existing[f], b = value[f];
     if (f === "amount") { if (Number(a) !== Number(b)) return false; }
+    else if ((f === "assetFrom" || f === "assetTo") && (a == null || b == null)) continue;
     else if (String(a ?? "").toLowerCase() !== String(b ?? "").toLowerCase()) return false;
   }
   // A retry naming a higher floor than the journaled intent is a conflict;
@@ -269,14 +414,14 @@ export function providerSwapDuplicateResult(existing, value) {
       error: "Idempotency key was already used for a different swap.",
       orderCreated: existing.state === "created", retrySafe: false, intent: existing, duplicate: true };
   }
-  if (existing.state === "created") {
+  if (existing.state === "created" || existing.state === "terminal_settled") {
     return { ok: true, status: 200, code: null, error: null, orderCreated: true, retrySafe: false, intent: existing, duplicate: true };
   }
-  const definite = existing.state === "failed_definite";
+  const definite = isProviderSwapTerminalState(existing.state);
   return { ok: false, status: definite ? 422 : 502,
     code: definite ? "PROVIDER_SWAP_REJECTED" : "PROVIDER_SWAP_UNKNOWN_SUBMISSION",
     error: definite
-      ? "Provider definitively rejected this intent; use a new idempotency key for a new attempt."
+      ? "This intent reached a definite terminal state; use a new idempotency key for a new attempt."
       : "Provider submission outcome is pending/unknown; do not retry with a new key.",
     orderCreated: false, retrySafe: false, intent: existing, duplicate: true };
 }
@@ -313,6 +458,7 @@ export async function createProviderSwap({ gate, gateProvider, store, provider, 
     coinFrom: value.coinFrom, networkFrom: value.networkFrom,
     coinTo: value.coinTo, networkTo: value.networkTo, amount: value.amount,
     recipient: value.recipient, refundAddress: value.refundAddress,
+    assetFrom: value.assetFrom, assetTo: value.assetTo,
     estimatedOutput: value.estimatedOutput, minReceived: value.minReceived,
     quoteExpiresAt: value.quoteExpiresAt, rateId: value.rateId ?? null,
     providerId: null, depositAddress: null, createdAt: now,
@@ -441,13 +587,29 @@ export async function getProviderSwapStatus({ store, provider, idempotencyKey, p
   // response / failed journal update). Unresolved stays non-retryable;
   // deposit instructions only ever come from a created intent.
   if (!intent.providerId || !suppliedId) {
-    return { ok: true, status: 200, intent, providerStatus: intent.state, recovery: true };
+    return { ok: true, status: 200, intent, providerStatus: intent.state, recovery: true,
+      terminal: isProviderSwapTerminalState(intent.state),
+      funding: { allowed: false, reason: "fresh_provider_status_required",
+        expiresAt: Number.isFinite(Number(intent.quoteExpiresAt)) ? Number(intent.quoteExpiresAt) : null } };
   }
   if (intent.providerId !== suppliedId) {
     return { ok: false, status: 404, code: "PROVIDER_SWAP_NOT_FOUND", error: "No recorded provider swap matches that key and provider id." };
   }
   const live = await provider.status(intent.providerId);
-  return { ok: true, status: 200, intent, providerStatus: live?.status ?? "unknown" };
+  const providerStatus = live?.status ?? "unknown";
+  // PS-R09: a provider-confirmed terminal status closes exposure. If the
+  // journal update fails, exposure is retained (fail safe) and funding
+  // stays blocked by the non-fundable status.
+  const terminalState = providerSwapTerminalStateForStatus(providerStatus);
+  let current = intent;
+  if (terminalState && !isProviderSwapTerminalState(intent.state)) {
+    const patch = { state: terminalState };
+    try { await store.update(key, patch); current = { ...intent, ...patch }; }
+    catch { /* retain exposure until journal confirms terminal */ }
+  }
+  return { ok: true, status: 200, intent: current, providerStatus,
+    terminal: isProviderSwapTerminalState(current.state),
+    funding: providerSwapFundingDecision(current, providerStatus) };
 }
 
 /** Test-only store. Production requires a durable, atomic journal. */
@@ -467,8 +629,9 @@ export function createMemoryProviderSwapStore() {
         let used = 0, outstanding = 0;
         for (const r of rows.values()) {
           if (r.ownerWallet !== ownerWallet) continue;
-          // PS-R03: unresolved exposure never ages out of its cap.
-          if (["pending_submission", "unknown_submission"].includes(r.state)) outstanding += Number(r.amountUsd ?? 0);
+          // PS-R03/PS-R09: unsettled exposure (incl. created) never ages
+          // out of its cap; only a definite terminal state releases it.
+          if (isProviderSwapExposureState(r.state)) outstanding += Number(r.amountUsd ?? 0);
           if (r.state !== "failed_definite" && r.createdAt >= now - 24 * 60 * 60 * 1000) used += Number(r.amountUsd ?? 0);
         }
         if (used + Number(amountUsd ?? 0) > Number(maxDailyUsd)

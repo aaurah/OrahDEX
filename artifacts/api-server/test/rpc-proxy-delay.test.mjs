@@ -169,12 +169,15 @@ test("eth_chainId/net_version are never answered synthetically (RPC-01)", () => 
 
 test("per-provider timeout is short and read-only allowlist/gates unchanged", async () => {
   assert.ok(RPC_PROVIDER_TIMEOUT_MS <= 3_000);
-  assert.equal(rpcProxyDecision("1", { jsonrpc: "2.0", id: 1, method: "eth_call", params: [] }).allowed, true);
+  assert.equal(rpcProxyDecision("1", { jsonrpc: "2.0", id: 1, method: "eth_call", params: [{ to: "0x0000000000000000000000000000000000000001", data: "0x" }, "latest"] }).allowed, true);
+  assert.equal(rpcProxyDecision("1", { jsonrpc: "2.0", id: 1, method: "eth_call", params: [] }).allowed, false);
   assert.equal(rpcProxyDecision("1", { jsonrpc: "2.0", id: 1, method: "eth_sendRawTransaction", params: [] }).allowed, false);
 
   const route = await readFile(new URL("../src/routes/quicknode.ts", import.meta.url), "utf8");
-  assert.match(route, /withPublicProvider\(chainId, list\)/);
+  assert.match(route, /evmPublicProviders\(chainId\)/);
   assert.match(route, /expectedChainId: chainId/);
+  const pool = await readFile(new URL("../src/lib/publicRpc.ts", import.meta.url), "utf8");
+  assert.match(pool, /withPublicProvider\(chainId, list\)/);
   assert.doesNotMatch(route, /logger\.(warn|error)\(\{\s*err[,}]/);
   const cascade = await readFile(new URL("../src/lib/rpcCascade.mjs", import.meta.url), "utf8");
   assert.doesNotMatch(cascade, /console\.(log|warn|error)/);

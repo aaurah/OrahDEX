@@ -13,6 +13,7 @@ import { getCachedLogoUrl, getCachedTokenMeta, getAllCachedSymbols, nativeLogoUr
 import { logger } from "../lib/logger.js";
 import { listOfficialCoins, OFFICIAL_COINS_DISCLAIMER } from "../lib/officialCoins.mjs";
 import { ZORA_SWAP_ROUTING_ENABLED } from "../lib/zoraSwap.mjs";
+import { tokenAssetId, canonicalContractAddress } from "../lib/catalogUsdSync.mjs";
 
 const router = Router();
 const TRUSTED_LOGO_HOSTS = new Set([
@@ -70,43 +71,95 @@ router.post("/tokens/official/zora-swap/quote", (_req, res) => {
   return void res.status(503).json({ code: "ZORA_SWAP_DISABLED", error: "Not implemented." });
 });
 
-/* ── GET /api/tokens/logo/:symbol ─────────────────────────────────────────── */
-router.get("/tokens/logo/:symbol", (req, res) => {
+/* ── GET /api/tokens/logo/:symbol ───────────────────────────────────────────
+ * Symbol-only lookup is display metadata. With ?chainId=&address= the logo
+ * is resolved for that exact chain+contract asset (CT-10); same-symbol
+ * contracts never share an identity through this route. */
+router.get("/tokens/logo/:symbol", async (req, res) => {
   const sym = (req.params.symbol ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
   if (!sym) return void res.status(400).json({ error: "Invalid symbol" });
-
+  const chainId = parseInt(String(req.query.chainId ?? ""), 10);
+  const address = canonicalContractAddress(null, String(req.query.address ?? ""));
+  if (Number.isInteger(chainId) && address) {
+    try {
+      const { rows } = await pool.query<{ logo_url: string | null }>(
+        `SELECT logo_url FROM github_tokens
+         WHERE symbol = $1 AND chain_id = $2 AND lower(address) = lower($3) LIMIT 1`,
+        [sym, chainId, address],
+      );
+      const url = trustedLogoUrl(rows[0]?.logo_url);
+      if (!url) return void res.status(404).json({ error: "Logo not found for asset", assetId: tokenAssetId(chainId, address) });
+      res.set("Cache-Control", "public, max-age=86400");
+      res.set("X-Token-Identity", "chain-contract");
+      return void res.redirect(302, url);
+    } catch {
+      return void res.status(500).json({ error: "Lookup failed" });
+    }
+  }
   const url = trustedLogoUrl(getCachedLogoUrl(sym));
   if (url) {
     res.set("Cache-Control", "public, max-age=86400"); // 24 h browser cache
+    res.set("X-Token-Identity", "symbol-display-only");
     return void res.redirect(302, url);
   }
   logger.warn({ symbol: sym }, "Token logo URL was missing or outside the trusted image host allowlist");
   res.status(404).json({ error: "Logo not found" });
 });
 
-/* ── GET /api/tokens/metadata/:symbol ────────────────────────────────────── */
+/* ── GET /api/tokens/metadata/:symbol ──────────────────────────────────────
+ * CT-10: every chain+contract row is a distinct asset. `assets` preserves
+ * all of them (incl. same symbol+chain, different contract); `chains` is a
+ * compat view that flags ambiguity instead of silently overwriting.
+ * Optional ?chainId=&address= selects one exact asset. */
 router.get("/tokens/metadata/:symbol", async (req, res) => {
   const sym = (req.params.symbol ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
   if (!sym) return void res.status(400).json({ error: "Invalid symbol" });
+  const chainId = parseInt(String(req.query.chainId ?? ""), 10);
+  const address = canonicalContractAddress(null, String(req.query.address ?? ""));
 
   try {
+    const exact = Number.isInteger(chainId) && Boolean(address);
     const { rows } = await pool.query<{
       chain_id: number; address: string; decimals: number; logo_url: string | null; name: string;
     }>(
-      `SELECT chain_id, address, decimals, logo_url, name
-       FROM github_tokens WHERE symbol = $1 ORDER BY chain_id`,
-      [sym],
+      exact
+        ? `SELECT chain_id, address, decimals, logo_url, name
+           FROM github_tokens WHERE symbol = $1 AND chain_id = $2 AND lower(address) = lower($3)
+           ORDER BY chain_id, address`
+        : `SELECT chain_id, address, decimals, logo_url, name
+           FROM github_tokens WHERE symbol = $1 ORDER BY chain_id, address`,
+      exact ? [sym, chainId, address] : [sym],
     );
 
+    const assets = rows.map(r => ({
+      assetId: tokenAssetId(r.chain_id, r.address),
+      chainId: r.chain_id,
+      address: canonicalContractAddress(null, r.address),
+      decimals: r.decimals,
+      name: r.name ?? sym,
+      logoUrl: trustedLogoUrl(r.logo_url),
+      identityStatus: "chain_contract_unverified",
+      settlementVerified: false,
+    }));
+    const chains: Record<number, {
+      address: string; decimals: number; addresses: string[]; assetIds: (string | null)[]; ambiguous: boolean;
+    }> = {};
+    for (const a of assets) {
+      const entry = chains[a.chainId] ??= {
+        address: a.address as string, decimals: a.decimals, addresses: [], assetIds: [], ambiguous: false,
+      };
+      entry.addresses.push(a.address as string);
+      entry.assetIds.push(a.assetId);
+      entry.ambiguous = entry.addresses.length > 1;
+    }
     const logoUrl = trustedLogoUrl(getCachedLogoUrl(sym) ?? rows.find(r => r.logo_url)?.logo_url);
-    const chains: Record<number, { address: string; decimals: number }> = {};
-    for (const r of rows) chains[r.chain_id] = { address: r.address, decimals: r.decimals };
 
     res.json({
       symbol:  sym,
       name:    rows[0]?.name ?? sym,
       logoUrl,
       nativeLogo: trustedLogoUrl(nativeLogoUrl(sym)),
+      assets,
       chains,
     });
   } catch (err) {
@@ -132,9 +185,11 @@ router.get("/tokens", async (req, res) => {
       symbol: string; name: string; logo_url: string | null;
       chain_id: number; address: string; decimals: number;
     }>(
-      `SELECT DISTINCT ON (symbol) symbol, name, logo_url, chain_id, address, decimals
+      // CT-10: one row per chain+contract asset; symbol-distinct
+      // selection collapsed same-symbol contracts into one identity.
+      `SELECT symbol, name, logo_url, chain_id, address, decimals
        FROM github_tokens ${where}
-       ORDER BY symbol, chain_id
+       ORDER BY symbol, chain_id, address
        LIMIT $${params.length - 1} OFFSET $${params.length}`,
       params,
     );
@@ -142,12 +197,15 @@ router.get("/tokens", async (req, res) => {
     res.json({
       page, limit,
       tokens: rows.map(r => ({
+        assetId:  tokenAssetId(r.chain_id, r.address),
         symbol:   r.symbol,
         name:     r.name,
-        logoUrl:  r.logo_url ?? nativeLogoUrl(r.symbol),
+        logoUrl:  trustedLogoUrl(r.logo_url) ?? trustedLogoUrl(nativeLogoUrl(r.symbol)),
         chainId:  r.chain_id,
-        address:  r.address,
+        address:  canonicalContractAddress(null, r.address),
         decimals: r.decimals,
+        identityStatus: "chain_contract_unverified",
+        settlementVerified: false,
       })),
     });
   } catch (err) {

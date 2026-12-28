@@ -1,135 +1,46 @@
 import { Router } from "express";
+import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import { logger } from "../lib/logger.js";
-import { rpcProxyDecision } from "../lib/rpcProxyPolicy.mjs";
+import { rpcProxyDecision, createRpcCostLimiter, SUPPORTED_EVM_CHAIN_IDS } from "../lib/rpcProxyPolicy.mjs";
+import { publicRpcProvider, SOLANA_MAINNET_GENESIS_HASH } from "../lib/rpcCascade.mjs";
 import {
-  publicRpcProvider,
-  createRpcCascade,
-  withPublicProvider,
-} from "../lib/rpcCascade.mjs";
-import { SUPPORTED_EVM_CHAIN_IDS } from "../lib/rpcProxyPolicy.mjs";
+  evmPublicProviders, solanaPublicProviders, publicRpcCascade,
+} from "../lib/publicRpc.js";
 
 const router = Router();
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Public RPC pool: PUBLIC_<CHAIN>_RPC_URL → QuickNode → Alchemy →
-// GetBlock → public RPC. Settlement <CHAIN>_RPC_URL is never used here. A 429 circuit-breaks that provider for
-// a bounded cooldown (see lib/rpcCascade.mjs) so a rate-limited key is
-// not retried — and waited on — for every browser read.
-//
-// Every inbound JSON-RPC request is tried against each configured provider
-// in priority order. The first successful (non-error) response wins.
-// Failures (network, timeout, 429 rate-limit, 5xx) silently advance to the
-// next provider. If all fail the last error is returned to the caller.
+// Public RPC pool (lib/publicRpc.ts): PUBLIC_<CHAIN>_RPC_URL → QuickNode →
+// Alchemy → GetBlock → public RPC. Settlement <CHAIN>_RPC_URL /
+// SOLANA_RPC_URL endpoints are never used here (pool isolation by
+// endpoint identity). All traffic — proxy, swap price, pair-route
+// discovery — shares one cascade: chain attestation (EVM chainId /
+// Solana genesis hash, endpoint-specific with expiry), 429 circuit
+// breakers, concurrency/deadline/attempt bounds and streamed
+// response-size limits (lib/rpcCascade.mjs).
 // ─────────────────────────────────────────────────────────────────────────────
 
-// ── Provider URL builders ─────────────────────────────────────────────────────
+const cascadeRpc = publicRpcCascade.cascadeRpc;
+const cascadeHttp = publicRpcCascade.cascadeHttp;
 
-function gbUrl(urlEnv: string, tokenEnv: string): string | undefined {
-  const full  = process.env[urlEnv];
-  const token = process.env[tokenEnv];
-  if (full)  return full;
-  if (token) return `https://go.getblock.io/${token}/`;
-  return undefined;
-}
+// Per-client rolling weighted-cost budget (RPC-07): expensive methods
+// burn budget faster than point reads, on top of the per-request batch
+// cap and the global request-rate limiter.
+const rpcCostLimiter = createRpcCostLimiter();
 
-const ALCHEMY_HOSTS: Record<number, string> = {
-  1:     "eth-mainnet.g.alchemy.com",
-  56:    "bnb-mainnet.g.alchemy.com",
-  137:   "polygon-mainnet.g.alchemy.com",
-  8453:  "base-mainnet.g.alchemy.com",
-  42161: "arb-mainnet.g.alchemy.com",
-  10:    "opt-mainnet.g.alchemy.com",
-  43114: "avax-mainnet.g.alchemy.com",
-};
-
-const PUBLIC_RPCS: Record<number, string> = {
-  1:     "https://ethereum.publicnode.com",
-  56:    "https://bsc-dataseed.binance.org",
-  137:   "https://polygon-bor.publicnode.com",
-  8453:  "https://base.publicnode.com",
-  42161: "https://arbitrum-one.publicnode.com",
-  10:    "https://optimism.publicnode.com",
-  43114: "https://api.avax.network/ext/bc/C/rpc",
-};
-
-// Returns an ordered list of { name, url } for a chain — all configured providers
-function rpcProviders(chainId: number): { name: string; url: string }[] {
-  const list: { name: string; url: string }[] = [];
-
-  // 1. QuickNode
-  const qnMap: Record<number, string | undefined> = {
-    1:     process.env["QN_ETH_ENDPOINT"],
-    56:    process.env["QN_BSC_ENDPOINT"],
-    137:   process.env["QN_MATIC_ENDPOINT"],
-    8453:  process.env["QN_BASE_ENDPOINT"],
-    42161: process.env["QN_ARB_ENDPOINT"],
-    10:    process.env["QN_OP_ENDPOINT"],
-    43114: process.env["QN_AVAX_ENDPOINT"],
-  };
-  const qn = qnMap[chainId];
-  if (qn) list.push({ name: "quicknode", url: qn });
-
-  // 2. Alchemy
-  const alchemyKey  = process.env["ALCHEMY_API_KEY"];
-  const alchemyHost = ALCHEMY_HOSTS[chainId];
-  if (alchemyKey && alchemyHost)
-    list.push({ name: "alchemy", url: `https://${alchemyHost}/v2/${alchemyKey}` });
-
-  // 3. GetBlock
-  const gbMap: Record<number, [string, string]> = {
-    1:     ["GB_ETH_URL",   "GB_ETH_TOKEN"],
-    56:    ["GB_BSC_URL",   "GB_BSC_TOKEN"],
-    137:   ["GB_MATIC_URL", "GB_MATIC_TOKEN"],
-    8453:  ["GB_BASE_URL",  "GB_BASE_TOKEN"],
-    42161: ["GB_ARB_URL",   "GB_ARB_TOKEN"],
-    10:    ["GB_OP_URL",    "GB_OP_TOKEN"],
-    43114: ["GB_AVAX_URL",  "GB_AVAX_TOKEN"],
-  };
-  const gbPair = gbMap[chainId];
-  if (gbPair) {
-    const gb = gbUrl(gbPair[0], gbPair[1]);
-    if (gb) list.push({ name: "getblock", url: gb });
-  }
-
-  // 4. Public fallback
-  const pub = PUBLIC_RPCS[chainId];
-  if (pub) list.push({ name: "public", url: pub });
-
-  return withPublicProvider(chainId, list);
-}
-
-function solanaProviders(): { name: string; url: string }[] {
-  const list: { name: string; url: string }[] = [];
-  if (process.env["QN_SOL_ENDPOINT"])
-    list.push({ name: "quicknode", url: process.env["QN_SOL_ENDPOINT"]! });
-  if (process.env["ALCHEMY_API_KEY"])
-    list.push({ name: "alchemy", url: `https://solana-mainnet.g.alchemy.com/v2/${process.env["ALCHEMY_API_KEY"]}` });
-  const gb = gbUrl("GB_SOL_URL", "GB_SOL_TOKEN");
-  if (gb) list.push({ name: "getblock", url: gb });
-  list.push({ name: "public", url: "https://api.mainnet-beta.solana.com" });
-  return list;
-}
-
-// ── Core cascading fetch ──────────────────────────────────────────────────────
-// Implementation in lib/rpcCascade.mjs: short per-provider timeout, 429
-// circuit-breaker with cooldown, log-safe events (provider names only —
-// URLs may embed API keys and are never logged).
-const rpcCascade = createRpcCascade({
-  onEvent: (event) => {
-    logger.warn(event, "RPC provider event — trying next");
-  },
+// Dedicated limiter for the swap-price add-on (RPC-09): it spends
+// provider quota per call, so it gets a tighter budget than reads.
+const priceLimiter = rateLimit({
+  windowMs: 60_000,
+  limit: 30,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  keyGenerator: (req) => ipKeyGenerator(req.ip ?? "127.0.0.1"),
+  handler: (_req, res) => res.status(429).json({ error: "Swap price rate limit reached — wait a moment before retrying." }),
 });
-const cascadeRpc = rpcCascade.cascadeRpc;
 
-// ── Status helper — names of configured providers per chain ───────────────────
 function providerNames(chainId: number): string[] {
-  return rpcProviders(chainId).map(p => p.name);
-}
-function primaryProvider(chainId: number): string {
-  return rpcProviders(chainId)[0]?.name ?? "none";
-}
-function primarySolanaProvider(): string {
-  return solanaProviders()[0]?.name ?? "none";
+  return evmPublicProviders(chainId).map((p) => p.name);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -141,8 +52,9 @@ function primarySolanaProvider(): string {
 router.post("/rpc/:chain", async (req, res) => {
   const chain = req.params["chain"] ?? "";
 
-  // Read-only allowlist (R17-3): no transaction relay, signing, debug or
-  // admin methods through the public proxy; broadcast via wallet provider.
+  // Read-only allowlist + method-specific param schemas (R17-3/RPC-07):
+  // no transaction relay, signing, debug or admin methods through the
+  // public proxy; broadcast via wallet provider.
   const decision = rpcProxyDecision(chain, req.body);
   if (!decision.allowed) {
     res.status(403).json({
@@ -153,12 +65,23 @@ router.post("/rpc/:chain", async (req, res) => {
     });
     return;
   }
+  const charge = rpcCostLimiter.charge(ipKeyGenerator(req.ip ?? "127.0.0.1"), decision.cost);
+  if (!charge.allowed) {
+    res.set("Retry-After", String(Math.ceil(charge.retryAfterMs / 1000)));
+    res.status(429).json({
+      code: "RPC_COST_BUDGET_EXCEEDED",
+      error: "RPC weighted cost budget exceeded — wait a moment before retrying.",
+    });
+    return;
+  }
 
   // ── Solana ────────────────────────────────────────────────────────────────
   if (chain === "solana") {
-    const providers = solanaProviders();
+    const providers = solanaPublicProviders();
     try {
-      const result = await cascadeRpc("solana", providers, req.body);
+      const result = await cascadeRpc("solana", providers, req.body, {
+        expectedGenesisHash: SOLANA_MAINNET_GENESIS_HASH,
+      });
       res.set("X-RPC-Provider", result.provider);
       if (result.attempts.length > 1) res.set("X-RPC-Attempts", result.attempts.join(","));
       if (result.skipped.length) res.set("X-RPC-Skipped", result.skipped.join(","));
@@ -180,7 +103,7 @@ router.post("/rpc/:chain", async (req, res) => {
   }
   const chainId = Number(chain);
 
-  const providers = rpcProviders(chainId);
+  const providers = evmPublicProviders(chainId);
   if (!providers.length) { res.status(400).json({ error: `No RPC endpoint for chain ${chainId}` }); return; }
 
   try {
@@ -196,23 +119,72 @@ router.post("/rpc/:chain", async (req, res) => {
   }
 });
 
-// GET /api/quicknode/swap/price — QuickNode 0x Swap add-on (addon 614)
-router.get("/quicknode/swap/price", async (req, res) => {
-  const chainId = parseInt((req.query["chainId"] as string) ?? "1", 10);
-  const qn = rpcProviders(chainId).find(p => p.name === "quicknode");
-  if (!qn) {
+// GET /api/quicknode/swap/price — QuickNode 0x Swap add-on (addon 614).
+// RPC-09: this sibling used to forward arbitrary query params straight
+// to the provider with a bare fetch — no pool isolation check beyond
+// name lookup, no attestation, circuit, concurrency or size bound.
+// It now takes a strict param allowlist and runs through the shared
+// cascade against the public pool only (a QuickNode endpoint identical
+// to the settlement endpoint is already excluded from that pool).
+const PRICE_PARAMS = new Set([
+  "sellToken", "buyToken", "sellAmount", "buyAmount", "takerAddress",
+  "slippagePercentage", "feeRecipient", "buyTokenPercentageFee",
+]);
+const ADDRESS_OR_SYMBOL = /^(0x[0-9a-fA-F]{40}|[A-Za-z0-9]{2,12})$/;
+
+router.get("/quicknode/swap/price", priceLimiter, async (req, res) => {
+  const rawChainId = typeof req.query["chainId"] === "string" ? req.query["chainId"] : "1";
+  if (!/^(0|[1-9]\d*)$/.test(rawChainId) || !SUPPORTED_EVM_CHAIN_IDS.has(Number(rawChainId))) {
+    res.status(400).json({ error: "Unsupported chainId" });
+    return;
+  }
+  const chainId = Number(rawChainId);
+
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(req.query)) {
+    if (key === "chainId") continue;
+    if (!PRICE_PARAMS.has(key) || typeof value !== "string" || value.length > 128) {
+      res.status(400).json({ error: `Unsupported swap price parameter: ${key}` });
+      return;
+    }
+    params.set(key, value);
+  }
+  const sellToken = params.get("sellToken");
+  const buyToken = params.get("buyToken");
+  const sellAmount = params.get("sellAmount");
+  const buyAmount = params.get("buyAmount");
+  if (!sellToken || !buyToken || !ADDRESS_OR_SYMBOL.test(sellToken) || !ADDRESS_OR_SYMBOL.test(buyToken)
+    || (sellAmount === null) === (buyAmount === null)
+    || !/^\d{1,78}$/.test(sellAmount ?? buyAmount ?? "")
+    || (params.has("takerAddress") && !/^0x[0-9a-fA-F]{40}$/.test(params.get("takerAddress")!))
+    || (params.has("feeRecipient") && !/^0x[0-9a-fA-F]{40}$/.test(params.get("feeRecipient")!))
+    || (params.has("slippagePercentage")
+      && !/^(0(\.\d{1,4})?|1(\.0{1,4})?)$/.test(params.get("slippagePercentage")!))
+    || (params.has("buyTokenPercentageFee")
+      && !/^(0(\.\d{1,4})?|1(\.0{1,4})?)$/.test(params.get("buyTokenPercentageFee")!))) {
+    res.status(400).json({
+      error: "Swap price requires sellToken, buyToken and exactly one of sellAmount/buyAmount",
+    });
+    return;
+  }
+
+  // Public pool only, QuickNode add-on capable entry.
+  const providers = evmPublicProviders(chainId).filter((p) => p.name === "quicknode");
+  if (!providers.length) {
     res.status(503).json({ error: `QuickNode endpoint not configured for chain ${chainId}` });
     return;
   }
-  const params = new URLSearchParams(req.query as Record<string, string>);
-  params.delete("chainId");
   try {
-    const r = await fetch(`${qn.url.replace(/\/$/, "")}/addon/614/swap/v1/price?${params}`, {
-      signal: AbortSignal.timeout(10_000),
-    });
-    res.status(r.status).json(await r.json());
+    const result = await cascadeHttp(
+      String(chainId), providers,
+      `/addon/614/swap/v1/price?${params.toString()}`,
+      { expectedChainId: chainId },
+    );
+    res.set("X-RPC-Provider", result.provider);
+    res.status(result.status).json(result.body);
   } catch (err) {
-    logger.error({ chainId, errorName: err instanceof Error ? err.name : "UnknownError" }, "QuickNode swap price error");
+    const attempts = (err as { attempts?: string[] }).attempts ?? [];
+    logger.error({ chainId, attempts }, "QuickNode swap price error");
     res.status(502).json({ error: "QuickNode swap price error" });
   }
 });
@@ -245,14 +217,14 @@ router.get("/quicknode/status", (_req, res) => {
     chains[chainNames[id]!] = { primary: names[0] ?? "none", fallbacks: names.slice(1) };
   }
 
-  const solNames = solanaProviders().map(p => p.name);
+  const solNames = solanaPublicProviders().map((p) => p.name);
 
   res.json({
     providers: {
-      configured: CHAINS.some(id => !!publicRpcProvider(id)),
-      quicknode: CHAINS.some(id => !!rpcProviders(id).find(p => p.name === "quicknode")),
-      alchemy:   !!process.env["ALCHEMY_API_KEY"],
-      getblock:  CHAINS.some(id => !!rpcProviders(id).find(p => p.name === "getblock")),
+      configured: CHAINS.some((id) => !!publicRpcProvider(id)),
+      quicknode: CHAINS.some((id) => providerNames(id).includes("quicknode")),
+      alchemy: !!process.env["ALCHEMY_API_KEY"],
+      getblock: CHAINS.some((id) => providerNames(id).includes("getblock")),
     },
     chains,
     solana: { primary: solNames[0] ?? "none", fallbacks: solNames.slice(1) },

@@ -83,11 +83,12 @@ router.get("/catalog/pairs", async (req, res) => {
 
   const market = await withTimeout(fetchMarketUsdPrices(), 4_000, "USD reference fetch")
     .catch(() => ({} as Record<string, { usd: number }>));
-  const asOf = Date.now();
+  // CT-11: no fresh asOf here — each cached entry carries its own
+  // observedAt/source; pickUsdPrice preserves it and marks stale/nominal.
   // Observed prices only for display cross-rates; symbol-keyed references
   // are labelled as such and never settlement/collateral evidence.
   const usdOf = (sym: string) =>
-    pickUsdPrice(sym, [{ source: "gate/coingecko", prices: market, asOf }], { allowNominal: false });
+    pickUsdPrice(sym, [{ source: "gate/coingecko", prices: market }], { allowNominal: false });
 
   try {
     let where = "", args: unknown[] = [];
@@ -109,8 +110,14 @@ router.get("/catalog/pairs", async (req, res) => {
         executable: false, identityVerified: false, settlementVerified: false,
         lastPrice: baseRef && quoteRef ? +(baseRef.price / quoteRef.price) : null,
         priceReference: baseRef && quoteRef ? {
-          source: baseRef.source, stale: baseRef.stale || quoteRef.stale,
+          source: baseRef.source, quoteSource: quoteRef.source,
+          stale: baseRef.stale || quoteRef.stale,
           ageMs: Math.max(baseRef.ageMs ?? 0, quoteRef.ageMs ?? 0),
+          // Oldest leg governs: never fresher than its stalest input.
+          observedAt: Math.min(baseRef.observedAt ?? Infinity, quoteRef.observedAt ?? Infinity) === Infinity
+            ? null : Math.min(baseRef.observedAt ?? Infinity, quoteRef.observedAt ?? Infinity),
+          nominal: baseRef.nominal || quoteRef.nominal,
+          observed: baseRef.observed && quoteRef.observed,
           symbolKeyed: true, settlementEvidence: false,
         } : null,
         priceChangePercent24h: null, volume: null,

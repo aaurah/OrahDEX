@@ -226,7 +226,7 @@ router.get("/swap/exchange/:venue/:id", (_req, res) => {
     error: "Legacy provider status is disabled; use intent-status." });
 });
 
-type UsdReference = { price: number; source: string; stale: boolean; ageMs: number | null; nominal?: boolean; observed?: boolean };
+type UsdReference = { price: number; source: string; stale: boolean; ageMs: number | null; nominal?: boolean; observed?: boolean; observedAt?: number | null; derivedFromNominalQuote?: boolean };
 
 async function fetchBinanceUsd(symbol: string): Promise<UsdReference | null> {
   if (stableUsdPrice(symbol)) return null; // Binance has no USDT/USDT; observed stable comes from market map
@@ -240,7 +240,7 @@ async function fetchBinanceUsd(symbol: string): Promise<UsdReference | null> {
     const d = await res.json() as { price?: string };
     const price = Number(d.price);
     return Number.isFinite(price) && price > 0
-      ? { price, source: "binance", stale: false, ageMs: 0 } : null;
+      ? { price, source: "binance", stale: false, ageMs: 0, nominal: false, observed: true, observedAt: Date.now(), derivedFromNominalQuote: true } : null;
   } catch { return null; }
 }
 
@@ -259,7 +259,8 @@ async function resolveUsdReference(symbol: string): Promise<UsdReference | null>
     const price = Number(mkt?.lastPrice);
     const ageMs = mkt?.updatedAt ? Date.now() - new Date(mkt.updatedAt).getTime() : null;
     if (Number.isFinite(price) && price > 0 && ageMs !== null && ageMs <= USD_REFERENCE_STALE_MS) {
-      return { price, source: "markets-db", stale: false, ageMs };
+      return { price, source: "markets-db", stale: false, ageMs, nominal: false, observed: true,
+        observedAt: new Date(mkt!.updatedAt).getTime() };
     }
   } catch { /* fall through to live feeds */ }
 
@@ -270,7 +271,8 @@ async function resolveUsdReference(symbol: string): Promise<UsdReference | null>
       .catch(() => ({} as Record<string, { usd: number }>)),
   ]);
   if (binance) return binance;
-  return pickUsdPrice(symbol, [{ source: "gate/coingecko", prices: market, asOf: Date.now() }]);
+  // CT-11: cached entries keep observedAt/source; no fresh re-dating.
+  return pickUsdPrice(symbol, [{ source: "gate/coingecko", prices: market }]);
 }
 
 export default router;

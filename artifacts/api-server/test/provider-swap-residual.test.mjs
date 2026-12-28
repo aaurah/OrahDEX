@@ -22,7 +22,7 @@ const quote = async () => ({
   estimatedOutput: 30, minAmount: 0.001, maxAmount: 1,
   rateId: "rate-1", rateType: "fixed", expiresAt: NOW + 60_000,
 });
-const envelope = { amountUsd: 25, env: {
+const envelope = { valuationProvider: async (v) => ({ assetIdentity: v.assetFrom, priceId: "ethereum", priceUsd: 2500, observedAt: NOW, source: "coingecko:ethereum", nominal: false }), env: {
   PROVIDER_SWAP_WALLET_ALLOWLIST: EVM,
   PROVIDER_SWAP_ROUTE_ALLOWLIST: "simpleswap:ETH/ETH>USDT/ERC20,changenow:ETH/ETH>USDT/ERC20",
   PROVIDER_SWAP_MAX_ORDER_USD: "25", PROVIDER_SWAP_MAX_DAILY_USD: "50",
@@ -124,16 +124,16 @@ test("PS-R05 expired fixed quote rejected before submission; kill during reserva
 
 test("PS-R06 spot allowlist and missing route config never authorize", () => {
   const v = validateProviderSwapRequest(base, NOW).value;
-  assert.equal(validateProviderSwapEnvelope({ value: v, amountUsd: 20,
+  assert.equal(validateProviderSwapEnvelope({ value: v, valuation: { assetIdentity: "simpleswap|ETH|ETH|1|-|18|eth|-", priceId: "ethereum", priceUsd: 2000, observedAt: NOW, source: "coingecko:ethereum", nominal: false }, now: NOW,
     env: { SPOT_TRADING_USER_ALLOWLIST: EVM,
       PROVIDER_SWAP_ROUTE_ALLOWLIST: "simpleswap:ETH/ETH>USDT/ERC20" } }).code,
     "PROVIDER_SWAP_OWNER_NOT_ALLOWLISTED");
-  assert.equal(validateProviderSwapEnvelope({ value: v, amountUsd: 20,
+  assert.equal(validateProviderSwapEnvelope({ value: v, valuation: { assetIdentity: "simpleswap|ETH|ETH|1|-|18|eth|-", priceId: "ethereum", priceUsd: 2000, observedAt: NOW, source: "coingecko:ethereum", nominal: false }, now: NOW,
     env: { PROVIDER_SWAP_WALLET_ALLOWLIST: EVM } }).code,
     "PROVIDER_SWAP_PAIR_NOT_ALLOWLISTED");
-  assert.equal(validateProviderSwapEnvelope({ value: { ...v, venue: "changelly" }, amountUsd: 20,
+  assert.equal(validateProviderSwapEnvelope({ value: { ...v, venue: "changelly" }, valuation: { assetIdentity: "simpleswap|ETH|ETH|1|-|18|eth|-", priceId: "ethereum", priceUsd: 2000, observedAt: NOW, source: "coingecko:ethereum", nominal: false }, now: NOW,
     env: envelope.env }).code, "PROVIDER_SWAP_PAIR_NOT_ALLOWLISTED");
-  assert.equal(validateProviderSwapEnvelope({ value: v, amountUsd: 20, env: envelope.env }).ok, true);
+  assert.equal(validateProviderSwapEnvelope({ value: v, valuation: { assetIdentity: "simpleswap|ETH|ETH|1|-|18|eth|-", priceId: "ethereum", priceUsd: 2000, observedAt: NOW, source: "coingecko:ethereum", nominal: false }, now: NOW, env: envelope.env }).ok, true);
 });
 
 test("PS-R04 accepted fixed output persisted distinct from estimate", async () => {

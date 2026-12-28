@@ -18,10 +18,10 @@ const base = {
   venue: "simpleswap", coinFrom: "ETH", networkFrom: "ETH",
   coinTo: "USDT", networkTo: "ERC20", amount: 0.1,
   recipient: EVM, refundAddress: EVM2,
-  idempotencyKey: "journal-key-1234567890", ownerWallet: EVM,
+  idempotencyKey: "journal-key-1234567890", ownerWallet: EVM, minReceived: 290,
 };
 const quoteProvider = async () => ({ estimatedOutput: 300, minAmount: 0.01, maxAmount: 10, rateId: "r1", rateType: "fixed", expiresAt: NOW + 60_000, rateType: "fixed", expiresAt: NOW + 60_000 });
-const envelope = { amountUsd: 20, env: { PROVIDER_SWAP_WALLET_ALLOWLIST: EVM, PROVIDER_SWAP_ROUTE_ALLOWLIST: "simpleswap:ETH/ETH>USDT/ERC20,changenow:ETH/ETH>USDT/ERC20,changelly:ETH/ETH>USDT/ERC20", PROVIDER_SWAP_MAX_ORDER_USD: "1000", PROVIDER_SWAP_MAX_DAILY_USD: "1000" } };
+const envelope = { valuation: { assetIdentity: "simpleswap|ETH|ETH|1|-|18|eth|-", priceId: "ethereum", priceUsd: 200, observedAt: NOW, source: "coingecko:ethereum", nominal: false }, env: { PROVIDER_SWAP_WALLET_ALLOWLIST: EVM, PROVIDER_SWAP_ROUTE_ALLOWLIST: "simpleswap:ETH/ETH>USDT/ERC20,changenow:ETH/ETH>USDT/ERC20,changelly:ETH/ETH>USDT/ERC20", PROVIDER_SWAP_MAX_ORDER_USD: "1000", PROVIDER_SWAP_MAX_DAILY_USD: "1000" } };
 const openGate = { allowed: true };
 
 function fakeExecutor() {

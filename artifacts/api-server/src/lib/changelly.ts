@@ -18,6 +18,16 @@ import { createSign, createPrivateKey, createPublicKey, createHash } from "crypt
 import { logger } from "./logger.js";
 
 const CHANGELLY_BASE = "https://api.changelly.com/v2";
+// PS-R10: provider-confirmed expiry only. Parse ISO / epoch-seconds /
+// epoch-ms provider fields; never fabricate a local expiry.
+function parseProviderExpiryMs(raw: unknown): number | undefined {
+  if (raw == null || raw === "") return undefined;
+  const n = Number(raw);
+  if (Number.isFinite(n) && n > 0) return n > 1e12 ? n : n * 1000;
+  const t = Date.parse(String(raw));
+  return Number.isFinite(t) ? t : undefined;
+}
+
 
 // CHANGELLY_API_KEY   = SHA256(publicKey) as base64 — shared with Changelly at registration
 // CHANGELLY_PRIVATE_KEY = RSA private key in PKCS#8 DER format, hex-encoded — never shared
@@ -150,13 +160,12 @@ export async function quoteFromChangelly(
       const gross = o.amountTo != null ? parseFloat(String(o.amountTo)) || 0
         : amount * (parseFloat(String(o.result ?? "")) || 0);
       const estimated = gross - fee;
-      if (!(estimated > 0) || !o.id) return null;
-      const expSec = Number(o.expiredAt ?? 0);
+      const expiresAt = parseProviderExpiryMs(o.expiredAt ?? o.expiresAt ?? o.validUntil);
+      if (!(estimated > 0) || !o.id || !expiresAt) return null;
       return { estimatedAmount: estimated,
         minAmount: o.min != null ? parseFloat(String(o.min)) || null : null,
         maxAmount: o.max != null ? parseFloat(String(o.max)) || null : null,
-        rateId: String(o.id), rateType: "fixed",
-        expiresAt: expSec > 0 ? expSec * 1000 : Date.now() + 60_000 };
+        rateId: String(o.id), rateType: "fixed", expiresAt };
     }
     const [minResult, quoteResult] = await Promise.all([
       getChangellyMinAmount(from, to, tickers),

@@ -34,6 +34,16 @@ import {
 } from "./escrowRelayerGuard.mjs";
 import { pool } from "@workspace/db";
 import { hasOrderbookRelayerGasReserve, checkOrderbookRelayerGasReserve } from "./evmOrderbookDiagnostics.js";
+import type { EvmReadClient } from "./publicRpc.js";
+
+/**
+ * Read-client injection (RPC-09): internal settlement callers use the
+ * settlement endpoint client (default); public-traffic discovery must
+ * pass the public-pool client so it cannot burn settlement quota.
+ * Public-pool results never populate the settlement identity/asset
+ * caches below.
+ */
+export type { EvmReadClient };
 
 const CHAIN_ID = 1;
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000" as Address;
@@ -144,7 +154,10 @@ export function publicClient() {
   });
 }
 
-export async function verifyEthereumMainnetRpc(): Promise<boolean> {
+export async function verifyEthereumMainnetRpc(client?: EvmReadClient): Promise<boolean> {
+  if (client) {
+    try { return await client.getChainId() === CHAIN_ID; } catch { return false; }
+  }
   if (mainnetRpcIdentityCache && mainnetRpcIdentityCache.expiresAt > Date.now()) {
     return mainnetRpcIdentityCache.result;
   }
@@ -216,15 +229,15 @@ export function supportsEthereumOrderbookPair(base: string, quote: string): bool
 
 const ERC20_DECIMALS_ABI = parseAbi(["function decimals() view returns (uint8)"]);
 
-export async function verifyEthereumOrderbookAsset(symbol: string): Promise<boolean> {
+export async function verifyEthereumOrderbookAsset(symbol: string, client?: EvmReadClient): Promise<boolean> {
   const normalized = symbol.trim().toUpperCase();
-  const cached = assetVerificationCache.get(normalized);
+  const cached = client ? undefined : assetVerificationCache.get(normalized);
   if (cached && cached.expiresAt > Date.now()) return cached.result;
 
   let result = false;
   try {
-    const client = publicClient();
-    if (!await verifyEthereumMainnetRpc()) {
+    const readClient: EvmReadClient = client ?? (publicClient() as unknown as EvmReadClient);
+    if (!await verifyEthereumMainnetRpc(client)) {
       result = false;
     } else if (isNativeAsset(CHAIN_ID, normalized)) {
       result = normalized === "ETH";
@@ -233,8 +246,8 @@ export async function verifyEthereumOrderbookAsset(symbol: string): Promise<bool
       if (token && token.decimals === 18) {
         const address = token.address as Address;
         const [bytecode, decimals] = await Promise.all([
-          client.getBytecode({ address }),
-          client.readContract({
+          readClient.getBytecode({ address }),
+          readClient.readContract({
             address,
             abi: ERC20_DECIMALS_ABI,
             functionName: "decimals",
@@ -247,7 +260,7 @@ export async function verifyEthereumOrderbookAsset(symbol: string): Promise<bool
     result = false;
   }
 
-  assetVerificationCache.set(normalized, {
+  if (!client) assetVerificationCache.set(normalized, {
     expiresAt: Date.now() + ASSET_VERIFICATION_TTL_MS,
     result,
   });
@@ -262,13 +275,13 @@ export async function verifyEthereumOrderbookAsset(symbol: string): Promise<bool
   return result;
 }
 
-export async function getVerifiedEthereumOrderbookAsset(symbol: string): Promise<{
+export async function getVerifiedEthereumOrderbookAsset(symbol: string, client?: EvmReadClient): Promise<{
   symbol: string;
   address: string | null;
   decimals: number;
 } | null> {
   const normalized = symbol.trim().toUpperCase();
-  if (!await verifyEthereumOrderbookAsset(normalized)) return null;
+  if (!await verifyEthereumOrderbookAsset(normalized, client)) return null;
   if (isNativeAsset(CHAIN_ID, normalized)) {
     return { symbol: normalized, address: null, decimals: 18 };
   }
@@ -304,7 +317,7 @@ function orderTerms(params: Pick<OnchainOrderLockParams, "side" | "base" | "quot
   };
 }
 
-export async function getDeployedOrderbookEscrowConfig() {
+export async function getDeployedOrderbookEscrowConfig(client?: EvmReadClient) {
   if (process.env.EVM_ORDERBOOK_ESCROW_ENABLED !== "true") {
     return { chainId: CHAIN_ID, available: false as const };
   }
@@ -313,11 +326,11 @@ export async function getDeployedOrderbookEscrowConfig() {
     return { chainId: CHAIN_ID, available: false as const };
   }
   try {
-    const client = publicClient();
+    const readClient: EvmReadClient = client ?? (publicClient() as unknown as EvmReadClient);
     const [rpcChainVerified, bytecode, feeBps] = await Promise.all([
-      verifyEthereumMainnetRpc(),
-      client.getBytecode({ address }),
-      client.readContract({
+      verifyEthereumMainnetRpc(client),
+      readClient.getBytecode({ address }),
+      readClient.readContract({
         address,
         abi: ORDERBOOK_ESCROW_ABI,
         functionName: "feeBps",
@@ -333,24 +346,24 @@ export async function getDeployedOrderbookEscrowConfig() {
     // state interface used for reconciliation. A generic escrow with feeBps()
     // alone must never appear as an orderbook settlement route.
     const [, , paused, owner] = await Promise.all([
-      client.readContract({
+      readClient.readContract({
         address,
         abi: ORDERBOOK_ESCROW_ABI,
         functionName: "orders",
         args: [ZERO_BYTES32],
       }),
-      client.readContract({
+      readClient.readContract({
         address,
         abi: ORDERBOOK_ESCROW_ABI,
         functionName: "settledFills",
         args: [ZERO_BYTES32],
       }),
-      client.readContract({
+      readClient.readContract({
         address,
         abi: ORDERBOOK_ESCROW_ABI,
         functionName: "paused",
       }),
-      client.readContract({
+      readClient.readContract({
         address,
         abi: ORDERBOOK_ESCROW_ABI,
         functionName: "owner",
@@ -362,7 +375,7 @@ export async function getDeployedOrderbookEscrowConfig() {
     if (pinnedHash && keccak256(bytecode).toLowerCase() !== pinnedHash) {
       return { chainId: CHAIN_ID, available: false as const };
     }
-    const feeRecipient = await client.readContract({
+    const feeRecipient = await readClient.readContract({
       address, abi: ORDERBOOK_ESCROW_ABI, functionName: "feeRecipient",
     }).catch(() => ZERO_ADDRESS);
     const expectedRecipient = process.env.EVM_ORDERBOOK_FEE_RECIPIENT?.trim();
@@ -384,11 +397,11 @@ export async function getDeployedOrderbookEscrowConfig() {
   }
 }
 
-export async function getEvmOrderbookEscrowConfig() {
+export async function getEvmOrderbookEscrowConfig(client?: EvmReadClient) {
   if (process.env.EVM_ORDERBOOK_MATCHING_ENABLED !== "true") {
     return { chainId: CHAIN_ID, available: false as const, relayerStatus: "not_checked" as const, reason: "matching_disabled" as const };
   }
-  const deployed = await getDeployedOrderbookEscrowConfig();
+  const deployed = await getDeployedOrderbookEscrowConfig(client);
   if (!deployed.available) {
     return { chainId: CHAIN_ID, available: false as const, relayerStatus: "not_checked" as const, reason: "escrow_not_verified" as const };
   }
@@ -424,8 +437,8 @@ export async function getEvmOrderbookEscrowConfig() {
     };
   }
   try {
-    const client = publicClient();
-    const authorised = await client.readContract({
+    const readClient: EvmReadClient = client ?? (publicClient() as unknown as EvmReadClient);
+    const authorised = await readClient.readContract({
       address: deployed.address,
       abi: ORDERBOOK_ESCROW_ABI,
       functionName: "isRelayer",
@@ -435,8 +448,8 @@ export async function getEvmOrderbookEscrowConfig() {
       return { chainId: CHAIN_ID, available: false as const, relayerStatus: "relayer_unavailable" as const, reason: "relayer_not_authorised" as const };
     }
     const relayerStatus = await checkOrderbookRelayerGasReserve(
-      () => client.getBalance({ address: account.address }),
-      () => client.getGasPrice(),
+      () => readClient.getBalance({ address: account.address }),
+      () => readClient.getGasPrice(),
     );
     if (relayerStatus === "insufficient_gas") {
       return { chainId: CHAIN_ID, available: false as const, relayerStatus, reason: "relayer_gas_low" as const };
