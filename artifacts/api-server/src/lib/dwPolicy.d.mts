@@ -20,16 +20,28 @@ export function depositEnvelopeDecision(
 export function withdrawableDecision(
   input?: { rows?: Array<{ available?: string; seeded?: string; wallet_address?: string }>; amount?: string },
 ): DwDecision;
+/** Server-fetched chain evidence; mirrors WithdrawalEvidence in withdrawalProcessor.ts. */
+export interface DwServerEvidence {
+  source?: string;
+  verified?: boolean;
+  txid?: string;
+  network?: string;
+  asset?: string;
+  amount?: string;
+  recipient?: string;
+  sender?: string;
+  confirmations?: number;
+}
 export function completionEvidenceDecision(input?: {
   row?: { txid?: string | null; network?: string; asset?: string; amount?: string; recipient?: string; senders?: string[] };
   txid?: string;
-  evidence?: Record<string, unknown> | null;
+  evidence?: DwServerEvidence | null;
   txidAlreadyUsed?: boolean;
   minConfirmations?: number;
 }): DwDecision;
 export function autoCompletionDecision(input?: {
   row?: { txid?: string | null; network?: string; asset?: string; amount?: string; recipient?: string; senders?: string[] };
-  result?: { status?: string; txid?: string | null; evidence?: Record<string, unknown> | null } | null;
+  result?: { status?: string; txid?: string | null; evidence?: DwServerEvidence | null } | null;
   minConfirmations?: number;
 }): DwDecision;
 export function uncertainRefundDecision(input?: {

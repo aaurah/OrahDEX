@@ -137,6 +137,7 @@ function createMemoryDb({ assignments = [], transactions = [], sweeps = [], bala
     transactions: transactions.map((row) => ({ ...row })),
     sweeps: new Map(sweeps.map((row) => [`${row.chain_id}|${row.tx_hash}`, { ...row }])),
     balances: new Map(balances.map((row) => [`${row.wallet_address}|${row.asset_symbol}`, row.amountWei])),
+    consumedEvents: new Set(),
   };
   const acquire = createMutex();
 
@@ -153,6 +154,7 @@ function createMemoryDb({ assignments = [], transactions = [], sweeps = [], bala
       let pendingSweep = null;
       const pendingSweeps = new Map();
       let pendingBalance = null;
+      const pendingConsumed = new Set();
       let releaseLock = null;
       let released = false;
       const client = {
@@ -168,6 +170,8 @@ function createMemoryDb({ assignments = [], transactions = [], sweeps = [], bala
               const prior = state.balances.get(pendingBalance.key) ?? 0n;
               state.balances.set(pendingBalance.key, prior + pendingBalance.deltaWei);
             }
+            for (const key of pendingConsumed) state.consumedEvents.add(key);
+            pendingConsumed.clear();
             releaseLock?.();
             releaseLock = null;
             return { rows: [], rowCount: 0 };
@@ -176,6 +180,7 @@ function createMemoryDb({ assignments = [], transactions = [], sweeps = [], bala
             pendingSweep = null;
             pendingSweeps.clear();
             pendingBalance = null;
+            pendingConsumed.clear();
             releaseLock?.();
             releaseLock = null;
             return { rows: [], rowCount: 0 };
@@ -240,6 +245,14 @@ function createMemoryDb({ assignments = [], transactions = [], sweeps = [], bala
             pendingSweeps.set(`${chainId}|${txHash}`, pendingSweep);
             return { rows: [], rowCount: 1 };
           }
+          if (q.startsWith("insert into deposit_events_consumed")) {
+            const eventKey = params[0];
+            if (state.consumedEvents.has(eventKey) || pendingConsumed.has(eventKey)) {
+              return { rows: [], rowCount: 0 };
+            }
+            pendingConsumed.add(eventKey);
+            return { rows: [{ event_key: eventKey }], rowCount: 1 };
+          }
           if (q.startsWith("select wallet_address from user_balances")) {
             return { rows: [], rowCount: 0 };
           }
@@ -295,7 +308,7 @@ const fundingParams = (balanceWei, extra = {}) => ({
   // DW-07 verified tx-level event covering the observed balance.
   depositEvent: {
     verified: true, txId: "0xfixture", outputId: "0", chainId: 1,
-    ownerWallet: USER_A, asset: "ETH",
+    ownerWallet: USER_A, asset: "ETH", recipient: ADDRESS,
     amount: (Number(balanceWei) / 1e18).toString(), confirmations: 12,
   },
   ...extra,
@@ -358,7 +371,7 @@ test("operator-seeded baseline credits only the excess above it", async () => {
   });
   const watcher = await loadEnabledWatcher();
 
-  const delta = await watcher.applyEvmDeltaCredit(fundingParams(toWei("7")), db.pool);
+  const delta = await watcher.applyEvmDeltaCredit(fundingParams(toWei("7"), { depositEvent: { verified: true, txId: "0xfixture-delta", outputId: "0", chainId: 1, ownerWallet: USER_A, asset: "ETH", recipient: ADDRESS, amount: "2", confirmations: 12 } }), db.pool);
 
   assert.equal(delta, toWei("2"));
   assert.equal(db.state.balances.get(`${USER_A}|ETH`), toWei("2"));
@@ -471,7 +484,7 @@ test("verified transaction totals permit crediting only new excess", async () =>
   });
   const watcher = await loadEnabledWatcher();
 
-  const delta = await watcher.applyEvmDeltaCredit(fundingParams(toWei("6")), db.pool);
+  const delta = await watcher.applyEvmDeltaCredit(fundingParams(toWei("6"), { depositEvent: { verified: true, txId: "0xfixture-delta", outputId: "0", chainId: 1, ownerWallet: USER_A, asset: "ETH", recipient: ADDRESS, amount: "2", confirmations: 12 } }), db.pool);
 
   assert.equal(delta, toWei("2"));
   assert.equal(db.state.balances.get(`${USER_A}|ETH`), toWei("2"));
@@ -532,7 +545,7 @@ test("concurrent sweeps credit the same later balance delta only once", async ()
     }],
   });
   const watcher = await loadEnabledWatcher();
-  const params = fundingParams(toWei("8"));
+  const params = fundingParams(toWei("8"), { depositEvent: { verified: true, txId: "0xfixture-delta", outputId: "0", chainId: 1, ownerWallet: USER_A, asset: "ETH", recipient: ADDRESS, amount: "3", confirmations: 12 } });
 
   const deltas = await Promise.all([
     watcher.applyEvmDeltaCredit(params, db.pool),
@@ -643,7 +656,7 @@ test("asset-scoped seed credits only its own asset; different asset legacy key i
     ],
   });
   const watcher = await loadEnabledWatcher();
-  assert.equal(await watcher.applyEvmDeltaCredit(fundingParams(toWei("7")), db.pool), toWei("2"));
+  assert.equal(await watcher.applyEvmDeltaCredit(fundingParams(toWei("7"), { depositEvent: { verified: true, txId: "0xfixture-delta", outputId: "0", chainId: 1, ownerWallet: USER_A, asset: "ETH", recipient: ADDRESS, amount: "2", confirmations: 12 } }), db.pool), toWei("2"));
   assert.equal(db.state.sweeps.get(`1|sweep:1:${ADDRESS}:ETH`).asset, "ETH");
   assert.equal(db.state.sweeps.get(`1|sweep:1:${ADDRESS}`).amount, "100");
   assert.equal(db.state.balances.get(`${USER_A}|ETH`), toWei("2"));

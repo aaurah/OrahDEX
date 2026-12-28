@@ -358,6 +358,14 @@ test("withdrawal asset/network mismatches fail before signature checks or balanc
       },
       normalizeWithdrawalNetwork(network) { return network.toLowerCase(); },
     },
+    "../lib/withdrawalAttempts.js": {
+      lockAndDailyWithdrawalUsage: async () => { throw new Error("unexpected attempt-journal access for rejected asset/network"); },
+      reserveWithdrawalAttempt: async () => { throw new Error("unexpected attempt-journal access for rejected asset/network"); },
+      makeBroadcastGuard() { throw new Error("unexpected attempt-journal access for rejected asset/network"); },
+      markAttemptState: async () => { throw new Error("unexpected attempt-journal access for rejected asset/network"); },
+      serverReconciliation: async () => { throw new Error("unexpected attempt-journal access for rejected asset/network"); },
+      applyProcessResult: async () => { throw new Error("unexpected attempt-journal access for rejected asset/network"); },
+    },
     "../lib/money.js": {
       parseUnits() { throw new Error("unexpected amount parsing for rejected asset/network"); },
       formatUnits() { throw new Error("unexpected amount formatting for rejected asset/network"); },
@@ -501,6 +509,6 @@ test("vault withdrawal errors never trigger a second hot-wallet transfer", async
   });
 
   assert.equal(result.status, "pending");
-  assert.match(result.note, /Auto-processing failed/);
+  assert.match(result.note, /No broadcast attempted: Vault withdrawal failed or has an uncertain outcome\. Reconcile on-chain before retrying\./);
   assert.equal(hotWalletAttempts, 0);
 });
