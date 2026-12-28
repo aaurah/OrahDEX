@@ -102,6 +102,8 @@ export interface CnQuoteResult {
   minAmount:        number | null;
   maxAmount:        number | null;
   rateId?:          string;
+  rateType?:        string;
+  expiresAt?:       number;
 }
 
 /**
@@ -113,6 +115,7 @@ export async function quoteFromCN(
   to: string,
   amount: number,
   networks?: { from?: string; to?: string },
+  opts?: { fixed?: boolean },
 ): Promise<CnQuoteResult | null> {
   try {
     // Fire estimate + min-amount in parallel — the estimated-amount endpoint
@@ -123,7 +126,8 @@ export async function quoteFromCN(
         toCurrency:   to.toLowerCase(),
         fromAmount:   amount,
         type:         "direct",
-        flow:         "standard",
+        flow:         opts?.fixed ? "fixed-rate" : "standard",
+        ...(opts?.fixed ? { useRateId: "true" } : {}),
         ...(networks?.from ? { fromNetwork: networks.from } : {}),
         ...(networks?.to ? { toNetwork: networks.to } : {}),
       }),
@@ -139,11 +143,16 @@ export async function quoteFromCN(
     const inlineMin = d.minAmount != null ? parseFloat(String(d.minAmount)) || null : null;
     const inlineMax = d.maxAmount != null ? parseFloat(String(d.maxAmount)) || null : null;
 
+    const rateId = d.rateId ? String(d.rateId) : undefined;
+    if (opts?.fixed && !rateId) return null; // PS-01 no lock, no execution
+    const expRaw = d.validUntil ?? d.rateIdExpiredAt;
+    const exp = expRaw ? Date.parse(String(expRaw)) : NaN;
     return {
       estimatedAmount: estimated,
       minAmount:       inlineMin ?? minRes,
       maxAmount:       inlineMax,
-      rateId:          d.rateId ? String(d.rateId) : undefined,
+      rateId,
+      ...(opts?.fixed ? { rateType: "fixed", expiresAt: Number.isFinite(exp) ? exp : Date.now() + 60_000 } : {}),
     };
   } catch (err) {
     logger.warn({ err }, "ChangeNOW: quoteFromCN failed");
@@ -181,6 +190,7 @@ export interface CnExchange {
   depositAddress:  string;
   depositExtraId:  string | null;
   estimatedAmount: string | null;
+  binding?: { recipient: string | null; refundAddress: string | null; from: string | null; to: string | null; networkFrom: string | null; networkTo: string | null; amountFrom: number | null };
 }
 
 /**
@@ -196,13 +206,14 @@ export async function createCNExchange(args: {
   rateId?:        string;
   networkFrom?:   string;
   networkTo?:     string;
+  fixed?:         boolean;
 }): Promise<{ ok: true; exchange: CnExchange } | { ok: false; error: string; status?: number }> {
   const body: Record<string, unknown> = {
     fromCurrency:    args.from.toLowerCase(),
     toCurrency:      args.to.toLowerCase(),
     fromAmount:      args.amount,
     address:         args.address.trim(),
-    flow:            "standard",
+    flow:            args.fixed ? "fixed-rate" : "standard",
   };
   if (args.networkFrom) body["fromNetwork"] = args.networkFrom;
   if (args.networkTo)   body["toNetwork"]   = args.networkTo;
@@ -232,6 +243,16 @@ export async function createCNExchange(args: {
       depositAddress,
       depositExtraId:  d.payinExtraId   ? String(d.payinExtraId)  : null,
       estimatedAmount: d.expectedAmountTo ? String(d.expectedAmountTo) : null,
+      binding: {
+        recipient: (d.payoutAddress ?? d.address) ? String(d.payoutAddress ?? d.address) : null,
+        refundAddress: d.refundAddress ? String(d.refundAddress) : null,
+        from: d.fromCurrency ? String(d.fromCurrency) : null,
+        to: d.toCurrency ? String(d.toCurrency) : null,
+        networkFrom: d.fromNetwork ? String(d.fromNetwork) : null,
+        networkTo: d.toNetwork ? String(d.toNetwork) : null,
+        amountFrom: (d.expectedAmountFrom ?? d.amountExpectedFrom) != null
+          ? Number(d.expectedAmountFrom ?? d.amountExpectedFrom) : null,
+      },
     },
   };
 }

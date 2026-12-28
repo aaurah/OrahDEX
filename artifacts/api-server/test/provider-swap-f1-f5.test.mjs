@@ -24,7 +24,7 @@ const base = {
   quote: { estimatedOutput: 999999, minAmount: 0, maxAmount: 999, expiresAt: NOW + 99999999 },
 };
 const serverQuote = async () => ({
-  estimatedOutput: 30, minAmount: 0.001, maxAmount: 1, rateId: "rate-1", expiresAt: NOW + 60_000,
+  estimatedOutput: 30, minAmount: 0.001, maxAmount: 1, rateId: "rate-1", rateType: "fixed", expiresAt: NOW + 60_000,
 });
 const envelope = { amountUsd: 20, dailyUsdUsed: 0, env: { PROVIDER_SWAP_WALLET_ALLOWLIST: OWNER } };
 const openGate = { allowed: true };
@@ -42,7 +42,7 @@ function mockSS(behavior = {}) {
   return { calls, clients: { simpleswap: {
     async create(args) { calls.push(args);
       if (behavior.result) return behavior.result;
-      return { ok: true, exchange: { id: "ss-1", depositAddress: EVM2, estimatedAmount: 30 } }; },
+      return { ok: true, exchange: { id: "ss-1", depositAddress: EVM2, estimatedAmount: 30, binding: { recipient: args.address, refundAddress: args.refundAddress, from: args.from, to: args.to, amountFrom: args.amount } } }; },
     async status() { return { status: "waiting" }; } } } };
 }
 const run = (over = {}) => executeProviderSwapIntent({
@@ -69,7 +69,7 @@ test("F2/F1 gate: default OFF, kill beats flip, middleware latent routes never r
   assert.equal(drive(mw({}), "/provider-swap/exchange").status, 503);
 });
 
-test("F3 server quote only: client quote ignored, floating quote, min/max enforced", async () => {
+test("F3/PS-01 server fixed quote only: client quote ignored, min/max enforced", async () => {
   const { calls, clients } = mockSS();
   const executor = fakeExecutor();
   const res = await run({ store: createJournalProviderSwapStore(executor),

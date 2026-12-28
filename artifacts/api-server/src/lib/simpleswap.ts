@@ -95,13 +95,14 @@ export async function quoteFromSSPair(
   to:     string,
   amount: number,
   providerTickers?: { from?: string; to?: string },
-): Promise<{ estimatedAmount: number; minAmount: number | null; maxAmount: number | null } | null> {
+  opts?: { fixed?: boolean },
+): Promise<{ estimatedAmount: number; minAmount: number | null; maxAmount: number | null; rateId?: string; rateType?: string; expiresAt?: number } | null> {
   const tickerFrom = providerTickers?.from?.trim().toLowerCase() || toSsTicker(from);
   const tickerTo   = providerTickers?.to?.trim().toLowerCase() || toSsTicker(to);
 
   const [estimateRes, rangeRes] = await Promise.all([
-    ssRequest("/get_estimated", { fixed: false, currency_from: tickerFrom, currency_to: tickerTo, amount }),
-    ssRequest("/get_ranges",    { fixed: false, currency_from: tickerFrom, currency_to: tickerTo }),
+    ssRequest("/get_estimated", { fixed: opts?.fixed === true, currency_from: tickerFrom, currency_to: tickerTo, amount }),
+    ssRequest("/get_ranges",    { fixed: opts?.fixed === true, currency_from: tickerFrom, currency_to: tickerTo }),
   ]);
 
   // Parse range data first — needed in both success and below-minimum paths
@@ -132,16 +133,23 @@ export async function quoteFromSSPair(
   if (!estimateRes.ok || estimateRes.data == null) return null;
 
   let estimatedAmount = 0;
+  let rateId: string | undefined;
+  let expiresAt: number | undefined;
   const ed = estimateRes.data;
   if (typeof ed === "string" || typeof ed === "number") {
     estimatedAmount = parseFloat(String(ed)) || 0;
   } else if (typeof ed === "object") {
     const d = ed as Record<string, unknown>;
     estimatedAmount = parseFloat(String(d.estimated_amount ?? d.amount ?? "")) || 0;
+    if (d.rate_id) rateId = String(d.rate_id);
+    const exp = d.valid_until ?? d.expires_at ?? d.rate_id_expired_at;
+    if (exp) { const t = Date.parse(String(exp)); if (Number.isFinite(t)) expiresAt = t; }
   }
   if (estimatedAmount <= 0) return null;
-
-  return { estimatedAmount, minAmount, maxAmount };
+  // PS-01: fixed quote without a rate lock is not executable.
+  if (opts?.fixed && !rateId) return null;
+  return { estimatedAmount, minAmount, maxAmount,
+    ...(opts?.fixed ? { rateId, rateType: "fixed", expiresAt: expiresAt ?? Date.now() + 60_000 } : {}) };
 }
 
 /**
@@ -156,12 +164,14 @@ export async function createSsExchangePair(args: {
   extraId?:   string;
   providerTickerFrom?: string;
   providerTickerTo?:   string;
+  fixed?: boolean;
+  rateId?: string;
 }): Promise<{ ok: true; exchange: SsExchange } | { ok: false; error: string; status: number; requestMayHaveReachedProvider: boolean }> {
   const tickerFrom = args.providerTickerFrom?.trim().toLowerCase() || toSsTicker(args.from);
   const tickerTo   = args.providerTickerTo?.trim().toLowerCase() || toSsTicker(args.to);
 
-  const body = {
-    fixed:                false,
+  const body: Record<string, unknown> = {
+    fixed:                args.fixed === true,
     currency_from:        tickerFrom,
     currency_to:          tickerTo,
     amount:               parseFloat(args.amount.toFixed(8)),
@@ -170,6 +180,7 @@ export async function createSsExchangePair(args: {
     user_refund_address:  args.refundAddress?.trim() ?? "",
     user_refund_extra_id: "",
   };
+  if (args.fixed && args.rateId) body["rate_id"] = args.rateId;
 
   const { ok, status, data, requestMayHaveReachedProvider } = await ssRequest("/create_exchange", {}, "POST", body);
   if (!ok || !data || typeof data !== "object") {
@@ -193,6 +204,13 @@ export async function createSsExchangePair(args: {
       depositAddress,
       depositExtraId:   d.extra_id_from ? String(d.extra_id_from) : null,
       withdrawalAmount: d.amount_to     ? String(d.amount_to)     : null,
+      binding: {
+        recipient: d.address_to ? String(d.address_to) : null,
+        refundAddress: d.user_refund_address ? String(d.user_refund_address) : null,
+        from: d.currency_from ? String(d.currency_from) : null,
+        to: d.currency_to ? String(d.currency_to) : null,
+        amountFrom: d.amount_from != null ? Number(d.amount_from) : null,
+      },
     },
   };
 }
@@ -255,6 +273,7 @@ export interface SsExchange {
   depositAddress:  string;          // where OrahDEX must send USDT
   depositExtraId:  string | null;
   withdrawalAmount: string | null;  // estimated coin user receives
+  binding?: { recipient: string | null; refundAddress: string | null; from: string | null; to: string | null; amountFrom: number | null };
 }
 
 export async function createSsExchange(args: {

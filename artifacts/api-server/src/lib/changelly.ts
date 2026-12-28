@@ -94,6 +94,10 @@ function extractResult(data: unknown): unknown | null {
 export interface ChangellyQuoteResult {
   estimatedAmount: number;
   minAmount:       number | null;
+  maxAmount?:      number | null;
+  rateId?:         string;
+  rateType?:       string;
+  expiresAt?:      number;
 }
 
 /**
@@ -127,8 +131,33 @@ export async function quoteFromChangelly(
   to: string,
   amount: number,
   tickers?: { from?: string; to?: string },
+  opts?: { fixed?: boolean },
 ): Promise<ChangellyQuoteResult | null> {
   try {
+    if (opts?.fixed) {
+      // PS-01: getFixRateForAmount locks output (net of networkFee) via rateId.
+      const { ok, data } = await changellyRequest("getFixRateForAmount", {
+        from: tickers?.from ?? from.toLowerCase(),
+        to: tickers?.to ?? to.toLowerCase(),
+        amountFrom: String(amount),
+      });
+      if (!ok) return null;
+      const result = extractResult(data);
+      const r = Array.isArray(result) ? result[0] : result;
+      if (!r || typeof r !== "object") return null;
+      const o = r as Record<string, unknown>;
+      const fee = parseFloat(String(o.networkFee ?? "0")) || 0;
+      const gross = o.amountTo != null ? parseFloat(String(o.amountTo)) || 0
+        : amount * (parseFloat(String(o.result ?? "")) || 0);
+      const estimated = gross - fee;
+      if (!(estimated > 0) || !o.id) return null;
+      const expSec = Number(o.expiredAt ?? 0);
+      return { estimatedAmount: estimated,
+        minAmount: o.min != null ? parseFloat(String(o.min)) || null : null,
+        maxAmount: o.max != null ? parseFloat(String(o.max)) || null : null,
+        rateId: String(o.id), rateType: "fixed",
+        expiresAt: expSec > 0 ? expSec * 1000 : Date.now() + 60_000 };
+    }
     const [minResult, quoteResult] = await Promise.all([
       getChangellyMinAmount(from, to, tickers),
       changellyRequest("getExchangeAmount", {
@@ -169,6 +198,7 @@ export interface ChangellyExchange {
   depositAddress: string;
   depositExtraId: string | null;
   estimatedAmount: string | null;
+  binding?: { recipient: string | null; refundAddress: string | null; from: string | null; to: string | null; amountFrom: number | null };
 }
 
 /**
@@ -183,6 +213,8 @@ export async function createChangellyExchange(args: {
   refundAddress?:  string;
   tickerFrom?:     string;
   tickerTo?:       string;
+  fixed?:          boolean;
+  rateId?:         string;
 }): Promise<{ ok: true; exchange: ChangellyExchange } | { ok: false; error: string; status?: number }> {
   const params: Record<string, unknown> = {
     from:       args.tickerFrom ?? args.from.toLowerCase(),
@@ -192,8 +224,15 @@ export async function createChangellyExchange(args: {
   };
   if (args.extraId)       params["extraId"]       = args.extraId;
   if (args.refundAddress) params["refundAddress"]  = args.refundAddress;
+  if (args.fixed) {
+    if (!args.rateId || !args.refundAddress) {
+      return { ok: false, error: "Changelly fixed-rate requires rateId + refundAddress", status: 422 };
+    }
+    params["rateId"] = args.rateId;
+  }
 
-  const { ok, status, data } = await changellyRequest("createTransaction", params);
+  const { ok, status, data } = await changellyRequest(
+    args.fixed ? "createFixTransaction" : "createTransaction", params);
   if (!ok) {
     const d = data as Record<string, unknown> | null;
     const errObj = (d as Record<string, unknown>)?.error as Record<string, unknown> | undefined;
@@ -220,7 +259,17 @@ export async function createChangellyExchange(args: {
       id,
       depositAddress,
       depositExtraId:  r.payinExtraId   ? String(r.payinExtraId)  : null,
-      estimatedAmount: r.amountExpectedTo ? String(r.amountExpectedTo) : null,
+      // amountExpectedTo is gross; net payout deducts networkFee (docs).
+      estimatedAmount: r.amountExpectedTo
+        ? String((parseFloat(String(r.amountExpectedTo)) || 0) - (parseFloat(String(r.networkFee ?? "0")) || 0))
+        : null,
+      binding: {
+        recipient: r.payoutAddress ? String(r.payoutAddress) : null,
+        refundAddress: r.refundAddress ? String(r.refundAddress) : null,
+        from: r.from ? String(r.from) : null,
+        to: r.to ? String(r.to) : null,
+        amountFrom: r.amountExpectedFrom != null ? Number(r.amountExpectedFrom) : null,
+      },
     },
   };
 }

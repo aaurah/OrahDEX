@@ -28,6 +28,39 @@ export const providerSwapJournalStore = createJournalProviderSwapStore({
       .returning({ idempotencyKey: providerSwapIntentsTable.idempotencyKey });
     return inserted.length > 0;
   },
+  // PS-02: atomic daily-cap reservation. Per-owner advisory xact lock
+  // serializes sum-check + insert; pending/unknown rows count as exposure
+  // (only failed_definite excluded). Duplicate key reports duplicate.
+  async reserve(row: ProviderSwapJournalRow, cap: {
+    ownerWallet: string; amountUsd: number | null; maxDailyUsd: number | null; now: number;
+  }): Promise<{ inserted: boolean; reason?: string }> {
+    return db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${cap.ownerWallet}, 0))`);
+      const existing = await tx.select({ k: providerSwapIntentsTable.idempotencyKey })
+        .from(providerSwapIntentsTable)
+        .where(eq(providerSwapIntentsTable.idempotencyKey, row.idempotencyKey)).limit(1);
+      if (existing.length) return { inserted: false, reason: "duplicate" };
+      if (cap.maxDailyUsd != null) {
+        const since = new Date(cap.now - 24 * 60 * 60 * 1000);
+        const rows = await tx
+          .select({ total: sql<string>`coalesce(sum(${providerSwapIntentsTable.amountUsd}), 0)` })
+          .from(providerSwapIntentsTable)
+          .where(and(
+            eq(providerSwapIntentsTable.ownerWallet, cap.ownerWallet),
+            gte(providerSwapIntentsTable.createdAt, since),
+            ne(providerSwapIntentsTable.state, "failed_definite"),
+          ));
+        const used = Number(rows[0]?.total ?? 0);
+        if (used + Number(cap.amountUsd ?? 0) > Number(cap.maxDailyUsd)) {
+          return { inserted: false, reason: "daily_cap" };
+        }
+      }
+      const inserted = await tx.insert(providerSwapIntentsTable).values(row)
+        .onConflictDoNothing({ target: providerSwapIntentsTable.idempotencyKey })
+        .returning({ idempotencyKey: providerSwapIntentsTable.idempotencyKey });
+      return inserted.length ? { inserted: true } : { inserted: false, reason: "duplicate" };
+    });
+  },
   async selectByKey(key: string) {
     const rows = await db
       .select()
@@ -54,6 +87,7 @@ async function createSimpleSwap(args: Record<string, unknown>) {
     from: String(args.from), to: String(args.to), amount: Number(args.amount),
     address: String(args.address), refundAddress: String(args.refundAddress),
     providerTickerFrom: tickerFrom, providerTickerTo: tickerTo,
+    fixed: true, rateId: args.rateId ? String(args.rateId) : undefined,
   });
   if (!result.ok) {
     // No HTTP status + request may have reached provider = unknown outcome.
@@ -68,6 +102,7 @@ async function createSimpleSwap(args: Record<string, unknown>) {
       depositExtraId: result.exchange.depositExtraId,
       estimatedAmount: result.exchange.withdrawalAmount == null
         ? null : Number(result.exchange.withdrawalAmount),
+      binding: result.exchange.binding ?? null,
     },
   };
 }
@@ -86,13 +121,14 @@ async function createChangeNow(args: Record<string, unknown>) {
   const result = await createCNExchange({
     from: String(args.from), to: String(args.to), amount: Number(args.amount),
     address: String(args.address), refundAddress: String(args.refundAddress),
-    networkFrom, networkTo, rateId: args.rateId ? String(args.rateId) : undefined,
+    networkFrom, networkTo, rateId: args.rateId ? String(args.rateId) : undefined, fixed: true,
   });
   if (!result.ok) return { ok: false as const, error: result.error, status: result.status ?? 502 };
   return { ok: true as const, exchange: {
     id: result.exchange.id, depositAddress: result.exchange.depositAddress,
     depositExtraId: result.exchange.depositExtraId,
     estimatedAmount: result.exchange.estimatedAmount == null ? null : Number(result.exchange.estimatedAmount),
+    binding: result.exchange.binding ?? null,
   } };
 }
 
@@ -105,13 +141,15 @@ async function createChangelly(args: Record<string, unknown>) {
   const result = await createChangellyExchange({
     from: String(args.from), to: String(args.to), amount: Number(args.amount),
     address: String(args.address), refundAddress: String(args.refundAddress),
-    tickerFrom, tickerTo,
+    tickerFrom, tickerTo, fixed: true,
+    rateId: args.rateId ? String(args.rateId) : undefined,
   });
   if (!result.ok) return { ok: false as const, error: result.error, status: result.status ?? 502 };
   return { ok: true as const, exchange: {
     id: result.exchange.id, depositAddress: result.exchange.depositAddress,
     depositExtraId: result.exchange.depositExtraId,
     estimatedAmount: result.exchange.estimatedAmount == null ? null : Number(result.exchange.estimatedAmount),
+    binding: result.exchange.binding ?? null,
   } };
 }
 
@@ -128,22 +166,22 @@ export async function quoteProviderForSwap(value: {
   venue: string; coinFrom: string; coinTo: string;
   networkFrom: string; networkTo: string; amount: number;
 }) {
-  let q: { estimatedAmount: number; minAmount: number | null; maxAmount?: number | null; rateId?: string } | null = null;
+  let q: { estimatedAmount: number; minAmount: number | null; maxAmount?: number | null; rateId?: string; rateType?: string; expiresAt?: number } | null = null;
   if (value.venue === "simpleswap") {
     const tickerFrom = simpleSwapTicker(value.coinFrom, value.networkFrom);
     const tickerTo = simpleSwapTicker(value.coinTo, value.networkTo);
     if (!tickerFrom || !tickerTo) return null;
-    q = await quoteFromSSPair(value.coinFrom, value.coinTo, value.amount, { from: tickerFrom, to: tickerTo });
+    q = await quoteFromSSPair(value.coinFrom, value.coinTo, value.amount, { from: tickerFrom, to: tickerTo }, { fixed: true });
   } else if (value.venue === "changenow") {
     const from = venueNetwork("changenow", value.coinFrom, value.networkFrom);
     const to = venueNetwork("changenow", value.coinTo, value.networkTo);
     if (!from || !to) return null;
-    q = await quoteFromCN(value.coinFrom, value.coinTo, value.amount, { from, to });
+    q = await quoteFromCN(value.coinFrom, value.coinTo, value.amount, { from, to }, { fixed: true });
   } else if (value.venue === "changelly") {
     const from = venueTicker("changelly", value.coinFrom, value.networkFrom);
     const to = venueTicker("changelly", value.coinTo, value.networkTo);
     if (!from || !to) return null;
-    q = await quoteFromChangelly(value.coinFrom, value.coinTo, value.amount, { from, to });
+    q = await quoteFromChangelly(value.coinFrom, value.coinTo, value.amount, { from, to }, { fixed: true });
   } else return null;
   if (!q) return null;
   return {
@@ -151,7 +189,8 @@ export async function quoteProviderForSwap(value: {
     minAmount: q.minAmount ?? NaN,
     maxAmount: q.maxAmount ?? NaN,
     rateId: q.rateId ?? null,
-    expiresAt: Date.now() + 60_000,
+    rateType: q.rateType ?? null,
+    expiresAt: q.expiresAt ?? null,
   };
 }
 export const quoteSimpleSwapForSwap = (value: {

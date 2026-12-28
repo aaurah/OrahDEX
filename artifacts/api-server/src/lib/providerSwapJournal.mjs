@@ -16,6 +16,7 @@ import {
   getProviderSwapStatus,
   validateProviderSwapEnvelope,
   validateProviderSwapRequest,
+  recoverProviderSwapIntent,
 } from "./providerSwapExecution.mjs";
 
 export const PROVIDER_SWAP_DISCLOSURE =
@@ -90,6 +91,8 @@ export function journalRowToIntent(row) {
  * idempotency key) and return true only when this call inserted the row.
  */
 export function createJournalProviderSwapStore(executor) {
+  const ownerChains = new Map();
+  const reservedByOwner = new Map(); // fallback ledger when executor has no reserve()
   return {
     async get(key) {
       return journalRowToIntent(await executor.selectByKey(key));
@@ -101,6 +104,31 @@ export function createJournalProviderSwapStore(executor) {
         err.code = "PROVIDER_SWAP_JOURNAL_DUPLICATE";
         throw err;
       }
+    },
+    async reserve(intent, cap) {
+      const row = intentToJournalRow(intent);
+      if (typeof executor.reserve === "function") return executor.reserve(row, cap);
+      // Fallback (tests/single process): serialize per owner so cap check +
+      // insert cannot interleave. Production uses DB advisory-lock reserve.
+      const owner = cap.ownerWallet;
+      const run = async () => {
+        const existing = await executor.selectByKey(row.idempotencyKey);
+        if (existing) return { inserted: false, reason: "duplicate" };
+        if (cap.maxDailyUsd != null) {
+          const used = reservedByOwner.get(owner) ?? 0;
+          if (used + Number(cap.amountUsd ?? 0) > Number(cap.maxDailyUsd)) {
+            return { inserted: false, reason: "daily_cap" };
+          }
+        }
+        const inserted = await executor.insert(row);
+        if (!inserted) return { inserted: false, reason: "duplicate" };
+        reservedByOwner.set(owner, (reservedByOwner.get(owner) ?? 0) + Number(cap.amountUsd ?? 0));
+        return { inserted: true };
+      };
+      const prev = ownerChains.get(owner) ?? Promise.resolve();
+      const next = prev.then(run, run);
+      ownerChains.set(owner, next.catch(() => {}));
+      return next;
     },
     async update(key, patch) {
       const row = {};
@@ -132,6 +160,7 @@ function createdOrThrow(result, venue) {
     depositAddress: String(ex.depositAddress),
     depositExtraId: ex.depositExtraId ?? null,
     estimatedAmount: ex.estimatedAmount ?? null,
+    binding: ex.binding ?? null,
   };
 }
 
@@ -155,7 +184,9 @@ export function createProviderSwapAdapters(clients) {
           from: value.coinFrom, to: value.coinTo, amount: value.amount,
           address: value.recipient, refundAddress: value.refundAddress,
           networkFrom: value.networkFrom, networkTo: value.networkTo,
-          rateId: value.rateId ?? null,
+          rateId: value.rateId ?? null, rateType: value.rateType ?? null,
+          minReceived: value.minReceived ?? null,
+          estimatedOutput: value.estimatedOutput ?? null,
         }), venue);
       },
       async status(providerId) {
@@ -186,6 +217,10 @@ export async function executeProviderSwapIntent({ gate, store, adapters, request
       error: "Venue has no verified execution adapter/server quote.",
       orderCreated: false, retrySafe: true, intent: null, disclosure: PROVIDER_SWAP_DISCLOSURE };
   }
+  // PS-03: existing intent recovers before envelope/quote/cap checks, so a
+  // retry never depends on a fresh quote or remaining daily capacity.
+  const recovered = await recoverProviderSwapIntent({ store, value: validated.value });
+  if (recovered) return { ...recovered, disclosure: PROVIDER_SWAP_DISCLOSURE };
   // F5 envelope before quote/journal/provider: allowlist + caps (daily sum
   // supplied by caller from journal; amountUsd server-valued by caller).
   const envCheck = validateProviderSwapEnvelope({
@@ -198,7 +233,7 @@ export async function executeProviderSwapIntent({ gate, store, adapters, request
   try { quote = await quoteProvider(validated.value); } catch { quote = null; }
   const quoted = applyServerQuote(validated.value, quote, now);
   if (!quoted.ok) return { ...quoted, status: 422, intent: null, disclosure: PROVIDER_SWAP_DISCLOSURE };
-  const value = { ...quoted.value, amountUsd: envCheck.amountUsd };
+  const value = { ...quoted.value, amountUsd: envCheck.amountUsd, maxDailyUsd: envCheck.maxDailyUsd };
   const result = await createProviderSwap({ gate, store, provider, value, now });
   return { ...result, disclosure: PROVIDER_SWAP_DISCLOSURE };
 }

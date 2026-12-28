@@ -20,7 +20,7 @@ const base = {
   recipient: EVM, refundAddress: EVM2,
   idempotencyKey: "journal-key-1234567890", ownerWallet: EVM,
 };
-const quoteProvider = async () => ({ estimatedOutput: 300, minAmount: 0.01, maxAmount: 10, rateId: "r1", expiresAt: NOW + 60_000 });
+const quoteProvider = async () => ({ estimatedOutput: 300, minAmount: 0.01, maxAmount: 10, rateId: "r1", rateType: "fixed", expiresAt: NOW + 60_000, rateType: "fixed", expiresAt: NOW + 60_000 });
 const envelope = { amountUsd: 20, env: { PROVIDER_SWAP_WALLET_ALLOWLIST: EVM, PROVIDER_SWAP_MAX_ORDER_USD: "1000", PROVIDER_SWAP_MAX_DAILY_USD: "1000" } };
 const openGate = { allowed: true };
 
@@ -45,7 +45,7 @@ function mockClients(behavior = {}) {
       calls.push({ venue, args });
       if (behavior.onCreate) behavior.onCreate(venue, args);
       if (behavior.result) return behavior.result;
-      return { ok: true, exchange: { id: `${venue}-1`, depositAddress: EVM2, depositExtraId: null } };
+      return { ok: true, exchange: { id: `${venue}-1`, depositAddress: EVM2, depositExtraId: null, estimatedAmount: 300, binding: { recipient: args.address, refundAddress: args.refundAddress, from: args.from, to: args.to, amountFrom: args.amount } } };
     },
     async status() { return { status: "waiting" }; },
   });

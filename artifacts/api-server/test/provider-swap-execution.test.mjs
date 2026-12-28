@@ -21,7 +21,7 @@ const base = {
 };
 const quoted = (req = base) => applyServerQuote(
   validateProviderSwapRequest(req, NOW).value,
-  { estimatedOutput: 300, minAmount: 0.01, maxAmount: 10, rateId: "r1", expiresAt: NOW + 60_000 }, NOW).value;
+  { estimatedOutput: 300, minAmount: 0.01, maxAmount: 10, rateId: "r1", rateType: "fixed", expiresAt: NOW + 60_000 }, NOW).value;
 const openGate = { allowed: true };
 
 function mockProvider(behavior = {}) {
@@ -31,7 +31,7 @@ function mockProvider(behavior = {}) {
     async create(value) {
       calls.push(value);
       if (behavior.throw) throw behavior.throw;
-      return { providerId: "prov-1", depositAddress: EVM2 };
+      return { providerId: "prov-1", depositAddress: EVM2, estimatedAmount: value.estimatedOutput, binding: { recipient: value.recipient, refundAddress: value.refundAddress, from: value.coinFrom, to: value.coinTo, amountFrom: value.amount } };
     },
     async status() { return { status: "waiting" }; },
   };
@@ -54,13 +54,13 @@ test("validation: recipient/refund, quote expiry, min/max, venue, key", () => {
   assert.equal(validateProviderSwapRequest({ ...base, recipient: "not-an-address" }, NOW).code, "PROVIDER_SWAP_RECIPIENT_INVALID");
   assert.equal(validateProviderSwapRequest({ ...base, refundAddress: "" }, NOW).code, "PROVIDER_SWAP_REFUND_INVALID");
   const v = validateProviderSwapRequest(base, NOW).value;
-  assert.equal(applyServerQuote(v, { estimatedOutput: 300, minAmount: 1, maxAmount: 10, rateId: "r" }, NOW).code, "PROVIDER_SWAP_AMOUNT_BELOW_MIN");
-  assert.equal(applyServerQuote(v, { estimatedOutput: 300, minAmount: 0.01, maxAmount: 0.05, rateId: "r" }, NOW).code, "PROVIDER_SWAP_AMOUNT_ABOVE_MAX");
-  assert.equal(applyServerQuote(v, { estimatedOutput: 300, minAmount: 0.01, maxAmount: null }, NOW).ok, true); // floating, unbounded max, caps bound
+  assert.equal(applyServerQuote(v, { estimatedOutput: 300, minAmount: 1, maxAmount: 10, rateId: "r", rateType: "fixed", expiresAt: NOW + 60_000 }, NOW).code, "PROVIDER_SWAP_AMOUNT_BELOW_MIN");
+  assert.equal(applyServerQuote(v, { estimatedOutput: 300, minAmount: 0.01, maxAmount: 0.05, rateId: "r", rateType: "fixed", expiresAt: NOW + 60_000 }, NOW).code, "PROVIDER_SWAP_AMOUNT_ABOVE_MAX");
+  assert.equal(applyServerQuote(v, { estimatedOutput: 300, minAmount: 0.01, maxAmount: null }, NOW).code, "PROVIDER_SWAP_FIXED_RATE_UNAVAILABLE"); // PS-01 floating cannot enforce min
   assert.equal(applyServerQuote(v, { estimatedOutput: 0, minAmount: 0.01, maxAmount: 10 }, NOW).code, "PROVIDER_SWAP_QUOTE_INVALID");
   assert.equal(validateProviderSwapRequest({ ...base, venue: "letsexchange" }, NOW).code, "PROVIDER_SWAP_VENUE_UNSUPPORTED");
   assert.equal(validateProviderSwapRequest({ ...base, idempotencyKey: "short" }, NOW).code, "PROVIDER_SWAP_IDEMPOTENCY_KEY_INVALID");
-  assert.equal(applyServerQuote(validateProviderSwapRequest({ ...base, minReceived: 301 }, NOW).value, { estimatedOutput: 300, minAmount: 0.01, maxAmount: 10, rateId: "r" }, NOW).code, "PROVIDER_SWAP_QUOTE_INVALID");
+  assert.equal(applyServerQuote(validateProviderSwapRequest({ ...base, minReceived: 301 }, NOW).value, { estimatedOutput: 300, minAmount: 0.01, maxAmount: 10, rateId: "r", rateType: "fixed", expiresAt: NOW + 60_000 }, NOW).code, "PROVIDER_SWAP_QUOTE_INVALID");
 });
 
 test("gate closed by default and under kill switch: no provider call", async () => {
