@@ -2699,7 +2699,7 @@ router.get("/orders/escrow-locked", async (req, res) => {
     res.status(400).json({ error: "walletAddress is required" });
     return;
   }
-  if (!requireWalletReadProof(req, res, walletAddress, ["orders", "portfolio"])) return;
+  if (!requireWalletReadProof(req, res, walletAddress)) return;
   try {
     // Only orders funded by an on-chain escrow lock can hold a deposit.
     const { rows } = await pool.query<{ id: string; symbol: string; side: string }>(

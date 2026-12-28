@@ -79,7 +79,6 @@ export function requireWalletReadProof(
   req: { query: Record<string, unknown>; headers: Record<string, unknown> },
   res: { setHeader(k: string, v: string): void; status(c: number): { json(b: unknown): void } },
   walletAddress: string,
-  scopes: WalletReadScope[] = ["portfolio", "orders"],
 ): boolean {
   res.setHeader("Cache-Control", "private, no-store");
   const sig = String(req.headers["x-wallet-read-sig"] ?? req.query.sig ?? "");
@@ -88,18 +87,14 @@ export function requireWalletReadProof(
   if (sig && nonce && Number.isSafeInteger(expiresAt)) {
     // Literal scope checks only: caller-supplied scope strings never reach
     // the verifier (CodeQL user-controlled bypass).
-    if (scopes.includes("portfolio")) {
-      try {
-        verifyWalletReadProof({ walletAddress, scope: "portfolio", nonce, expiresAt, signature: sig });
-        return true;
-      } catch { /* fall through to orders scope */ }
-    }
-    if (scopes.includes("orders")) {
-      try {
-        verifyWalletReadProof({ walletAddress, scope: "orders", nonce, expiresAt, signature: sig });
-        return true;
-      } catch { /* invalid proof */ }
-    }
+    try {
+      verifyWalletReadProof({ walletAddress, scope: "portfolio", nonce, expiresAt, signature: sig });
+      return true;
+    } catch { /* fall through to orders scope */ }
+    try {
+      verifyWalletReadProof({ walletAddress, scope: "orders", nonce, expiresAt, signature: sig });
+      return true;
+    } catch { /* invalid proof */ }
   }
   res.status(401).json({
     error: "Signed wallet ownership is required to read account data.",
