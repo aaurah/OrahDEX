@@ -39,6 +39,7 @@ import { isVerifiedPairSupported } from "@/lib/pairNetwork";
 import { getEthereumOrderbookBlockerMessage, useTradingReadiness } from "@/hooks/useTradingReadiness";
 import { getCloudflareOrderbookBlockerMessage } from "@/lib/ethereumOrderbookReadiness";
 import { formatExactOrderAmount, isPositiveOrderAmount, subtractExactOrderAmounts } from "@/lib/orderAmountDisplay";
+import { trackEvent } from "@/lib/analytics";
 
 type BottomTab = "open" | "history" | "trades" | "liquidity";
 // Markets-style category tabs — same structure as the Markets page
@@ -517,6 +518,10 @@ export function SpotTrading() {
       setCancellingIds(prev => { const n = new Set(prev); n.add(orderId); return n; });
     },
     onSuccess: (result) => {
+      trackEvent("spot_order_cancel_result", {
+        outcome: "success",
+        refund_confirmed: Boolean(result?.refundConfirmed),
+      });
       if (result?.refundConfirmed) {
         toast({
           title: "Ethereum refund confirmed",
@@ -527,6 +532,7 @@ export function SpotTrading() {
       }
     },
     onError: (error: any) => {
+      trackEvent("spot_order_cancel_result", { outcome: "failed" });
       toast({
         title: "Cancel failed",
         description: String(error?.message ?? "Could not cancel this order."),

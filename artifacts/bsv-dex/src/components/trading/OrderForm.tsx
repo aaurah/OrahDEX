@@ -42,6 +42,7 @@ import { getViemAccountForAddress } from "@/lib/walletSigner";
 import { buildOrderIntentMessage, signWalletMessage } from "@/lib/tradeAuth";
 import { withWalletRequestTimeout } from "@/lib/walletRequestTimeout.mjs";
 import { formatExactOrderAmount, isPositiveOrderAmount, subtractExactOrderAmounts } from "@/lib/orderAmountDisplay";
+import { trackEvent } from "@/lib/analytics";
 import {
   CHAIN_DISPLAY, ADDRESS_PLACEHOLDERS,
   getAssetNativeChain, walletCanReceive,
@@ -765,6 +766,11 @@ export function OrderForm({
   const placeOrder = usePlaceOrder({
     mutation: {
       onSuccess: (data: any) => {
+        trackEvent("spot_order_result", {
+          outcome: "success",
+          side,
+          order_type: type,
+        });
         setEscrowStage("");
         submittedOrderbookTxRef.current = null;
         setSubmittedOrderbookTx(null);
@@ -877,6 +883,12 @@ export function OrderForm({
         const isInsufficient = code === "INSUFFICIENT_FUNDS" || serverMsg?.toLowerCase?.().includes("insufficient");
         const isNoLiquidity  = code === "NO_LIQUIDITY";
         const isTimeout      = err?.name === "AbortError" || serverMsg?.toLowerCase?.().includes("aborted");
+        trackEvent("spot_order_result", {
+          outcome: "failed",
+          side,
+          order_type: type,
+          reason: isTimeout ? "timeout" : isNoLiquidity ? "no_liquidity" : isInsufficient ? "insufficient_funds" : "other",
+        });
 
         toast({
           title: isTimeout      ? "Request Timed Out"
