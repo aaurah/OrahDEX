@@ -84,9 +84,9 @@ export function requireWalletReadProof(
   const sig = String(req.headers["x-wallet-read-sig"] ?? req.query.sig ?? "");
   const nonce = String(req.headers["x-wallet-read-nonce"] ?? req.query.nonce ?? "");
   const expiresAt = Number(req.headers["x-wallet-read-expires"] ?? req.query.expiresAt);
-  if (sig && nonce && Number.isSafeInteger(expiresAt)) {
-    // Literal scope checks only: caller-supplied scope strings never reach
-    // the verifier (CodeQL user-controlled bypass).
+  // Always run the verifier (it throws on missing/invalid proof); literal
+  // scopes only, caller-supplied scope strings never reach it.
+  {
     try {
       verifyWalletReadProof({ walletAddress, scope: "portfolio", nonce, expiresAt, signature: sig });
       return true;
