@@ -9,6 +9,7 @@ const ALLOWED_SCOPES = new Set<WalletReadScope>([
   "deposit-pending",
   "stripe-orders",
   "stripe-order-status",
+  "portfolio",
 ]);
 
 router.get("/account/read-challenge", (req, res) => {

@@ -6,6 +6,7 @@ import {
   Circle, RefreshCw, MessageCircle, AlertCircle, Mail,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { saveSupportTicketToken, supportTicketToken } from "@/lib/supportTicketToken";
 import { BrandLogo } from "@/components/BrandLogo";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
@@ -55,10 +56,16 @@ export function SupportThread({ ticketId }: Props) {
 
   const load = async () => {
     try {
-      const r = await fetch(`${BASE}/api/support/tickets/${id}`);
+      const fragment = new URLSearchParams(window.location.hash.slice(1)).get("token");
+      if (fragment) { saveSupportTicketToken(id, fragment); history.replaceState(null, "", window.location.pathname); }
+      const token = fragment ?? supportTicketToken(id);
+      const r = await fetch(`${BASE}/api/support/tickets/${id}`, {
+        cache: "no-store",
+        headers: token ? { "x-support-ticket-token": token } : {},
+      });
       if (!r.ok) {
         const data = await r.json();
-        throw new Error(data.error ?? "Ticket not found");
+        throw new Error(data.error ?? "Ticket not found. Open it on the device that created it, or check your email reply.");
       }
       const data: Ticket = await r.json();
       setTicket(data);

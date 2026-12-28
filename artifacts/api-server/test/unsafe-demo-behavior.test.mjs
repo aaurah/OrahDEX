@@ -70,6 +70,7 @@ async function loadRouter(relativePath, rows = []) {
     "../lib/fundingVerifier.js": { verifyAndLockFunding() {} },
     "../lib/reservedLedgerIdentity.mjs": { isReservedLedgerIdentity: () => false },
     "../lib/hyperliquid.js": { fetchHlMarkets: async () => [] },
+    "../lib/walletReadAccess.js": { requireWalletReadProof: () => true },
     "../lib/internalEvmWallet.js": { isInternalEvmWallet: () => false },
   };
   const exports = {};

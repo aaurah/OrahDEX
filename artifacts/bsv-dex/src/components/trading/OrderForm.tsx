@@ -36,7 +36,7 @@ import {
 } from "lucide-react";
 import { QRCodeCanvas } from "qrcode.react";
 import { API_BASE } from "@/lib/api";
-import { getWalletReadQuery } from "@/lib/walletReadProof";
+import { getWalletReadQuery, withCachedWalletReadProof } from "@/lib/walletReadProof";
 import { useEscrowLocks } from "@/hooks/useEscrowLocks";
 import { getViemAccountForAddress } from "@/lib/walletSigner";
 import { buildOrderIntentMessage, signWalletMessage } from "@/lib/tradeAuth";
@@ -426,7 +426,7 @@ export function OrderForm({
   const fetchApiBalances = useCallback(async (b: string, q: string, addr: string) => {
     const fetchOne = async (asset: string) => {
       try {
-        const r = await fetch(`${API_BASE}/balances/${asset}?walletAddress=${encodeURIComponent(addr)}`);
+        const r = await fetch(withCachedWalletReadProof(`${API_BASE}/balances/${asset}?walletAddress=${encodeURIComponent(addr)}`, addr));
         if (!r.ok) return { available: 0, locked: 0 };
         const j = await r.json();
         return {

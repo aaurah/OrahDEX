@@ -10,6 +10,7 @@ export const supportTicketsTable = pgTable("support_tickets", {
   status: text("status").notNull().default("open"),
   priority: text("priority").notNull().default("normal"),
   adminReply: text("admin_reply"),
+  accessTokenHash: text("access_token_hash").unique(),
   repliedAt: timestamp("replied_at"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),

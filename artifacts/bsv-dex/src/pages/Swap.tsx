@@ -20,6 +20,7 @@ import {
   ShoppingCart, Copy, QrCode, Smartphone,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { withCachedWalletReadProof } from "@/lib/walletReadProof";
 import { useWalletStore } from "@/store/useWalletStore";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { useIsMobile } from "@/hooks/useIsMobile";
@@ -1314,7 +1315,7 @@ function ExchangeSwapPanel({
   const loadBalances = useCallback(async () => {
     if (!address) return;
     try {
-      const r = await fetch(`${API_BASE}/balances?walletAddress=${encodeURIComponent(address)}`);
+      const r = await fetch(withCachedWalletReadProof(`${API_BASE}/balances?walletAddress=${encodeURIComponent(address)}`, address));
       if (r.ok) {
         const data = await r.json();
         setBalances(Array.isArray(data) ? data : (data.balances ?? []));
@@ -1744,7 +1745,7 @@ function BuyCryptoPanel({
   const fetchInternalBal = useCallback(async () => {
     if (!address) { setInternalBal(null); setInternalBalLoaded(false); return; }
     try {
-      const r = await fetch(`${API_BASE}/balances?walletAddress=${encodeURIComponent(address)}`);
+      const r = await fetch(withCachedWalletReadProof(`${API_BASE}/balances?walletAddress=${encodeURIComponent(address)}`, address));
       if (r.ok) {
         const data = await r.json();
         const rows: { asset: string; available: string }[] = Array.isArray(data) ? data : (data.balances ?? []);

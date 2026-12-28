@@ -130,8 +130,8 @@ test("account reads and relayer readiness enforce their internal boundaries", as
   assert.match(deposits, /walletAddress, "deposit-history"/);
   assert.match(deposits, /walletAddress, "deposit-pending"/);
   assert.match(accountReadRoute, /"orders"[\s\S]*"deposit-history"[\s\S]*"deposit-pending"/);
-  assert.doesNotMatch(accountReadRoute, /"balances"|"portfolio"/);
-  assert.doesNotMatch(portfolio, /verifyWalletReadProof/);
+  assert.match(accountReadRoute, /"portfolio"/);
+  assert.match(portfolio, /requireWalletReadProof/);
   assert.match(reads, /verifyWalletMessageSignature/);
   assert.match(reads, /READ_PROOF_TTL_SECONDS/);
   const selector = escrow.slice(

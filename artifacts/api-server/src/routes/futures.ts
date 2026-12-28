@@ -13,6 +13,7 @@ import {
 import { verifyAndLockFunding } from "../lib/fundingVerifier.js";
 import { isReservedLedgerIdentity } from "../lib/reservedLedgerIdentity.mjs";
 import { fetchHlMarkets } from "../lib/hyperliquid.js";
+import { requireWalletReadProof } from "../lib/walletReadAccess.js";
 
 const router: IRouter = Router();
 
@@ -164,6 +165,7 @@ router.get("/futures/funding-payments", async (req, res) => {
       res.status(400).json({ error: "walletAddress is required" });
       return;
     }
+    if (!requireWalletReadProof(req, res, walletAddress)) return;
 
     const payments = await db
       .select()
@@ -201,6 +203,7 @@ router.get("/futures/positions", async (req, res) => {
       res.status(400).json({ error: "walletAddress is required" });
       return;
     }
+    if (!requireWalletReadProof(req, res, walletAddress)) return;
 
     const positions = await db
       .select()
@@ -451,6 +454,7 @@ router.post("/futures/margin/deposit", async (req, res) => {
 // ── GET /futures/margin/:walletAddress ───────────────────────────────────────
 // Returns the futures margin account balance (separate from spot user_balances).
 router.get("/futures/margin/:walletAddress", async (req, res) => {
+  if (!requireWalletReadProof(req, res, req.params.walletAddress)) return;
   try {
     const balance = await getFuturesMarginBalance(req.params.walletAddress);
     res.json({ walletAddress: req.params.walletAddress, asset: "USDT", ...balance });
