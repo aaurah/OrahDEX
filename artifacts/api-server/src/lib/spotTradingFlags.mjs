@@ -228,7 +228,16 @@ export function normalizeSpotPath(path) {
   return `/${segments.join("/")}`;
 }
 
-/** Public provider execution has no env re-enable in the pilot tranche. */
+/**
+ * Public provider execution has no env re-enable. The validated core
+ * (providerSwapExecution.mjs: supported coin+network registry, refund/
+ * recipient checks, quote expiry, idempotent intent state machine) is
+ * implemented and mock-tested, but live creation stays closed until a
+ * durable intent journal (schema migration), verified provider keys in
+ * production secrets, and a re-audit land in a follow-up change that
+ * flips this decision. Kill switch therefore also halts provider swap
+ * creation: this decision is closed in every flag state.
+ */
 export function providerSwapExecutionDecision() {
   return {
     allowed: false,

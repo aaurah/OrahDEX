@@ -1069,23 +1069,14 @@ function SlippageSettings({ slippage, onChange }: { slippage: number; onChange: 
 
 // ─── Exchange Swap Panel — real internal AMM swap ─────────────────────────────
 
+// Only provider-supported coins are selectable (mirrors
+// providerSwapExecution.mjs PROVIDER_SWAP_SUPPORTED). A8 is not
+// provider-listed — A8/ETH trades on the Trade orderbook, not here.
 const EXCHANGE_ASSETS = [
-  "1INCH","AAVE","ADA","AERO","AGIX","AKT","ALFA","ALGO","ALICE","ALPACA","ALT","APT","ARB","ARKM",
-  "ATOM","AVAX","AXS","BABYDOGE","BAKE","BAL","BALD","BAND","BASED","BB","BCH","BEAM","BGB","BIGTIME",
-  "BNB","BOBA","BOME","BONK","BRETT","BSV","BTC","BUILD","BUSD","CAKE","CATI","CBBTC","CBETH","CELO",
-  "CFG","CFX","COINAGE","COMP","CORE","CRO","CRV","CTXC","CVX","DAI","DASH","DEGEN","DOGE","DOGINME",
-  "DOGS","DOT","DYDX","DYM","EGLD","EIGEN","ENJ","ENJOY","ENS","EOS","ETC","ETH","EVMOS","FET","FIL",
-  "FLOKI","FLR","FRAX","FRIEND","FTM","FWOG","FXS","GALA","GHST","GIGA","GLM","GMT","GMX","GODS",
-  "GRT","GT","HBAR","HIGHER","HMSTR","HNT","HT","ICP","ICX","ILV","IMAGINE","IMX","INJ","IOTX","JUNO",
-  "KAS","KAVA","KCS","KDA","LDO","LINEA","LINK","LISTA","LPT","LTC","LUNA","LUNC","LUSD","MAGA",
-  "MAGIC","MANA","MATIC","MC","METIS","MEW","MICHI","MINT","MKR","MNT","MOCHI","MOG","MOONWELL",
-  "MORPHO","MPL","NEAR","NEIRO","NMR","NOMAD","NORMIE","NOT","NOTES","NTRN","OCEAN","OKB","ONCHAIN",
-  "ONDO","ONE","OP","ORAI","ORDI","OSMO","PAXG","PENDLE","PEPE","PERP","PIXEL","PONKE","POPCAT",
-  "POST","POWR","PRIME","RAINBOW","RATS","RBTC","RETH","REZ","RNDR","RON","ROSE","RPL","RUNE","SAND",
-  "SATS","SCR","SCRT","SEAM","SEI","SHIB","SLERF","SLP","SNX","SOL","SPELL","SSV","STARS","STORJ",
-  "STRD","STRK","STX","SUI","SUSHI","TAO","TBTC","THETA","TIA","TLM","TNSR","TON","TOSHI","TRUMP",
-  "TRX","TURBO","TWT","UNI","USDC","USDT","VET","VIRAL","W","WAXP","WBNB","WBT","WBTC","WELL",
-  "WETH","WIF","WLD","WSTETH","XAUT","XLM","XMR","XRP","YFI","ZEC","ZEN","ZK","ZORA","ZRO",
+  "ADA","ALGO","APT","ARB","ATOM","AVAX","BCH","BNB","BSV","BTC",
+  "DAI","DASH","DOGE","DOT","ETC","ETH","FIL","LTC","MATIC","NEAR",
+  "OP","POL","SOL","SUI","TON","TRX","USDC","USDT","XLM","XMR",
+  "XRP","ZEC",
 ];
 
 // Searchable pair picker — use currently priced market records, not the
@@ -2244,6 +2235,11 @@ function BuyCryptoPanel({
 
       <p className="text-[11px] text-muted-foreground/50 text-center">
         Provider execution disabled · Quotes and existing-order status only
+      </p>
+      <p className="text-[11px] text-muted-foreground/50 text-center">
+        Provider swaps are custodial third-party exchanges (SimpleSwap/LetsExchange etc.) —
+        funds go to the provider deposit address, not wallet-to-wallet.
+        A8 is not provider-supported; trade A8/ETH on the Trade tab.
       </p>
     </div>
   );
