@@ -149,8 +149,8 @@ test("exact verified orderbook levels flow through desktop and mobile order sele
   assert.match(bookSource, /exactBid\.priceExact \?\? String\(bid\.price\)/);
   assert.match(mobileSource, /rawOB\?\.bidsExact/);
   assert.match(mobileSource, /rawOB\?\.asksExact/);
-  assert.match(mobileSource, /normalizeOrderPrice\(bPText, "buy"\)/);
-  assert.match(mobileSource, /normalizeOrderPrice\(aPText, "sell"\)/);
+  assert.match(mobileSource, /const tapSide = orderbookTapSide\("bid"\);[\s\S]*?normalizeOrderPrice\(bPText, tapSide\)/);
+  assert.match(mobileSource, /const tapSide = orderbookTapSide\("ask"\);[\s\S]*?normalizeOrderPrice\(aPText, tapSide\)/);
 });
 
 test("rejects invalid, zero, excessive precision and unbounded amounts", () => {
