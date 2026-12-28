@@ -35,6 +35,13 @@
             "tag": "0005_provider_swap_owner_caps",
             "version": "7",
             "when": 1798464000000
+        },
+        {
+            "breakpoints": true,
+            "idx": 5,
+            "tag": "0006_support_ticket_access_token",
+            "version": "7",
+            "when": 1798489800000
         }
     ],
     "version": "7"

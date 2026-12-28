@@ -28,6 +28,7 @@ import {
   liquidityPositionsTable,
 } from "@workspace/db/schema";
 import { eq, and, sum, count, sql as drizzleSql, desc } from "drizzle-orm";
+import { requireWalletReadProof } from "../lib/walletReadAccess.js";
 import { logger } from "../lib/logger.js";
 import {
   getActiveHtlcs,
@@ -366,6 +367,7 @@ router.get("/keeper/:address/roles", async (req, res) => {
 
 // ── GET /api/keeper/:address/earnings ─────────────────────────────────────────
 router.get("/keeper/:address/earnings", async (req, res) => {
+  if (!requireWalletReadProof(req, res, req.params.address ?? "")) return;
   try {
     const addr   = req.params.address?.toLowerCase() ?? "";
     const limitN = Math.min(parseInt((req.query.limit as string) ?? "50"), 200);
@@ -420,6 +422,7 @@ router.get("/keeper/:address/reputation", async (req, res) => {
 //   newest first. Query ?limit=N (max 200, default 50).
 //
 router.get("/keeper/:address/actions", async (req, res) => {
+  if (!requireWalletReadProof(req, res, req.params.address ?? "")) return;
   try {
     const addr  = req.params.address?.toLowerCase();
     const limit = Math.min(200, parseInt((req.query.limit as string) ?? "50", 10) || 50);

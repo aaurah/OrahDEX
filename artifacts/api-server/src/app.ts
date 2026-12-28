@@ -692,7 +692,7 @@ app.use("/api", (req: Request, res: Response, next: NextFunction) => {
   }
 
   /* Static reference data — can cache longer */
-  if (url.startsWith("/pairs") || url.startsWith("/chains")) {
+  if (url.startsWith("/pairs") || url.startsWith("/chains") || url.startsWith("/catalog") || url === "/support/faqs") {
     res.setHeader("Cache-Control", "public, max-age=120, stale-while-revalidate=300");
     return next();
   }
@@ -709,8 +709,10 @@ app.use("/api", (req: Request, res: Response, next: NextFunction) => {
     return next();
   }
 
-  /* Default — 30 s cache */
-  res.setHeader("Cache-Control", "public, max-age=30, stale-while-revalidate=60");
+  /* Default — private. Only the explicit public allowlist above may be
+     shared-cached; account, wallet, support and order reads must never
+     land in a public cache (R26-3/R27-2). */
+  res.setHeader("Cache-Control", "private, no-store");
   next();
 });
 

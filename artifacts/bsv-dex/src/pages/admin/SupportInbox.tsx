@@ -124,7 +124,7 @@ export function AdminSupportInbox() {
         type:  "support_reply",
         title: "Support Reply Sent",
         body:  `Your reply to ticket #${updated.id} ("${updated.subject.slice(0, 50)}${updated.subject.length > 50 ? "…" : ""}") has been sent to ${updated.email}.`,
-        href:  `/support/thread/${updated.id}`,
+        href:  "/admin/support/inbox",
       });
     } catch (err: any) {
       toast({ title: "Failed to send reply", description: err.message, variant: "destructive" });

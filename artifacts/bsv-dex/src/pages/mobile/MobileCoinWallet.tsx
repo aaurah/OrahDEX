@@ -24,6 +24,7 @@ import { useOnChainTxHistory, type OnChainTx } from "@/hooks/useOnChainTxHistory
 import { useIncomingTxWatcher } from "@/hooks/useIncomingTxWatcher";
 import { useAddressBookStore, WALLET_TYPE_META, type WalletType } from "@/store/useAddressBookStore";
 import { API_BASE } from "@/lib/api";
+import { withCachedWalletReadProof } from "@/lib/walletReadProof";
 import { cn } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
 import { useNotificationStore } from "@/store/useNotificationStore";
@@ -274,7 +275,7 @@ export function MobileCoinWallet({ coin }: Props) {
     queryKey: ["coin-balance", address, coinUpper],
     queryFn: async () => {
       if (!address) return null;
-        const r = await fetch(`${API_BASE}/balances?walletAddress=${encodeURIComponent(address)}`);
+        const r = await fetch(withCachedWalletReadProof(`${API_BASE}/balances?walletAddress=${encodeURIComponent(address)}`, address));
       if (!r.ok) return null;
       const list = await r.json() as Array<{ asset: string; free: number; locked: number }>;
       return list.find(b => b.asset === coinUpper) ?? { free: 0, locked: 0 };

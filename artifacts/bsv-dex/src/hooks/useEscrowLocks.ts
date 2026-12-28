@@ -14,6 +14,7 @@
 
 import { useEffect, useState } from "react";
 import { API_BASE } from "@/lib/api";
+import { withCachedWalletReadProof } from "@/lib/walletReadProof";
 
 export interface EscrowLocks {
   /** Escrow-locked amount per asset symbol, e.g. { ETH: 0.5, USDT: 1200 }. */
@@ -41,7 +42,7 @@ export function useEscrowLocks(
       setState((s) => ({ ...s, loading: true }));
       try {
         const res = await fetch(
-          `${API_BASE}/orders/escrow-locked?walletAddress=${encodeURIComponent(walletAddress)}`,
+          withCachedWalletReadProof(`${API_BASE}/orders/escrow-locked?walletAddress=${encodeURIComponent(walletAddress)}`, walletAddress),
           { cache: "no-store" },
         );
         // A static build has no API behind it: an absent route is "no escrow",

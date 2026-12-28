@@ -8,6 +8,7 @@ import {
   MessageSquare, Globe, ArrowRight, Users,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { saveSupportTicketToken } from "@/lib/supportTicketToken";
 import { useToast } from "@/hooks/use-toast";
 import { BrandLogo } from "@/components/BrandLogo";
 import { useNotificationStore } from "@/store/useNotificationStore";
@@ -147,6 +148,7 @@ export function SupportPage() {
       });
       const data = await r.json();
       if (!r.ok) throw new Error(data.error ?? "Failed to send");
+      if (data.ticketId && data.accessToken) saveSupportTicketToken(data.ticketId, data.accessToken);
       setSent(true);
       toast({ title: "Message sent!", description: data.message });
       addNotification({

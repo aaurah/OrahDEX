@@ -197,6 +197,7 @@ test("keeper profile writes require own-wallet proof and cannot grant roles or f
     "../lib/keeperReputation.js": { computeKeeperReputation: async () => ({}) },
     "../middleware/adminAuth.js": { requireAdminToken() {} },
     "../lib/socialMutationAuth.js": socialAuth,
+    "../lib/walletReadAccess.js": { requireWalletReadProof: () => true },
   });
   const register = harness.routes.get("POST /keeper/register").at(-1);
   const base = { walletAddress: "0x1111111111111111111111111111111111111111", uri: "", displayName: "Keeper", avatarUrl: "" };
@@ -266,6 +267,7 @@ test("chat rejects unsigned and cross-wallet posts; verified signer owns the dis
     "../middleware/adminAuth.js": { requireAdminToken() {} },
     "../lib/boundedMap.js": { BoundedMap: TestBoundedMap },
     "../lib/socialMutationAuth.js": socialAuth,
+    "../lib/walletReadAccess.js": { requireWalletReadProof: () => true },
   });
   const post = harness.routes.get("POST /channels/:channel/messages").at(-1);
   const owner = privateKeyToAccount(generatePrivateKey());
@@ -326,6 +328,7 @@ test("wallet ping requires a purpose-bound signed EVM wallet before database ups
     "@workspace/db": { db },
     "@workspace/db/schema": schema,
     "../lib/socialMutationAuth.js": socialAuth,
+    "../lib/walletReadAccess.js": { requireWalletReadProof: () => true },
     "../lib/logger.js": { logger },
   });
   const owner = privateKeyToAccount(generatePrivateKey());
@@ -425,6 +428,7 @@ test("support chat derives wallet identity from a signed session and blocks lega
     "../middleware/adminAuth.js": { requireAdminToken() {} },
     "../lib/logger.js": { logger },
     "../lib/socialMutationAuth.js": socialAuth,
+    "../lib/walletReadAccess.js": { requireWalletReadProof: () => true },
     "node:crypto": crypto,
   });
 

@@ -2,6 +2,7 @@ import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
 import { tradesTable } from "@workspace/db/schema";
 import { eq } from "drizzle-orm";
+import { requireWalletReadProof } from "../lib/walletReadAccess.js";
 
 const router: IRouter = Router();
 
@@ -12,6 +13,7 @@ router.get("/trades/history", async (req, res) => {
       res.status(400).json({ error: "walletAddress is required" });
       return;
     }
+    if (!requireWalletReadProof(req, res, walletAddress)) return;
 
     const limit = Math.min(parseInt(req.query.limit as string) || 50, 200);
 
