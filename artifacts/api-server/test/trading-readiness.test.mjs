@@ -237,10 +237,10 @@ test("visible orderbook remains sourced only from verified open orders", () => {
   assert.equal((swapRoute.match(/router\.post\("\/swap\/quote"/g) ?? []).length, 1);
   assert.equal((swapRoute.match(/router\.post\("\/swap",/g) ?? []).length, 1);
   assert.doesNotMatch(swapRoute, /settleSwap/);
-  assert.match(swapRoute, /isUnverifiedInternalSwapSource\(source\)/);
-  assert.match(swapRoute, /chosenVenue === "simpleswap" \|\| chosenVenue === "swapzone"/);
-  assert.match(swapRoute, /providerQuoteRequired: true/);
-  assert.match(buyRoute, /code: "UNVERIFIED_INTERNAL_LIQUIDITY"/);
+  // F1: latent provider/internal execute handlers deleted, permanently 503.
+  assert.match(swapRoute, /PROVIDER_SWAP_ROUTE_DISABLED/);
+  assert.doesNotMatch(swapRoute, /create(?:CN|SX|Changelly)Exchange\(|settleSwap/);
+  assert.match(buyRoute, /PROVIDER_SWAP_ROUTE_DISABLED/);
   assert.match(sorRoute, /router\.use\("\/sor",/);
   assert.match(externalDepthRoute, /display-only, NOT executable/);
   assert.match(readinessRoute, /verified-open-orders-only/);

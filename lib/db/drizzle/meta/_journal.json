@@ -28,6 +28,13 @@
             "tag": "0004_provider_swap_intents",
             "version": "7",
             "when": 1798462320000
+        },
+        {
+            "breakpoints": true,
+            "idx": 4,
+            "tag": "0005_provider_swap_owner_caps",
+            "version": "7",
+            "when": 1798464000000
         }
     ],
     "version": "7"

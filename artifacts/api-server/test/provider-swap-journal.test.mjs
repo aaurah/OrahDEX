@@ -18,9 +18,10 @@ const base = {
   venue: "letsexchange", coinFrom: "ETH", networkFrom: "ETH",
   coinTo: "USDT", networkTo: "ERC20", amount: 0.1,
   recipient: EVM, refundAddress: EVM2,
-  idempotencyKey: "journal-key-1234567890",
-  quote: { estimatedOutput: 300, minAmount: 0.01, maxAmount: 10, expiresAt: NOW + 60_000 },
+  idempotencyKey: "journal-key-1234567890", ownerWallet: EVM,
 };
+const quoteProvider = async () => ({ estimatedOutput: 300, minAmount: 0.01, maxAmount: 10, rateId: "r1", expiresAt: NOW + 60_000 });
+const envelope = { amountUsd: 20, env: { PROVIDER_SWAP_WALLET_ALLOWLIST: EVM, PROVIDER_SWAP_MAX_ORDER_USD: "1000", PROVIDER_SWAP_MAX_DAILY_USD: "1000" } };
 const openGate = { allowed: true };
 
 function fakeExecutor() {
@@ -62,38 +63,38 @@ test("journal row lands before the one provider call; duplicate/conflict safe", 
   const store = createJournalProviderSwapStore(executor);
   let journaledBeforeCall = false;
   const { calls, clients } = mockClients({
-    onCreate: () => { journaledBeforeCall = executor.rows.has(base.idempotencyKey); },
+    onCreate: () => { journaledBeforeCall = executor.rows.size === 1; },
   });
   const adapters = createProviderSwapAdapters(clients);
-  const first = await executeProviderSwapIntent({ gate: openGate, store, adapters, request: base, now: NOW });
+  const first = await executeProviderSwapIntent({ gate: openGate, store, adapters, request: base, quoteProvider, envelope, now: NOW });
   assert.equal(first.status, 201);
   assert.equal(journaledBeforeCall, true);
   assert.equal(first.intent.state, "created");
   assert.equal(first.intent.providerId, "letsexchange-1");
   assert.match(first.disclosure, /Custodial third-party/);
-  const row = executor.rows.get(base.idempotencyKey);
+  const row = [...executor.rows.values()][0];
   assert.equal(row.state, "created");
   assert.equal(row.refundAddress, EVM2);
   assert.equal(row.quoteExpiresAt.getTime(), NOW + 60_000);
 
-  const dup = await executeProviderSwapIntent({ gate: openGate, store, adapters, request: base, now: NOW });
+  const dup = await executeProviderSwapIntent({ gate: openGate, store, adapters, request: base, quoteProvider, envelope, now: NOW });
   assert.equal(dup.duplicate, true);
   assert.equal(calls.length, 1);
   const conflict = await executeProviderSwapIntent({
-    gate: openGate, store, adapters, request: { ...base, amount: 0.2 }, now: NOW,
+    gate: openGate, store, adapters, request: { ...base, amount: 0.2 }, quoteProvider, envelope, now: NOW,
   });
   assert.equal(conflict.status, 409);
   assert.equal(calls.length, 1);
 });
 
-test("all four venue adapters map args; exactly one venue called", async () => {
-  for (const venue of ["letsexchange", "changenow", "stealthex", "changelly"]) {
+test("LE-only adapter maps exact network+refund+rate; other venues rejected", async () => {
+  for (const venue of ["letsexchange"]) {
     const store = createJournalProviderSwapStore(fakeExecutor());
     const { calls, clients } = mockClients();
     const adapters = createProviderSwapAdapters(clients);
     const res = await executeProviderSwapIntent({
       gate: openGate, store, adapters,
-      request: { ...base, venue, idempotencyKey: `journal-${venue}-123456` }, now: NOW,
+      request: { ...base, venue, idempotencyKey: `journal-${venue}-123456` }, quoteProvider, envelope, now: NOW,
     });
     assert.equal(res.status, 201, venue);
     assert.equal(calls.length, 1, venue);
@@ -105,8 +106,14 @@ test("all four venue adapters map args; exactly one venue called", async () => {
       assert.equal(calls[0].args.networkTo, "ERC20");
     }
   }
-  assert.deepEqual(Object.keys(PROVIDER_SWAP_KEY_NAMES).sort(),
-    ["changelly", "changenow", "letsexchange", "stealthex"]);
+  assert.deepEqual(Object.keys(PROVIDER_SWAP_KEY_NAMES), ["letsexchange"]);
+  for (const venue of ["changenow", "stealthex", "changelly"]) {
+    const r = await executeProviderSwapIntent({ gate: openGate,
+      store: createJournalProviderSwapStore(fakeExecutor()),
+      adapters: createProviderSwapAdapters(mockClients().clients),
+      request: { ...base, venue }, quoteProvider, envelope, now: NOW });
+    assert.equal(r.code, "PROVIDER_SWAP_VENUE_UNSUPPORTED", venue);
+  }
 });
 
 test("definite 4xx rejection truthful; unknown never blind-retried", async () => {
@@ -114,7 +121,7 @@ test("definite 4xx rejection truthful; unknown never blind-retried", async () =>
   const rejecting = mockClients({ result: { ok: false, error: "pair disabled", status: 422 } });
   const rejected = await executeProviderSwapIntent({
     gate: openGate, store: storeA, adapters: createProviderSwapAdapters(rejecting.clients),
-    request: base, now: NOW,
+    request: base, quoteProvider, envelope, now: NOW,
   });
   assert.equal(rejected.status, 422);
   assert.equal(rejected.intent.state, "failed_definite");
@@ -123,9 +130,9 @@ test("definite 4xx rejection truthful; unknown never blind-retried", async () =>
   const storeB = createJournalProviderSwapStore(fakeExecutor());
   const unknown = mockClients({ result: { ok: false, error: "gateway timeout", status: 504 } });
   const adaptersB = createProviderSwapAdapters(unknown.clients);
-  const res = await executeProviderSwapIntent({ gate: openGate, store: storeB, adapters: adaptersB, request: base, now: NOW });
+  const res = await executeProviderSwapIntent({ gate: openGate, store: storeB, adapters: adaptersB, request: base, quoteProvider, envelope, now: NOW });
   assert.equal(res.code, "PROVIDER_SWAP_UNKNOWN_SUBMISSION");
-  const again = await executeProviderSwapIntent({ gate: openGate, store: storeB, adapters: adaptersB, request: base, now: NOW });
+  const again = await executeProviderSwapIntent({ gate: openGate, store: storeB, adapters: adaptersB, request: base, quoteProvider, envelope, now: NOW });
   assert.equal(again.intent.state, "unknown_submission");
   assert.equal(unknown.calls.length, 1);
 
@@ -134,21 +141,21 @@ test("definite 4xx rejection truthful; unknown never blind-retried", async () =>
   const malformed = mockClients({ result: { ok: true, exchange: { id: "x-1", depositAddress: "" } } });
   const bad = await executeProviderSwapIntent({
     gate: openGate, store: storeC, adapters: createProviderSwapAdapters(malformed.clients),
-    request: base, now: NOW,
+    request: base, quoteProvider, envelope, now: NOW,
   });
   assert.equal(bad.code, "PROVIDER_SWAP_UNKNOWN_SUBMISSION");
   assert.equal(bad.orderCreated, false);
 });
 
 test("closed gate and kill switch: zero store/provider calls; A8 rejected pre-journal", async () => {
-  for (const env of [{}, { TRADING_KILL_SWITCH: "true" }, { PROVIDER_SWAP_EXECUTION_ENABLED: "true" }]) {
+  for (const env of [{}, { TRADING_KILL_SWITCH: "true" }, { PROVIDER_SWAP_EXECUTION_ENABLED: "true", TRADING_KILL_SWITCH: "true" }]) {
     const executor = fakeExecutor();
     const { calls, clients } = mockClients();
     const res = await executeProviderSwapIntent({
       gate: providerSwapExecutionDecision(env),
       store: createJournalProviderSwapStore(executor),
       adapters: createProviderSwapAdapters(clients),
-      request: base, now: NOW,
+      request: base, quoteProvider, envelope, now: NOW,
     });
     assert.equal(res.status, 503);
     assert.equal(calls.length, 0);
@@ -174,14 +181,14 @@ test("status bound to journaled key + provider id + venue", async () => {
   const store = createJournalProviderSwapStore(fakeExecutor());
   const { clients } = mockClients();
   const adapters = createProviderSwapAdapters(clients);
-  await executeProviderSwapIntent({ gate: openGate, store, adapters, request: base, now: NOW });
+  await executeProviderSwapIntent({ gate: openGate, store, adapters, request: base, quoteProvider, envelope, now: NOW });
   const ok = await providerSwapIntentStatus({
-    store, adapters, idempotencyKey: base.idempotencyKey, providerId: "letsexchange-1",
+    store, adapters, idempotencyKey: base.idempotencyKey, providerId: "letsexchange-1", ownerWallet: EVM,
   });
   assert.equal(ok.ok, true);
   assert.equal(ok.providerStatus, "waiting");
   const wrong = await providerSwapIntentStatus({
-    store, adapters, idempotencyKey: base.idempotencyKey, providerId: "changenow-1",
+    store, adapters, idempotencyKey: base.idempotencyKey, providerId: "changenow-1", ownerWallet: EVM,
   });
   assert.equal(wrong.status, 404);
 });
@@ -192,8 +199,8 @@ test("concurrent duplicate insert race returns winner, one provider call", async
   const { calls, clients } = mockClients();
   const adapters = createProviderSwapAdapters(clients);
   const [a, b] = await Promise.all([
-    executeProviderSwapIntent({ gate: openGate, store, adapters, request: base, now: NOW }),
-    executeProviderSwapIntent({ gate: openGate, store, adapters, request: base, now: NOW }),
+    executeProviderSwapIntent({ gate: openGate, store, adapters, request: base, quoteProvider, envelope, now: NOW }),
+    executeProviderSwapIntent({ gate: openGate, store, adapters, request: base, quoteProvider, envelope, now: NOW }),
   ]);
   assert.equal(calls.length, 1);
   assert.ok([a.status, b.status].includes(201));

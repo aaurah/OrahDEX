@@ -236,29 +236,26 @@ export function normalizeSpotPath(path) {
  * closed until the migration is published with schema review, provider
  * keys are verified present in production secrets (names only), a
  * re-audit passes and a tiny live provider swap is proven — a follow-up
- * change flips this decision. That flip must first journal-wire or delete
- * the latent sibling execute handlers (/swap/execute, /buy/execute), which
- * still contain pre-journal provider creation behind this same gate.
+ * change flips this decision. Latent sibling handlers are permanently
+ * disabled in middleware + handlers and can never revive on the flip.
  * The kill switch is reported distinctly and
  * also halts provider swap creation: closed in every flag state.
  */
+export const PROVIDER_SWAP_EXECUTION_ENV = "PROVIDER_SWAP_EXECUTION_ENABLED";
 export function providerSwapExecutionDecision(env = {}) {
   if (spotKillSwitchActive(env)) {
-    return {
-      allowed: false,
-      code: "SPOT_KILL_SWITCH_ACTIVE",
+    return { allowed: false, code: "SPOT_KILL_SWITCH_ACTIVE",
       error: "The spot trading kill switch is active. Provider swap creation is halted.",
-      orderCreated: false,
-      retrySafe: true,
-    };
+      orderCreated: false, retrySafe: true };
   }
-  return {
-    allowed: false,
-    code: "PROVIDER_SWAP_EXECUTION_DISABLED",
-    error: "Provider swap execution is disabled until exact-route authorisation, idempotent recovery, settlement and refund paths are verified together.",
-    orderCreated: false,
-    retrySafe: true,
-  };
+  // Default OFF: only exact "true" enables, and only the journal-wired
+  // LetsExchange route (middleware permanently disables latent siblings).
+  if (env?.[PROVIDER_SWAP_EXECUTION_ENV] !== "true") {
+    return { allowed: false, code: "PROVIDER_SWAP_EXECUTION_DISABLED",
+      error: "Provider swap execution is disabled.",
+      orderCreated: false, retrySafe: true };
+  }
+  return { allowed: true, code: null, error: null, orderCreated: false, retrySafe: false };
 }
 
 /**
@@ -299,13 +296,19 @@ export function spotReadinessGate(envProvider = () => process.env) {
     const capability = classifySpotRoute(req.method, req.path, req.body);
     if (!capability) return next();
     if (capability === "providerSwapExecution") {
-      const decision = providerSwapExecutionDecision();
-      return res.status(503).json({
-        code: decision.code,
-        error: decision.error,
-        orderCreated: decision.orderCreated,
-        retrySafe: decision.retrySafe,
-      });
+      // F1/F2: env reaches decision; only journal route may ever proceed.
+      // Latent pre-journal handlers are permanently disabled, flip or not.
+      const decision = providerSwapExecutionDecision(envProvider());
+      if (!decision.allowed) {
+        return res.status(503).json({ code: decision.code, error: decision.error,
+          orderCreated: decision.orderCreated, retrySafe: decision.retrySafe });
+      }
+      if (normalizeSpotPath(req.path) !== "/letsexchange/exchange") {
+        return res.status(503).json({ code: "PROVIDER_SWAP_ROUTE_DISABLED",
+          error: "This provider execution route is permanently disabled; use the journal-wired exchange route.",
+          orderCreated: false, retrySafe: true });
+      }
+      return next();
     }
     const decision = spotGateDecision(capability, envProvider());
     if (decision.allowed) return next();

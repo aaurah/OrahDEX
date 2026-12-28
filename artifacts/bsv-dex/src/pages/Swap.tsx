@@ -1073,10 +1073,9 @@ function SlippageSettings({ slippage, onChange }: { slippage: number; onChange: 
 // providerSwapExecution.mjs PROVIDER_SWAP_SUPPORTED). A8 is not
 // provider-listed — A8/ETH trades on the Trade orderbook, not here.
 const EXCHANGE_ASSETS = [
-  "ADA","ALGO","APT","ARB","ATOM","AVAX","BCH","BNB","BSV","BTC",
+  "ADA","ALGO","APT","ARB","AVAX","BCH","BNB","BSV","BTC",
   "DAI","DASH","DOGE","DOT","ETC","ETH","FIL","LTC","MATIC","NEAR",
-  "OP","POL","SOL","SUI","TON","TRX","USDC","USDT","XLM","XMR",
-  "XRP","ZEC",
+  "OP","POL","SOL","SUI","TRX","USDC","USDT","XMR","ZEC",
 ];
 
 // Searchable pair picker — use currently priced market records, not the

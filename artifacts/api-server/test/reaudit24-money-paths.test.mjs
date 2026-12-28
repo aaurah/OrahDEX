@@ -130,11 +130,11 @@ test("money-path boundaries reject unscoped or non-executable paths before side 
   assert.match(spot, /Number\(\(m as any\)\.chainId \?\? 0\) !== 7_777_777/);
 });
 
-test("LetsExchange status reads one exact provider and do not mutate local swap records", async () => {
+test("F8 legacy LetsExchange status disabled; owner-bound intent-status only", async () => {
   const route = await read("../src/routes/letsexchange.ts");
   const statusRoute = route.slice(route.indexOf('router.get("/letsexchange/status/:id"'));
-  assert.match(statusRoute, /allowedVenues\.has\(venue\)/);
-  assert.match(statusRoute, /tryGetStatus\(venue, id\)/);
-  assert.match(statusRoute, /normalizeStatus\(String\(result\.status/);
-  assert.doesNotMatch(statusRoute, /db\.update|recordBridgeFee|for \(const venue/);
+  assert.match(statusRoute, /PROVIDER_SWAP_LEGACY_STATUS_DISABLED/);
+  assert.match(statusRoute, /res\.status\(410\)/);
+  assert.doesNotMatch(statusRoute, /tryGetStatus|db\.update|recordBridgeFee|for \(const venue/);
+  assert.match(route, /provider-swap\.status/);
 });

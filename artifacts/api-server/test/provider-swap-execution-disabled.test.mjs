@@ -12,11 +12,11 @@ test("provider execution handlers refuse before provider, DB or nonce work", asy
     const routeAt = source.indexOf(route);
     assert.ok(routeAt >= 0, path);
     const handler = source.slice(routeAt, routeAt + 700);
-    assert.match(handler, /providerSwapExecutionDecision\(\)/, path);
+    assert.match(handler, /PROVIDER_SWAP_ROUTE_DISABLED|providerSwapExecutionDecision\(process\.env\)/, path);
     assert.match(handler, /res\.status\(503\)/, path);
-    assert.match(handler, /orderCreated: (?:providerDecision|decision)\.orderCreated/, path);
+    assert.match(handler, /orderCreated: false|orderCreated: decision\.orderCreated/, path);
     if (laterWork) {
-      assert.ok(source.indexOf("providerSwapExecutionDecision()", routeAt) < source.indexOf(laterWork, routeAt), path);
+      assert.equal(source.indexOf(laterWork, routeAt), -1, path);
     } else {
       assert.doesNotMatch(handler, /leRequest|create(?:CN|Ss|SX|Changelly).*Exchange|db\.|recordConsumed/);
     }

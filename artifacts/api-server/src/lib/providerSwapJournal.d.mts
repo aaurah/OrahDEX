@@ -20,6 +20,8 @@ export interface ProviderSwapIntent {
   depositAddress: string | null;
   depositExtraId: string | null;
   providerError: string | null;
+  ownerWallet?: string | null;
+  amountUsd?: number | null;
   createdAt?: number | null;
   updatedAt?: number | null;
 }
@@ -43,6 +45,8 @@ export interface ProviderSwapJournalRow {
   depositAddress: string | null;
   depositExtraId: string | null;
   providerError: string | null;
+  ownerWallet?: string | null;
+  amountUsd?: string | null;
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -67,7 +71,7 @@ export interface ProviderSwapClientResult {
   ok: boolean;
   error?: string;
   status?: number;
-  exchange?: { id: string; depositAddress: string; depositExtraId?: string | null };
+  exchange?: { id: string; depositAddress: string; depositExtraId?: string | null; estimatedAmount?: number | null };
 }
 export interface ProviderSwapClient {
   create(args: Record<string, unknown>): Promise<ProviderSwapClientResult>;
@@ -97,6 +101,8 @@ export function executeProviderSwapIntent(args: {
   store: ProviderSwapStore;
   adapters: Record<string, ProviderSwapAdapter>;
   request: Record<string, unknown>;
+  quoteProvider: (value: Record<string, unknown>) => Promise<Record<string, unknown> | null>;
+  envelope: { amountUsd: number; dailyUsdUsed?: number; env?: Record<string, string | undefined> };
   now?: number;
 }): Promise<ProviderSwapExecuteResult>;
 
@@ -105,4 +111,5 @@ export function providerSwapIntentStatus(args: {
   adapters: Record<string, ProviderSwapAdapter>;
   idempotencyKey: string;
   providerId: string;
+  ownerWallet?: string;
 }): Promise<{ ok: boolean; status: number; code?: string; error?: string; intent?: ProviderSwapIntent; providerStatus?: string }>;
