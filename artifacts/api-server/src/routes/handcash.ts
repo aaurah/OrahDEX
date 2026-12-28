@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { logger } from "../lib/logger.js";
 import { getHandCashCredentials } from "../lib/handcashCredentials.js";
-import { handCashConnectionError } from "../lib/handcashConnectionError.js";
+import { handCashConnectionError, handCashPermissionMissingError, handCashPermissionsIncludeProfile } from "../lib/handcashConnectionError.js";
 import { rejectUnverifiedMoneyPath } from "../lib/unverifiedMoneyPaths.mjs";
 
 const router = Router();
@@ -52,7 +52,13 @@ async function missingHandCashCredentials(): Promise<string[]> {
    ways to fix it: the admin panel applies immediately, while environment
    secrets are only read at process start. */
 async function sendHandCashUnavailable(res: any) {
-  const { appId, appSecret } = await getHandCashCredentials();
+  const { appId, appSecret, diagnostic } = await getHandCashCredentials();
+  if (diagnostic?.mixedPairPrevented) {
+    return void res.status(503).json({
+      code: "HANDCASH_CREDENTIAL_PAIR_INCOMPLETE",
+      error: "HandCash is not configured: the App ID and App Secret are split across the server environment and Admin \u2192 Integrations, so no complete credential pair exists. Set both values from the same HandCash app in one place only.",
+    });
+  }
   if (appId && appSecret) {
     return void res.status(503).json({
       error:
@@ -120,6 +126,27 @@ router.route("/handcash/profile").all(async (req, res, next) => {
       paymail:     pub.paymail ?? `${pub.handle}@handcash.io`,
     });
   } catch {
+    // 401/403 alone cannot separate bad credentials from a missing
+    // USER_PUBLIC_PROFILE grant. A successful signed getPermissions call
+    // proves credentials/auth were accepted (docs.handcash.io v3 Connect).
+    if (upstreamStatus === 401 || upstreamStatus === 403) {
+      try {
+        const sdk = await getSDK();
+        if (sdk) {
+          const { Connect } = await import("@handcash/sdk");
+          const client = sdk.getAccountClient(authToken);
+          const timedFetch: typeof fetch = (input, init) =>
+            fetch(input, { ...init, signal: AbortSignal.timeout(15_000) });
+          client.setConfig?.({ fetch: timedFetch });
+          const permissions = await Connect.getPermissions({ client, throwOnError: true });
+          if (handCashPermissionsIncludeProfile(permissions) === false) {
+            const denied = handCashPermissionMissingError();
+            logger.warn({ code: denied.code, upstreamStatus }, "HandCash profile permission missing");
+            return void res.status(denied.status).json({ code: denied.code, error: denied.error });
+          }
+        }
+      } catch { /* fall through to the credential/auth diagnostic */ }
+    }
     const diagnostic = handCashConnectionError(upstreamStatus);
     logger.warn({ code: diagnostic.code, upstreamStatus }, "HandCash profile connection failed");
     res.status(diagnostic.status).json({ code: diagnostic.code, error: diagnostic.error });

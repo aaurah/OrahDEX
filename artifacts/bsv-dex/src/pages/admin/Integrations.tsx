@@ -75,6 +75,12 @@ const SECRET_FIELD_SET = new Set<IntegrationKey>(SECRET_FIELD_KEYS);
 
 interface IntegrationsResponse extends Partial<IntegrationSettings> {
   _configuredSecrets?: Record<string, boolean>;
+  _handcashDiagnostic?: {
+    configured: boolean; source: "env" | "admin" | "none";
+    mixedPairPrevented: boolean; appIdFingerprint: string | null;
+    env: { appIdPresent: boolean; appSecretPresent: boolean; complete: boolean };
+    admin: { appIdPresent: boolean; appSecretPresent: boolean; complete: boolean };
+  } | null;
 }
 
 interface IntegrationSavePayload extends Partial<IntegrationSettings> {
@@ -1138,7 +1144,14 @@ export function AdminIntegrations() {
         />
         <div className="p-3 bg-green-400/5 border border-green-400/15 rounded-xl text-xs text-green-300 space-y-1">
           <p className="font-semibold">The wallet reads these on the next request, so a save here is live immediately.</p>
-          <p className="text-green-300/70">In the HandCash dashboard, set the app's redirect URL to this site's origin, otherwise $handle sign-in returns to the wrong place.</p>
+          <p className="text-green-300/70">In the HandCash dashboard, set the Authorization Success URL to this site's origin (https://orahdex.com/) and enable the USER_PUBLIC_PROFILE permission. App ID and secret must come from the same app, set in one place only — environment or this panel, never split.</p>
+          {data?._handcashDiagnostic && (
+            <p className="text-green-300/70">
+              Credential diagnostic: source {data._handcashDiagnostic.source}
+              {data._handcashDiagnostic.appIdFingerprint ? `, app ID fingerprint ${data._handcashDiagnostic.appIdFingerprint}` : ""}
+              {data._handcashDiagnostic.mixedPairPrevented ? " — WARNING: ID/secret are split across environment and panel; no complete pair is in use." : ""}
+            </p>
+          )}
         </div>
       </Section>
 

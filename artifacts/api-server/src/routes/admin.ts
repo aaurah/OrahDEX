@@ -27,7 +27,7 @@ import {
 } from "../middleware/adminPolicy.mjs";
 import { adminAuthRateLimiter } from "../middleware/adminAuthRateLimit.mjs";
 import { consumeAdminTotpCode } from "../lib/adminTotp.js";
-import { invalidateHandCashCredentialCache } from "../lib/handcashCredentials.js";
+import { invalidateHandCashCredentialCache, getHandCashCredentialDiagnostic } from "../lib/handcashCredentials.js";
 import { marketsTable, platformSettingsTable, adminEmailsTable, ordersTable, tradesTable, walletsTable, leSwapsTable, routingProfilesTable, keeperEarningsTable } from "@workspace/db/schema";
 import { invalidatePairConfigCache } from "../lib/hybridRouter.js";
 import { invalidateCnKeyCache } from "../lib/changenow.js";
@@ -2217,7 +2217,9 @@ router.get("/integrations", async (_req, res) => {
       }
     }
     res.setHeader("Cache-Control", "no-store");
-    res.json({ ...result, _configuredSecrets: configuredSecrets });
+    let handcashDiagnostic = null;
+    try { handcashDiagnostic = await getHandCashCredentialDiagnostic(); } catch { /* diagnostic only */ }
+    res.json({ ...result, _configuredSecrets: configuredSecrets, _handcashDiagnostic: handcashDiagnostic });
   } catch (err) {
     res.status(500).json({ error: "Failed to load integrations" });
   }
