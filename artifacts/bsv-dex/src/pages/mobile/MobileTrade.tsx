@@ -56,6 +56,7 @@ import { API_BASE } from "@/lib/api";
 import { CoinInfoSheet } from "@/components/mobile/CoinInfoSheet";
 import { CHAIN_TOKEN_ADDRESSES, TOKEN_DECIMALS } from "@/lib/onChainLiquidity";
 import { withWalletRequestTimeout } from "@/lib/walletRequestTimeout.mjs";
+import { canSubmitOrder, submitBlockReason, CROSS_CHAIN_ADDRESS_NOTICE, ORDER_REVIEW_NOTICE, balanceReadState } from "@/lib/mobileTradeUx.mjs";
 import { TradingRouteReadiness } from "@/components/trading/TradingRouteReadiness";
 import { TradeExecutionTracker, type TradeExecutionSubjectType } from "@/components/trading/TradeExecutionTracker";
 import { ExecutionHistoryButtons } from "@/components/trading/ExecutionHistoryButtons";
@@ -558,6 +559,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   const { toast } = useToast();
   const { addNotification } = useNotificationStore();
   const [apiBalances, setApiBalances] = useState<Record<string, number>>({});
+  const [apiBalanceUnavailable, setApiBalanceUnavailable] = useState(false);
   // Start as true so EVM users see "—" immediately rather than a flash of on-chain balance
   const [apiBalancesLoading, setApiBalancesLoading] = useState(true);
   const fetchApiBalances = useCallback(async (b: string, q: string, addr: string) => {
@@ -567,14 +569,16 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
           withCachedWalletReadProof(`${BASE}/api/balances/${asset}?walletAddress=${encodeURIComponent(addr)}`, addr),
           { cache: "no-store" },
         );
-        if (!r.ok) return { available: 0 };
+        if (!r.ok) return balanceReadState({ ok: false });
         const j = await r.json();
-        return { available: parseFloat(j.available ?? "0") || 0 };
-      } catch { return { available: 0 }; }
+        const parsed = Number(j.available);
+        return balanceReadState({ ok: j.available !== undefined && j.available !== null, available: parsed });
+      } catch { return balanceReadState(null); }
     };
     setApiBalancesLoading(true);
     const [bRes, qRes] = await Promise.all([fetchOne(b), fetchOne(q)]);
-    setApiBalances({ [b]: bRes.available, [q]: qRes.available });
+    setApiBalanceUnavailable(bRes.status !== "verified" || qRes.status !== "verified");
+    setApiBalances({ [b]: bRes.available ?? 0, [q]: qRes.available ?? 0 });
     setApiBalancesLoading(false);
   }, []);
   // Fetch internal exchange balance for ALL connected wallets — not just Orah.
@@ -582,7 +586,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   // on-chain swap settlements. Without this, sell orders on cross-chain pairs
   // (e.g. EVM wallet selling BSV) are incorrectly blocked by the sell guard.
   useEffect(() => {
-    if (!address) { setApiBalances({}); return; }
+    if (!address) { setApiBalances({}); setApiBalanceUnavailable(false); return; }
     fetchApiBalances(base, quote, address);
   }, [address, symbol, fetchApiBalances, base, quote]);
   // Mainnet wallet balances become orderable only when the API confirms the
@@ -2202,6 +2206,9 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   }
 
   const pairNetwork = usePairNetworkSync(symbol, { enabled: !isFutures });
+  const submitState = { address, amount: amtNum, isSubmitting, externalUnavailable: externalWalletOrderbookUnavailable, pairNetworkBlocked: pairNetwork.blocked, balanceUnavailable: usesApiBalance && apiBalanceUnavailable, side, walletOrderbookAvailable, sellGasReady: walletMax.sellGasReady };
+  const canSubmit = canSubmitOrder(submitState);
+  const submitReason = submitBlockReason(submitState);
   const [reconnectingPairWallet, setReconnectingPairWallet] = useState(false);
   async function reconnectPairWallet() {
     if (reconnectingPairWallet) return;
@@ -3408,9 +3415,9 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   )}
                 </div>
                 {receiveAddress && (
-                  <div className="flex items-center gap-1.5 text-[10px] text-green-400">
-                    <CheckCircle2 size={11} className="shrink-0" />
-                    Address confirmed — funds will be sent to this address after settlement.
+                  <div className="flex items-center gap-1.5 text-[10px] text-amber-300" role="status">
+                    <Info size={11} className="shrink-0" />
+                    {CROSS_CHAIN_ADDRESS_NOTICE}
                   </div>
                 )}
               </div>
@@ -3777,6 +3784,11 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
               </div>
             )}
 
+            {usesApiBalance && apiBalanceUnavailable && (
+              <p role="alert" className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">Trading balance unavailable. Your balance could not be verified. This does not mean your balance is zero.</p>
+            )}
+            <p className="px-1 text-[11px] leading-relaxed text-muted-foreground">{ORDER_REVIEW_NOTICE}</p>
+            {submitReason && !isSubmitting && <p role="status" className="px-1 text-[11px] text-amber-300">{submitReason}</p>}
             {/* Confirm / Place Order button */}
             {!address ? (
               <button
@@ -3791,13 +3803,13 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
               <button
                 data-testid="mobile-order-submit"
                 onClick={handlePlaceOrder}
-                disabled={!amount || amtNum <= 0 || isSubmitting || externalWalletOrderbookUnavailable || pairNetwork.blocked || (side === "sell" && !walletMax.sellGasReady)}
+                disabled={!canSubmit}
                 className={cn(
                   "w-full py-3.5 rounded-xl text-sm font-bold text-white transition-all active:opacity-80 flex items-center justify-center gap-2",
                   side === "sell"
                     ? "bg-red-600 shadow-lg shadow-red-500/20"
                     : "bg-green-600 shadow-lg shadow-green-500/20",
-                  (!amount || amtNum <= 0 || isSubmitting || externalWalletOrderbookUnavailable || (side === "sell" && !walletMax.sellGasReady)) && "opacity-50 cursor-not-allowed"
+                  !canSubmit && "opacity-50 cursor-not-allowed"
                 )}
               >
                 {isSubmitting ? (
@@ -3868,10 +3880,10 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   revealOrderForm();
                 }
               }}
-              disabled={isSubmitting}
+              disabled={side === "buy" && showOrderForm && amtNum > 0 ? !canSubmit : isSubmitting}
               className={cn(
                 "orah-trade-glass-cta glass-motion-surface orah-trade-glass-cta--buy flex-1 py-3 rounded-xl text-sm font-bold text-white transition-all active:opacity-80",
-                isSubmitting ? "opacity-50 cursor-not-allowed"
+                (side === "buy" && showOrderForm && amtNum > 0 ? !canSubmit : isSubmitting) ? "opacity-50 cursor-not-allowed"
                   : side === "buy" && showOrderForm && amtNum > 0
                   ? "opacity-100 scale-[1.01]"
                   : "opacity-85"
@@ -3897,10 +3909,10 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   revealOrderForm();
                 }
               }}
-              disabled={isSubmitting || (side === "sell" && showOrderForm && amtNum > 0 && !walletMax.sellGasReady)}
+              disabled={side === "sell" && showOrderForm && amtNum > 0 ? !canSubmit : isSubmitting}
               className={cn(
                 "orah-trade-glass-cta glass-motion-surface orah-trade-glass-cta--sell flex-1 py-3 rounded-xl text-sm font-bold text-white transition-all active:opacity-80",
-                isSubmitting || (side === "sell" && showOrderForm && amtNum > 0 && !walletMax.sellGasReady) ? "opacity-50 cursor-not-allowed"
+                (side === "sell" && showOrderForm && amtNum > 0 ? !canSubmit : isSubmitting) ? "opacity-50 cursor-not-allowed"
                   : side === "sell" && showOrderForm && amtNum > 0
                   ? "opacity-100 scale-[1.01]"
                   : "opacity-85"

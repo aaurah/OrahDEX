@@ -21,6 +21,7 @@ import { CoinLogo } from "@/components/CoinLogo";
 import { useWalletStore } from "@/store/useWalletStore";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { useSEO } from "@/hooks/useSEO";
+import { EXCHANGE_READ_ONLY_NOTICE } from "@/lib/mobileTradeUx.mjs";
 import { ProviderQuoteDepth } from "@/components/trading/ProviderQuoteDepth";
 import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
 import {
@@ -670,9 +671,10 @@ export function ExchangePage() {
                 Provider execution is disabled
               </div>
               <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-                This page compares read-only provider quote samples only. No order can be created until authorization,
+                {EXCHANGE_READ_ONLY_NOTICE} No order can be created until authorization,
                 settlement, confirmation, refund and recovery are verified end to end.
               </p>
+              <button type="button" onClick={() => openWallet()} className="mt-3 rounded-lg border border-border px-3 py-2 text-xs font-semibold">Connect wallet (read-only)</button>
             </div>
             {/* Keep legacy execution disabled without defeating TypeScript's
                 null checks inside this retained, non-executable reference UI. */}
