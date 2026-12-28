@@ -125,7 +125,7 @@ test("R27-1: ticket read requires capability token, uniform 404 otherwise", asyn
   ]) {
     const r = await attempt(id, headers);
     assert.equal(r.statusCode, 404, `${id} ${JSON.stringify(headers)}`);
-    assert.deepEqual(r.body, { error: "Ticket not found" });
+    assert.equal(r.body.error, "Ticket not found"); assert.deepEqual(Object.keys(r.body), ["error"]);
   }
   // Legacy ticket without hash fails closed even with a token.
   tickets[0].accessTokenHash = null;

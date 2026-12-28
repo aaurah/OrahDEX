@@ -86,11 +86,19 @@ export function requireWalletReadProof(
   const nonce = String(req.headers["x-wallet-read-nonce"] ?? req.query.nonce ?? "");
   const expiresAt = Number(req.headers["x-wallet-read-expires"] ?? req.query.expiresAt);
   if (sig && nonce && Number.isSafeInteger(expiresAt)) {
-    for (const scope of scopes) {
+    // Literal scope checks only: caller-supplied scope strings never reach
+    // the verifier (CodeQL user-controlled bypass).
+    if (scopes.includes("portfolio")) {
       try {
-        verifyWalletReadProof({ walletAddress, scope, nonce, expiresAt, signature: sig });
+        verifyWalletReadProof({ walletAddress, scope: "portfolio", nonce, expiresAt, signature: sig });
         return true;
-      } catch { /* try next scope */ }
+      } catch { /* fall through to orders scope */ }
+    }
+    if (scopes.includes("orders")) {
+      try {
+        verifyWalletReadProof({ walletAddress, scope: "orders", nonce, expiresAt, signature: sig });
+        return true;
+      } catch { /* invalid proof */ }
     }
   }
   res.status(401).json({
