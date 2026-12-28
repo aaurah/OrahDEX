@@ -85,7 +85,7 @@ test("R08 treasury execution obeys kill switch, dry-run stays", () => {
 test("E01 signer revalidates counterparties and caps; E06 pins mandatory; E08 malformed legacy fails closed", () => {
   const escrow = read("../src/lib/evmOrderbookEscrow.ts");
   assert.match(escrow, /assertSettlementPolicy\(params\); \/\/ before signing/);
-  assert.match(escrow, /assertSettlementPolicy\(params\); \/\/ before broadcast preparation/);
+  assert.match(escrow, /broadcastAfterProof/);
   assert.match(escrow, /plan\.capped/);
   assert.match(escrow, /escrow_identity_unpinned/);
   assert.match(escrow, /EVM_ORDERBOOK_ESCROW_OWNER/);

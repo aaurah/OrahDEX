@@ -142,8 +142,15 @@ function createScannerHarness({ failAtRequest, logChunks = new Map() } = {}) {
       if (moduleName === "./boundedMap.js") return { BoundedMap: TestBoundedMap };
       if (moduleName === "./spotTradingFlags.mjs") return { spotPilotDecision };
       if (moduleName === "./evmSettlementSubmission.js") {
-        return { serializedSettlementSubmission: (submit) => submit() };
+        return { serializedSettlementSubmission: (submit) => submit(),
+          assertRelayerNonceClear: async () => {}, recordSignedSettlement: async () => {},
+          markSettlementSubmission: async () => {} };
       }
+      if (moduleName === "./escrowRelayerGuard.mjs") {
+        return { validateSettlementBinding: () => true, assertPriorsNotUndercounted: () => true,
+          broadcastAfterProof: async ({ retainProof, assertPolicy, send }) => { await retainProof(); assertPolicy(); return send(); } };
+      }
+      if (moduleName === "@workspace/db") return { pool: { query: async () => ({ rows: [] }) } };
       if (moduleName === "./evmOrderbookDiagnostics.js") {
         return { hasOrderbookRelayerGasReserve: () => null };
       }
