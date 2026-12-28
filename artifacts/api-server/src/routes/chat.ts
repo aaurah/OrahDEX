@@ -3,6 +3,7 @@ import { logger } from "../lib/logger.js";
 import { notifyNewTicket } from "../lib/notifier.js";
 import { requireAdminToken } from "../middleware/adminAuth.js";
 import { BoundedMap } from "../lib/boundedMap.js";
+import { requireSocialMutationAuth } from "../lib/socialMutationAuth.js";
 
 const router = Router();
 
@@ -248,10 +249,9 @@ router.post("/channels/:channel/messages", (req: Request, res: Response) => {
     return;
   }
 
-  const { text, wallet, displayName, replyTo } = req.body as {
+  const { text, wallet, replyTo } = req.body as {
     text?: string;
     wallet?: string;
-    displayName?: string;
     replyTo?: string;
   };
 
@@ -264,20 +264,16 @@ router.post("/channels/:channel/messages", (req: Request, res: Response) => {
     res.status(400).json({ error: "wallet must be a string" });
     return;
   }
-  if (displayName !== undefined && typeof displayName !== "string") {
-    res.status(400).json({ error: "displayName must be a string" });
-    return;
-  }
   if (replyTo !== undefined && typeof replyTo !== "string") {
     res.status(400).json({ error: "replyTo must be a string" });
     return;
   }
-  if (wallet && wallet.length > 120) {
-    res.status(400).json({ error: "wallet must be 120 characters or fewer" });
+  if (wallet === undefined || typeof wallet !== "string" || !/^0x[0-9a-fA-F]{40}$/.test(wallet.trim())) {
+    res.status(401).json({ error: "A signed EVM wallet challenge is required to post chat messages." });
     return;
   }
-  if (displayName && displayName.length > 40) {
-    res.status(400).json({ error: "displayName must be 40 characters or fewer" });
+  if (wallet.length > 120) {
+    res.status(400).json({ error: "wallet must be 120 characters or fewer" });
     return;
   }
   if (replyTo && replyTo.length > 80) {
@@ -285,7 +281,17 @@ router.post("/channels/:channel/messages", (req: Request, res: Response) => {
     return;
   }
 
-  const senderWallet = wallet?.trim() || "anonymous";
+  const senderWallet = wallet.trim().toLowerCase();
+  const messageText = text.trim();
+  const replyTarget = replyTo?.trim() || null;
+  const context = {
+    purpose: "chat-message",
+    wallet: senderWallet,
+    channel: String(req.params["channel"] ?? ""),
+    text: messageText,
+    replyTo: replyTarget,
+  };
+  if (!requireSocialMutationAuth(req, res, senderWallet, "comment", context)) return;
 
   /* Rate limit */
   if (!checkRateLimit(senderWallet)) {
@@ -294,25 +300,25 @@ router.post("/channels/:channel/messages", (req: Request, res: Response) => {
   }
 
   /* Moderation */
-  const mod = moderateText(text.trim());
+  const mod = moderateText(messageText);
   if (mod.blocked) {
     res.status(400).json({ error: mod.reason ?? "Message blocked by moderation." });
     return;
   }
 
   /* Txid detection */
-  const txid = extractTxid(text.trim());
+  const txid = extractTxid(messageText);
 
   const msg: ChatMessage = {
     id: genId(),
     channel,
     wallet: senderWallet,
-    displayName: displayName?.trim().slice(0, 40) || formatWallet(senderWallet),
+    displayName: formatWallet(senderWallet),
     role: "trader",
-    text: text.trim(),
+    text: messageText,
     ts: Date.now(),
     ...(txid && { txid }),
-    ...(replyTo && { replyTo }),
+    ...(replyTarget && { replyTo: replyTarget }),
   };
 
   addMessage(channel, msg);

@@ -11,6 +11,8 @@ import { useWalletStore } from "@/store/useWalletStore";
 import { useSEO } from "@/hooks/useSEO";
 import { RelayerEvents }   from "@/components/keeper/RelayerEvents";
 import { ReputationCard }  from "@/components/keeper/ReputationCard";
+import { signWalletMessage } from "@/lib/tradeAuth";
+import { signSocialMutation } from "@/lib/signedChallenge";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -80,9 +82,8 @@ interface KeeperInDirectory {
 export function KeeperProfile() {
   useSEO({ title: "Keeper Registry — OrahDEX" });
 
-  const { address: walletAddress } = useWalletStore();
+  const { address: walletAddress, provider } = useWalletStore();
   const [registerName, setRegisterName] = useState("");
-  const [selectedRoles, setSelectedRoles] = useState<string[]>(["Trader"]);
   const [activeTab, setActiveTab] = useState<"profile" | "registry" | "economics" | "relayer" | "reputation">("profile");
   const [copiedAddr, setCopiedAddr] = useState(false);
   const qc = useQueryClient();
@@ -114,13 +115,32 @@ export function KeeperProfile() {
   const registerMut = useMutation({
     mutationFn: async () => {
       if (!walletAddress) throw new Error("No wallet connected");
+      const displayName = registerName.trim();
+      const context = {
+        purpose: "keeper-register",
+        walletAddress: walletAddress.toLowerCase(),
+        uri: "",
+        displayName,
+        avatarUrl: "",
+      };
+      const proof = await signSocialMutation({
+        apiBase: `${BASE}/api`,
+        sign: (address, message) => signWalletMessage(address, provider ?? undefined, message),
+      }, {
+        address: walletAddress,
+        action: "post",
+        context,
+        actionLabel: "Updating your Keeper profile",
+      });
       const r = await fetch(`${BASE}/api/keeper/register`, {
         method:  "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           walletAddress,
-          roles:       selectedRoles,
-          displayName: registerName.trim() || undefined,
+          uri: "",
+          displayName,
+          avatarUrl: "",
+          ...proof,
         }),
       });
       if (!r.ok) { const e = await r.json(); throw new Error(e.error ?? "Registration failed"); }
@@ -154,17 +174,10 @@ export function KeeperProfile() {
     if (walletAddress) { navigator.clipboard.writeText(walletAddress); setCopiedAddr(true); setTimeout(() => setCopiedAddr(false), 2000); }
   }
 
-  function toggleRole(role: string) {
-    setSelectedRoles(prev =>
-      prev.includes(role) ? (prev.length > 1 ? prev.filter(r => r !== role) : prev) : [...prev, role]
-    );
-  }
-
   // Pre-fill from existing profile
   useEffect(() => {
     if (keeper?.isKeeper) {
       setRegisterName(keeper.displayName ?? "");
-      setSelectedRoles((keeper.roles ?? ["Trader"]) as string[]);
     }
   }, [keeper?.isKeeper]);
 
@@ -302,7 +315,7 @@ export function KeeperProfile() {
               <div className="rounded-xl border border-border bg-card/50 p-8 text-center">
                 <Wallet className="w-10 h-10 text-muted-foreground mx-auto mb-3" />
                 <p className="font-medium">Connect your wallet</p>
-                <p className="text-sm text-muted-foreground mt-1">Connect to register as a Keeper and unlock fee discounts and role-based access.</p>
+                <p className="text-sm text-muted-foreground mt-1">Connect to view your Keeper profile. OrahDEX assigns Keeper roles.</p>
               </div>
             ) : (
               <div className="rounded-xl border border-border bg-card/50 p-5 space-y-5">
@@ -322,57 +335,15 @@ export function KeeperProfile() {
                   />
                 </div>
 
-                {/* Role selection */}
-                <div className="space-y-2">
-                  <label className="text-sm font-medium text-muted-foreground">Select Roles</label>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {Object.entries(ROLE_META).map(([role, meta]) => {
-                      const Icon = meta.icon;
-                      const selected = selectedRoles.includes(role);
-                      return (
-                        <button
-                          key={role}
-                          onClick={() => toggleRole(role)}
-                          className={cn(
-                            "flex items-start gap-3 rounded-lg border p-3 text-left transition-all",
-                            selected
-                              ? cn("border-primary/50", meta.color)
-                              : "border-border bg-card/30 hover:border-border/80",
-                          )}
-                        >
-                          <div className={cn("mt-0.5 rounded-md p-1.5 border", selected ? meta.color : "text-muted-foreground border-border")}>
-                            <Icon className="w-3.5 h-3.5" />
-                          </div>
-                          <div className="flex-1 min-w-0">
-                            <p className="text-sm font-medium">{meta.label}</p>
-                            <p className="text-xs text-muted-foreground mt-0.5 leading-tight">{meta.desc}</p>
-                          </div>
-                          {selected && <CheckCircle2 className="w-4 h-4 text-primary mt-0.5 shrink-0" />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Role benefits notice */}
-                {selectedRoles.includes("LiquidityKeeper") && (
-                  <div className="flex items-start gap-2 text-xs text-green-400 bg-green-500/10 border border-green-500/20 rounded-lg p-3">
-                    <BadgeCheck className="w-4 h-4 shrink-0 mt-0.5" />
-                    LiquidityKeeper registration grants +1 Keeper Tier — you'll receive a fee discount even before reaching the volume threshold.
-                  </div>
-                )}
-                {selectedRoles.includes("Relayer") && (
-                  <div className="flex items-start gap-2 text-xs text-purple-400 bg-purple-500/10 border border-purple-500/20 rounded-lg p-3">
-                    <Globe className="w-4 h-4 shrink-0 mt-0.5" />
-                    Relayer role enables you to earn bridge fees from HTLC cross-chain transactions you relay.
-                  </div>
-                )}
+                <p className="rounded-lg border border-border bg-muted/20 p-3 text-xs text-muted-foreground" role="note">
+                  Keeper roles are assigned by OrahDEX and cannot be selected here. Fee tiers are based on verified filled-order volume.
+                </p>
 
                 {/* Action buttons */}
                 <div className="flex gap-2">
                   <button
                     onClick={() => registerMut.mutate()}
-                    disabled={registerMut.isPending || selectedRoles.length === 0}
+                    disabled={registerMut.isPending}
                     className="flex-1 rounded-lg bg-primary text-primary-foreground px-4 py-2.5 text-sm font-semibold hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                   >
                     {registerMut.isPending
@@ -436,7 +407,7 @@ export function KeeperProfile() {
                 })}
               </div>
               <p className="text-xs text-muted-foreground">
-                Tiers are earned via trading volume or by registering as a LiquidityKeeper.
+                Tiers are based on verified filled-order volume. Keeper roles are assigned by OrahDEX and do not raise the fee tier.
                 Tier 3 Archon requires 500+ BSV equivalent in volume.
               </p>
             </div>
@@ -521,8 +492,7 @@ export function KeeperProfile() {
               <div>
                 <p className="font-semibold text-purple-200">Relayer role not registered</p>
                 <p className="text-xs mt-1 text-purple-400">
-                  Register as a Relayer Keeper on the Profile tab to receive push notifications
-                  when HTLC settlements change status and start earning bridge fees.
+                  Relayer access is assigned by OrahDEX. Registering or updating this profile does not grant relayer permissions.
                 </p>
               </div>
             </div>

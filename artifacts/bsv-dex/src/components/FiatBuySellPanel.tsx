@@ -3,7 +3,7 @@ import { useRememberedView } from "@/hooks/useRememberedView";
  * FiatBuySellPanel — Custom OrahDEX-themed fiat on/off-ramp panel.
  *
  * Buy mode:  fiat → crypto  (Transak only; destination is the user's wallet)
- * Sell mode: crypto → fiat  (routes to sell URL of best provider)
+ * Sell mode: crypto → fiat  (blocked until a verified pilot covers off-ramp providers)
  *
  * Same two-card layout as the Swap tab. No external iframes.
  */
@@ -21,6 +21,10 @@ import { TransakCheckoutAction } from "@/components/TransakCheckoutAction";
 import { useAppKitAccount, useAppKitNetworkCore } from "@reown/appkit/react";
 import { openReownModal, openReownOnRamp } from "@/lib/reown-appkit";
 import { resolveAssetWalletAddress } from "@/lib/assetWalletAddress";
+import { useTradingReadiness } from "@/hooks/useTradingReadiness";
+import { isFiatSellAvailable } from "@/lib/fiatSellPolicy";
+
+const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
 
@@ -366,7 +370,7 @@ function CoinPicker({ selected, onChange }: { selected: typeof COINS[0]; onChang
 
 export function FiatBuySellPanel() {
   const {
-    address, network, provider: walletProvider,
+    address, network, chainId, provider: walletProvider,
     internalEvmAddress, internalBsvAddress, internalBchAddress,
     internalBtcAddress, internalSolAddress, internalXrpAddress,
     internalLtcAddress, internalDogeAddress,
@@ -395,6 +399,14 @@ export function FiatBuySellPanel() {
 
   const numAmt  = parseFloat(amount) || 0;
   const receive = estimateReceive(numAmt, fiat.code, coin.symbol);
+  const tradingReadinessQuery = useTradingReadiness(`${BASE}/api`, coin.symbol, {
+    walletChainId: network === "evm" ? chainId : null,
+    walletAddress: network === "evm" ? address : null,
+    enabled: mode === "sell",
+  });
+  const fiatSellAvailable = isFiatSellAvailable({
+    spotPilotAllowed: tradingReadinessQuery.data?.spotPilot?.allowed === true,
+  });
 
   const reownTarget = REOWN_ONRAMP_NETWORKS[coin.network] ?? null;
   const reownDestinationAddress = reownTarget?.namespace === "solana"
@@ -434,11 +446,13 @@ export function FiatBuySellPanel() {
   [selectedId]);
   const visibleFeatured = mode === "buy"
     ? FEATURED.filter(provider => provider.id === "transak")
-    : FEATURED.filter(provider => provider.id !== "transak");
+    : fiatSellAvailable
+      ? FEATURED.filter(provider => provider.id !== "transak")
+      : [];
 
   const canLaunch = mode === "buy"
     ? numAmt >= selectedFeatured.minUSD && numAmt <= selectedFeatured.maxUSD
-    : numAmt > 0 && selectedFeatured.sellSupported;
+    : fiatSellAvailable && numAmt > 0 && selectedFeatured.sellSupported;
 
   const selectedAssetWalletAddress = useMemo(() => resolveAssetWalletAddress(coin.symbol, {
     activeAddress: address,
@@ -466,7 +480,7 @@ export function FiatBuySellPanel() {
     selectedId !== "reown" &&
     selectedFeatured.coins.includes(coin.symbol) &&
     selectedFeatured.methods.includes(payMethod) &&
-    (mode === "buy" || selectedFeatured.sellSupported) &&
+    (mode === "buy" || (fiatSellAvailable && selectedFeatured.sellSupported)) &&
     (selectedFeatured.id !== "transak" || hasTransakDestinationAddress);
 
   function selectProvider(id: string) {
@@ -492,6 +506,7 @@ export function FiatBuySellPanel() {
 
   async function handleLaunch() {
     if (mode === "buy" && !FIAT_ONRAMP_EXECUTION_ENABLED) return;
+    if (mode === "sell" && !fiatSellAvailable) return;
     if (selectedId === "reown") {
       if (reownCanContinue) setReownReview(true);
       return;
@@ -564,7 +579,7 @@ export function FiatBuySellPanel() {
   return (
     <div className="flex flex-col gap-2">
       <p className="rounded-xl border border-border/40 bg-muted/20 px-3 py-2 text-[10px] leading-relaxed text-muted-foreground" role="note">
-        Third-party fiat checkout is separate from OrahDEX orderbook readiness and its trading kill switch. Verify the provider, asset, network, destination, and terms before paying.
+        Fiat off-ramp links stay disabled unless the verified trading readiness response explicitly allows this wallet and the route is covered by the owner-only pilot.
       </p>
 
       {/* ── Buy / Sell toggle ── */}
@@ -583,7 +598,11 @@ export function FiatBuySellPanel() {
       </div>
 
       {/* ── Payment method pills ── */}
-      {mode === "buy" && selectedId === "reown" ? (
+      {mode === "sell" && !fiatSellAvailable ? (
+        <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 px-4 py-4 text-center text-sm text-amber-200" role="status" data-testid="status-fiat-sell-unavailable">
+          Fiat selling is disabled. External off-ramp providers are not covered by the verified owner-only pilot; the trading kill switch or environment flags cannot enable this route.
+        </div>
+      ) : mode === "buy" && selectedId === "reown" ? (
         <p className="px-1 text-[10px] text-muted-foreground">
           Reown shows payment methods available for your region and selected asset.
         </p>
@@ -945,7 +964,7 @@ export function FiatBuySellPanel() {
       )}
 
       {/* ── Other providers row ── */}
-      {mode === "sell" && <div className="flex items-center justify-between px-1">
+      {mode === "sell" && fiatSellAvailable && <div className="flex items-center justify-between px-1">
         <span className="text-[10px] text-muted-foreground/50">Also available:</span>
         <div className="flex items-center gap-2">
           {PROVIDERS.filter(p =>
