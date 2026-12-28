@@ -474,6 +474,11 @@ function CoinPicker({ coins, selected, onChange, exclude, compact, onOpen, suppl
                         ? <span className="text-amber-400">Reown list · unverified{hasSymbolCollision(c, coins) ? " · same symbol as another token — check contract" : ""}</span>
                         : <span className="text-muted-foreground/70">Provider catalog · quote comparison, execution gated</span>}
                     </p>
+                    {c.tokenSource === "reown" && (
+                      <p className="text-[10px] text-amber-400/80 leading-tight truncate">
+                        Wallet token · Provider route not verified{c.tokenAddress ? ` · ${c.tokenAddress.slice(0, 6)}…${c.tokenAddress.slice(-4)}` : ""}
+                      </p>
+                    )}
                   </div>
                   {isSelectedCoin(c) && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
                 </button>
@@ -521,7 +526,7 @@ function Countdown({ seconds, onEnd }: { seconds: number; onEnd: () => void }) {
 
 // ─── Step 1: Amount ───────────────────────────────────────────────────────────
 
-function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, forceVenue, onLoadReownCoins, reownCoinsLoading }: {
+function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, forceVenue, onLoadReownCoins, reownCoinsLoading, executionReady }: {
   coins: LeCoin[];
   onContinue: (from: LeCoin, to: LeCoin, amount: string, estimate: Estimate|null) => void;
   initialFrom?: string;
@@ -530,6 +535,7 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
   forceVenue?: string;
   onLoadReownCoins: () => void;
   reownCoinsLoading: boolean;
+  executionReady: boolean;
 }) {
   const [fromCoin, setFromCoin] = useState<LeCoin|null>(null);
   const [toCoin,   setToCoin]   = useState<LeCoin|null>(null);
@@ -538,6 +544,7 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
   const [selectedVenue, setSelectedVenue] = useState<string|null>(null);
   const [estLoading, setEstLoading] = useState(false);
   const [estError,   setEstError]   = useState<string|null>(null);
+  const [quoteOnlyNotice, setQuoteOnlyNotice] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
 
   // ── Smart router state ───────────────────────────────────────────────────
@@ -890,8 +897,13 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
   const rateIdExpiresMs = activeEstimate?.rate_id_expired_at ? parseInt(activeEstimate.rate_id_expired_at) * 1000 : null;
   const rateSecondsLeft = rateIdExpiresMs ? Math.max(0, Math.round((rateIdExpiresMs - Date.now()) / 1000)) : RATE_REFRESH;
 
-  // Require a confirmed live quote before allowing continue — no quote means no venue is ready
-  const canContinue = fromCoin && toCoin && numAmt && numAmt > 0 && estimateValid && !estLoading && !belowMin && !aboveMax;
+  // EX-02: a valid quote is comparison evidence only. Execution
+  // additionally requires the server readiness gate; while gated the
+  // panel is genuinely quote-only and never enters the address /
+  // signing / deposit flow.
+  const hasValidQuote = Boolean(fromCoin && toCoin && numAmt && numAmt > 0 && estimateValid && !estLoading && !belowMin && !aboveMax);
+  const canCreateExchange = hasValidQuote && executionReady;
+  const canContinue = hasValidQuote;
 
   return (
     <div className="flex flex-col gap-2">
@@ -899,7 +911,7 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
       {/* ── You Send card ── */}
       <div className="rounded-2xl bg-secondary/60 border border-border/50 px-4 pt-3 pb-4">
         <div className="flex items-center justify-between mb-2">
-          <span className="text-xs text-muted-foreground">You Send</span>
+          <span className="text-xs text-muted-foreground">{executionReady ? "You Send" : "You would send (quote only)"}</span>
           {fromCoin && (
             <span className="text-xs text-muted-foreground truncate max-w-[140px]">
               {fromCoin.networkName ?? fromCoin.network ?? fromCoin.name}
@@ -999,7 +1011,7 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
       {/* ── You Get card ── */}
       <div className="rounded-2xl bg-secondary/60 border border-border/50 px-4 pt-3 pb-4">
         <div className="flex items-center justify-between mb-2">
-          <span className="text-xs text-muted-foreground">You Get</span>
+          <span className="text-xs text-muted-foreground">{executionReady ? "You Get" : "You would get (quoted)"}</span>
           <div className="flex items-center gap-2">
             {toCoin && (
               <span className="text-xs text-muted-foreground truncate max-w-[120px]">
@@ -1056,12 +1068,12 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
                     )}>
                     <span className={cn("font-semibold shrink-0", VENUE_COLORS[q.venue] ?? "text-muted-foreground")}>{VENUE_LABELS[q.venue] ?? q.venue}</span>
                     <span className="text-muted-foreground truncate">≈{fmtNum(q.output, 6)} {toCoin.symbol}</span>
-                    {isBest && <span className="ml-auto shrink-0 text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-bold">BEST</span>}
+                    {isBest && <span className="ml-auto shrink-0 text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-bold">HIGHEST QUOTED</span>}
                     {isActive && !isBest && <span className="ml-auto shrink-0 text-[9px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-400 font-bold">SELECTED</span>}
                   </button>
                 );
               })}
-              <p className="text-[9px] text-muted-foreground/40 px-1 pt-0.5">Tap a provider to lock your route — default always picks the best rate.</p>
+              <p className="text-[9px] text-muted-foreground/40 px-1 pt-0.5">Select a provider quote for comparison. The highest displayed output is highlighted; execution availability is checked separately.</p>
             </div>
           );
         })()}
@@ -1084,7 +1096,7 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
                   activeEstimate.best_venue === "stealthex"  ? "bg-orange-500/10 border-orange-500/30 text-orange-400" :
                   "bg-violet-500/10 border-violet-500/30 text-violet-400"
                 )}>
-                  {activeQuote?.venue === bestOutputQuote?.venue ? "⚡ Best output · " : "✓ Selected · "}
+                  {activeQuote?.venue === bestOutputQuote?.venue ? "⚡ Highest quoted output · " : "✓ Selected · "}
                   {VENUE_LABELS[activeEstimate.best_venue ?? ""] ?? "OrahRouter"}
                 </span>
               )}
@@ -1106,7 +1118,7 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
           <div className="mt-3 pt-3 border-t border-border/40">
             <div className="flex items-center justify-between gap-2 mb-2">
               <span className="text-[11px] font-semibold text-foreground">Supplier comparison</span>
-              <span className="text-[10px] text-muted-foreground/60">Best output highlighted</span>
+              <span className="text-[10px] text-muted-foreground/60">Highest quoted output highlighted</span>
             </div>
             <div className="flex flex-col gap-1.5">
               {supplierRows.map(({ venue, quote }) => {
@@ -1151,7 +1163,7 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
                       </span>
                       {isBest && canSelect && (
                         <span className="shrink-0 rounded-md bg-emerald-500/10 border border-emerald-500/25 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-400">
-                          Best
+                          Highest quoted
                         </span>
                       )}
                       {!canSelect && (
@@ -1166,7 +1178,7 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
               })}
             </div>
             <p className="mt-2 text-[10px] text-muted-foreground/60">
-              Estimates can change before the exchange order is created.
+              Estimates can change and do not create an exchange order. Quote available for comparison. Provider execution is currently disabled unless readiness above says otherwise.
             </p>
           </div>
         )}
@@ -1180,13 +1192,22 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
             ? "bg-emerald-500/8 border-emerald-500/20 text-emerald-400/70"
             : "bg-blue-500/8 border-blue-500/20 text-blue-400/70"
         )}>
-          {routeSource === "internal" ? <>⚡ Internal OrahDEX liquidity</> : <>🔄 OrahBridge routing</>}
+          {routeSource === "internal" ? <>⚡ Internal route indicated; execution availability not confirmed</> : <>🔄 Bridge route indicated; execution availability not confirmed</>}
         </div>
       )}
 
-      {/* ── Swap button ── */}
+      {/* ── Quote / swap button (EX-01/EX-02) ── */}
+      {quoteOnlyNotice && !executionReady && hasValidQuote && (
+        <p className="text-[11px] leading-relaxed text-amber-300 px-1">
+          Quote available for comparison. Provider execution is currently disabled.
+        </p>
+      )}
         <button type="button" disabled={!canContinue}
-          onClick={() => canContinue && fromCoin && toCoin && onContinue(fromCoin, toCoin, amount, activeEstimate)}
+          onClick={() => {
+            if (!hasValidQuote || !fromCoin || !toCoin) return;
+            if (!canCreateExchange) { setQuoteOnlyNotice(true); return; }
+            onContinue(fromCoin, toCoin, amount, activeEstimate);
+          }}
         className={cn(
           "w-full py-4 rounded-2xl font-bold text-base transition-all flex items-center justify-center gap-2 mt-1",
           canContinue
@@ -1195,11 +1216,11 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
         )}>
         {!fromCoin || !toCoin ? "Select coins" :
          !numAmt             ? "Enter amount" :
-         estLoading          ? <><Loader2 className="w-4 h-4 animate-spin" /> Finding best rate…</> :
+         estLoading          ? <><Loader2 className="w-4 h-4 animate-spin" /> Finding quotes…</> :
          estError            ? (estError.length < 48 ? estError : "No route available") :
          belowMin            ? `Below minimum (${fmtNum(minAmt)} ${fromCoin.symbol})` :
          aboveMax            ? `Above maximum (${fmtNum(maxAmt, 7)} ${fromCoin.symbol})` :
-         estimateValid       ? "Swap" :
+         estimateValid       ? (executionReady ? "Review swap" : "Review quote (execution unavailable)") :
                                "Enter amount"}
       </button>
     </div>
@@ -1280,7 +1301,7 @@ function StepAddress({ fromCoin, toCoin, amount, estimate, onBack, onContinue, w
         {estimate?.rate_id && (
           <div className="flex items-center gap-1.5 pt-1">
             <Lock className="w-3 h-3 text-emerald-400" />
-            <p className="text-xs text-emerald-400">Fixed rate locked in</p>
+            <p className="text-xs text-emerald-400">Fixed-rate quote reference available. Final rate and execution remain subject to provider confirmation.</p>
           </div>
         )}
       </div>
@@ -1356,7 +1377,7 @@ function StepAddress({ fromCoin, toCoin, amount, estimate, onBack, onContinue, w
       <button type="button" disabled={!addrOk || !extraOk || !refundOk || !minReceivedOk || creating}
         onClick={() => onContinue(address.trim(), extraId.trim(), refund.trim(), minReceived.trim())}
         className="w-full py-4 rounded-xl font-bold text-base transition-all bg-primary text-primary-foreground disabled:bg-muted/60 disabled:text-muted-foreground/60 disabled:cursor-not-allowed">
-        Provider swap unavailable — venue closed
+        {creating ? "Creating provider swap…" : "Create provider swap"}
       </button>
     </div>
   );
@@ -1910,7 +1931,7 @@ function StepDeposit({ order, fromCoin, toCoin, onBack, onReset }: {
           {sendState === "confirming" && (
             <button type="button" disabled
               className="w-full py-3 rounded-xl bg-muted/60 text-muted-foreground font-bold text-sm flex items-center justify-center gap-2 cursor-not-allowed">
-              <Loader2 className="w-4 h-4 animate-spin" /> Waiting for Base confirmation…
+              <Loader2 className="w-4 h-4 animate-spin" /> Waiting for confirmation on the selected network…
             </button>
           )}
 
@@ -1938,7 +1959,7 @@ function StepDeposit({ order, fromCoin, toCoin, onBack, onReset }: {
             <div className="rounded-xl bg-yellow-500/10 border border-yellow-500/30 p-3 space-y-2">
               <div className="flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 text-yellow-400 shrink-0" />
-                <p className="text-sm font-semibold text-yellow-200">Not confirmed on Base</p>
+                <p className="text-sm font-semibold text-yellow-200">Transaction confirmation not verified</p>
               </div>
               <p className="text-xs text-yellow-100/80">{sendError}</p>
               {txHash && (
@@ -1989,7 +2010,7 @@ function StepDeposit({ order, fromCoin, toCoin, onBack, onReset }: {
                 if (sendInsufficientToken) void refreshWalletTokenBalance();
               }}
                 className="text-xs text-muted-foreground hover:text-foreground underline transition-colors">
-                {sendInsufficientToken ? "Refresh balance after adding VVV" : "Retry after checking wallet status"}
+                {sendInsufficientToken ? "Refresh token balance before retrying" : "Retry after checking wallet status"}
               </button>
               {sendInsufficientToken && (
                 <button type="button" onClick={onReset}
@@ -2086,6 +2107,7 @@ function HistoryView({ onClose }: { onClose: () => void }) {
   const [expanded,     setExpanded]     = useState<string | null>(null);
   const [liveStatus,   setLiveStatus]   = useState<Record<string, any>>({});
   const [fetching,     setFetching]     = useState<Set<string>>(new Set());
+  const [refreshedAt,  setRefreshedAt]  = useState<Record<string, number>>({});
   const [confirmClear, setConfirmClear] = useState(false);
 
   // Refs so callbacks always see current values without recreating
@@ -2133,6 +2155,7 @@ function HistoryView({ onClose }: { onClose: () => void }) {
       if (r.ok && d.transaction_id) {
         const status = d.status ?? d.intent_state ?? entry.status;
         setLiveStatus(prev => ({ ...prev, [id]: { ...d, status } }));
+        setRefreshedAt(prev => ({ ...prev, [id]: Date.now() }));
         setEntries(prev => {
           const updated = prev.map(e => e.transaction_id === id ? { ...e, status } : e);
           saveHistory(updated);
@@ -2157,7 +2180,7 @@ function HistoryView({ onClose }: { onClose: () => void }) {
         <History className="w-8 h-8" />
         <p className="text-sm">No swap history yet</p>
         <button type="button" onClick={onClose} className="text-xs text-emerald-400 hover:text-emerald-300 transition-colors mt-1">
-          Start a swap →
+          Browse swap quotes →
         </button>
       </div>
     );
@@ -2259,6 +2282,13 @@ function HistoryView({ onClose }: { onClose: () => void }) {
                     </button>
                   )}
                 </div>
+
+                <p className="text-[10px] text-muted-foreground/70">
+                  {refreshedAt[entry.transaction_id]
+                    ? `Status last refreshed ${new Date(refreshedAt[entry.transaction_id]).toLocaleString()} via sign-to-refresh.`
+                    : "Status not refreshed this session — shown status may be stale. Refresh is manual sign-to-refresh only; no live polling."}
+                </p>
+
 
                 {/* Deposit address — FE-R07 fresh owner/status/expiry only */}
                 {(() => {
@@ -2384,6 +2414,17 @@ export function LetsExchangePanel({
   const [creating,   setCreating]   = useState(false);
   const [createError, setCreateError] = useState<string|null>(null);
   const [order,      setOrder]      = useState<OrderResult|null>(null);
+  // EX-02: execution readiness from the server, fail-closed until the
+  // pairs endpoint explicitly reports executionEnabled. Quote display
+  // never implies execution readiness.
+  const [executionReady, setExecutionReady] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    void checkProviderSwapReadiness((url, init) => fetch(url, init), API)
+      .then(r => { if (!cancelled) setExecutionReady(r.ready); })
+      .catch(() => { if (!cancelled) setExecutionReady(false); });
+    return () => { cancelled = true; };
+  }, []);
 
   const loadReownCoins = useCallback(() => {
     if (reownCoinsLoadStarted.current) return;
@@ -2669,9 +2710,14 @@ export function LetsExchangePanel({
         <div className="flex items-center gap-2">
           {/* Wallet connection status */}
           {walletAddress ? (
-            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-500/15 border border-emerald-500/25 text-[11px] text-emerald-400 font-semibold">
-              <Wallet className="w-3 h-3" />
-              {walletAddress.slice(0, 6)}…{walletAddress.slice(-4)}
+            <div className="flex flex-col items-end gap-0.5">
+              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-500/15 border border-emerald-500/25 text-[11px] text-emerald-400 font-semibold">
+                <Wallet className="w-3 h-3" />
+                {walletAddress.slice(0, 6)}…{walletAddress.slice(-4)}
+              </div>
+              <span className="text-[9px] text-muted-foreground/70">
+                {executionReady ? "Wallet connected" : "Wallet connected; execution remains disabled"}
+              </span>
             </div>
           ) : onConnectWallet ? (
             <button
@@ -2691,7 +2737,9 @@ export function LetsExchangePanel({
           <>
             <div className="mb-4 rounded-xl bg-amber-500/10 border border-amber-500/30 p-3 text-xs text-amber-300 flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>Provider swap execution is gated OFF — quote comparison only; no signature and no deposit address while disabled. Reown swap token pairs are listed here by chain + contract for search and balance checks; Reown-listed tokens are unverified and get no quote until a verified provider route binds that exact contract. A8 is not provider-listed, so ETH ⇄ A8 has no provider liquidity here — use the Trade tab A8/ETH orderbook (pilot restrictions apply). LetsExchange ceased operations on 1 Oct 2026 and is closed — not a live venue. Existing-order status remains available via sign-to-refresh. {PROVIDER_SWAP_DISCLOSURE}</span>
+              <span>{executionReady
+                ? "Provider swap execution is enabled for allowlisted routes only; readiness is rechecked before any signature. "
+                : "Provider swap execution is gated OFF — quote comparison only; no signature and no deposit address while disabled. "} Reown swap token pairs are listed here by chain + contract for search and balance checks; Reown-listed tokens are unverified and get no quote until a verified provider route binds that exact contract. A8 is not provider-listed, so ETH ⇄ A8 has no provider liquidity here — use the Trade tab A8/ETH orderbook (pilot restrictions apply). LetsExchange ceased operations on 1 Oct 2026 and is closed — not a live venue. Existing-order status remains available via sign-to-refresh. {PROVIDER_SWAP_DISCLOSURE}</span>
             </div>
             {createError && (
               <div className="mb-4 rounded-xl bg-red-500/10 border border-red-500/30 p-3 text-xs text-red-400 flex items-start gap-2">
@@ -2705,7 +2753,7 @@ export function LetsExchangePanel({
               </div>
             )}
 
-            {step === 1 && <StepAmount coins={coins} onContinue={handleAmountContinue} initialFrom={initialFrom} initialTo={initialTo} walletAddress={walletAddress} forceVenue={forceVenue} onLoadReownCoins={loadReownCoins} reownCoinsLoading={reownCoinsLoading} />}
+            {step === 1 && <StepAmount coins={coins} onContinue={handleAmountContinue} initialFrom={initialFrom} initialTo={initialTo} walletAddress={walletAddress} forceVenue={forceVenue} onLoadReownCoins={loadReownCoins} reownCoinsLoading={reownCoinsLoading} executionReady={executionReady} />}
             {step === 2 && fromCoin && toCoin && (
               <StepAddress key={`${fromCoin.symbol}-${toCoin.symbol}-${ownerIdentity}`}
                 fromCoin={fromCoin} toCoin={toCoin} amount={sendAmount} estimate={estimate}
