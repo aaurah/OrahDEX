@@ -6,7 +6,7 @@ import { spotGateDecision, classifySpotRoute } from "../src/lib/spotTradingFlags
 const wallet = "0x" + "a".repeat(40);
 const rHash = "b".repeat(64);
 const input = { wallet, rHash, amountSat: 12345 };
-function harness({ env = { DEPOSIT_CREDITING_ENABLED: "true" }, status = "pending", failCredit = false, failMark = false, killAfterCredit = false } = {}) {
+function harness({ env = { DEPOSIT_CREDITING_ENABLED: "true", TRADING_KILL_SWITCH: "false" }, status = "pending", failCredit = false, failMark = false, killAfterCredit = false } = {}) {
   let committed = { status, credits: 0 }, draft, queue = Promise.resolve(), count = 0;
   return {
     state: () => committed, connections: () => count,
@@ -55,7 +55,7 @@ test("GET invoice status is read-only and claims are gated on both mount spellin
   }
 });
 test("claim is rejected before connection with absent flag or kill switch", async () => {
-  for (const env of [{}, { DEPOSIT_CREDITING_ENABLED: "true", TRADING_KILL_SWITCH: "true" }]) {
+  for (const env of [{}, { DEPOSIT_CREDITING_ENABLED: "true", TRADING_KILL_SWITCH: "false", TRADING_KILL_SWITCH: "true" }]) {
     const h = harness({ env });
     const result = await claimLightningInvoice(h.deps, input);
     assert.equal(result.status, 503); assert.equal(h.connections(), 0); assert.equal(h.state().credits, 0);
