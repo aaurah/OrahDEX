@@ -758,7 +758,7 @@ test("public health reports real worker states and does not call an empty regist
   assert.match(src, /getHealthReport\(\)\.map/);
   assert.doesNotMatch(src, /getAiProviderHealth/);
   assert.match(src, /services\.length === 0[\s\S]*?"unknown"/);
-  assert.match(src, /status,\s*uptime:[\s\S]*services,\s*alerts/);
+  assert.match(src, /status,\s*build: buildIdentity\(process\.env\),\s*uptime:[\s\S]*services,\s*alerts/);
   assert.match(monitorSrc, /if \(!e\.lastRunAt\)[\s\S]*?status = "starting"/);
   assert.doesNotMatch(src, /anyCriticalDead/);
 });

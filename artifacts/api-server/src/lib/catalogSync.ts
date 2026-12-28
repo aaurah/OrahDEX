@@ -15,6 +15,7 @@ const INSERT_CHUNK = 25000;
 let syncRunning = false;
 let lastSyncAt: number | null = null;
 let lastSyncStats: { coins: number; pairs: number; ms: number } | null = null;
+let lastSyncError: string | null = null;
 
 async function ensureTables(): Promise<void> {
   await pool.query(`CREATE TABLE IF NOT EXISTS coin_catalog (
@@ -142,9 +143,13 @@ export async function triggerCatalogSync(): Promise<void> {
     if (params.length) { await pool.query(`INSERT INTO pair_matrix (base, quote) VALUES ${params.join(",")} ON CONFLICT DO NOTHING`, args); pairs += params.length; }
 
     lastSyncAt = Date.now();
+    lastSyncError = null;
     lastSyncStats = { coins: coins.length, pairs, ms: Date.now() - t0 };
     logger.info(lastSyncStats, "catalog sync: complete");
   } catch (e) {
+    // Sanitised reason only (no provider payload/keys) so /catalog/stats
+    // can explain an empty catalog instead of presenting a fake zero.
+    lastSyncError = String((e as Error)?.message ?? e).slice(0, 200);
     logger.error({ err: e }, "catalog sync: failed");
   } finally {
     syncRunning = false;
@@ -152,7 +157,7 @@ export async function triggerCatalogSync(): Promise<void> {
 }
 
 export function getCatalogStatus() {
-  return { running: syncRunning, lastSyncAt, lastSyncStats };
+  return { running: syncRunning, lastSyncAt, lastSyncStats, lastSyncError };
 }
 
 // Boot: grace 30 s (let LE warm up), then sync; repeat every 6 h

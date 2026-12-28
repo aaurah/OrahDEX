@@ -29,7 +29,10 @@ test("pilot admission requires distinct counterparties and serialized aggregate 
   assert.match(retry, /formatUnits\(event\.grossQuoteAmount, 18\)[\s\S]*?: null/);
   assert.match(recovery, /total=\$7/);
   assert.match(readiness, /aggregateHeadroom/);
-  assert.match(readiness, /id LIKE 'evm-recovered:%'/);
+  // Audit-gap fix: readiness mirrors admission — recovered rows valued
+  // filled*price, unknown only with neither total nor price.
+  assert.match(readiness, /COALESCE\(total::numeric, filled_quantity::numeric \* price::numeric\)/);
+  assert.match(readiness, /aggregate_prior_unknown_rows/);
   assert.match(readiness, /snapshotOnly: true/);
 });
 

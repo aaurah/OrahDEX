@@ -74,3 +74,11 @@ secrets to avoid confusion; the relayer key secret
   may stay; they only restrict.
 - Widening (more pairs/users, higher caps, deposits, withdrawals) is a
   separate reviewed change after pilot evidence, never a flag flip.
+
+## Deployed build identity (audit gap, 29 Dec 2026)
+
+Set `BUILD_COMMIT_SHA` (public commit SHA only, never a secret) in the
+production environment at publish time. Verify after publish:
+`GET /api/version` and `GET /api/health` must report `build.commit`
+equal to the approved Main commit; `build.configured=false` means the
+deployed revision is unproven and the publish must not be called verified.

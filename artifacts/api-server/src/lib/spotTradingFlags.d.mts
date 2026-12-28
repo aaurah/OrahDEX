@@ -21,7 +21,7 @@ export function spotGateDecision(
   env?: Record<string, string | undefined>,
 ): SpotGateDecision;
 export function spotReadinessStatus(env?: Record<string, string | undefined>): {
-  killSwitch: { env: string; active: boolean; ambiguous: boolean };
+  killSwitch: { env: string; active: boolean; ambiguous: boolean; explicit: boolean; warning: string | null };
   capabilities: Record<string, { env: string; flagEnabled: boolean; allowed: boolean; code: string | null }>;
   limits: Record<string, unknown>;
   note: string;

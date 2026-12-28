@@ -6,6 +6,7 @@ import { Router, type IRouter } from "express";
 import { pool } from "@workspace/db";
 import { getCachedLEPrices, fetchLEKeyPricesIfNeeded } from "../lib/lePriceCache.js";
 import { getCatalogStatus, triggerCatalogSync } from "../lib/catalogSync.js";
+import { catalogStats } from "../lib/auditGaps.mjs";
 
 const router: IRouter = Router();
 
@@ -15,7 +16,7 @@ router.get("/catalog/stats", async (_req, res) => {
       pool.query(`SELECT COUNT(*)::int AS n FROM coin_catalog`),
       pool.query(`SELECT COUNT(*)::int AS n FROM pair_matrix`),
     ]);
-    res.json({ coins: c.rows[0].n, pairs: p.rows[0].n, ...getCatalogStatus() });
+    res.json(catalogStats({ coins: c.rows[0].n, pairs: p.rows[0].n, ...getCatalogStatus() }));
   } catch { res.status(500).json({ error: "stats failed" }); }
 });
 
