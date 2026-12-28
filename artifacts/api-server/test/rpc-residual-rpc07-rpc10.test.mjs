@@ -458,3 +458,54 @@ test("RPC-09 cascadeHttp shares attestation, circuits and size bound", async () 
   );
   void cascadeRpc;
 });
+
+test("CodeQL endpoint key: opaque ID, rotation re-probes, key material never stored", async () => {
+  // Source guard: endpoint identity (may embed an API key) is never
+  // hashed at all — no fast hash, no HMAC sink for CodeQL to flag.
+  const source = read("../src/lib/rpcCascade.mjs");
+  assert.equal(source.includes("createHash"), false);
+  assert.equal(source.includes("createHmac"), false);
+  assert.match(source, /endpointIds\.get\(identity\)/);
+
+  let probes = 0;
+  const events = [];
+  const { cascadeRpc, attestedUntil, quarantined } = createRpcCascade({
+    attestationTtlMs: 60_000,
+    onEvent: (e) => events.push(e),
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      if (body.method === "eth_chainId") {
+        probes++;
+        return jsonResponse({ jsonrpc: "2.0", id: body.id, result: "0x1" });
+      }
+      return jsonResponse({ jsonrpc: "2.0", id: body.id, result: "0x10" });
+    },
+  });
+  const secretA = "test-key-material-alpha";
+  const secretB = "test-key-material-beta";
+  const providerA = [{ name: "alchemy", url: `https://eth.example/v2/${secretA}` }];
+  const providerB = [{ name: "alchemy", url: `https://eth.example/v2/${secretB}` }];
+
+  await cascadeRpc("1", providerA, req("eth_blockNumber"), { expectedChainId: 1 });
+  assert.equal(probes, 1);
+  // Same endpoint within TTL: attestation reused, no re-probe.
+  await cascadeRpc("1", providerA, req("eth_blockNumber"), { expectedChainId: 1 });
+  assert.equal(probes, 1);
+  // Rotated endpoint URL (new embedded key): prior attestation must not
+  // carry over — the new endpoint is probed again.
+  await cascadeRpc("1", providerB, req("eth_blockNumber"), { expectedChainId: 1 });
+  assert.equal(probes, 2);
+
+  // Stored keys are opaque sequential IDs and contain neither the
+  // endpoint host nor the embedded key material; events stay log-safe.
+  const stored = [...attestedUntil.keys(), ...quarantined];
+  assert.equal(stored.length, 2);
+  for (const key of stored) {
+    assert.match(key, /^1:alchemy:\d+$/);
+    assert.equal(key.includes(secretA), false);
+    assert.equal(key.includes(secretB), false);
+    assert.equal(key.includes("eth.example"), false);
+  }
+  assert.equal(JSON.stringify(events).includes(secretA), false);
+  assert.equal(JSON.stringify(events).includes(secretB), false);
+});
