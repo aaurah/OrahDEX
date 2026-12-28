@@ -620,7 +620,8 @@ export async function fetchReownSwapCoins(chainIds?: readonly number[]): Promise
             typeof token.address === "string" &&
             Number.isInteger(token.decimals) &&
             token.decimals >= 0 && token.decimals <= 36 &&
-            new RegExp(`^eip155:${network.chainId}:0x[0-9a-fA-F]{40}$`).test(token.address),
+            token.address.startsWith(`eip155:${network.chainId}:0x`) &&
+            /^0x[0-9a-fA-F]{40}$/.test(token.address.slice(`eip155:${network.chainId}:`.length)),
           )
           .map(token => ({
             symbol: token.symbol.trim().toUpperCase(),
