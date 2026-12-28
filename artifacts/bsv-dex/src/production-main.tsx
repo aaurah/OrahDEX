@@ -20,8 +20,10 @@ migrateStaleDerivedAddresses();
 const root = createRoot(document.getElementById("root")!);
 
 root.render(
-  // reconnectOnMount false: no silent wallet session restore on refresh,
-  // which on iOS triggers the wallet app universal-link popup untapped.
+  // reconnectOnMount false: wagmi must not blindly reconnect on refresh
+  // (iOS wallet universal-link popup untapped). Valid sessions are restored
+  // silently via restoreWalletSessionSilently(), which only reconnects
+  // already-authorized connectors and never creates a pairing/deeplink.
   createElement(WagmiProvider, { config: wagmiAdapter.wagmiConfig, reconnectOnMount: false },
     createElement(App)
   )

@@ -398,7 +398,16 @@ function Router() {
   useEffect(() => {
     let unsub: (() => void) | undefined;
 
-    import("@/lib/reown-appkit").then(({ subscribeReownAccount }) => {
+    import("@/lib/reown-appkit").then(async ({ subscribeReownAccount, restoreWalletSessionSilently }) => {
+      // After refresh, silently restore a still-valid Reown session before
+      // subscribing: subscribing first fires a disconnected callback that
+      // would clear the persisted wallet. Restore only runs when the user
+      // was connected via Reown (an intentional disconnect clears that),
+      // and only reconnects already-authorized connectors, so no wallet
+      // app popup/deeplink occurs on load.
+      if (useWalletStore.getState().provider === "reown") {
+        await restoreWalletSessionSilently().catch(() => false);
+      }
       unsub = subscribeReownAccount((address, chainId, isSocialOrEmail) => {
         if (address) {
           const { provider, address: storedAddress } = useWalletStore.getState();
