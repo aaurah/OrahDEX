@@ -2,6 +2,20 @@ import { formatUnits, parseUnits } from "./money.js";
 
 const SCALE = 10n ** 18n;
 
+/**
+ * Dust remainder threshold: 0.00000001 base units (the minimum order
+ * size). A partial fill can leave a sub-minimum remainder (e.g.
+ * 1.013196e-12 A8 after the 2026-12-28 pilot fill) that can never
+ * match again. Such remainders stay escrow-backed and cancellable by
+ * their maker for an exact refund — they are only excluded from the
+ * displayed book and from matching, never written off or swept.
+ */
+export const DUST_REMAINDER_RAW = 10n ** 10n; // 1e-8 at 18 decimals
+
+export function isDustRemainderRaw(quantityRaw: bigint): boolean {
+  return quantityRaw > 0n && quantityRaw < DUST_REMAINDER_RAW;
+}
+
 function expandOrderDecimal(value: string | number): string {
   const input = String(value).trim();
   const match = /^([+-]?)(\d+)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(input);
@@ -52,6 +66,9 @@ export function aggregateExactOrderbookLevels(
     try {
       const price = orderDecimal(row.price ?? "");
       const quantity = orderDecimal(row.remainingQuantity);
+      // Sub-minimum dust remainders are not matchable liquidity; keep
+      // them out of the displayed book (funds stay escrowed/cancellable).
+      if (isDustRemainderRaw(parseUnits(quantity, 18))) continue;
       const levels = row.side === "buy" ? bidAmounts : askAmounts;
       levels.set(price, (levels.get(price) ?? 0n) + parseUnits(quantity, 18));
     } catch {
