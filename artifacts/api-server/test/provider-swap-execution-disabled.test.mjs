@@ -6,7 +6,6 @@ test("provider execution handlers refuse before provider, DB or nonce work", asy
   const cases = [
     ["../src/routes/swap.ts", await readFile(new URL("../src/routes/swap.ts", import.meta.url), "utf8"), 'router.post("/swap/execute"', "leRequest(\"/v1/transaction\", \"POST\""],
     ["../src/routes/buy.ts", await readFile(new URL("../src/routes/buy.ts", import.meta.url), "utf8"), 'router.post("/buy/execute"', "leRequest(\"/v1/transaction\", \"POST\""],
-    ["../src/routes/letsexchange.ts", await readFile(new URL("../src/routes/letsexchange.ts", import.meta.url), "utf8"), 'router.post("/letsexchange/exchange"', "createCNExchange({"],
     ["../src/routes/externalSwap.ts", await readFile(new URL("../src/routes/externalSwap.ts", import.meta.url), "utf8"), 'router.post("/external-swap/execute"', null],
   ];
   for (const [path, source, route, laterWork] of cases) {
@@ -22,6 +21,20 @@ test("provider execution handlers refuse before provider, DB or nonce work", asy
       assert.doesNotMatch(handler, /leRequest|create(?:CN|Ss|SX|Changelly).*Exchange|db\.|recordConsumed/);
     }
   }
+
+  // Journal-wired exchange handler: gate decision is taken first and passed
+  // into executeProviderSwapIntent (which makes zero store/provider calls
+  // while closed — proven behaviourally in provider-swap-journal.test.mjs).
+  // No venue create call or auto-fallback loop remains in the route itself.
+  const le = await readFile(new URL("../src/routes/letsexchange.ts", import.meta.url), "utf8");
+  const routeAt = le.indexOf('router.post("/letsexchange/exchange"');
+  assert.ok(routeAt >= 0);
+  const handler = le.slice(routeAt, le.indexOf('router.get("/letsexchange/intent-status"', routeAt));
+  assert.match(handler, /providerSwapExecutionDecision\(process\.env\)/);
+  assert.match(handler, /executeProviderSwapIntent\(\{\s*gate: providerDecision,/);
+  assert.ok(handler.indexOf("providerSwapExecutionDecision(process.env)") < handler.indexOf("executeProviderSwapIntent"));
+  assert.doesNotMatch(handler, /create(?:CN|Ss|SX|Changelly).*Exchange|leRequest\("\/v1\/transaction", "POST"|VENUE_PRIORITY|orderedVenues/);
+  assert.match(handler, /orderCreated: result\.orderCreated/);
 });
 
 test("preview proxy returns disabled decision instead of forwarding execution", async () => {

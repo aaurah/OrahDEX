@@ -179,7 +179,7 @@ export async function createChangellyExchange(args: {
   address:         string;
   extraId?:        string;
   refundAddress?:  string;
-}): Promise<{ ok: true; exchange: ChangellyExchange } | { ok: false; error: string }> {
+}): Promise<{ ok: true; exchange: ChangellyExchange } | { ok: false; error: string; status?: number }> {
   const params: Record<string, unknown> = {
     from:    args.from.toLowerCase(),
     to:      args.to.toLowerCase(),
@@ -195,7 +195,7 @@ export async function createChangellyExchange(args: {
     const errObj = (d as Record<string, unknown>)?.error as Record<string, unknown> | undefined;
     const msg = (errObj?.message as string) ?? `Changelly HTTP ${status}`;
     logger.error({ msg, from: args.from, to: args.to }, "Changelly: createChangellyExchange failed");
-    return { ok: false, error: msg };
+    return { ok: false, error: msg, status };
   }
 
   const result = extractResult(data);

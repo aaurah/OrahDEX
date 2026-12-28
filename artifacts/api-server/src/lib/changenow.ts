@@ -188,7 +188,7 @@ export async function createCNExchange(args: {
   extraId?:       string;
   refundAddress?: string;
   rateId?:        string;
-}): Promise<{ ok: true; exchange: CnExchange } | { ok: false; error: string }> {
+}): Promise<{ ok: true; exchange: CnExchange } | { ok: false; error: string; status?: number }> {
   const body: Record<string, unknown> = {
     fromCurrency:    args.from.toLowerCase(),
     toCurrency:      args.to.toLowerCase(),
@@ -205,7 +205,7 @@ export async function createCNExchange(args: {
     const d = data as Record<string, unknown> | null;
     const msg = (d?.message as string) ?? (d?.error as string) ?? `ChangeNOW HTTP ${status}`;
     logger.error({ msg, from: args.from, to: args.to }, "ChangeNOW: createCNExchange failed");
-    return { ok: false, error: msg };
+    return { ok: false, error: msg, status };
   }
 
   const d = data as Record<string, unknown>;

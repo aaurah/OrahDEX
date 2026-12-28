@@ -230,15 +230,28 @@ export function normalizeSpotPath(path) {
 
 /**
  * Public provider execution has no env re-enable. The validated core
- * (providerSwapExecution.mjs: supported coin+network registry, refund/
- * recipient checks, quote expiry, idempotent intent state machine) is
- * implemented and mock-tested, but live creation stays closed until a
- * durable intent journal (schema migration), verified provider keys in
- * production secrets, and a re-audit land in a follow-up change that
- * flips this decision. Kill switch therefore also halts provider swap
- * creation: this decision is closed in every flag state.
+ * (providerSwapExecution.mjs) plus durable intent journal and single-venue
+ * adapters (providerSwapJournal.mjs, additive provider_swap_intents
+ * migration) are implemented and mock-tested, but live creation stays
+ * closed until the migration is published with schema review, provider
+ * keys are verified present in production secrets (names only), a
+ * re-audit passes and a tiny live provider swap is proven — a follow-up
+ * change flips this decision. That flip must first journal-wire or delete
+ * the latent sibling execute handlers (/swap/execute, /buy/execute), which
+ * still contain pre-journal provider creation behind this same gate.
+ * The kill switch is reported distinctly and
+ * also halts provider swap creation: closed in every flag state.
  */
-export function providerSwapExecutionDecision() {
+export function providerSwapExecutionDecision(env = {}) {
+  if (spotKillSwitchActive(env)) {
+    return {
+      allowed: false,
+      code: "SPOT_KILL_SWITCH_ACTIVE",
+      error: "The spot trading kill switch is active. Provider swap creation is halted.",
+      orderCreated: false,
+      retrySafe: true,
+    };
+  }
   return {
     allowed: false,
     code: "PROVIDER_SWAP_EXECUTION_DISABLED",

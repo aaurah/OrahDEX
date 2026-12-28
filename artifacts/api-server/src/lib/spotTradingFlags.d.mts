@@ -67,7 +67,7 @@ export function planExecutionCappedFill(
   headroomNotional: string;
 };
 export function spotPilotDecision(env?: Record<string, string | undefined>): { allowed: boolean; code: string | null; error: string | null };
-export function providerSwapExecutionDecision(): {
+export function providerSwapExecutionDecision(env?: Record<string, string | undefined>): {
   allowed: boolean;
   code: string;
   error: string;

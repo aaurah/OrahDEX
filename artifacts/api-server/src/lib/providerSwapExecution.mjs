@@ -166,9 +166,25 @@ export async function createProviderSwap({ gate, store, provider, request, now =
     coinTo: value.coinTo, networkTo: value.networkTo, amount: value.amount,
     recipient: value.recipient, refundAddress: value.refundAddress,
     estimatedOutput: value.estimatedOutput, minReceived: value.minReceived,
+    quoteExpiresAt: value.quoteExpiresAt,
     providerId: null, depositAddress: null, createdAt: now,
   };
-  await store.put(intent); // journal BEFORE the provider call
+  try {
+    await store.put(intent); // journal BEFORE the provider call
+  } catch (err) {
+    // Concurrent duplicate lost the atomic insert race: return the winner's
+    // recorded intent instead of calling the provider a second time.
+    const winner = await store.get(value.idempotencyKey);
+    if (!winner) throw err;
+    if (winner.fingerprint !== value.fingerprint) {
+      return {
+        ok: false, status: 409, code: "PROVIDER_SWAP_IDEMPOTENCY_CONFLICT",
+        error: "Idempotency key was already used for a different swap.",
+        orderCreated: winner.state === "created", retrySafe: false, intent: winner,
+      };
+    }
+    return { ok: true, status: 200, code: null, error: null, orderCreated: winner.state === "created", retrySafe: false, intent: winner, duplicate: true };
+  }
 
   try {
     const created = await provider.create(value);

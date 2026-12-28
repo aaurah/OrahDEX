@@ -138,7 +138,7 @@ export async function createSXExchange(args: {
   extraId?:           string;
   providerTickerFrom?: string;
   providerTickerTo?:   string;
-}): Promise<{ ok: true; exchange: SxExchange } | { ok: false; error: string }> {
+}): Promise<{ ok: true; exchange: SxExchange } | { ok: false; error: string; status?: number }> {
   const body: Record<string, unknown> = {
     currency_from: args.providerTickerFrom?.trim().toLowerCase() || args.from.toLowerCase(),
     currency_to:   args.providerTickerTo?.trim().toLowerCase() || args.to.toLowerCase(),
@@ -153,7 +153,7 @@ export async function createSXExchange(args: {
     const errObj = (d as Record<string, unknown>)?.err as Record<string, unknown> | undefined;
     const msg = (errObj?.details as string) ?? (d?.message as string) ?? `StealthEX HTTP ${status}`;
     logger.error({ msg, from: args.from, to: args.to }, "StealthEX: createSXExchange failed");
-    return { ok: false, error: msg };
+    return { ok: false, error: msg, status };
   }
 
   const d = data as Record<string, unknown>;
