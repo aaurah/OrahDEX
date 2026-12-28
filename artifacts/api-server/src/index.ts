@@ -1,4 +1,5 @@
 import http from "node:http";
+import { isProbeRoot, startingBody } from "./lib/healthProbe.mjs";
 
 // ── Critical env-var validation (fail fast before HTTP server starts) ────────
 const REQUIRED_VARS: Array<{ name: string; fatal: boolean }> = [
@@ -84,9 +85,20 @@ process.on("unhandledRejection", (reason: unknown) => {
 ─ */
 type RequestHandler = http.RequestListener;
 
-let currentHandler: RequestHandler = (_req, res) => {
-  res.writeHead(503, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-  res.end(JSON.stringify({ ok: false, status: "starting" }));
+let currentHandler: RequestHandler = (req, res) => {
+  // Replit probes the bare service roots (/, /api, /v1, /docs, /rpc) on
+  // every publish; all of them return 200 once Express loads. Answer those
+  // exact roots with liveness-only "starting, ready:false" so publish logs
+  // stop showing healthcheck failures, while readiness (/api/healthz,
+  // /api/ping) and every real API/trading route stay truthful 503 until
+  // the fully loaded app takes over.
+  const probeRoot = isProbeRoot(req.method, req.url);
+  res.writeHead(probeRoot ? 200 : 503, {
+    "Content-Type": "application/json",
+    "Cache-Control": "no-store",
+    ...(probeRoot ? {} : { "Retry-After": "5" }),
+  });
+  res.end(startingBody());
 };
 
 const server = http.createServer((req, res) => currentHandler(req, res));

@@ -118,6 +118,15 @@ test("frontend serves explicit readiness and blocks API traffic while the superv
     await until(asyncReady, 3_000);
     assert.equal((await get("/ready")).status, 503);
     assert.equal((await get("/api/ping")).status, 503);
+    // Publish healthcheck roots: liveness-only 200 "starting, ready:false"
+    // while the API boots — never a 500, never claimed ready.
+    for (const root of ["/api", "/api/", "/v1", "/docs", "/rpc"]) {
+      const probe = await get(root);
+      assert.equal(probe.status, 200, root);
+      assert.deepEqual(await probe.json(), { ok: false, status: "starting", ready: false });
+    }
+    assert.equal((await get("/api/healthz")).status, 503, "readiness stays truthful");
+    assert.equal((await get("/api/orders")).status, 503, "trading routes stay blocked");
     assert.equal((await (await get("/health")).json()).apiReady, false);
     child.send({ type: "api-readiness", ready: true });
     await delay(40);
@@ -164,5 +173,55 @@ test("managed production entry point supervises its API child with production me
     const pid = manager.pid;
     manager.stop();
     await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } });
+  }
+});
+
+test("supervised entry binds the public port immediately: probe roots 200-starting, readiness/trading 503 until real ping", async () => {
+  const { mkdtemp, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const dir = await mkdtemp(`${tmpdir()}/orahdex-health-`);
+  const entry = `${dir}/slow-api.mjs`;
+  await writeFile(entry, `
+    import http from "node:http";
+    setTimeout(() => {
+      http.createServer((req, res) => {
+        if (req.url === "/api/ping") { res.writeHead(204); res.end(); return; }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ real: true, url: req.url, forwardedFor: req.headers["x-forwarded-for"] ?? null }));
+      }).listen(Number(process.env.PORT), "127.0.0.1");
+    }, 600);
+  `);
+  const target = await port();
+  const manager = runSupervisedApi({
+    entryFile: entry,
+    env: { PORT: String(target) },
+    options: { intervalMs: 35, timeoutMs: 30, startupMs: 5_000, failureLimit: 2, killAfterMs: 50, backoffMs: 20, log: quiet },
+  });
+  const get = path => fetch(`http://127.0.0.1:${target}${path}`, { signal: AbortSignal.timeout(2_000) });
+  try {
+    // Port answers immediately, before the child even listens.
+    await until(async () => { try { await get("/api"); return true; } catch { return false; } }, 3_000);
+    assert.equal(manager.ready, false);
+    for (const root of ["/", "/api", "/v1", "/docs", "/rpc"]) {
+      const probe = await get(root);
+      assert.equal(probe.status, 200, root);
+      assert.deepEqual(await probe.json(), { ok: false, status: "starting", ready: false });
+    }
+    assert.equal((await get("/api/healthz")).status, 503);
+    assert.equal((await get("/api/ping")).status, 503);
+    assert.equal((await get("/api/orders")).status, 503);
+    const post = await fetch(`http://127.0.0.1:${target}/api/orders`, { method: "POST", signal: AbortSignal.timeout(2_000) });
+    assert.equal(post.status, 503, "writes never masked as ready");
+
+    await until(() => manager.ready, 5_000);
+    assert.equal((await get("/api/ping")).status, 204);
+    const real = await (await get("/api")).json();
+    assert.equal(real.real, true, "probe root proxies to the real API once ready");
+    assert.match(real.forwardedFor, /127\.0\.0\.1/, "client IP forwarded for rate limiting");
+  } finally {
+    const pid = manager.pid;
+    manager.stop();
+    await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } });
+    await until(async () => { try { await get("/api"); return false; } catch { return true; } }, 3_000);
   }
 });

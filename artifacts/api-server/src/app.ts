@@ -356,7 +356,11 @@ function assertWebhookMiddlewareOrder(order: string[]): void {
 
 /* ── Trust proxy — required for correct IP detection behind Replit's reverse proxy
  * Enables accurate rate-limiting and X-Forwarded-For header parsing. ────────── */
-app.set("trust proxy", 1);
+// One hop by default (Replit router). The supervised production entry adds
+// its loopback health proxy in front and sets TRUST_PROXY_HOPS=2 so req.ip
+// (rate limiting) still resolves to the real client, not the proxy.
+const trustProxyHops = Number(process.env.TRUST_PROXY_HOPS ?? "1");
+app.set("trust proxy", Number.isSafeInteger(trustProxyHops) && trustProxyHops >= 0 && trustProxyHops <= 5 ? trustProxyHops : 1);
 
 /* Stage timing: Server-Timing app;dur + slow non-GET log (path only, no
  * query/body/headers) so POST latency can be split edge/proxy vs app. */
