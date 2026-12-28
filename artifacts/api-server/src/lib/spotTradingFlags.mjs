@@ -139,6 +139,12 @@ export function spotReadinessStatus(env = {}) {
       // An ambiguous value (not unset/"false"/"true") also kills; surface
       // that so the operator fixes the spelling instead of guessing.
       ambiguous: spotKillSwitchAmbiguous(env),
+      // Unset is treated as off (pilot .replit sets it explicitly);
+      // surface that so production never relies on an implicit value.
+      explicit: env?.[SPOT_KILL_SWITCH_ENV] === "true" || env?.[SPOT_KILL_SWITCH_ENV] === "false",
+      warning: env?.[SPOT_KILL_SWITCH_ENV] === undefined
+        ? "TRADING_KILL_SWITCH is unset and treated as off; set it explicitly to \"false\" (live) or \"true\" (halted)."
+        : null,
     },
     capabilities: caps,
     limits: limits.error
