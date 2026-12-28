@@ -1,4 +1,4 @@
-import { Router, type IRouter } from "express";
+import { Router, type IRouter, type NextFunction, type Request, type Response } from "express";
 import healthRouter from "./health.js";
 import diagnosticsRouter from "./diagnostics.js";
 import marketsRouter from "./markets.js";
@@ -87,7 +87,12 @@ import {
   type PasskeyAttestation,
   type PasskeyBackupAssertion,
 } from "../lib/passkeyBackupAuth.js";
-import type { PasskeyChallengePayload, PasskeyChallengePurpose } from "../lib/passkeyChallengeBinding.js";
+import {
+  parsePasskeyTransferRequestBody,
+  type PasskeyChallengePayload,
+  type PasskeyChallengePurpose,
+  type PasskeyTransferRequestBody,
+} from "../lib/passkeyChallengeBinding.js";
 import {
   mergePasskeyBackupEntry,
   mergePasskeyRegistration,
@@ -895,20 +900,21 @@ router.post("/passkey/backup/restore", passkeyBackupLimiter, async (req, res) =>
   }
 });
 
-router.post("/passkey/transfer", passkeyBackupLimiter, async (req, res) => {
+function requirePasskeyTransferRequest(req: Request, res: Response, next: NextFunction): void {
+  const transferRequest = parsePasskeyTransferRequestBody(req.body);
+  if (!transferRequest) {
+    res.status(400).json({ error: "Passkey proof and encrypted wallet data are required." });
+    return;
+  }
+  res.locals.passkeyTransferRequest = transferRequest;
+  next();
+}
+
+router.post("/passkey/transfer", passkeyBackupLimiter, requirePasskeyTransferRequest, async (req, res) => {
   try {
-    const { credentialId, encryptedKey, iv, address, label, publicKeySpki, algorithm, challengeId, assertion } = req.body as {
-      credentialId: string; encryptedKey: string; iv: string; address: string; label?: string;
-      publicKeySpki: string; algorithm: number; challengeId: string; assertion: PasskeyBackupAssertion;
-    };
-    if (!credentialId || !encryptedKey || !iv || !address || !publicKeySpki || !algorithm || !challengeId || !assertion) {
-      res.status(400).json({ error: "Passkey proof and encrypted wallet data are required." });
-      return;
-    }
-    if (typeof encryptedKey !== "string" || !encryptedKey.startsWith("prf2:")) {
-      res.status(400).json({ error: "Only PRF-encrypted wallets can create transfer codes." });
-      return;
-    }
+    const {
+      credentialId, encryptedKey, iv, address, label, publicKeySpki, algorithm, challengeId, assertion,
+    } = res.locals.passkeyTransferRequest as PasskeyTransferRequestBody;
     // AUTH-02: transfer codes are issued only for the exact stored backup
     // entry, verified against its stored key. Client-supplied key/encrypted
     // data that does not match a stored entry is rejected outright.
@@ -925,7 +931,7 @@ router.post("/passkey/transfer", passkeyBackupLimiter, async (req, res) => {
       alternates?: Array<{ publicKeySpki?: string; algorithm?: number; encryptedKey?: string; iv?: string; address?: string; label?: string }>;
     };
     const storedEntries = [storedBackup, ...(Array.isArray(storedBackup.alternates) ? storedBackup.alternates : [])];
-    const payloadLabel = typeof label === "string" ? label.slice(0, 80) : "Passkey Wallet";
+    const payloadLabel = label;
     const matchedEntry = storedEntries.find(item =>
       item.publicKeySpki === publicKeySpki &&
       item.algorithm === algorithm &&

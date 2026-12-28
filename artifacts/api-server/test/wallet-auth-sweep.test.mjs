@@ -102,13 +102,18 @@ test("nonce-keyed wallet challenge storage preserves older entries and refuses a
 });
 
 test("legacy wallet challenge stores now issue by random nonce instead of wallet key", () => {
-  const names = [
-    "withdrawNonces", "exchangeNonces", "liquidityNonces", "p2pNonces",
-    "bsvOrderNonces", "solOrderNonces", "stakeNonces",
+  const storageAssertions = [
+    ["withdrawNonces", /storeWalletChallenge\(withdrawNonces,/, /withdrawNonces\.set\([^\n]*walletAddress/],
+    ["exchangeNonces", /storeWalletChallenge\(exchangeNonces,/, /exchangeNonces\.set\([^\n]*walletAddress/],
+    ["liquidityNonces", /storeWalletChallenge\(liquidityNonces,/, /liquidityNonces\.set\([^\n]*walletAddress/],
+    ["p2pNonces", /storeWalletChallenge\(p2pNonces,/, /p2pNonces\.set\([^\n]*walletAddress/],
+    ["bsvOrderNonces", /storeWalletChallenge\(bsvOrderNonces,/, /bsvOrderNonces\.set\([^\n]*walletAddress/],
+    ["solOrderNonces", /storeWalletChallenge\(solOrderNonces,/, /solOrderNonces\.set\([^\n]*walletAddress/],
+    ["stakeNonces", /storeWalletChallenge\(stakeNonces,/, /stakeNonces\.set\([^\n]*walletAddress/],
   ];
-  for (const name of names) {
-    assert.match(authSource, new RegExp(`storeWalletChallenge\\(${name},`), `${name} must use nonce-keyed storage`);
-    assert.doesNotMatch(authSource, new RegExp(`${name}\\.set\\([^\\n]*walletAddress`));
+  for (const [name, storagePattern, walletKeyPattern] of storageAssertions) {
+    assert.match(authSource, storagePattern, `${name} must use nonce-keyed storage`);
+    assert.doesNotMatch(authSource, walletKeyPattern, `${name} must not overwrite a wallet-keyed challenge`);
   }
 });
 
@@ -173,10 +178,13 @@ test("withdrawal challenges bind the account, asset, amount, network and recipie
     ["network", "BTC"],
     ["recipient", "0x3333333333333333333333333333333333333333"],
   ]) {
-    assert.throws(
-      () => h.api.assertWithdrawChallengeFields(fields, { ...fields, [field]: value }),
-      new RegExp(`Withdrawal ${field} does not match the signed challenge`),
-    );
+    assert.throws(() => h.api.assertWithdrawChallengeFields(fields, { ...fields, [field]: value }), (error) => {
+      assert.equal(
+        error.message,
+        `Withdrawal ${field} does not match the signed challenge. Request a fresh challenge.`,
+      );
+      return true;
+    });
   }
 
   assert.throws(

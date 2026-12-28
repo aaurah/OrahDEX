@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   assertPasskeyChallengeBinding,
   assertPasskeySignCountAdvances,
+  parsePasskeyTransferRequestBody,
   passkeyChallengePayloadHash,
 } from "../src/lib/passkeyChallengeBinding.ts";
 
@@ -64,6 +65,31 @@ test("transfer payload binding includes its public key and algorithm", () => {
   assert.throws(
     () => assertPasskeyChallengeBinding(stored, "transfer", { ...transfer, algorithm: -257 }),
     /payload/,
+  );
+});
+
+test("transfer request parsing validates bounded request shape before authorization", () => {
+  const input = {
+    ...backup,
+    publicKeySpki: "spki-value",
+    algorithm: -7,
+    challengeId: "challenge-1",
+    assertion: {
+      id: "credential-1",
+      rawId: "credential-1",
+      clientDataJSON: "client-data",
+      authenticatorData: "authenticator-data",
+      signature: "signature",
+    },
+  };
+  assert.deepEqual(parsePasskeyTransferRequestBody(input), input);
+  assert.equal(parsePasskeyTransferRequestBody({ ...input, algorithm: 0 }), null);
+  assert.equal(parsePasskeyTransferRequestBody({ ...input, encryptedKey: "legacy-ciphertext" }), null);
+  assert.equal(parsePasskeyTransferRequestBody({ ...input, challengeId: "" }), null);
+  assert.equal(parsePasskeyTransferRequestBody({ ...input, assertion: null }), null);
+  assert.equal(
+    parsePasskeyTransferRequestBody({ ...input, credentialId: "x".repeat(513) }),
+    null,
   );
 });
 
