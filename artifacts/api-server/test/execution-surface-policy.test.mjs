@@ -106,12 +106,14 @@ test("order exposure checks are serialized and quote-asset scoped", async () => 
     read("../src/lib/orderExposureLock.ts"),
     read("../src/lib/advisoryLockMiddleware.mjs"),
   ]);
-  assert.match(orders, /router\.post\("\/orders", orderExposureLock/);
+  // R26-2: lock acquired inside handler after auth/funding, not middleware.
+  assert.match(orders, /acquireOrderExposureLock\(\)/);
+  assert.ok(!orders.includes('router.post("/orders", orderExposureLock'));
   assert.match(retry, /router\.post\("\/orders\/:id\/retry-sync", orderExposureLock/);
   assert.match(lock, /createAdvisoryLockMiddleware/);
   assert.match(lockMiddleware, /pg_try_advisory_lock/);
   assert.match(orders, /UPPER\(split_part\(symbol, '\/', 2\)\) = UPPER\(\$3\)/);
-  assert.match(orders, /COUNT\(\*\) FILTER \(WHERE total IS NULL\)/);
+  assert.match(orders, /COUNT\(\*\) FILTER \(WHERE total IS NULL AND price IS NULL/);
   assert.match(retry, /const recoveredTotal =[\s\S]*?:\s*null/);
 });
 
