@@ -2027,7 +2027,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
             ? signMessageAsync
             : undefined;
           evmSignature = await withWalletRequestTimeout(
-            signWalletMessage(address!, provider ?? undefined, orderMsg, wagmiFallback),
+            signWalletMessage(address!, provider ?? undefined, orderMsg, wagmiFallback, { signal: signController.signal, timeoutMs: 90_000 }),
             90_000,
             signController.signal,
           );

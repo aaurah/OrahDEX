@@ -1,5 +1,5 @@
 import { getViemAccountForAddress } from "@/lib/walletSigner";
-import { runWalletSignExclusive } from "@/lib/walletSignQueue";
+import { runWalletSignExclusive, type WalletSignWaitOptions } from "@/lib/walletSignQueue";
 
 export interface OrderIntentMessageParams {
   walletAddress: string;
@@ -54,10 +54,17 @@ export async function signWalletMessage(
   provider: string | undefined,
   message: string,
   wagmiSign?: (args: { message: string }) => Promise<string>,
+  waitOptions: WalletSignWaitOptions = {},
 ): Promise<string> {
   // Every EVM signature prompt serialises through the single sign queue so
-  // concurrent requests never stack wallet popups.
-  return runWalletSignExclusive(() => signWalletMessageNow(address, provider, message, wagmiSign));
+  // concurrent requests never stack wallet popups. The wait is bounded
+  // inside the queue slot: cancelling in the wallet app does not always
+  // reject, and an unbounded wait would leave Buy/Sell loading forever
+  // and block every later signature behind the hung request.
+  return runWalletSignExclusive(
+    () => signWalletMessageNow(address, provider, message, wagmiSign),
+    waitOptions,
+  );
 }
 
 async function signWalletMessageNow(
