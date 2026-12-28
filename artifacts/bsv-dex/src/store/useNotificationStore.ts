@@ -2,6 +2,9 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { playNotificationFx, showDesktopNotification } from "@/lib/notificationFx";
 import { useSettingsStore } from "@/store/useSettingsStore";
+import { toast } from "@/hooks/use-toast";
+import { CATEGORY_OF } from "@/lib/notificationCategories";
+import { shouldShowForegroundAlert } from "@/lib/mobileTradeUx.mjs";
 
 export type NotifType =
   | "order_placed"
@@ -46,6 +49,8 @@ interface NotificationState {
 }
 
 let _idCounter = 0;
+let _lastForegroundKey = "";
+let _lastForegroundAt = 0;
 function genId() {
   return `notif_${Date.now()}_${++_idCounter}`;
 }
@@ -79,6 +84,11 @@ export const useNotificationStore = create<NotificationState>()(
           };
           playNotificationFx(entry.type, prefs);
           showDesktopNotification(entry, prefs);
+          const foregroundKey = `${entry.type}:${entry.title}:${entry.body}`;
+          if (shouldShowForegroundAlert({ visibilityState: typeof document !== "undefined" ? document.visibilityState : "hidden", dndActive: prefs.dndUntil !== null && Date.now() < prefs.dndUntil, muted: prefs.mutedCategories.includes(CATEGORY_OF[entry.type]) }) && !(foregroundKey === _lastForegroundKey && Date.now() - _lastForegroundAt < 2000)) {
+            _lastForegroundKey = foregroundKey; _lastForegroundAt = Date.now();
+            toast({ title: entry.title, description: entry.body, variant: entry.type === "error" || entry.type === "warning" ? "destructive" : undefined });
+          }
         } catch { /* never let FX break the store */ }
       },
 
