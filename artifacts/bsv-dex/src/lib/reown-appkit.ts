@@ -481,6 +481,53 @@ export function getAppKitWagmiConfig() {
   return wagmiAdapter.wagmiConfig;
 }
 
+let _silentRestore: Promise<boolean> | undefined;
+
+/**
+ * Restore a still-valid wallet session after refresh WITHOUT opening the
+ * wallet app. AppKit's own auto-reconnect stays disabled (enableReconnect:
+ * false) because on iOS it navigates via the wallet universal link and pops
+ * "Open this page in 'Rabby Wallet'?" untapped.
+ *
+ * Silent path: ask each wagmi connector `isAuthorized()` first. Injected /
+ * EIP-6963 connectors answer from already-granted accounts; the
+ * WalletConnect connector answers true only when a live, unexpired session
+ * with accounts already exists in storage. Only those connectors are passed
+ * to wagmi `reconnect()`, so no new pairing URI is created and no deeplink /
+ * universal-link navigation can occur. If nothing is authorized (expired or
+ * revoked session) this returns false and the user reconnects with one
+ * explicit Connect tap — connected state is never faked.
+ */
+export function restoreWalletSessionSilently(): Promise<boolean> {
+  if (_silentRestore) return _silentRestore;
+  _silentRestore = (async () => {
+    try {
+      const { getAccount, reconnect } = await import("wagmi/actions");
+      const config = wagmiAdapter.wagmiConfig;
+      if (getAccount(config).isConnected) return true;
+      const authorized = [];
+      for (const connector of config.connectors) {
+        try {
+          const ok = await Promise.race([
+            connector.isAuthorized(),
+            new Promise<false>((resolve) => setTimeout(() => resolve(false), 4000)),
+          ]);
+          if (ok) authorized.push(connector);
+        } catch { /* not authorized / provider unavailable */ }
+      }
+      if (!authorized.length) return false;
+      await reconnect(config, { connectors: authorized });
+      return getAccount(config).isConnected;
+    } catch {
+      return false;
+    } finally {
+      // Allow a later explicit retry (e.g. after Connect) to re-check.
+      setTimeout(() => { _silentRestore = undefined; }, 0);
+    }
+  })();
+  return _silentRestore;
+}
+
 export async function openReownModal(namespace?: "eip155" | "solana" | "bip122"): Promise<boolean> {
   // Sync theme right before opening — guarantees the modal always opens in the
   // current OrahDEX theme even if the Zustand subscription hasn't fired yet
