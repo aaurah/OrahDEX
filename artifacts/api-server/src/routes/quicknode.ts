@@ -1,11 +1,20 @@
 import { Router } from "express";
 import { logger } from "../lib/logger.js";
 import { rpcProxyDecision } from "../lib/rpcProxyPolicy.mjs";
+import {
+  chainIdentityResponse,
+  configuredRpcProvider,
+  createRpcCascade,
+  withConfiguredProvider,
+} from "../lib/rpcCascade.mjs";
 
 const router = Router();
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Hybrid RPC provider chain: QuickNode → Alchemy → GetBlock → public RPC
+// Hybrid RPC provider chain: configured <CHAIN>_RPC_URL → QuickNode →
+// Alchemy → GetBlock → public RPC. A 429 circuit-breaks that provider for
+// a bounded cooldown (see lib/rpcCascade.mjs) so a rate-limited key is
+// not retried — and waited on — for every browser read.
 //
 // Every inbound JSON-RPC request is tried against each configured provider
 // in priority order. The first successful (non-error) response wins.
@@ -86,7 +95,9 @@ function rpcProviders(chainId: number): { name: string; url: string }[] {
   const pub = PUBLIC_RPCS[chainId];
   if (pub) list.push({ name: "public", url: pub });
 
-  return list;
+  // 0. Operator-configured RPC (e.g. ETH_RPC_URL) wins over all of the
+  // above — it is the endpoint the operator verified for this chain.
+  return withConfiguredProvider(chainId, list);
 }
 
 function solanaProviders(): { name: string; url: string }[] {
@@ -102,55 +113,15 @@ function solanaProviders(): { name: string; url: string }[] {
 }
 
 // ── Core cascading fetch ──────────────────────────────────────────────────────
-// Tries each provider in order. Advances on:
-//   - Network / timeout errors
-//   - HTTP 429 (rate limited)
-//   - HTTP 5xx (server error)
-// Returns on the first 2xx/4xx response (4xx = caller error, not provider error).
-
-interface CascadeResult {
-  status: number;
-  body: unknown;
-  provider: string;
-  attempts: string[];
-}
-
-const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
-
-async function cascadeRpc(
-  providers: { name: string; url: string }[],
-  body: unknown,
-  timeoutMs = 8_000,
-): Promise<CascadeResult> {
-  const attempts: string[] = [];
-  let lastErr: unknown = new Error("No providers configured");
-
-  for (const { name, url } of providers) {
-    attempts.push(name);
-    try {
-      const r = await fetch(url, {
-        method:  "POST",
-        headers: { "Content-Type": "application/json" },
-        body:    JSON.stringify(body),
-        signal:  AbortSignal.timeout(timeoutMs),
-      });
-
-      if (RETRYABLE_STATUS.has(r.status)) {
-        logger.warn({ provider: name, status: r.status }, "RPC provider returned retryable status — trying next");
-        lastErr = new Error(`HTTP ${r.status} from ${name}`);
-        continue;
-      }
-
-      const data = await r.json();
-      return { status: r.status, body: data, provider: name, attempts };
-    } catch (err) {
-      logger.warn({ provider: name, err }, "RPC provider failed — trying next");
-      lastErr = err;
-    }
-  }
-
-  throw Object.assign(lastErr instanceof Error ? lastErr : new Error(String(lastErr)), { attempts });
-}
+// Implementation in lib/rpcCascade.mjs: short per-provider timeout, 429
+// circuit-breaker with cooldown, log-safe events (provider names only —
+// URLs may embed API keys and are never logged).
+const rpcCascade = createRpcCascade({
+  onEvent: (event) => {
+    logger.warn(event, "RPC provider event — trying next");
+  },
+});
+const cascadeRpc = rpcCascade.cascadeRpc;
 
 // ── Status helper — names of configured providers per chain ───────────────────
 function providerNames(chainId: number): string[] {
@@ -188,13 +159,14 @@ router.post("/rpc/:chain", async (req, res) => {
   if (chain === "solana") {
     const providers = solanaProviders();
     try {
-      const result = await cascadeRpc(providers, req.body);
+      const result = await cascadeRpc("solana", providers, req.body);
       res.set("X-RPC-Provider", result.provider);
       if (result.attempts.length > 1) res.set("X-RPC-Attempts", result.attempts.join(","));
+      if (result.skipped.length) res.set("X-RPC-Skipped", result.skipped.join(","));
       res.status(result.status).json(result.body);
     } catch (err: unknown) {
       const attempts = (err as { attempts?: string[] }).attempts ?? [];
-      logger.error({ err, attempts }, "All Solana RPC providers failed");
+      logger.error({ attempts }, "All Solana RPC providers failed");
       res.status(502).json({ error: "All Solana RPC providers failed", attempts });
     }
     return;
@@ -204,17 +176,23 @@ router.post("/rpc/:chain", async (req, res) => {
   const chainId = parseInt(chain, 10);
   if (isNaN(chainId)) { res.status(400).json({ error: "Invalid chainId — use a numeric EVM chainId or 'solana'" }); return; }
 
+  // eth_chainId / net_version are known from the chain-scoped endpoint —
+  // answer without a provider round trip.
+  const identity = chainIdentityResponse(chainId, req.body);
+  if (identity) { res.set("X-RPC-Provider", "cache"); res.json(identity); return; }
+
   const providers = rpcProviders(chainId);
   if (!providers.length) { res.status(400).json({ error: `No RPC endpoint for chain ${chainId}` }); return; }
 
   try {
-    const result = await cascadeRpc(providers, req.body);
+    const result = await cascadeRpc(String(chainId), providers, req.body);
     res.set("X-RPC-Provider", result.provider);
     if (result.attempts.length > 1) res.set("X-RPC-Attempts", result.attempts.join(","));
+    if (result.skipped.length) res.set("X-RPC-Skipped", result.skipped.join(","));
     res.status(result.status).json(result.body);
   } catch (err: unknown) {
     const attempts = (err as { attempts?: string[] }).attempts ?? [];
-    logger.error({ err, chainId, attempts }, "All RPC providers failed");
+    logger.error({ chainId, attempts }, "All RPC providers failed");
     res.status(502).json({ error: "All RPC providers failed", chainId, attempts });
   }
 });
@@ -235,7 +213,7 @@ router.get("/quicknode/swap/price", async (req, res) => {
     });
     res.status(r.status).json(await r.json());
   } catch (err) {
-    logger.error({ err, chainId }, "QuickNode swap price error");
+    logger.error({ chainId, errorName: err instanceof Error ? err.name : "UnknownError" }, "QuickNode swap price error");
     res.status(502).json({ error: "QuickNode swap price error" });
   }
 });
@@ -272,6 +250,7 @@ router.get("/quicknode/status", (_req, res) => {
 
   res.json({
     providers: {
+      configured: CHAINS.some(id => !!configuredRpcProvider(id)),
       quicknode: CHAINS.some(id => !!rpcProviders(id).find(p => p.name === "quicknode")),
       alchemy:   !!process.env["ALCHEMY_API_KEY"],
       getblock:  CHAINS.some(id => !!rpcProviders(id).find(p => p.name === "getblock")),
