@@ -112,6 +112,7 @@ export function executeProviderSwapIntent(args: {
   quoteProvider: (value: Record<string, unknown>) => Promise<Record<string, unknown> | null>;
   envelope: { amountUsd: number; dailyUsdUsed?: number; env?: Record<string, string | undefined> };
   now?: number;
+  nowProvider?: () => number;
 }): Promise<ProviderSwapExecuteResult>;
 
 export function providerSwapIntentStatus(args: {
@@ -120,4 +121,4 @@ export function providerSwapIntentStatus(args: {
   idempotencyKey: string;
   providerId: string;
   ownerWallet?: string;
-}): Promise<{ ok: boolean; status: number; code?: string; error?: string; intent?: ProviderSwapIntent; providerStatus?: string }>;
+}): Promise<{ ok: boolean; status: number; code?: string; error?: string; intent?: ProviderSwapIntent; providerStatus?: string; recovery?: boolean }>;
