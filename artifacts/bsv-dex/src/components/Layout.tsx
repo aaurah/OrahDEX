@@ -1,7 +1,7 @@
 import { getNavigationDestination } from "@/lib/navigationMemory";
 import { ReactNode, useState, useRef, useEffect, useCallback, lazy, Suspense } from "react";
 import { Link, useLocation } from "wouter";
-import { Activity, Wallet, LayoutDashboard, LineChart, ArrowRightLeft, Menu, X, Sun, Moon, Monitor, Smartphone, Layers, Users, CreditCard, Bell, BellOff, CheckCheck, Info, AlertTriangle, Megaphone, Link2, ShoppingCart, Zap, Trash2, Copy, ExternalLink, Cpu, Waves, Gauge, Shield, Settings, RotateCcw, LogIn, LogOut, ChevronRight, Sparkles, Target, Upload, Download, Droplets, Headphones, MessageCircle, ArrowUpDown, TrendingUp, Search, Moon as MoonIcon, Filter, Bot, Code2, Blocks, BookOpen } from "lucide-react";
+import { Activity, Wallet, LayoutDashboard, LineChart, ArrowRightLeft, Menu, X, Sun, Moon, Monitor, Smartphone, Layers, Users, CreditCard, Bell, BellOff, CheckCheck, Info, AlertTriangle, Megaphone, Link2, ShoppingCart, Zap, Trash2, Copy, ExternalLink, Cpu, Waves, Gauge, Shield, Settings, RotateCcw, LogIn, LogOut, ChevronRight, Target, Upload, Download, Droplets, Headphones, MessageCircle, ArrowUpDown, TrendingUp, Search, Moon as MoonIcon, Filter, Bot, Code2, Blocks, BookOpen } from "lucide-react";
 import { useNotificationStore } from "@/store/useNotificationStore";
 import { useWalletStore } from "@/store/useWalletStore";
 import { useThemeStore } from "@/store/useThemeStore";
@@ -36,7 +36,6 @@ const NAV_LINKS = [
   { href: "/prediction",             label: "Predict",    icon: Target },
   { href: "/markets",                label: "Markets",    icon: Activity },
   { href: "/dex",                    label: "Mkt Hub",    icon: Layers },
-  { href: "/nft",                    label: "NFT",        icon: Sparkles },
   { href: "/wallet",                 label: "Wallet",     icon: Wallet },
   { href: "/portfolio",              label: "Portfolio",  icon: LayoutDashboard },
 ];

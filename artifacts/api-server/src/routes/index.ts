@@ -36,7 +36,6 @@ import socialNftRouter from "./socialNft.js";
 import catalogRouter from "./catalog.js";
 import treasuryRouter from "./treasury.js";
 import aiImageRouter from "./aiImage.js";
-import nftAiGenerateRouter from "./nftAiGenerate.js";
 import creatorCoinsRouter from "./creatorCoins.js";
 import predictionRouter from "./prediction.js";
 import feeRevenueRouter from "./feeRevenue.js";
@@ -129,6 +128,7 @@ import pairRoutesRouter from "./pairRoutes.js";
 import { walletPingHandler } from "./walletPing.js";
 import { spotReadinessGate } from "../lib/spotTradingFlags.mjs";
 import { unverifiedMoneyPathGate } from "../lib/unverifiedMoneyPaths.mjs";
+import { nftRemovedGate } from "../lib/nftRemovedGate.mjs";
 
 const router: IRouter = Router()
 
@@ -138,6 +138,9 @@ const router: IRouter = Router()
 // flag/kill-switch state, signature nonce or ledger write is reachable.
 // Liquidity removal and options-order cancel stay open as reconciled exits.
 router.use(unverifiedMoneyPathGate());
+// NFT surface removed: 410 ahead of every router (recovery/cancel exits
+// preserved inside the gate). Tables/data untouched.
+router.use(nftRemovedGate());
 // Tranche 3B spot readiness flags (default OFF): gate spot order entry,
 // deposit crediting and withdrawals before any router/handler runs, so a
 // blocked request cannot consume a signature nonce or touch the ledger.
@@ -221,7 +224,6 @@ router.use(socialNftRouter);
 router.use(catalogRouter);
 router.use(treasuryRouter);
 router.use(aiImageRouter);
-router.use(nftAiGenerateRouter);
 router.use(creatorCoinsRouter);
 router.use(predictionRouter);
 router.use(letsexchangeRouter);

@@ -196,13 +196,6 @@
     <priority>0.7</priority>
   </url>
 
-  <!-- NFT -->
-  <url>
-    <loc>https://orahdex.com/nft</loc>
-    <lastmod>2026-12-29</lastmod>
-    <changefreq>daily</changefreq>
-    <priority>0.7</priority>
-  </url>
 
   <!-- Prediction -->
   <url>

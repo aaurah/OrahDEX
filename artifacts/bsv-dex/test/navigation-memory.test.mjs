@@ -40,7 +40,7 @@ test("each main section independently returns to its last page and survives relo
     ["/futures/ETH-USDT-PERP", ""], ["/settings/api-keys", ""],
     ["/markets", "category=meme&quote=ETH"], ["/dex", "view=coins"],
     ["/liquidity", "tab=positions"], ["/prediction", "tab=history"],
-    ["/p2p", "view=direct"], ["/copy", "tab=my"], ["/nft", "tab=feed"],
+    ["/p2p", "view=direct"], ["/copy", "tab=my"],
     ["/staking", "tab=earn"], ["/explorer", ""], ["/genesis", ""],
     ["/keeper", ""], ["/fees", ""], ["/sovereign", ""], ["/tutorials", ""],
   ]) memory.rememberAppPage(page, search);
