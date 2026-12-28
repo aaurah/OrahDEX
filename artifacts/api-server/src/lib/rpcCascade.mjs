@@ -16,7 +16,7 @@
  * then checked.
  *
  * Residual RPC-10: chain attestation is endpoint-specific (keyed by a
- * hash of the exact endpoint URL, not just provider name), expires
+ * per-process HMAC of the exact endpoint URL, not just provider name), expires
  * after a bounded TTL and is re-probed, parses the identity result
  * strictly (canonical quantity / exact genesis hash, matching JSON-RPC
  * id, no error object, HTTP 200), and distinguishes transient failure
@@ -27,7 +27,7 @@
  * Solana providers are attested by mainnet genesis hash the same way.
  */
 
-import { createHash } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 
 export const RPC_PROVIDER_TIMEOUT_MS = 3_000;
 export const RPC_RATE_LIMIT_COOLDOWN_MS = 60_000;
@@ -303,12 +303,19 @@ export function createRpcCascade({
   const quarantined = new Set();
   let inFlight = 0;
 
-  // Endpoint-specific attestation key: scope + provider name + a hash of
-  // the exact endpoint identity. Rotating the URL (or pointing the same
-  // provider name at a different endpoint) invalidates prior attestation
-  // and quarantine; the URL itself is never stored in a loggable form.
+  // Endpoint-specific attestation key: scope + provider name + a keyed
+  // HMAC of the exact endpoint identity. The HMAC key is random per
+  // cascade instance and never leaves this process, so the stored key
+  // cannot be brute-forced back to an endpoint URL that embeds an API
+  // key (CodeQL js/insufficient-password-hash on the previous unsalted,
+  // truncated SHA-256). Rotating the URL (or pointing the same provider
+  // name at a different endpoint) invalidates prior attestation and
+  // quarantine; the URL itself is never stored in a loggable form.
+  const endpointKeySecret = randomBytes(32);
   function endpointKey(scope, provider) {
-    const digest = createHash("sha256").update(endpointIdentity(provider.url)).digest("hex").slice(0, 16);
+    const digest = createHmac("sha256", endpointKeySecret)
+      .update(endpointIdentity(provider.url))
+      .digest("hex");
     return `${scope}:${provider.name}:${digest}`;
   }
 
