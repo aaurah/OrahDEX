@@ -30,6 +30,30 @@ import {
 import { verifyWalletRequestProof } from "../lib/walletRequestAuth.js";
 import { BoundedMap } from "../lib/boundedMap.js";
 import { spotGateDecision } from "../lib/spotTradingFlags.mjs";
+import {
+  withdrawalEnvelopeDecision,
+  withdrawableDecision,
+  completionEvidenceDecision,
+  uncertainRefundDecision,
+} from "../lib/dwPolicy.mjs";
+
+// DW-11: atomic daily-cap reservation. Advisory locks serialize concurrent
+// reservations per wallet+asset and system+asset inside the caller's tx;
+// usage counts pending/processing/completed rows created today (UTC).
+async function dailyWithdrawalUsage(client: any, walletAddress: string, asset: string) {
+  await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`dw-wallet:${walletAddress.toLowerCase()}:${asset}`]);
+  await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`dw-system:${asset}`]);
+  const { rows } = await client.query(
+    `SELECT
+       COALESCE(SUM(amount) FILTER (WHERE LOWER(wallet_address) = LOWER($1)), 0)::text AS wallet_used,
+       COALESCE(SUM(amount), 0)::text AS system_used
+     FROM withdrawal_requests
+     WHERE asset = $2 AND status IN ('pending','processing','completed')
+       AND created_at >= date_trunc('day', now() AT TIME ZONE 'UTC')`,
+    [walletAddress, asset],
+  );
+  return { walletDailyUsed: rows[0]?.wallet_used ?? "0", systemDailyUsed: rows[0]?.system_used ?? "0" };
+}
 import { requirePrivilegedLedgerPolicy } from "../lib/privilegedLedgerPolicy.mjs";
 import {
   applyPrivilegedLedgerMutation,
@@ -268,6 +292,18 @@ router.post("/withdrawals", async (req, res) => {
 
   try {
     await client.query("BEGIN");
+
+    // DW-11: caps/allowlist envelope with atomic daily reservation.
+    const usage = await dailyWithdrawalUsage(client, String(walletAddress), String(asset));
+    const envelope = withdrawalEnvelopeDecision(
+      { walletAddress: String(walletAddress), amount: normalizedAmount.amount, ...usage },
+      process.env,
+    );
+    if (!envelope.allowed) {
+      await client.query("ROLLBACK");
+      res.status(403).json({ error: envelope.error, code: envelope.code });
+      return;
+    }
 
     // Check current available balance (lock the row for the transaction)
     const { rows: balRows } = await client.query<{ available: string; seeded: string; wallet_address: string }>(
@@ -522,25 +558,34 @@ router.post("/admin/withdrawals/:id/retry", requireAdminToken, async (req, res) 
     // If the row was cancelled, the user's balance was refunded earlier — we
     // need to re-debit before re-trying so we don't pay them twice.
     if (wr.status === "cancelled") {
-      const { rows: balRows } = await client.query<{ available: string }>(
-        `SELECT available FROM user_balances
-          WHERE wallet_address = $1 AND asset_symbol = $2 FOR UPDATE`,
+      // DW-04/DW-11: same canonical lookup, duplicate rejection, seeded
+      // exclusion and caps envelope as normal creation.
+      const usage = await dailyWithdrawalUsage(client, wr.wallet_address, wr.asset);
+      const envelope = withdrawalEnvelopeDecision(
+        { walletAddress: wr.wallet_address, amount: normalizedAmount.amount, ...usage },
+        process.env,
+      );
+      if (!envelope.allowed) {
+        await client.query("ROLLBACK");
+        res.status(403).json({ error: envelope.error, code: envelope.code });
+        return;
+      }
+      const { rows: balRows } = await client.query<{ available: string; seeded: string; wallet_address: string }>(
+        `SELECT available, seeded, wallet_address FROM user_balances
+          WHERE LOWER(wallet_address) = LOWER($1) AND asset_symbol = $2 FOR UPDATE`,
         [wr.wallet_address, wr.asset],
       );
-      const availableRaw = parseUnits(balRows[0]?.available ?? "0", 18);
-      if (availableRaw < normalizedAmount.ledgerRaw) {
+      const withdrawable = withdrawableDecision({ rows: balRows, amount: normalizedAmount.ledgerAmount });
+      if (!withdrawable.allowed) {
         await client.query("ROLLBACK");
-        res.status(400).json({
-          error: `Cannot retry: user only has ${formatUnits(availableRaw, 18)} ${wr.asset} available, ` +
-                 `but withdrawal needs ${normalizedAmount.ledgerAmount}. Refund was already credited; ` +
-                 `they may have spent it.`,
-        });
+        res.status(withdrawable.code === "DUPLICATE_BALANCE_ROWS" ? 409 : 400)
+          .json({ error: withdrawable.error, code: withdrawable.code });
         return;
       }
       await client.query(
         `UPDATE user_balances SET available = available - $1, updated_at = now()
           WHERE wallet_address = $2 AND asset_symbol = $3`,
-        [normalizedAmount.ledgerAmount, wr.wallet_address, wr.asset],
+        [normalizedAmount.ledgerAmount, balRows[0]!.wallet_address, wr.asset],
       );
     }
 
@@ -695,11 +740,12 @@ router.get("/admin/hot-wallet-status", requireAdminToken, async (req, res) => {
 // admin LedgerManager UI calls — keep both in sync.
 router.patch(["/withdrawals/:id", "/admin/withdrawals/:id/status"], requireAdminToken, async (req, res) => {
   const { id } = req.params;
-  const { status, txid, note, confirmNoBroadcast } = req.body as {
+  const { status, txid, note, evidence, reconciliation } = req.body as {
     status: string;
     txid?: string;
     note?: string;
-    confirmNoBroadcast?: boolean;
+    evidence?: Record<string, unknown> | null;
+    reconciliation?: Record<string, unknown> | null;
   };
 
   if (status === "processing" || status === "completed") {
@@ -719,9 +765,10 @@ router.patch(["/withdrawals/:id", "/admin/withdrawals/:id/status"], requireAdmin
     // Fetch the current withdrawal request (lock for update)
     const { rows } = await client.query<{
       id: string; wallet_address: string; asset: string; amount: string;
+      network: string; recipient: string;
       status: string; txid: string | null; note: string | null;
     }>(
-      `SELECT id, wallet_address, asset, amount, status, txid, note
+      `SELECT id, wallet_address, asset, amount, network, recipient, status, txid, note
        FROM withdrawal_requests WHERE id = $1 FOR UPDATE`,
       [id],
     );
@@ -734,36 +781,45 @@ router.patch(["/withdrawals/:id", "/admin/withdrawals/:id/status"], requireAdmin
 
     const wr = rows[0];
 
-    if (status === "completed" && !txid && !wr.txid) {
-      await client.query("ROLLBACK");
-      res.status(400).json({ error: "A transaction ID is required before marking a withdrawal completed." });
-      return;
+    if (status === "completed") {
+      // DW-05: verified evidence bound to this row; txid cannot be reused.
+      const finalTxid = String(txid ?? wr.txid ?? "").trim();
+      let txidAlreadyUsed = false;
+      if (finalTxid) {
+        const { rows: usedRows } = await client.query(
+          `SELECT 1 FROM withdrawal_requests
+            WHERE txid = $1 AND id <> $2 AND status = 'completed' LIMIT 1`,
+          [finalTxid, id],
+        );
+        txidAlreadyUsed = usedRows.length > 0;
+      }
+      const decision = completionEvidenceDecision({
+        row: wr, txid: finalTxid, evidence, txidAlreadyUsed });
+      if (!decision.allowed) {
+        await client.query("ROLLBACK");
+        res.status(409).json({ error: decision.error, code: decision.code });
+        return;
+      }
     }
-    if (status === "cancelled" && wr.txid) {
-      await client.query("ROLLBACK");
-      res.status(409).json({
-        error: "This withdrawal has a transaction ID. Verify its on-chain result before changing its status.",
-        txid: wr.txid,
-      });
-      return;
-    }
-    if (status === "cancelled" && wr.status === "processing" && confirmNoBroadcast !== true) {
-      await client.query("ROLLBACK");
-      res.status(409).json({
-        error: "Confirm that you checked the chain and no transaction was broadcast before refunding this processing withdrawal.",
-      });
-      return;
-    }
-    if (
-      status === "cancelled" &&
-      wr.status === "processing" &&
-      !/(uncertain|outcome|failed)/i.test(wr.note ?? "")
-    ) {
-      await client.query("ROLLBACK");
-      res.status(409).json({
-        error: "The withdrawal is still being processed. Wait for the send attempt to finish before considering a refund.",
-      });
-      return;
+    if (status === "cancelled") {
+      // DW-06: processing refunds need verified reconciliation evidence,
+      // never an operator boolean/free-text note alone.
+      const decision = uncertainRefundDecision({ row: wr, reconciliation });
+      if (!decision.allowed) {
+        await client.query("ROLLBACK");
+        res.status(409).json({ error: decision.error, code: decision.code, txid: wr.txid });
+        return;
+      }
+      if (
+        wr.status === "processing" &&
+        !/(uncertain|outcome|failed)/i.test(wr.note ?? "")
+      ) {
+        await client.query("ROLLBACK");
+        res.status(409).json({
+          error: "The withdrawal is still being processed. Wait for the send attempt to finish before considering a refund.",
+        });
+        return;
+      }
     }
 
     if (wr.status === status) {

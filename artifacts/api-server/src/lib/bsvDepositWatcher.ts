@@ -33,6 +33,7 @@ import { verifyInternalBsvWalletRecord } from "./internalBsvWallet.js";
 // Keep direct in-process calls paused as well as interval registration.
 import { BSV_DEPOSIT_WATCHER_ACTIVE } from "./moneyPathState.mjs";
 import { spotGateDecision } from "./spotTradingFlags.mjs";
+import { depositEnvelopeDecision, depositEventDecision } from "./dwPolicy.mjs";
 const POLL_INTERVAL_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 8_000;
 /** Max addresses to scan per tick — protects WoC rate limits. */
@@ -88,6 +89,8 @@ export async function applyDeltaCredit(params: {
   userWallet:   string;
   bsvAddress:   string;
   confirmedSat: number;
+  // DW-07: verified tx-level event; watermark delta alone never credits.
+  depositEvent?: Record<string, unknown> | null;
 }): Promise<DeltaCreditResult> {
   if (!BSV_DEPOSIT_WATCHER_ACTIVE) {
     throw new Error("BSV deposit watcher is paused; direct applyDeltaCredit calls are refused.");
@@ -190,6 +193,15 @@ export async function applyDeltaCredit(params: {
     }
 
     const deltaBsv = formatUnits(deltaSat, 8);
+    // DW-07/DW-08/DW-11: verified event + fresh halt + envelope, in-tx,
+    // immediately before the ledger mutation.
+    const eventDecision = depositEventDecision({
+      event: params.depositEvent, ownerWallet, asset: "BSV", amount: deltaBsv });
+    if (!eventDecision.allowed) throw new Error(`BSV deposit credit refused: ${eventDecision.code}.`);
+    const freshGate = spotGateDecision("depositCrediting", process.env);
+    if (!freshGate.allowed) throw new Error(`BSV deposit credit refused: ${freshGate.code}.`);
+    const envelope = depositEnvelopeDecision({ walletAddress: ownerWallet, amount: deltaBsv }, process.env);
+    if (!envelope.allowed) throw new Error(`BSV deposit credit refused: ${envelope.code}.`);
 
     await client.query(
       `INSERT INTO bsv_deposits_credited (bsv_address, user_wallet, total_satoshis, last_seen_at)

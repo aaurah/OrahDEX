@@ -7,6 +7,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import * as reservedLedgerIdentity from "../src/lib/reservedLedgerIdentity.mjs";
 import * as spotTradingFlags from "../src/lib/spotTradingFlags.mjs";
+import * as dwPolicy from "../src/lib/dwPolicy.mjs";
 import * as privilegedLedgerPolicy from "../src/lib/privilegedLedgerPolicy.mjs";
 import * as unverifiedMoneyPaths from "../src/lib/unverifiedMoneyPaths.mjs";
 
@@ -35,6 +36,7 @@ async function load(relativePath, dependencies, globals = {}) {
     require(name) {
       if (name.endsWith("reservedLedgerIdentity.mjs")) return reservedLedgerIdentity;
       if (name.endsWith("spotTradingFlags.mjs")) return spotTradingFlags;
+      if (name.endsWith("dwPolicy.mjs")) return dwPolicy;
       if (name.endsWith("privilegedLedgerPolicy.mjs")) return privilegedLedgerPolicy;
       if (name.endsWith("privilegedLedgerMutation.js")) return {
         applyPrivilegedLedgerMutation: async () => { throw new Error("DB_REACHED"); },
@@ -489,7 +491,7 @@ test("vault withdrawal errors never trigger a second hot-wallet transfer", async
     "./bsvNetworkConfig.js": { BSV_NET: { isTestnet: false } },
     "./solanaWallet.js": {},
     "./money.js": money,
-  });
+  }, { process: { env: { WITHDRAWALS_ENABLED: "true", TRADING_KILL_SWITCH: "false" } } });
 
   const result = await processor.processWithdrawal({
     asset: "USDT",
