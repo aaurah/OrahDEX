@@ -405,8 +405,15 @@ function Router() {
       // was connected via Reown (an intentional disconnect clears that),
       // and only reconnects already-authorized connectors, so no wallet
       // app popup/deeplink occurs on load.
+      let restoreUnavailable = false;
       if (useWalletStore.getState().provider === "reown") {
-        await restoreWalletSessionSilently().catch(() => false);
+        const status = await restoreWalletSessionSilently(
+          useWalletStore.getState().address,
+        ).catch(() => "unavailable" as const);
+        // Transient restore failure (AppKit not ready in time) must not wipe
+        // the persisted wallet on the first disconnected callback; an
+        // expired/revoked session ("no-session") still clears normally.
+        restoreUnavailable = status === "unavailable";
       }
       unsub = subscribeReownAccount((address, chainId, isSocialOrEmail) => {
         if (address) {
@@ -438,7 +445,9 @@ function Router() {
             chainId: resolved.chainId,
           });
         } else {
-          if (useWalletStore.getState().provider === "reown") {
+          if (restoreUnavailable) {
+            restoreUnavailable = false;
+          } else if (useWalletStore.getState().provider === "reown") {
             useWalletStore.getState().disconnect();
           }
         }
