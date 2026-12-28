@@ -5,7 +5,7 @@ import {
   MessageCircle, Mail, Send, ChevronDown, ChevronUp,
   Headphones, BookOpen, Zap, Shield, HelpCircle,
   CheckCircle2, AlertCircle, Clock, ExternalLink,
-  MessageSquare, Globe, ArrowRight, Users,
+  Globe, ArrowRight, Users,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { saveSupportTicketToken } from "@/lib/supportTicketToken";
@@ -32,43 +32,43 @@ const DEFAULT_FAQS = [
   {
     id: 1,
     question: "How do I connect my wallet to OrahDEX?",
-    answer: "Click the 'Connect Wallet' button in the top-right corner. OrahDEX supports MetaMask, WalletConnect, Coinbase Wallet, and BSV wallets. After connecting, you'll be able to trade immediately.",
+    answer: "Click the 'Connect Wallet' button in the top-right corner. OrahDEX supports MetaMask, WalletConnect, Coinbase Wallet, and BSV wallets. Connecting a wallet does not enable trading. Availability depends on the selected route and its current safety controls.",
     category: "wallet",
   },
   {
     id: 2,
     question: "What fees does OrahDEX charge?",
-    answer: "Order-book spot fees are shown on the order form for the selected pair and route (the published fee schedule lists 0.10% maker / 0.10% taker as standard; the Ethereum escrow route shows its contract fee). The separate AMM swap fee is 0.30% before any Keeper-tier reduction (Guardian 0.25%, Elder 0.20%, Archon 0.15%). Futures trading starts at 0.02% maker / 0.04% taker.",
+    answer: "Order-book spot fees are shown on the order form for the selected pair and route (the published fee schedule lists 0.10% maker / 0.10% taker as standard; the Ethereum escrow route shows its contract fee). The separate AMM swap fee is 0.30% before any Keeper-tier reduction (Guardian 0.25%, Elder 0.20%, Archon 0.15%). Futures fee information (0.02% maker / 0.04% taker where listed) does not establish that futures execution is enabled.",
     category: "fees",
   },
   {
     id: 3,
     question: "How does BSV settlement work?",
-    answer: "All trades on OrahDEX settle on the Bitcoin SV blockchain. Settlement is typically completed in under 5 seconds at a cost of less than $0.001. You don't need BSV to trade — settlement is handled automatically.",
+    answer: "Settlement depends on the selected network, execution route and transaction confirmation. Completion times and costs are not guaranteed, and a displayed market does not mean settlement is enabled for that route.",
     category: "trading",
   },
   {
     id: 4,
     question: "How long do withdrawals take?",
-    answer: "EVM withdrawals typically take 1–10 minutes depending on network congestion. BSV withdrawals settle in under 5 seconds. P2P trades settle within the agreed timeframe between parties.",
+    answer: "Withdrawal availability depends on the asset, network and current safety controls; withdrawals may be unavailable. Where a withdrawal is available, timing depends on review and network confirmation and is not guaranteed.",
     category: "withdrawal",
   },
   {
     id: 5,
     question: "Is KYC required to trade?",
-    answer: "No. OrahDEX is decentralised and non-custodial: connect your wallet and trade wallet-to-wallet. OrahDEX does not collect identity documents or personal details. External fiat providers may run their own checks on their own checkout.",
+    answer: "No. OrahDEX is decentralised and non-custodial: wallet-to-wallet routes are offered without OrahDEX collecting identity documents, subject to route availability and safety controls. OrahDEX does not collect identity documents or personal details. External fiat providers may run their own checks on their own checkout.",
     category: "wallet",
   },
   {
     id: 6,
     question: "What is CopyVault and how does it work?",
-    answer: "CopyVault lets you automatically mirror elite traders. Deposit USDT into a vault and your capital proportionally copies the leader's trades. You pay a performance fee only on profits — no upfront cost.",
+    answer: "CopyVault automatic copy trading is unavailable unless the Copy page independently shows it as enabled. Do not deposit funds expecting automatic copying, profits or payouts based on this FAQ.",
     category: "trading",
   },
   {
     id: 7,
     question: "Can I deposit into an OrahDEX exchange balance?",
-    answer: "No. Exchange-account top-ups are disabled. P2P orders are placed from your connected wallet, and any smart-contract escrow is shown for your wallet approval. Existing deposit data is not deleted, and you can withdraw any balance already on your account.",
+    answer: "No. Exchange-account top-ups are disabled. P2P orders are placed from your connected wallet, and any smart-contract escrow is shown for your wallet approval. Existing deposit data is not deleted by this change. Withdrawal availability for any existing balance depends on current safety controls — contact support if you need help; timing is not guaranteed.",
     category: "wallet",
   },
 ];
@@ -99,7 +99,7 @@ function FaqItem({ question, answer }: { question: string; answer: string }) {
 export function SupportPage() {
   useSEO({
     title: "Support — OrahDEX",
-    description: "Get help with OrahDEX wallet-to-wallet P2P trading, withdrawals, wallets, and account issues. Contact support or browse the knowledge base.",
+    description: "Get help with OrahDEX wallets, routes and account issues. Feature availability varies; connecting a wallet does not enable trading.",
     keywords: "OrahDEX support, wallet-to-wallet P2P trading, wallet support, withdrawal support, OrahDEX contact",
   });
   const { toast } = useToast();
@@ -117,7 +117,7 @@ export function SupportPage() {
   const [chatInput, setChatInput] = useState("");
   const supportChat = useSupportChat(chatOpen, address, address ? `${address.slice(0, 6)}…${address.slice(-4)}` : "Guest");
   const chatMessages = [
-    { role: "support" as const, text: "Hi! Welcome to OrahDEX Support. Send us a message and our team will reply here.", ts: 0 },
+    { role: "support" as const, text: "Hi! Welcome to OrahDEX Support. Submit a message here; response times depend on support availability.", ts: 0 },
     ...supportChat.messages.map(message => ({
       role: message.senderRole === "customer" ? "user" as const : "support" as const,
       text: message.text,
@@ -198,11 +198,11 @@ export function SupportPage() {
         <div className="max-w-6xl mx-auto px-4 py-16 text-center">
           <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-primary/10 border border-primary/20 text-primary text-xs font-semibold mb-6">
             <Headphones className="w-3.5 h-3.5" />
-            <span>24/7 SUPPORT</span>
+            <span>SUPPORT</span>
           </div>
           <h1 className="text-4xl md:text-5xl font-bold mb-4">How can we help?</h1>
           <p className="text-muted-foreground text-lg max-w-xl mx-auto">
-            Get help with trading, wallets, withdrawals, or anything else. Our team is here around the clock.
+            Get help with wallets, routes, or account issues. Submit a support request; response times depend on support availability.
           </p>
 
           {/* Quick action cards */}
@@ -220,7 +220,7 @@ export function SupportPage() {
               {
                 icon: Mail,
                 title: "Email Support",
-                desc: "Submit a ticket and we'll reply within 24 hours",
+                desc: "Submit a ticket; response times depend on support availability",
                 href: "#contact-form",
                 cta: "Send Message",
                 color: "text-blue-400",
@@ -236,9 +236,10 @@ export function SupportPage() {
                 bg: "bg-purple-400/10",
               },
             ].map(card => (
-              <div
+              <button
+                type="button"
                 key={card.title}
-                className="bg-card border border-border rounded-2xl p-5 hover:border-primary/30 transition-all group cursor-pointer"
+                className="w-full text-left bg-card border border-border rounded-2xl p-5 hover:border-primary/30 transition-all group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={() => {
                   if (card.action) { card.action(); return; }
                   if (card.href) { document.querySelector(card.href)?.scrollIntoView({ behavior: "smooth" }); }
@@ -252,7 +253,7 @@ export function SupportPage() {
                 <span className={cn("text-xs font-semibold flex items-center gap-1 group-hover:gap-2 transition-all", card.color)}>
                   {card.cta} <ArrowRight className="w-3 h-3" />
                 </span>
-              </div>
+              </button>
             ))}
           </div>
           <div className="mt-5">
@@ -270,12 +271,10 @@ export function SupportPage() {
       </section>
 
       {/* Status banner */}
-      <div className="bg-green-500/5 border-b border-green-500/10">
-        <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-center gap-3 text-sm">
-          <div className="w-2 h-2 rounded-full bg-green-400 animate-pulse" />
-          <span className="text-green-400 font-medium">All systems operational</span>
-          <span className="text-muted-foreground">·</span>
-          <span className="text-muted-foreground">Average response time: &lt; 2 hours</span>
+      <div className="bg-muted/20 border-b border-border">
+        <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-center gap-3 text-sm text-center">
+          <Link href="/status" className="font-medium text-primary hover:underline">View current system status</Link>
+          <span className="text-muted-foreground">Service health does not necessarily mean trading, deposits, withdrawals or provider execution are enabled.</span>
         </div>
       </div>
 
@@ -286,12 +285,11 @@ export function SupportPage() {
             <Users className="w-5 h-5 text-primary" />
             Contact Channels
           </h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {[
               { icon: Mail, label: "General Support", value: "support@orahdex.com", href: "mailto:support@orahdex.com", color: "text-primary" },
               { icon: Shield, label: "Security & Legal", value: "legal@orahdex.com", href: "mailto:legal@orahdex.com", color: "text-blue-400" },
               { icon: Globe, label: "Press & Media", value: "press@orahdex.com", href: "mailto:press@orahdex.com", color: "text-purple-400" },
-              { icon: MessageSquare, label: "Community", value: "Telegram Channel", href: "#", color: "text-teal-400" },
             ].map(ch => (
               <a
                 key={ch.label}
@@ -366,9 +364,9 @@ export function SupportPage() {
               </div>
               <div className="space-y-4">
                 {[
-                  { icon: Clock, label: "Response Time", value: "Under 2 hours (usually faster)" },
-                  { icon: Shield, label: "Privacy", value: "Your message is encrypted and secure" },
-                  { icon: Zap, label: "24/7 Coverage", value: "Our team spans all time zones" },
+                  { icon: Clock, label: "Response Time", value: "Depends on support availability" },
+                  { icon: Shield, label: "Safety", value: "Never share your seed phrase or private key" },
+                  { icon: Zap, label: "Availability", value: "Support coverage varies" },
                 ].map(item => (
                   <div key={item.label} className="flex items-start gap-3">
                     <div className="w-8 h-8 rounded-lg bg-primary/10 flex items-center justify-center shrink-0">
@@ -391,7 +389,7 @@ export function SupportPage() {
                   </div>
                   <h3 className="font-bold text-lg mb-2">Message Received!</h3>
                   <p className="text-muted-foreground text-sm mb-6">
-                    We've received your message and will get back to you within 24 hours. Check your email for a confirmation.
+                    We've received your message. Response times depend on support availability.
                   </p>
                   <button
                     onClick={() => { setSent(false); setForm({ name: "", email: "", subject: "", category: "general", message: "" }); }}
