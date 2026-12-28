@@ -100,6 +100,11 @@ const appKit = createAppKit({
   // mobile browsers such as Brave, which can silently return without opening
   // the installed wallet app.
   experimental_preferUniversalLinks: true,
+  // Never restore a WalletConnect session automatically on page load/refresh:
+  // on iOS that restoration navigates via the wallet's universal link and
+  // pops "Open this page in 'Rabby Wallet'?" with no user tap. The wallet
+  // opens only from an explicit Connect/trade tap via openReownModal.
+  enableReconnect: false,
   enableWallets: true,
   themeMode: _initialThemeMode,
   themeVariables: {
