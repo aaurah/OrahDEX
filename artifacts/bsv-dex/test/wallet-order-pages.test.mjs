@@ -8,10 +8,46 @@ const compile = source => ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 const wallet = `0x${"a".repeat(40)}`, other = `0x${"b".repeat(40)}`;
+const sign = async () => "0xsignature";
 function load(fetch = () => { throw Error("Unexpected fetch"); }) {
   const exports = {};
-  vm.runInNewContext(compile(source), { exports, URLSearchParams, fetch, require: () => ({ API_BASE: "/api" }) });
+  vm.runInNewContext(compile(source), { exports, URLSearchParams, fetch, require: name =>
+    name.endsWith("walletReadProof")
+      ? { getWalletReadProof: async (wallet, scope, signMessage, signal, options) => {
+          if (options?.allowSign === false) throw new Error("Sign once to view your account data.");
+          return { sig: await signMessage("challenge"), nonce: "nonce", expiresAt: 9999999999 };
+        } }
+      : { API_BASE: "/api" } });
   return exports;
+}
+// Hook harness: connected wallet with a valid signed proof, so queries are
+// authorised. The no-proof sign-once gating is covered in
+// no-sign-on-refresh.test.mjs.
+function hookRequire(extra = {}) {
+  return name => {
+    if (name === "react") return {
+      useMemo: callback => callback(),
+      useEffect: () => {},
+      useRef: value => ({ current: value }),
+      useState: factory => [typeof factory === "function" ? factory() : factory, () => {}],
+      ...(extra.react ?? {}),
+    };
+    if (name === "wagmi") return {
+      useAccount: () => ({ address: wallet }),
+      useSignMessage: () => ({ signMessageAsync: async () => "0xsignature" }),
+    };
+    if (name.endsWith("walletReadProof")) return {
+      hasValidWalletReadProof: () => true,
+      walletReadProofExpiresAt: () => Math.floor(Date.now() / 1000) + 300,
+      getWalletReadProof: async () => ({ sig: "0xsignature", nonce: "nonce", expiresAt: 9999999999 }),
+    };
+    if (name.endsWith("walletSignQueue")) return {
+      runWalletSignExclusive: task => task(),
+      dedupeWalletSign: (key, task) => task(),
+    };
+    if (name === "@tanstack/react-query") return extra.query;
+    return load();
+  };
 }
 const plain = value => JSON.parse(JSON.stringify(value));
 const order = (id, symbol, status = "open", createdAt = "2026-11-01T00:00:00Z") =>
@@ -55,8 +91,8 @@ test("pages request all pairs, bounded limits and accurate total counts beyond t
     assert.equal(options.cache, "no-store");
     return response([order(String(requests), "A8/ETH")], 301, 27);
   });
-  const first = await api.fetchWalletOrderPage([wallet], "A8/ETH", 0);
-  const next = await api.fetchWalletOrderPage([wallet], "A8/ETH", 200);
+  const first = await api.fetchWalletOrderPage([wallet], "A8/ETH", 0, undefined, sign);
+  const next = await api.fetchWalletOrderPage([wallet], "A8/ETH", 200, undefined, sign);
   assert.equal(first.total, 301);
   assert.equal(first.active, 27);
   assert.equal(first.more, true);
@@ -65,9 +101,9 @@ test("pages request all pairs, bounded limits and accurate total counts beyond t
 });
 test("a complete final page and an empty wallet do not offer endless loading", async () => {
   const first = load(async () => response([order("last", "BTC/USDT")], 201, 1));
-  assert.equal((await first.fetchWalletOrderPage([wallet], "A8/ETH", 200)).more, false);
+  assert.equal((await first.fetchWalletOrderPage([wallet], "A8/ETH", 200, undefined, sign)).more, false);
   const empty = load(async () => response([], 0, 0));
-  const page = await empty.fetchWalletOrderPage([wallet], "A8/ETH", 0);
+  const page = await empty.fetchWalletOrderPage([wallet], "A8/ETH", 0, undefined, sign);
   assert.equal(page.total, 0); assert.equal(page.more, false);
 });
 test("alternate wallets retain individual owners and totals without mixing ownership", async () => {
@@ -75,14 +111,14 @@ test("alternate wallets retain individual owners and totals without mixing owner
     const requested = new URL(url, "https://fixture.invalid").searchParams.get("walletAddress");
     return response([{ ...order(requested, "A8/ETH"), walletAddress: requested }], requested === wallet ? 5 : 9, 2);
   });
-  const page = await api.fetchWalletOrderPage([wallet, other], "A8/ETH", 0);
+  const page = await api.fetchWalletOrderPage([wallet, other], "A8/ETH", 0, undefined, sign);
   assert.equal(page.total, 14); assert.equal(page.active, 4);
   assert.deepEqual(plain(page.orders).map(o => o.ownerWalletAddress), [wallet, other]);
 });
 test("outages, missing totals and foreign wallet rows fail explicitly rather than appearing as zero orders", async () => {
-  await assert.rejects(() => load(async () => ({ ok: false, status: 503 })).fetchWalletOrderPage([wallet], "A8/ETH", 0), /503/);
-  await assert.rejects(() => load(async () => ({ ...response([]), headers: new Headers() })).fetchWalletOrderPage([wallet], "A8/ETH", 0), /totals/);
-  await assert.rejects(() => load(async () => response([{ ...order("foreign", "A8/ETH"), walletAddress: other }])).fetchWalletOrderPage([wallet], "A8/ETH", 0), /invalid wallet/);
+  await assert.rejects(() => load(async () => ({ ok: false, status: 503 })).fetchWalletOrderPage([wallet], "A8/ETH", 0, undefined, sign), /503/);
+  await assert.rejects(() => load(async () => ({ ...response([]), headers: new Headers() })).fetchWalletOrderPage([wallet], "A8/ETH", 0, undefined, sign), /totals/);
+  await assert.rejects(() => load(async () => response([{ ...order("foreign", "A8/ETH"), walletAddress: other }])).fetchWalletOrderPage([wallet], "A8/ETH", 0, undefined, sign), /invalid wallet/);
 });
 test("only the first page polls; older history is on demand and merged orders are memoized", async () => {
   const source = await readFile(new URL("../src/hooks/useWalletOrderPages.ts", import.meta.url), "utf8");
@@ -90,16 +126,13 @@ test("only the first page polls; older history is on demand and merged orders ar
   const head = { data: { orders: [order("first", "BTC/USDT")], total: 250, active: 15, selected: 1, more: true } };
   const older = { data: { pages: [{ orders: [order("old", "A8/ETH", "filled")], offset: 200, more: false }] } };
   const exports = {};
-  vm.runInNewContext(compile(source), { exports, require: name => {
-    if (name === "react") return { useMemo: callback => callback(), useState: factory => [factory(), () => {}] };
-    if (name === "@tanstack/react-query") return {
-      useQuery: options => { headOptions = options; return head; },
-      useInfiniteQuery: options => { olderOptions = options; return older; },
-    };
-    return load();
-  } });
+  vm.runInNewContext(compile(source), { exports, require: hookRequire({ query: {
+    useQuery: options => { headOptions = options; return head; },
+    useInfiniteQuery: options => { olderOptions = options; return older; },
+  } }) });
   const data = exports.useWalletOrderPages([wallet], "A8/ETH");
-  assert.equal(headOptions.refetchInterval, 5_000);
+  assert.equal(headOptions.enabled, true);
+  assert.equal(headOptions.refetchInterval(), 5_000);
   assert.equal(olderOptions.enabled, false);
   assert.equal(olderOptions.refetchInterval, undefined);
   assert.equal(olderOptions.initialPageParam, 200);
@@ -112,14 +145,10 @@ test("retry also recovers a failed first request for older orders", async () => 
   const source = await readFile(new URL("../src/hooks/useWalletOrderPages.ts", import.meta.url), "utf8");
   const calls = [];
   const exports = {};
-  vm.runInNewContext(compile(source), { exports, require: name => {
-    if (name === "react") return { useMemo: callback => callback(), useState: factory => [factory(), () => {}] };
-    if (name === "@tanstack/react-query") return {
-      useQuery: () => ({ refetch: async () => calls.push("head") }),
-      useInfiniteQuery: () => ({ isError: true, refetch: async () => calls.push("older") }),
-    };
-    return load();
-  } });
+  vm.runInNewContext(compile(source), { exports, require: hookRequire({ query: {
+    useQuery: () => ({ refetch: async () => calls.push("head") }),
+    useInfiniteQuery: () => ({ isError: true, refetch: async () => calls.push("older") }),
+  } }) });
   await exports.useWalletOrderPages([wallet], "A8/ETH").refetch();
   assert.deepEqual(calls, ["head", "older"]);
 });
@@ -127,17 +156,18 @@ test("older pages become refreshable only after the customer requests them, inde
   const source = await readFile(new URL("../src/hooks/useWalletOrderPages.ts", import.meta.url), "utf8");
   let requested = new Set(), options, requests = 0;
   const exports = {};
-  vm.runInNewContext(compile(source), { exports, require: name => {
-    if (name === "react") return {
-      useMemo: callback => callback(),
-      useState: () => [requested, update => { requested = update(requested); }],
-    };
-    if (name === "@tanstack/react-query") return {
+  let stateCall = 0;
+  vm.runInNewContext(compile(source), { exports, require: hookRequire({
+    react: { useState: factory => {
+      stateCall++;
+      if (stateCall % 5 === 1) return [requested, update => { requested = update(requested); }];
+      return [typeof factory === "function" ? factory() : factory, () => {}];
+    } },
+    query: {
       useQuery: () => ({}),
       useInfiniteQuery: value => { options = value; return { fetchNextPage: async () => { requests++; } }; },
-    };
-    return load();
-  } });
+    },
+  }) });
   const first = exports.useWalletOrderPages([wallet], "A8/ETH");
   assert.equal(options.enabled, false);
   await first.loadMore();
@@ -159,7 +189,9 @@ test("summary shows full counts, selected pair and loading controls, but never f
     Array.isArray(node) ? node.map(text).join("") : typeof node === "object" ? text(node.props?.children) : String(node);
   let loaded = 0;
   const base = { hasWallet: true, hasData: true, total: 301, active: 27, selected: 82,
-    orders: Array(200).fill({}), hasMore: true, loadMore() { loaded++; } };
+    orders: Array(200).fill({}), hasMore: true, loadMore() { loaded++; },
+    needsAuthorization: false, isAuthorizing: false, authorizationDeclined: false,
+    authorizeOrders: async () => true };
   const rendered = exports.WalletOrdersSummary({ data: base, symbol: "A8/ETH" });
   assert.match(text(rendered), /301 total orders/);
   assert.match(text(rendered), /27 active/);

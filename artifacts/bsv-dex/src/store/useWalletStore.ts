@@ -62,6 +62,17 @@ interface WalletState {
   internalTronAddress: string | null;
   /** Chain-specific wallet sessions/links; distinct from displayed derived or watch-only addresses. */
   networkConnections: Partial<Record<WalletNetwork, LinkedNetworkWallet>>;
+  /**
+   * Owner binding for custodial internal addresses provisioned explicitly
+   * (signed request). internalBsv/Btc/Bch belong to internalBsvWalletOwner
+   * (an EVM address); the custodial internalEvmAddress belongs to
+   * internalEvmWalletOwner (a BSV address). Null means seed-derived/legacy
+   * addresses, which keep the existing one-seed-one-profile behaviour.
+   * A different owner connecting clears the previous owner's custodial
+   * addresses so they are never shown or used for the wrong wallet.
+   */
+  internalBsvWalletOwner: string | null;
+  internalEvmWalletOwner: string | null;
 
   /** True when the connected wallet is a hardware device (Ledger, Trezor, etc.) */
   isHardwareWallet: boolean;
@@ -88,6 +99,8 @@ interface WalletState {
   setInternalDogeAddress: (addr: string | null) => void;
   setInternalTronAddress: (addr: string | null) => void;
   setNetworkConnection: (network: WalletNetwork, connection: LinkedNetworkWallet | null) => void;
+  setInternalBsvWalletOwner: (owner: string | null) => void;
+  setInternalEvmWalletOwner: (owner: string | null) => void;
   /** Switch the active network for multi-chain wallets (HD/passkey). */
   switchNetworkType: (network: WalletNetwork) => void;
   /**
@@ -150,6 +163,8 @@ export const useWalletStore = create<WalletState>()(
       internalDogeAddress: null,
       internalTronAddress: null,
       networkConnections: {},
+      internalBsvWalletOwner: null,
+      internalEvmWalletOwner: null,
       balanceRefreshKey: 0,
       bsvUnconfirmed: 0,
       isHardwareWallet:   false,
@@ -186,6 +201,19 @@ export const useWalletStore = create<WalletState>()(
                 ? wallet.address
                 : s.internalEvmAddress);
 
+          // Custodial internal addresses are bound to the owner that signed
+          // for them. A different EVM owner must never inherit the previous
+          // owner's BSV/BTC/BCH sub-account addresses (and vice versa for
+          // the custodial EVM address of a BSV owner). Seed-derived
+          // addresses (owner null) are untouched.
+          const bsvOwnerMismatch = !!s.internalBsvWalletOwner &&
+            wallet.network === 'evm' &&
+            s.internalBsvWalletOwner.toLowerCase() !== wallet.address.toLowerCase();
+          const evmOwnerMismatch = !!s.internalEvmWalletOwner &&
+            (wallet.network === 'bsv' || wallet.network === 'bsv-test') &&
+            s.internalEvmWalletOwner !== wallet.address;
+          const externalEvmConnect = wallet.network === 'evm' && wallet.provider !== 'orah-wallet';
+
           return {
             address:   wallet.address,
             provider:  wallet.provider,
@@ -193,10 +221,13 @@ export const useWalletStore = create<WalletState>()(
             chainId:   wallet.chainId ?? null,
             balance:   isNetworkSwitchOnSameWallet ? null : (wallet.balance ?? null),
             isConnecting: false,
-            internalEvmAddress:  newInternalEvmAddress,
-            internalBsvAddress:  isNewOrahSeed ? null : s.internalBsvAddress,
-            internalBchAddress:  isNewOrahSeed ? null : s.internalBchAddress,
-            internalBtcAddress:  isNewOrahSeed ? null : s.internalBtcAddress,
+            internalEvmAddress:  evmOwnerMismatch ? null : newInternalEvmAddress,
+            internalBsvAddress:  isNewOrahSeed || bsvOwnerMismatch ? null : s.internalBsvAddress,
+            internalBchAddress:  isNewOrahSeed || bsvOwnerMismatch ? null : s.internalBchAddress,
+            internalBtcAddress:  isNewOrahSeed || bsvOwnerMismatch ? null : s.internalBtcAddress,
+            internalBsvWalletOwner: isNewOrahSeed || bsvOwnerMismatch ? null : s.internalBsvWalletOwner,
+            internalEvmWalletOwner: isNewOrahSeed || evmOwnerMismatch || externalEvmConnect
+              ? null : s.internalEvmWalletOwner,
             internalSolAddress:  isNewOrahSeed ? null : s.internalSolAddress,
             internalXrpAddress:  isNewOrahSeed ? null : s.internalXrpAddress,
             internalLtcAddress:  isNewOrahSeed ? null : s.internalLtcAddress,
@@ -258,6 +289,8 @@ export const useWalletStore = create<WalletState>()(
       setInternalLtcAddress:  (internalLtcAddress)  => set({ internalLtcAddress }),
       setInternalDogeAddress: (internalDogeAddress) => set({ internalDogeAddress }),
       setInternalTronAddress: (internalTronAddress) => set({ internalTronAddress }),
+      setInternalBsvWalletOwner: (internalBsvWalletOwner) => set({ internalBsvWalletOwner }),
+      setInternalEvmWalletOwner: (internalEvmWalletOwner) => set({ internalEvmWalletOwner }),
       setNetworkConnection: (network, connection) =>
         set((s) => {
           const networkConnections = { ...(s.networkConnections ?? {}) };
@@ -392,7 +425,11 @@ export const useWalletStore = create<WalletState>()(
           }
           return { ...rest, balance: null, networkConnections };
         }
-        return { ...rest, balance: null, networkConnections: rest.networkConnections ?? {} };
+        return {
+          ...rest, balance: null, networkConnections: rest.networkConnections ?? {},
+          internalBsvWalletOwner: rest.internalBsvWalletOwner ?? null,
+          internalEvmWalletOwner: rest.internalEvmWalletOwner ?? null,
+        };
       },
       partialize: (state) => {
         // Exclude `balance` from storage — it is always fetched live on mount.

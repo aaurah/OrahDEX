@@ -5,7 +5,7 @@
  * Exchange-account top-ups are disabled; legacy history remains available.
  */
 
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   Dialog,
   DialogContent,
@@ -67,6 +67,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useNotificationStore } from "@/store/useNotificationStore";
 import { useSignMessage } from "wagmi";
 import { getWalletReadProof } from "@/lib/walletReadProof";
+import { runWalletSignExclusive } from "@/lib/walletSignQueue";
 import { useAddressBookStore, WALLET_TYPE_META } from "@/store/useAddressBookStore";
 import { useWalletStore } from "@/store/useWalletStore";
 import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
@@ -411,17 +412,18 @@ export function WithdrawSheet({
       || !!getImportedWallet(walletAddress);
   }, [walletAddress]);
   const localSignerAvailable = passkeyWalletAvailable || isHardwareWallet;
-  const signWalletReadMessage = useCallback(async (message: string) => {
-    if (isOrahWallet && walletAddress) {
-      const account = await getViemAccountForAddress(walletAddress, {
-        title: "Authorize account history",
-        subtitle: "Sign a read-only message to view pending deposits.",
-      });
-      if (!account.signMessage) throw new Error("This wallet cannot sign account-read messages.");
-      return account.signMessage({ message });
-    }
-    return signMessageAsync({ message });
-  }, [isOrahWallet, signMessageAsync, walletAddress]);
+  const signWalletReadMessage = useCallback((message: string) =>
+    runWalletSignExclusive(async () => {
+      if (isOrahWallet && walletAddress) {
+        const account = await getViemAccountForAddress(walletAddress, {
+          title: "Authorize account history",
+          subtitle: "Sign a read-only message to view pending deposits.",
+        });
+        if (!account.signMessage) throw new Error("This wallet cannot sign account-read messages.");
+        return account.signMessage({ message });
+      }
+      return signMessageAsync({ message });
+    }), [isOrahWallet, signMessageAsync, walletAddress]);
   const reownChainId = Number(reownEvmNetwork.chainId);
 
   const isBitcoinFork = ["bsv", "bsv-test", "btc", "bch"].includes(network.toLowerCase());
@@ -488,6 +490,10 @@ export function WithdrawSheet({
       listImportedWallets().some(w => w.address.toLowerCase() === addr);
   }, [resolvedSigningEvmAddress]);
   const [tab,          setTab]          = useState<"deposit" | "withdraw" | "history">(initialTab);
+  // Pending-deposit read signs at most once per sheet open; the 15s poll
+  // reuses the in-memory proof and never auto re-signs on expiry.
+  const pendingSignedRef = useRef(false);
+  useEffect(() => { if (!open) pendingSignedRef.current = false; }, [open]);
   const [copiedId,     setCopiedId]     = useState<string | null>(null);
   const [expandedNote, setExpandedNote] = useState<string | null>(null);
   const [depositChain, setDepositChain] = useState(SUPPORTED_CHAINS[1]); // Base default
@@ -664,7 +670,10 @@ export function WithdrawSheet({
           walletAddress,
           "deposit-pending",
           signWalletReadMessage,
+          undefined,
+          { allowSign: !pendingSignedRef.current },
         );
+        pendingSignedRef.current = true;
         const params = new URLSearchParams({
           walletAddress,
           sig: proof.sig,

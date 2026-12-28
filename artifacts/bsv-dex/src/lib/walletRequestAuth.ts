@@ -1,6 +1,7 @@
 import { API_BASE } from "@/lib/api";
 import { signWalletMessage } from "@/lib/tradeAuth";
 import { signBsvChallengeFromAddress } from "@/lib/walletSigner";
+import { runWalletSignExclusive } from "@/lib/walletSignQueue";
 
 export type WalletRequestResource =
   | "withdrawal-history"
@@ -24,18 +25,22 @@ async function signMessage(
   if (network === "evm") {
     return signWalletMessage(address, provider, message);
   }
+  // EVM signing is serialised inside signWalletMessage; BSV (PIN prompt)
+  // and Solana prompts join the same single sign queue here.
   if (network === "bsv" || network === "bsv-test") {
-    return signBsvChallengeFromAddress(address, message);
+    return runWalletSignExclusive(() => signBsvChallengeFromAddress(address, message));
   }
   if (network === "sol") {
-    const solana = (window as any).solana ?? (window as any).phantom?.solana;
-    if (!solana?.signMessage) throw new Error("The connected Solana wallet cannot sign messages.");
-    const pubkey = solana.publicKey?.toString?.();
-    if (pubkey && pubkey !== address) throw new Error("Connected Solana account changed. Reconnect and try again.");
-    const signed = await solana.signMessage(new TextEncoder().encode(message), "utf8");
-    const bytes = signed?.signature ?? signed;
-    if (!(bytes instanceof Uint8Array)) throw new Error("The wallet returned an unsupported signature.");
-    return btoa(String.fromCharCode(...bytes));
+    return runWalletSignExclusive(async () => {
+      const solana = (window as any).solana ?? (window as any).phantom?.solana;
+      if (!solana?.signMessage) throw new Error("The connected Solana wallet cannot sign messages.");
+      const pubkey = solana.publicKey?.toString?.();
+      if (pubkey && pubkey !== address) throw new Error("Connected Solana account changed. Reconnect and try again.");
+      const signed = await solana.signMessage(new TextEncoder().encode(message), "utf8");
+      const bytes = signed?.signature ?? signed;
+      if (!(bytes instanceof Uint8Array)) throw new Error("The wallet returned an unsupported signature.");
+      return btoa(String.fromCharCode(...bytes));
+    });
   }
   throw new Error("Signed account access is not supported by this wallet type yet.");
 }

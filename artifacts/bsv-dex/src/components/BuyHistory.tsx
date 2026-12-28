@@ -6,7 +6,7 @@ import {
 import { cn } from "@/lib/utils";
 import { API_BASE } from "@/lib/api";
 import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
-import { getWalletReadQuery, signWalletReadMessage } from "@/lib/walletReadProof";
+import { getWalletReadQuery, signWalletReadMessage, WalletReadProofRequiredError } from "@/lib/walletReadProof";
 import type { WalletNetwork } from "@/store/useWalletStore";
 
 interface Order {
@@ -206,6 +206,7 @@ export function BuyHistory({ walletAddress, walletNetwork, walletProvider, onRes
   const [error,     setError]     = useState<string | null>(null);
   const [visible,   setVisible]   = useState(true);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [needsAuth, setNeedsAuth] = useState(false);
 
   const deleteOrder = useCallback(async (order: Order) => {
     if (!walletAddress) return;
@@ -236,22 +237,26 @@ export function BuyHistory({ walletAddress, walletNetwork, walletProvider, onRes
     }
   }, [walletAddress, walletNetwork, walletProvider]);
 
-  const fetchOrders = useCallback(async () => {
+  const fetchOrders = useCallback(async (allowSign = false) => {
     if (!walletAddress) { setOrders([]); return; }
     setLoading(true);
     setError(null);
     try {
       if (!walletNetwork) throw new Error("Connect a supported wallet to authorize purchase history.");
+      // Mount/refresh never signs; only the explicit sign-once/refresh tap does.
       const query = await getWalletReadQuery(walletAddress, "stripe-orders", (message) =>
-        signWalletReadMessage(walletAddress, walletNetwork, walletProvider, message));
+        signWalletReadMessage(walletAddress, walletNetwork, walletProvider, message),
+        undefined, { allowSign });
       const r = await fetch(
         `${API_BASE}/stripe/orders?${query}`,
       );
       if (!r.ok) throw new Error("Failed to load");
       const data = await r.json();
       setOrders(Array.isArray(data) ? data : []);
-    } catch {
-      setError("Could not load purchase history.");
+      setNeedsAuth(false);
+    } catch (e) {
+      if (e instanceof WalletReadProofRequiredError) setNeedsAuth(true);
+      else setError("Could not load purchase history.");
     } finally {
       setLoading(false);
     }
@@ -282,7 +287,7 @@ export function BuyHistory({ walletAddress, walletNetwork, walletProvider, onRes
         </div>
         <div className="flex items-center gap-2">
           <button
-            onClick={e => { e.stopPropagation(); fetchOrders(); }}
+            onClick={e => { e.stopPropagation(); void fetchOrders(true); }}
             className="p-1.5 rounded-lg hover:bg-white/10 transition"
             title="Refresh"
           >
@@ -303,13 +308,23 @@ export function BuyHistory({ walletAddress, walletNetwork, walletProvider, onRes
             </div>
           )}
 
+          {needsAuth && !loading && (
+            <div className="flex flex-col items-center justify-center py-6 gap-2 text-sm text-muted-foreground">
+              <p>Your purchase history is private to your wallet.</p>
+              <button className="text-primary font-semibold underline"
+                onClick={() => void fetchOrders(true)}>
+                Sign once to view purchase history
+              </button>
+            </div>
+          )}
+
           {error && !loading && (
             <div className="flex items-center justify-center py-6 text-sm text-red-400 gap-2">
               <XCircle className="w-4 h-4" /> {error}
             </div>
           )}
 
-          {!loading && !error && orders.length === 0 && (
+          {!loading && !error && !needsAuth && orders.length === 0 && (
             <div className="flex flex-col items-center justify-center py-8 gap-3 text-center">
               <div className="w-12 h-12 rounded-full bg-muted/30 border border-border flex items-center justify-center">
                 <TrendingUp className="w-6 h-6 text-muted-foreground/50" />

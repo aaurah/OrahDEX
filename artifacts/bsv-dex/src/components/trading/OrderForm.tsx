@@ -1269,7 +1269,7 @@ export function OrderForm({
         for (let attempt = 0; attempt < 2 && !serverHasOrder; attempt += 1) {
           if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1000));
           try {
-            const params = await getWalletReadQuery(address, "orders", (message) => signMessageAsync({ message }));
+            const params = await getWalletReadQuery(address, "orders", (message) => signMessageAsync({ message }), undefined, { allowSign: false });
             const response = await fetch(`${API_BASE}/orders?${params}`, { cache: "no-store" });
             if (!response.ok) continue;
             const rows = await response.json();

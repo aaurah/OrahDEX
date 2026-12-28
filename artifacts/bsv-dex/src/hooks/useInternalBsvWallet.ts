@@ -1,82 +1,119 @@
 /**
- * useInternalBsvWallet
+ * Explicit internal BSV/BTC/BCH provisioning.
  *
- * When an EVM wallet is connected, provisions BTC/BSV/BCH addresses:
+ * This used to run automatically in an effect on every page load whenever an
+ * EVM wallet was connected, which popped a wallet signature (and a Rabby
+ * universal-link prompt on iOS) on every refresh. Provisioning now happens
+ * ONLY from an explicit user action (e.g. expanding the wallet settlement
+ * addresses card / opening a deposit surface) via provisionInternalBsvWallet.
  *
- * 1. If Phantom's Bitcoin provider (window.phantom.bitcoin) is available in the
- *    browser, requests the user's real Bitcoin address — regardless of whether
- *    the EVM connection is via Phantom, MetaMask, or any other wallet.
- *    All three forks (BTC/BSV/BCH) use this Phantom-sourced BTC address.
- *
- * 2. If Phantom's Bitcoin provider is NOT available, falls back to a
- *    server-generated custodial sub-account.
+ * The provisioned custodial addresses are bound to the EVM owner that signed
+ * for them (internalBsvWalletOwner); a different owner connecting clears
+ * them in the wallet store. A declined signature is remembered for the
+ * browser session so re-rendering the surface does not re-prompt — only an
+ * explicit retry (force) signs again.
  */
 
-import { useEffect, useRef } from "react";
 import { useWalletStore } from "@/store/useWalletStore";
 import { API_BASE } from "@/lib/api";
 import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
 
-async function persistToServer(evmAddress: string, provider?: string) {
-  // AUTH-04: provisioning requires a signed ownership proof for the EVM address.
-  const authHeaders = await walletRequestAuthHeaders({
-    address: evmAddress,
-    network: "evm",
-    provider,
-    resource: "internal-wallet",
-    method: "POST",
-    resourceId: "bsv",
-  });
-  const r = await fetch(`${API_BASE}/user/bsv-wallet`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...authHeaders },
-    body: JSON.stringify({ evmAddress }),
-  });
-  if (!r.ok) throw r.status;
-  return r.json() as Promise<{ bsvAddress: string; btcAddress: string; bchAddress: string; isNew: boolean }>;
+export interface InternalBsvAddresses {
+  bsvAddress: string;
+  btcAddress: string;
+  bchAddress: string;
+  isNew: boolean;
 }
 
-export function useInternalBsvWallet() {
-  const address            = useWalletStore(s => s.address);
-  const network            = useWalletStore(s => s.network);
-  const provider           = useWalletStore(s => s.provider);
-  const setInternalBsv     = useWalletStore(s => s.setInternalBsvAddress);
-  const setInternalBch     = useWalletStore(s => s.setInternalBchAddress);
-  const setInternalBtc     = useWalletStore(s => s.setInternalBtcAddress);
-  const internalBsvAddress = useWalletStore(s => s.internalBsvAddress);
-  const internalBtcAddress = useWalletStore(s => s.internalBtcAddress);
-  const internalBchAddress = useWalletStore(s => s.internalBchAddress);
+function declinedKey(owner: string): string {
+  return `orah-internal-bsv-declined:${owner.toLowerCase()}`;
+}
 
-  const provisionedFor = useRef<string | null>(null);
+function wasDeclined(owner: string): boolean {
+  try {
+    return sessionStorage.getItem(declinedKey(owner)) === "1";
+  } catch {
+    return false;
+  }
+}
 
-  useEffect(() => {
-    if (!address || network !== "evm") {
-      if (!address) { setInternalBsv(null); setInternalBch(null); setInternalBtc(null); }
-      return;
+function rememberDeclined(owner: string): void {
+  try {
+    sessionStorage.setItem(declinedKey(owner), "1");
+  } catch {
+    // Session storage unavailable — the in-flight dedupe still prevents loops.
+  }
+}
+
+function clearDeclined(owner: string): void {
+  try {
+    sessionStorage.removeItem(declinedKey(owner));
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Provision (or fetch) the custodial BSV/BTC/BCH addresses for the connected
+ * EVM wallet. Signs exactly once, through the single sign queue. Returns the
+ * cached owner-bound addresses without signing when they are already known.
+ * Throws on decline/failure; callers show an explicit retry.
+ */
+export async function provisionInternalBsvWallet(
+  options?: { force?: boolean },
+): Promise<InternalBsvAddresses> {
+  const state = useWalletStore.getState();
+  const { address, network, provider } = state;
+  if (!address || network !== "evm") {
+    throw new Error("Connect an EVM wallet to load your BSV/BTC/BCH addresses.");
+  }
+
+  const ownerMatches = state.internalBsvWalletOwner?.toLowerCase() === address.toLowerCase();
+  if (ownerMatches && state.internalBsvAddress && state.internalBtcAddress && state.internalBchAddress) {
+    return {
+      bsvAddress: state.internalBsvAddress,
+      btcAddress: state.internalBtcAddress,
+      bchAddress: state.internalBchAddress,
+      isNew: false,
+    };
+  }
+
+  if (!options?.force && wasDeclined(address)) {
+    throw new Error("Signature declined earlier this session. Tap retry to sign.");
+  }
+
+  try {
+    // AUTH-04: provisioning requires a signed ownership proof for the EVM address.
+    const authHeaders = await walletRequestAuthHeaders({
+      address,
+      network: "evm",
+      provider: provider ?? undefined,
+      resource: "internal-wallet",
+      method: "POST",
+      resourceId: "bsv",
+    });
+    const response = await fetch(`${API_BASE}/user/bsv-wallet`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...authHeaders },
+      body: JSON.stringify({ evmAddress: address }),
+    });
+    if (!response.ok) throw new Error(`Could not load BSV/BTC/BCH addresses (${response.status}).`);
+    const data = await response.json() as InternalBsvAddresses;
+
+    // The connected wallet may have changed while signing; never bind the
+    // provisioned addresses to a different owner than the one that signed.
+    const current = useWalletStore.getState();
+    if (current.address?.toLowerCase() !== address.toLowerCase() || current.network !== "evm") {
+      throw new Error("Connected wallet changed. Try again.");
     }
-
-    const refKey = `${address}:custodial`;
-    if (provisionedFor.current === refKey) return;
-    provisionedFor.current = refKey;
-
-    let cancelled = false;
-
-    (async () => {
-      const allPresent = !!internalBsvAddress && !!internalBtcAddress && !!internalBchAddress;
-      if (allPresent) return;
-
-      try {
-        const data = await persistToServer(address, provider ?? undefined);
-        if (cancelled) return;
-        setInternalBsv(data.bsvAddress);
-        setInternalBtc(data.btcAddress);
-        setInternalBch(data.bchAddress);
-      } catch (err) {
-        console.warn("[OrahDEX] Could not provision internal BSV/BTC/BCH wallet:", err);
-        provisionedFor.current = null;
-      }
-    })();
-
-    return () => { cancelled = true; };
-  }, [address, network, internalBsvAddress, internalBtcAddress, internalBchAddress]);
+    current.setInternalBsvAddress(data.bsvAddress);
+    current.setInternalBtcAddress(data.btcAddress);
+    current.setInternalBchAddress(data.bchAddress);
+    current.setInternalBsvWalletOwner(address);
+    clearDeclined(address);
+    return data;
+  } catch (error) {
+    rememberDeclined(address);
+    throw error;
+  }
 }

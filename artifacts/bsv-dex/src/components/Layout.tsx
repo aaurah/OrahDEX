@@ -18,10 +18,6 @@ import { primeAudioContext } from "@/lib/notificationFx";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { CATEGORY_OF, ALL_CATEGORIES, CATEGORY_META, type NotifCategory } from "@/lib/notificationCategories";
 import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
-import { signWalletMessage } from "@/lib/tradeAuth";
-import {
-  buildFollowOfficialContext, isEvmAddress, signSocialMutation,
-} from "@/lib/signedChallenge";
 import { GlassMotionToggle } from "@/components/GlassMotionController";
 
 /* ── Heavy modals — loaded only when first opened ── */
@@ -216,7 +212,7 @@ export function Layout({ children }: { children: ReactNode }) {
   }, []);
 
   const [location, navigate] = useLocation();
-  const { address, network, provider, chainId, internalEvmAddress } = useWalletStore();
+  const { address, network, provider, chainId } = useWalletStore();
   const { theme, setTheme } = useThemeStore();
   const { open: openWalletModal } = useWalletModalStore();
 
@@ -282,50 +278,8 @@ export function Layout({ children }: { children: ReactNode }) {
     } catch { /* network error — ignore */ }
   }, [addNotification]);
 
-  useEffect(() => {
-    if (!address) return;
-    // Auto-follow the official OrahDEX profile once per EVM actor. The
-    // backend requires a signed challenge, so this prompts for one
-    // signature the first time an address connects; success is remembered
-    // (localStorage) and a rejection is not re-prompted this session
-    // (sessionStorage). Non-EVM/custodial actors have no signed flow and
-    // are skipped rather than sent an unsigned request that would 403.
-    const actor = provider === "orah-wallet" && internalEvmAddress
-      ? internalEvmAddress
-      : address;
-    if (!isEvmAddress(actor)) return;
-    const doneKey = `orahdex:follow-official:${actor.toLowerCase()}`;
-    const triedKey = `${doneKey}:tried`;
-    try {
-      if (localStorage.getItem(doneKey) || sessionStorage.getItem(triedKey)) return;
-      sessionStorage.setItem(triedKey, "1");
-    } catch { /* storage unavailable — still attempt once per mount */ }
-    let cancelled = false;
-    (async () => {
-      try {
-        const signed = await signSocialMutation(
-          { apiBase: `${BASE}/api`, sign: (a, m) => signWalletMessage(a, provider ?? undefined, m) },
-          {
-            address: actor, action: "follow-official",
-            context: buildFollowOfficialContext(actor),
-            actionLabel: "Following the official OrahDEX profile",
-          },
-        );
-        if (cancelled) return;
-        const r = await fetch(`${BASE}/api/social/follow-official`, {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            address: actor.toLowerCase(),
-            nonce: signed.nonce, signature: signed.signature,
-          }),
-        });
-        if (r.ok) {
-          try { localStorage.setItem(doneKey, "1"); } catch { /* ignore */ }
-        }
-      } catch { /* rejected/unavailable — do not nag; retried next session */ }
-    })();
-    return () => { cancelled = true; };
-  }, [address, provider, internalEvmAddress]);
+  // No auto-follow signature on connect/refresh: following the official
+  // profile is an explicit social action, never a page-load wallet prompt.
 
   useEffect(() => {
     if (notifOpen && address) void pollNotifications(address);

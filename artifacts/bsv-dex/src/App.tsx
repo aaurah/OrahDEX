@@ -15,8 +15,6 @@ import { useWalletStore } from "@/store/useWalletStore";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useBsvBalance } from "@/hooks/useBsvBalance";
 import { useTxTracker } from "@/hooks/useTxTracker";
-import { useInternalEvmWallet } from "@/hooks/useInternalEvmWallet";
-import { useInternalBsvWallet } from "@/hooks/useInternalBsvWallet";
 import { useInactivityLock } from "@/hooks/useInactivityLock";
 import { usePageMeta } from "@/hooks/usePageMeta";
 import { getLastTradeRoute } from "@/lib/lastTradeRoute";
@@ -718,8 +716,9 @@ function Router() {
 }
 
 function AppContent() {
-  useInternalEvmWallet();
-  useInternalBsvWallet();
+  // No wallet signature is ever requested on page load/refresh. Internal
+  // BSV/EVM provisioning and account reads sign only from explicit user
+  // actions (see provisionInternalBsvWallet / sign-once orders UI).
 
   return (
     <>
