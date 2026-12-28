@@ -82,18 +82,21 @@ function createDb(seed = {}) {
       { locked: "0", updated_at: "2026-12-18T00:00:00Z", ...b },
     ])),
     bsv_block_headers: [],
+    deposit_events_consumed: new Set(),
   };
 
   const snapshot = () => JSON.stringify({
     pending: state.bsv_pending_deposits,
     credited: [...state.bsv_deposits_credited.entries()],
     balances: [...state.user_balances.entries()],
+    consumed: [...state.deposit_events_consumed],
   });
   const restore = raw => {
     const parsed = JSON.parse(raw);
     state.bsv_pending_deposits = parsed.pending;
     state.bsv_deposits_credited = new Map(parsed.credited);
     state.user_balances = new Map(parsed.balances);
+    state.deposit_events_consumed = new Set(parsed.consumed ?? []);
   };
 
   function execute(sql, params = []) {
@@ -279,6 +282,12 @@ function createDb(seed = {}) {
       return { rows: [], rowCount: 1 };
     }
 
+    if (/^INSERT INTO deposit_events_consumed/i.test(q)) {
+      if (state.deposit_events_consumed.has(params[0])) return { rows: [], rowCount: 0 };
+      state.deposit_events_consumed.add(params[0]);
+      return { rows: [{ event_key: params[0] }], rowCount: 1 };
+    }
+
     if (/^INSERT INTO user_balances/i.test(q)) {
       const key = `${params[0]}|BSV`;
       const existing = state.user_balances.get(key);
@@ -402,7 +411,7 @@ async function loadDeposit(db, overrides = {}, { active = true } = {}) {
     ...params,
     depositEvent: params.depositEvent ?? {
       verified: true, txId: "fixture-tx", outputId: "0", network: "bsv",
-      ownerWallet: params.userWallet, asset: "BSV",
+      ownerWallet: params.userWallet, asset: "BSV", recipient: params.bsvAddress,
       amount: (params.confirmedSat / 1e8).toString(), confirmations: 6,
     },
   });

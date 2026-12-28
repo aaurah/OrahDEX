@@ -475,7 +475,7 @@ router.post("/admin/withdrawals/:id/retry", requireAdminToken, async (req, res) 
     res.status(503).json({ error: spotGate.error, code: spotGate.code });
     return;
   }
-  const { id } = req.params;
+  const id = String(req.params.id ?? "");
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -681,7 +681,7 @@ router.get("/admin/hot-wallet-status", requireAdminToken, async (req, res) => {
 // journal. The /admin/.../status alias is what the admin LedgerManager
 // UI calls — keep both in sync.
 router.patch(["/withdrawals/:id", "/admin/withdrawals/:id/status"], requireAdminToken, async (req, res) => {
-  const { id } = req.params;
+  const id = String(req.params.id ?? "");
   const { status, txid, note } = req.body as {
     status: string;
     txid?: string;
