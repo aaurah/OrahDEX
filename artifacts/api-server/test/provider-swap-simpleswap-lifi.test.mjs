@@ -35,5 +35,5 @@ test("all venues: execution vs quote-only truthful", () => {
     assert.ok(PROVIDER_SWAP_QUOTE_ONLY[v], v);
   const meta = read("../src/lib/metaRouter.ts");
   for (const v of ["simpleswap", "changenow", "stealthex", "changelly", "swapzone", "openocean"])
-    assert.match(meta, new RegExp(`queryVenue\\("${v}"`), v);
+    assert.ok(meta.includes('queryVenue("' + v + '"'), v);
 });
