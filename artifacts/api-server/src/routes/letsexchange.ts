@@ -36,6 +36,7 @@ import { providerSwapExecutionDecision } from "../lib/spotTradingFlags.mjs";
 import { executeProviderSwapIntent, providerSwapIntentStatus } from "../lib/providerSwapJournal.mjs";
 import { providerSwapJournalStore, providerSwapAdapters, quoteProviderForSwap, providerSwapDailyUsdUsed } from "../lib/providerSwapJournalDb.js";
 import { requireFinancialActionProof } from "../lib/financialActionAuth.js";
+import { providerSwapPairClassification } from "../lib/providerSwapExecution.mjs";
 
 const router: IRouter = Router();
 
@@ -1169,6 +1170,15 @@ router.get("/provider-swap/intent-status", async (req, res) => {
     logger.error({ err }, "provider-swap /intent-status failed");
     res.status(502).json({ error: "Failed to reach exchange provider" });
   }
+});
+
+// UI classification: quotable (verified tokens) vs executable (batch-1
+// pair allowlist, still gated OFF) vs orderbook (A8/ETH).
+router.get("/provider-swap/pairs", (_req, res) => {
+  const decision = providerSwapExecutionDecision(process.env);
+  res.set("Cache-Control", "no-store");
+  res.json({ ...providerSwapPairClassification(),
+    executionEnabled: decision.allowed, executionCode: decision.code });
 });
 
 // Legacy LetsExchange paths: venue closed 2026-10-01, never executable.

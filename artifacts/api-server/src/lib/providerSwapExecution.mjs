@@ -23,7 +23,7 @@ export const SIMPLESWAP_TICKERS = Object.freeze({
   "BNB:BEP20": "bnb-bsc", "SOL:SOL": "sol", "ADA:ADA": "ada",
   "DOGE:DOGE": "doge", "AVAX:AVAX": "avaxc", "MATIC:POL": "pol",
   "POL:POL": "pol", "USDT:ERC20": "usdterc20", "USDC:ERC20": "usdc",
-  "LINK:ERC20": "link", "UNI:ERC20": "uni",
+  "LINK:ERC20": "link", "UNI:ERC20": "uni", "DAI:ERC20": "dai", "WBTC:ERC20": "wbtc",
 });
 export const PROVIDER_SWAP_SUPPORTED = Object.freeze(Object.fromEntries(
   [...new Set(Object.keys(SIMPLESWAP_TICKERS).map((k) => k.split(":")[0]))]
@@ -46,15 +46,41 @@ export const PROVIDER_SWAP_QUOTE_ONLY = Object.freeze({
   openocean: "Non-custodial calldata withheld pending approval/calldata safety proof; quote only.",
   letsexchange: "LetsExchange ceased operations 2026-10-01 (closed).",
 });
+// Verified EVM tokens: exact chain+contract, never symbol-only. Addresses
+// cross-checked against the LI.FI registry in lifi.ts. Quotable != executable:
+// execution additionally needs venue ticker + pair allowlist + caps + flip.
+export const VERIFIED_EVM_TOKENS = Object.freeze([
+  { symbol: "ETH", network: "ETH", chainId: 1, address: null, decimals: 18 },
+  { symbol: "USDT", network: "ERC20", chainId: 1, address: "0xdAC17F958D2ee523a2206206994597C13D831ec7", decimals: 6 },
+  { symbol: "USDC", network: "ERC20", chainId: 1, address: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", decimals: 6 },
+  { symbol: "DAI", network: "ERC20", chainId: 1, address: "0x6B175474E89094C44Da98b954EedeAC495271d0F", decimals: 18 },
+  { symbol: "WBTC", network: "ERC20", chainId: 1, address: "0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599", decimals: 8 },
+  { symbol: "LINK", network: "ERC20", chainId: 1, address: "0x514910771AF9Ca656af840dff83E8264EcF986CA", decimals: 18 },
+  { symbol: "UNI", network: "ERC20", chainId: 1, address: "0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984", decimals: 18 },
+]);
+// Batch 1 executable pairs (directional). A8/ETH is orderbook-only, untouched.
+export const PROVIDER_SWAP_BATCH1_PAIRS = Object.freeze(
+  ["ETH/USDT", "ETH/USDC", "ETH/DAI", "WBTC/ETH"]);
+export function providerSwapPairClassification() {
+  return {
+    executablePairs: [...PROVIDER_SWAP_BATCH1_PAIRS],
+    quotableTokens: VERIFIED_EVM_TOKENS.map((t) => ({ ...t })),
+    orderbookPairs: ["A8/ETH"],
+    executionVenues: [...PROVIDER_SWAP_VENUES],
+    quoteOnlyVenues: { ...PROVIDER_SWAP_QUOTE_ONLY },
+  };
+}
 export const CHANGENOW_NETWORKS = Object.freeze({
   "ETH:ETH": "eth", "USDT:ERC20": "eth", "USDC:ERC20": "eth",
   "LINK:ERC20": "eth", "UNI:ERC20": "eth", "BTC:BTC": "btc",
   "SOL:SOL": "sol", "DOGE:DOGE": "doge", "ADA:ADA": "ada",
+  "DAI:ERC20": "eth", "WBTC:ERC20": "eth",
 });
 export const CHANGELLY_TICKERS = Object.freeze({
   "ETH:ETH": "eth", "USDT:ERC20": "usdt20", "USDC:ERC20": "usdc",
   "LINK:ERC20": "link", "UNI:ERC20": "uni", "BTC:BTC": "btc",
   "SOL:SOL": "sol", "DOGE:DOGE": "doge", "ADA:ADA": "ada",
+  "DAI:ERC20": "dai", "WBTC:ERC20": "wbtc",
 });
 export function venueTicker(venue, coin, network) {
   const key = `${String(coin ?? "").toUpperCase()}:${String(network ?? "").toUpperCase()}`;
@@ -195,7 +221,7 @@ export function validateProviderSwapEnvelope({ value, amountUsd, dailyUsdUsed = 
   if (!wallets.length || !wallets.includes(value.ownerWallet)) {
     return fail("PROVIDER_SWAP_OWNER_NOT_ALLOWLISTED", "This wallet is not allowlisted for provider swap execution.");
   }
-  const pairs = list(env.PROVIDER_SWAP_PAIR_ALLOWLIST || "ETH/USDT");
+  const pairs = list(env.PROVIDER_SWAP_PAIR_ALLOWLIST || PROVIDER_SWAP_BATCH1_PAIRS.join(","));
   if (!pairs.includes(`${value.coinFrom}/${value.coinTo}`.toLowerCase())) {
     return fail("PROVIDER_SWAP_PAIR_NOT_ALLOWLISTED", "This pair is not allowlisted for provider swap execution.");
   }
