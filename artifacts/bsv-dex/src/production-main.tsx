@@ -20,7 +20,9 @@ migrateStaleDerivedAddresses();
 const root = createRoot(document.getElementById("root")!);
 
 root.render(
-  createElement(WagmiProvider, { config: wagmiAdapter.wagmiConfig },
+  // reconnectOnMount false: no silent wallet session restore on refresh,
+  // which on iOS triggers the wallet app universal-link popup untapped.
+  createElement(WagmiProvider, { config: wagmiAdapter.wagmiConfig, reconnectOnMount: false },
     createElement(App)
   )
 );
