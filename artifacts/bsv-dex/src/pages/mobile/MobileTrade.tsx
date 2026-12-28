@@ -60,10 +60,12 @@ import { TradingRouteReadiness } from "@/components/trading/TradingRouteReadines
 import { TradeExecutionTracker, type TradeExecutionSubjectType } from "@/components/trading/TradeExecutionTracker";
 import { ExecutionHistoryButtons } from "@/components/trading/ExecutionHistoryButtons";
 import {
+  cumulativeOrderQuantity,
   decimalToUnits,
   floorOrderQuantity,
   limitBuyQuoteUnits,
   normalizeOrderPrice,
+  orderbookTapSide,
   percentOfUnits,
   stepOrderPrice,
   unitsToDecimal,
@@ -2498,17 +2500,31 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                 const aQ = ask ? parseFloat(aQText) : null;
                 const bidPct = bQ != null ? (bQ / maxQ) * 100 : 0;
                 const askPct = aQ != null ? (aQ / maxQ) * 100 : 0;
+                // Direct take-liquidity: prefill the cumulative amount
+                // through the tapped level, summed exactly (no float dust).
+                const bidCumText = bid
+                  ? cumulativeOrderQuantity(bidRows.map((r: any) => String(r.quantityExact ?? r.quantity ?? r[1])), i)
+                  : "";
+                const askCumText = ask
+                  ? cumulativeOrderQuantity(askRows.map((r: any) => String(r.quantityExact ?? r.quantity ?? r[1])), i)
+                  : "";
+                const bidCum = bidRows.slice(0, i + 1).reduce((sum: number, r: any) => sum + parseFloat(r.quantityExact ?? r.quantity ?? r[1]), 0);
+                const askCum = askRows.slice(0, i + 1).reduce((sum: number, r: any) => sum + parseFloat(r.quantityExact ?? r.quantity ?? r[1]), 0);
 
                 return (
                   <div key={i} className="flex items-center text-[11px] h-[22px]">
-                    {/* BID row — tap to fill buy form */}
+                    {/* BID row — tap to sell into the bid (direct sell) */}
                     <button
-                      className="flex-1 relative flex items-center px-3 h-full overflow-hidden text-left active:bg-green-500/10 transition-colors"
+                      disabled={!bid}
+                      aria-label={bid ? "Tap bid to sell" : undefined}
+                      className="flex-1 relative flex items-center px-3 h-full overflow-hidden text-left active:bg-red-500/10 transition-colors"
                       onClick={() => {
                         if (bP == null) return;
-                        setPrice(walletOrderbookAvailable ? normalizeOrderPrice(bPText, "buy") : String(bP));
-                        if (bQ != null) setAmount(walletOrderbookAvailable ? floorOrderQuantity(bQText) : bQ.toFixed(3));
-                        setSide("buy");
+                        const tapSide = orderbookTapSide("bid");
+                        setPrice(walletOrderbookAvailable ? normalizeOrderPrice(bPText, tapSide) : String(bP));
+                        if (bQ != null) setAmount(walletOrderbookAvailable ? bidCumText : bidCum.toFixed(3));
+                        setSide(tapSide);
+                        setOrderType("limit");
                         setOrderError(null);
                         revealOrderForm();
                       }}
@@ -2532,14 +2548,18 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                     {/* Center vertical divider */}
                     <div className="w-px self-stretch bg-border/60 shrink-0" />
 
-                    {/* ASK row — tap to fill sell form */}
+                    {/* ASK row — tap to buy from the ask (direct buy) */}
                     <button
-                      className="flex-1 relative flex items-center px-3 h-full overflow-hidden text-left active:bg-red-500/10 transition-colors"
+                      disabled={!ask}
+                      aria-label={ask ? "Tap ask to buy" : undefined}
+                      className="flex-1 relative flex items-center px-3 h-full overflow-hidden text-left active:bg-green-500/10 transition-colors"
                       onClick={() => {
                         if (aP == null) return;
-                        setPrice(walletOrderbookAvailable ? normalizeOrderPrice(aPText, "sell") : String(aP));
-                        if (aQ != null) setAmount(walletOrderbookAvailable ? floorOrderQuantity(aQText) : aQ.toFixed(3));
-                        setSide("sell");
+                        const tapSide = orderbookTapSide("ask");
+                        setPrice(walletOrderbookAvailable ? normalizeOrderPrice(aPText, tapSide) : String(aP));
+                        if (aQ != null) setAmount(walletOrderbookAvailable ? askCumText : askCum.toFixed(3));
+                        setSide(tapSide);
+                        setOrderType("limit");
                         setOrderError(null);
                         revealOrderForm();
                       }}

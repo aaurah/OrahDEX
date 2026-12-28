@@ -92,6 +92,30 @@ export function floorOrderQuantity(quantity: string | number): string {
   return unitsToDecimal(decimalToUnits(quantity, 18, "floor"), 18);
 }
 
+/** Direct take-liquidity mapping: tap an ask to buy, tap a bid to sell. */
+export function orderbookTapSide(bookSide: "bid" | "ask"): "buy" | "sell" {
+  return bookSide === "ask" ? "buy" : "sell";
+}
+
+/**
+ * Exact cumulative quantity through book level `uptoIndex` (inclusive),
+ * summed in 18-decimal base units — never float addition, which leaves
+ * dust remainders. Levels beyond the index are ignored.
+ */
+export function cumulativeOrderQuantity(
+  quantities: readonly (string | number)[],
+  uptoIndex: number,
+): string {
+  if (!Number.isInteger(uptoIndex) || uptoIndex < 0 || uptoIndex >= quantities.length) {
+    throw new Error("Invalid orderbook level");
+  }
+  let total = 0n;
+  for (let i = 0; i <= uptoIndex; i++) {
+    total += decimalToUnits(quantities[i]!, 18, "floor");
+  }
+  return unitsToDecimal(total, 18);
+}
+
 export function percentOfUnits(balance: bigint, percent: number): bigint {
   if (balance < 0n || !Number.isInteger(percent) || percent < 0 || percent > 100) {
     throw new Error("Invalid balance percentage");
