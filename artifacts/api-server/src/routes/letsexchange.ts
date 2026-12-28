@@ -1057,12 +1057,20 @@ router.post("/provider-swap/exchange", async (req, res) => {
     res.status(401).json({ code: "PROVIDER_SWAP_OWNER_REQUIRED", error: "Authenticated owner wallet required.", orderCreated: false });
     return;
   }
+  // FE-04: proof binds every money-moving field — venue, both networks,
+  // refund and min-received included. Canonical strings, "" when absent;
+  // must match providerSwapCreateProofContext in the frontend exactly.
   const proofOk = await requireFinancialActionProof(req, res, ownerWallet, {
     action: "provider-swap.create",
     idempotencyKey: String(body.idempotency_key ?? ""),
     pair: `${String(body.coin_from ?? "").toUpperCase()}/${String(body.coin_to ?? "").toUpperCase()}`,
     amount: String(body.deposit_amount ?? ""),
     recipient: String(body.withdrawal ?? ""),
+    venue: String(body.venue ?? "").toLowerCase(),
+    networkFrom: String(body.network_from ?? ""),
+    networkTo: String(body.network_to ?? ""),
+    refundAddress: String(body.return ?? body.refund_address ?? ""),
+    minReceived: body.min_received == null ? "" : String(body.min_received),
   });
   if (!proofOk) return;
   try {

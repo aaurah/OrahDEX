@@ -22,6 +22,11 @@ import { useWalletStore } from "@/store/useWalletStore";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { useSEO } from "@/hooks/useSEO";
 import { ProviderQuoteDepth } from "@/components/trading/ProviderQuoteDepth";
+import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
+import {
+  providerSwapIntentStatusUrl, providerSwapStatusProofContext,
+  PROVIDER_SWAP_STATUS_UNAVAILABLE,
+} from "@/lib/providerSwapFrontend";
 import { PairRouteExplorer } from "@/components/trading/PairRouteExplorer";
 
 // ─── Types ─────────────────────────────────────────────────────────────────
@@ -375,32 +380,56 @@ function VenueBar({ quotes, toCoin }: { quotes: VenueQuote[]; toCoin: Coin | nul
 
 // ─── Status Tracker ────────────────────────────────────────────────────────
 
-function StatusTracker({ txId, venue, onDone }: { txId: string; venue?: string; onDone?: () => void }) {
+function StatusTracker({ txId, idempotencyKey, ownerWallet, onDone }: {
+  txId: string; idempotencyKey?: string; ownerWallet?: string; onDone?: () => void;
+}) {
   const [status, setStatus] = useState<StatusResult | null>(null);
   const [copied, setCopied] = useState(false);
-  const pollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const inFlightRef = useRef(false);
+  const { address: storeAddress, network: storeNetwork, provider: storeProvider } = useWalletStore();
 
-  const poll = useCallback(async () => {
+  // FE-01/FE-03: owner-bound status, manual sign-to-refresh only.
+  // Never polled, never signed on load; without the swap key + owner
+  // there is no fetch at all (legacy status is disabled).
+  const refresh = useCallback(async () => {
+    if (!idempotencyKey || !ownerWallet || inFlightRef.current) return;
+    inFlightRef.current = true;
+    setRefreshing(true);
+    setRefreshError(null);
     try {
-      const venueSuffix = venue && venue !== "letsexchange"
-        ? `?venue=${encodeURIComponent(venue)}`
-        : "";
-      const r = await fetch(`${API_BASE}/letsexchange/status/${encodeURIComponent(txId)}${venueSuffix}`);
-      if (!r.ok) return;
-      const d: StatusResult = await r.json();
-      setStatus(d);
-      if (d.status === "finished" || d.status === "failed" || d.status === "refunded") {
-        onDone?.();
-        return;
+      const owner = (storeAddress && /^0x[0-9a-fA-F]{40}$/.test(storeAddress))
+        ? storeAddress : ownerWallet;
+      const authHeaders = await walletRequestAuthHeaders({
+        address: owner,
+        network: storeNetwork ?? "evm",
+        provider: storeProvider ?? undefined,
+        resource: "financial-action",
+        method: "POST",
+        context: providerSwapStatusProofContext(idempotencyKey, txId),
+      });
+      const r = await fetch(
+        providerSwapIntentStatusUrl(API_BASE, idempotencyKey, txId, owner),
+        { headers: authHeaders },
+      );
+      const d = await r.json().catch(() => ({}));
+      if (r.ok && d.transaction_id) {
+        const nextStatus = d.status ?? d.intent_state ?? "wait";
+        setStatus({ transaction_id: d.transaction_id, status: nextStatus });
+        if (nextStatus === "finished" || nextStatus === "failed" || nextStatus === "refunded") {
+          onDone?.();
+        }
+      } else {
+        setRefreshError("Status refresh failed. No funds were moved by refreshing.");
       }
-    } catch {}
-    pollRef.current = setTimeout(poll, 12_000);
-  }, [txId, venue, onDone]);
-
-  useEffect(() => {
-    poll();
-    return () => { if (pollRef.current) clearTimeout(pollRef.current); };
-  }, [poll]);
+    } catch {
+      setRefreshError("Status refresh failed. No funds were moved by refreshing.");
+    } finally {
+      inFlightRef.current = false;
+      setRefreshing(false);
+    }
+  }, [txId, idempotencyKey, ownerWallet, onDone, storeAddress, storeNetwork, storeProvider]);
 
   const copy = (text: string) => {
     navigator.clipboard.writeText(text).then(() => {
@@ -428,26 +457,20 @@ function StatusTracker({ txId, venue, onDone }: { txId: string; venue?: string; 
         <span className="text-muted-foreground text-xs">Status</span>
         <span className={cn("text-xs font-medium capitalize", color)}>{st}</span>
       </div>
-      {status?.hash_out && (
-        <div className="flex items-center justify-between">
-          <span className="text-muted-foreground text-xs">Output TX</span>
-          <a
-            href={`https://whatsonchain.com/tx/${status.hash_out}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center gap-1 text-xs text-primary hover:underline"
-          >
-            {status.hash_out.slice(0, 10)}…
-            <ExternalLink size={10} />
-          </a>
-        </div>
+      {idempotencyKey && ownerWallet ? (
+        <button
+          type="button"
+          onClick={() => void refresh()}
+          disabled={refreshing}
+          className="flex items-center gap-1.5 text-xs font-semibold text-primary hover:opacity-80 disabled:opacity-50"
+        >
+          {refreshing ? <Loader2 size={11} className="animate-spin" /> : <RefreshCw size={11} />}
+          Refresh status (sign once)
+        </button>
+      ) : (
+        <p className="text-xs text-muted-foreground">{PROVIDER_SWAP_STATUS_UNAVAILABLE}</p>
       )}
-      {st !== "finished" && st !== "failed" && st !== "refunded" && (
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <Loader2 size={11} className="animate-spin" />
-          Polling every 12 seconds…
-        </div>
-      )}
+      {refreshError && <p className="text-xs text-red-400">{refreshError}</p>}
       {st === "finished" && (
         <div className="flex items-center gap-2 text-xs text-green-400">
           <CheckCircle2 size={14} />

@@ -30,6 +30,11 @@ import { cancelEvmOrderbookOrder } from "@/lib/orderbookCancellation";
 
 import { EXPLORER_TX, CHAIN_NAMES } from "@/lib/onChainLiquidity";
 import { ChainSwitcherDropdown } from "@/components/ChainSwitcherDropdown";
+import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
+import {
+  providerSwapIntentStatusUrl, providerSwapStatusProofContext,
+  PROVIDER_SWAP_STATUS_UNAVAILABLE,
+} from "@/lib/providerSwapFrontend";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -288,81 +293,78 @@ export function MobilePortfolio({ visibleTabs, hidePreContent }: { visibleTabs?:
   const [lookupError,  setLookupError]  = useState<string | null>(null);
   const [lookupLoading, setLookupLoading] = useState(false);
 
+  const [refreshingBridgeId, setRefreshingBridgeId] = useState<string | null>(null);
+  const bridgeRefreshInFlightRef = useRef(new Set<string>());
+
+  // FE-01/FE-03: status is owner-bound and single-use signed — manual
+  // sign-to-refresh per entry only. Never polled, never signed on load,
+  // and entries without idempotency/owner get no fetch at all.
+  const refreshBridgeStatus = useCallback(async (entry: any) => {
+    if (!entry?.idempotency_key || !entry?.owner_wallet || !entry?.transaction_id) return null;
+    if (bridgeRefreshInFlightRef.current.has(entry.transaction_id)) return null;
+    bridgeRefreshInFlightRef.current.add(entry.transaction_id);
+    setRefreshingBridgeId(entry.transaction_id);
+    try {
+      const owner = (address && /^0x[0-9a-fA-F]{40}$/.test(address)) ? address : entry.owner_wallet;
+      const authHeaders = await walletRequestAuthHeaders({
+        address: owner,
+        network: network ?? "evm",
+        provider: provider ?? undefined,
+        resource: "financial-action",
+        method: "POST",
+        context: providerSwapStatusProofContext(entry.idempotency_key, entry.transaction_id),
+      });
+      const r = await fetch(
+        providerSwapIntentStatusUrl(`${BASE}/api`, entry.idempotency_key, entry.transaction_id, owner),
+        { headers: authHeaders },
+      );
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.transaction_id) return null;
+      const status = d.status ?? d.intent_state ?? entry.status;
+      const result = { ...d, status };
+      setLiveLeStatuses(prev => ({ ...prev, [entry.transaction_id]: result }));
+      setBridgeHistory(prev => {
+        let changed = false;
+        const updated = prev.map((x: any) => {
+          if (x.transaction_id !== entry.transaction_id) return x;
+          if (status && status !== x.status) { changed = true; return { ...x, status }; }
+          return x;
+        });
+        if (changed) try { localStorage.setItem("le_swap_history", JSON.stringify(updated)); } catch {}
+        return changed ? updated : prev;
+      });
+      return result;
+    } catch {
+      return null;
+    } finally {
+      bridgeRefreshInFlightRef.current.delete(entry.transaction_id);
+      setRefreshingBridgeId(null);
+    }
+  }, [address, network, provider]);
+
   const doLookup = useCallback(async () => {
     const id = lookupId.trim();
     if (!id) return;
+    // Lookup by bare ID cannot be authenticated: only a locally stored
+    // entry carrying the owner-bound swap key can be refreshed.
+    const entry = bridgeHistory.find((e: any) => e.transaction_id === id);
+    if (!entry?.idempotency_key || !entry?.owner_wallet) {
+      setLookupResult(null);
+      setLookupError(PROVIDER_SWAP_STATUS_UNAVAILABLE);
+      return;
+    }
     setLookupLoading(true);
     setLookupResult(null);
     setLookupError(null);
     try {
-      const r = await fetch(`${BASE}/api/letsexchange/status/${encodeURIComponent(id)}`);
-      const d = await r.json();
-      if (r.ok && d.transaction_id) {
-        setLookupResult(d);
-      } else {
-        setLookupError(d.error ?? "Exchange not found. Check the ID and try again.");
-      }
-    } catch {
-      setLookupError("Network error — please try again.");
+      const result = await refreshBridgeStatus(entry);
+      if (result) setLookupResult(result);
+      else setLookupError("Status refresh failed. No funds were moved by refreshing.");
     } finally {
       setLookupLoading(false);
     }
-  }, [lookupId]);
+  }, [lookupId, bridgeHistory, refreshBridgeStatus]);
 
-  // ── Venue-aware polling for pending bridge entries ───────────────────────
-  const bridgeHistoryRef   = useRef(bridgeHistory);
-  const liveLeStatusesRef  = useRef(liveLeStatuses);
-  bridgeHistoryRef.current  = bridgeHistory;
-  liveLeStatusesRef.current = liveLeStatuses;
-
-  const BRIDGE_DONE = new Set(["finished", "failed", "refunded", "overdue"]);
-
-  useEffect(() => {
-    if (historySubTab !== "bridge") return;
-
-    const fetchAll = async () => {
-      const pending = bridgeHistoryRef.current.filter(
-        e => !BRIDGE_DONE.has((liveLeStatusesRef.current[e.transaction_id]?.status ?? e.status ?? "wait").toLowerCase())
-      );
-      if (pending.length === 0) return;
-
-      await Promise.all(pending.map(async (e: any) => {
-        try {
-          // Use stored venue so we hit the correct provider directly
-          const venueSuffix = e.venue && e.venue !== "letsexchange"
-            ? `?venue=${encodeURIComponent(e.venue)}`
-            : "";
-          const r = await fetch(`${BASE}/api/letsexchange/status/${encodeURIComponent(e.transaction_id)}${venueSuffix}`);
-          if (!r.ok) return;
-          const d = await r.json();
-          if (!d.transaction_id) return;
-          setLiveLeStatuses(prev => ({ ...prev, [e.transaction_id]: d }));
-          // Persist updated status + rescued venue back to localStorage
-          setBridgeHistory(prev => {
-            let changed = false;
-            const updated = prev.map((x: any) => {
-              if (x.transaction_id !== e.transaction_id) return x;
-              let next = x;
-              if (d.status && d.status !== x.status)                           { next = { ...next, status: d.status };        changed = true; }
-              if (d.venue_rescued && d.best_venue && d.best_venue !== x.venue) { next = { ...next, venue: d.best_venue };     changed = true; }
-              return next;
-            });
-            if (changed) try { localStorage.setItem("le_swap_history", JSON.stringify(updated)); } catch {}
-            return changed ? updated : prev;
-          });
-        } catch {}
-      }));
-    };
-
-    fetchAll();
-    const hasPending = bridgeHistory.some(
-      (e: any) => !BRIDGE_DONE.has((liveLeStatuses[e.transaction_id]?.status ?? e.status ?? "wait").toLowerCase())
-    );
-    if (!hasPending) return;
-    const iv = setInterval(fetchAll, 15_000);
-    return () => clearInterval(iv);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [historySubTab, bridgeHistory.length]);
   const [coinHistoryOpen, setCoinHistoryOpen] = useState<string | null>(null);
   const [withdrawOpen, setWithdrawOpen] = useState(false);
   const [withdrawAsset, setWithdrawAsset] = useState<{ asset: string; available: number; network: string; networkLabel: string; color: string } | null>(null);
@@ -1699,7 +1701,7 @@ export function MobilePortfolio({ visibleTabs, hidePreContent }: { visibleTabs?:
                 {/* ── Transaction lookup ──────────────────────────────── */}
                 <div className="bg-card border border-border rounded-2xl p-3.5 mb-3">
                   <p className="text-[11px] font-semibold text-muted-foreground mb-2 flex items-center gap-1.5">
-                    <Search size={11} /> Look up any exchange by ID
+                    <Search size={11} /> Refresh a saved exchange by ID (sign once)
                   </p>
                   <div className="flex gap-2">
                     <input
@@ -1909,6 +1911,20 @@ export function MobilePortfolio({ visibleTabs, hidePreContent }: { visibleTabs?:
                             <button onClick={() => copyText(e.transaction_id)} className="shrink-0 text-muted-foreground/25 hover:text-muted-foreground/60 active:opacity-60">
                               <Copy size={10} />
                             </button>
+                          </div>
+
+                          <div className="px-4 pb-2.5">
+                            {e.idempotency_key && e.owner_wallet ? (
+                              <button
+                                onClick={() => void refreshBridgeStatus(e)}
+                                disabled={refreshingBridgeId === e.transaction_id}
+                                className="text-[11px] font-semibold text-primary hover:underline disabled:opacity-50"
+                              >
+                                {refreshingBridgeId === e.transaction_id ? "Refreshing…" : "Refresh status (sign once)"}
+                              </button>
+                            ) : (
+                              <p className="text-[11px] text-muted-foreground/70">{PROVIDER_SWAP_STATUS_UNAVAILABLE}</p>
+                            )}
                           </div>
 
                           {/* Delete confirmation — shown when trash icon is tapped */}

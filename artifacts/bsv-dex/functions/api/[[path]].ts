@@ -38,8 +38,6 @@ export const onRequest = async (
     incoming.pathname === "/api/simpleswap/currencies";
   const isSwapCurrenciesRoute =
     incoming.pathname === "/api/letsexchange/currencies";
-  const isSwapStatusRoute =
-    /^\/api\/letsexchange\/status\/[^/]+$/.test(incoming.pathname);
   const isSwapEstimateRoute =
     incoming.pathname === "/api/letsexchange/estimate";
   const isSwapRouteCheck =
@@ -49,11 +47,20 @@ export const onRequest = async (
     .replace(/%2f/g, "/")
     .replace(/\/{2,}/g, "/")
     .replace(/\/+$/, "");
+  // FE-10: provider-swap execution is blocked in preview exactly like the
+  // legacy LetsExchange exchange route. Only the two exact read routes
+  // below are proxied; /api/provider-swap/* is never broadly allowed and
+  // legacy status/exchange routes stay blocked.
   const isProviderSwapExecutionRoute =
+    normalizedPathname === "/api/provider-swap/exchange" ||
     normalizedPathname === "/api/letsexchange/exchange" ||
     normalizedPathname === "/api/swap/execute" ||
     normalizedPathname === "/api/buy/execute" ||
     normalizedPathname === "/api/external-swap/execute";
+  const isProviderSwapPairsRoute =
+    normalizedPathname === "/api/provider-swap/pairs";
+  const isProviderSwapIntentStatusRoute =
+    normalizedPathname === "/api/provider-swap/intent-status";
   const isSwapPostRoute =
     isSwapEstimateRoute || isSwapRouteCheck;
   // HandCash wallet bridge. The reads resolve a public profile or the user's own
@@ -88,7 +95,8 @@ export const onRequest = async (
     isOrderRoute ||
     isSimpleSwapCatalogRoute ||
     isSwapCurrenciesRoute ||
-    isSwapStatusRoute ||
+    isProviderSwapPairsRoute ||
+    isProviderSwapIntentStatusRoute ||
     isProviderSwapExecutionRoute ||
     isSwapPostRoute ||
     isHandCashReadRoute ||
@@ -175,6 +183,16 @@ export const onRequest = async (
         Accept: "application/json",
         ...(context.request.headers.get("content-type")
           ? { "Content-Type": context.request.headers.get("content-type")! }
+          : {}),
+        // Owner-bound status proof headers, forwarded only on the exact
+        // intent-status read route; never on any other proxied route.
+        ...(isProviderSwapIntentStatusRoute &&
+            context.request.headers.get("x-wallet-auth-challenge")
+          ? { "X-Wallet-Auth-Challenge": context.request.headers.get("x-wallet-auth-challenge")! }
+          : {}),
+        ...(isProviderSwapIntentStatusRoute &&
+            context.request.headers.get("x-wallet-auth-signature")
+          ? { "X-Wallet-Auth-Signature": context.request.headers.get("x-wallet-auth-signature")! }
           : {}),
       },
       ...(body ? { body } : {}),
