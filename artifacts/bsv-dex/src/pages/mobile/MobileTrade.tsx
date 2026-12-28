@@ -34,6 +34,7 @@ import { useEscrow } from "@/hooks/useEscrow";
 import { LockFundsDialog } from "@/components/trading/LockFundsDialog";
 import { HtlcLockRecovery } from "@/components/trading/HtlcLockRecovery";
 import { hasEscrow, chainLabel, checkEscrowDeposit, readEscrowDeposit, resolveEscrowAsset, lockOrderbookOrder, cancelOrderbookOrder, orderbookOrderKey } from "@/lib/escrow";
+import { isReceiptConfirmationUnknown } from "@/lib/receiptWait";
 import { cancelEvmOrderbookOrder, hasPendingEvmOrderbookCancellation, reconcileEvmOrderbookCancellation, retryPendingEvmOrderbookCancellations } from "@/lib/orderbookCancellation";
 import { OrderRetryButton } from "@/components/OrderRetryButton";
 import { SettlementPendingNotice, isPendingEvmOrder } from "@/components/SettlementPendingNotice";
@@ -2084,7 +2085,9 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       } catch (lockError: any) {
         const submittedOrderbookTx = lastSubmittedOrderbookTx.current;
         toast({
-          title: submittedOrderbookTx?.kind === "approval"
+          title: isReceiptConfirmationUnknown(lockError)
+            ? "Confirmation unknown — do not retry yet"
+            : submittedOrderbookTx?.kind === "approval"
             ? "Token approval did not confirm"
             : "Order lock did not confirm",
           description: submittedOrderbookTx

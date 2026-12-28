@@ -20,6 +20,7 @@ import { CHAIN_RPC_URLS, CHAIN_RPC_FALLBACKS, getWagmiConfig } from "./reown";
 import { getAppKitWagmiConfig } from "./reown-appkit";
 import { getViemAccountForAddress } from "./walletSigner";
 import { assertTradingApiReady } from "./tradingApiReady";
+import { waitForReceiptResilient } from "./receiptWait";
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
@@ -400,11 +401,18 @@ function explorerTxUrl(chainId: number, txHash: string): string {
 
 /**
  * Wait for a transaction to be mined and throw a clear error if it reverted.
- * viem's waitForTransactionReceipt resolves for BOTH success and revert;
+ * Receipt polling resolves for BOTH success and revert, and treats RPC
+ * proxy errors as unknown (keep polling by hash), never as failure;
  * without this check the UI shows "done" even when funds were never moved.
  */
 async function waitAndAssertSuccess(chainId: number, txHash: `0x${string}`): Promise<void> {
-  const receipt = await getPublicClient(chainId).waitForTransactionReceipt({ hash: txHash });
+  const client = getPublicClient(chainId);
+  const receipt = await waitForReceiptResilient({
+    txHash,
+    getReceipt: () => client.getTransactionReceipt({ hash: txHash }),
+    getBlockNumber: () => client.getBlockNumber(),
+    timeoutMs: 180_000,
+  });
   if (receipt.status === "reverted") {
     throw new Error(
       `Transaction reverted. Your funds were not moved. Check on explorer: ${explorerTxUrl(chainId, txHash)}`,
@@ -791,10 +799,13 @@ async function sendOrderbookWalletTx(params: {
 
   params.onSubmitted?.(txHash);
   params.onStage?.("Waiting for Ethereum confirmation…");
-  const receipt = await getPublicClient(params.chainId).waitForTransactionReceipt({
-    hash: txHash,
+  const receiptClient = getPublicClient(params.chainId);
+  const receipt = await waitForReceiptResilient({
+    txHash,
+    getReceipt: () => receiptClient.getTransactionReceipt({ hash: txHash }),
+    getBlockNumber: () => receiptClient.getBlockNumber(),
     confirmations: params.confirmations ?? 1,
-    timeout: 180_000,
+    timeoutMs: 180_000,
   });
   if (receipt.status !== "success") throw new Error("Ethereum order escrow transaction reverted");
   return txHash;

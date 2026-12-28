@@ -46,6 +46,7 @@ import {
   getAssetNativeChain, walletCanReceive,
 } from "@/lib/crossChain";
 import { cancelOrderbookOrder, lockOrderbookOrder, orderbookOrderKey } from "@/lib/escrow";
+import { isReceiptConfirmationUnknown } from "@/lib/receiptWait";
 import {
   decimalToUnits,
   floorOrderQuantity,
@@ -1213,7 +1214,9 @@ export function OrderForm({
           setSubmittedOrderbookTx(recoverable);
         }
         toast({
-          title: pending?.kind === "approval"
+          title: isReceiptConfirmationUnknown(lockError)
+            ? "Confirmation unknown — do not retry yet"
+            : pending?.kind === "approval"
             ? "Token approval did not confirm"
             : "Order lock did not confirm",
           description: pending
