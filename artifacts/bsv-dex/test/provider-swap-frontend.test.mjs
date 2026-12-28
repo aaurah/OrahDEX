@@ -29,6 +29,8 @@ const created = {
   coin_from: "ETH", coin_to: "USDT",
   coin_from_network: "ethereum", coin_to_network: "ETH",
   best_venue: "simpleswap",
+  refund_address: input.refundAddress, idempotency_key: input.idempotencyKey,
+  accepted_output: "24.5", withdrawal_amount: "24.5", min_received: null,
 };
 function memoryStorage() {
   const map = new Map();
@@ -181,7 +183,7 @@ test("panel order: validation, readiness, persist, sign once, POST, validate", a
   const flow = panel.slice(start, panel.indexOf("const handleReset", start));
   const memoAt = flow.indexOf("providerSwapMemoRequired(toCoin)");
   const readyAt = flow.indexOf("checkProviderSwapReadiness((url, init) => fetch(url, init), API)");
-  const persistAt = flow.indexOf("resolveProviderSwapIdempotency(");
+  const persistAt = flow.indexOf("resolveProviderSwapIdempotencyLocked(");
   const signAt = flow.indexOf("walletRequestAuthHeaders({");
   const postAt = flow.indexOf("fetch(`${API}/provider-swap/exchange`");
   const validateAt = flow.indexOf("validateProviderSwapCreatedResponse(input, d)");
@@ -207,9 +209,12 @@ test("idempotency persists before submit and is reused after reload", async () =
   const first = lib.resolveProviderSwapIdempotency(storage, "fp-1", make);
   assert.equal(first.key, "pswap-1");
   assert.equal(first.reused, false);
-  // Persisted record shape {fingerprint,key,state}
-  assert.deepEqual(JSON.parse(storage.map.get(lib.PROVIDER_SWAP_IDEMPOTENCY_STORAGE_KEY)),
-    { fingerprint: "fp-1", key: "pswap-1", state: "pending" });
+  // Persisted collection of records (FE-R01)
+  const records = JSON.parse(storage.map.get(lib.PROVIDER_SWAP_IDEMPOTENCY_STORAGE_KEY));
+  assert.equal(records.length, 1);
+  assert.equal(records[0].fingerprint, "fp-1");
+  assert.equal(records[0].key, "pswap-1");
+  assert.equal(records[0].state, "pending");
   // Simulated reload: fresh resolve against same storage reuses.
   const reloaded = lib.resolveProviderSwapIdempotency(storage, "fp-1", make);
   assert.equal(reloaded.key, "pswap-1");
@@ -252,12 +257,13 @@ test("definite rejection clears, validated creation resolves to fresh key", asyn
   assert.equal(lib.loadProviderSwapIdempotency(storage), null);
 });
 
-test("outcome classification: gated/4xx definite, 5xx/non-JSON unknown", async () => {
+test("outcome classification: journal-confirmed definite only (FE-R02)", async () => {
   const lib = await loadLib();
-  assert.equal(lib.classifyProviderSwapCreateOutcome(503, { code: "PROVIDER_SWAP_EXECUTION_DISABLED" }), "definite-rejection");
   assert.equal(lib.classifyProviderSwapCreateOutcome(503, { orderCreated: false, retrySafe: true }), "definite-rejection");
-  for (const status of [400, 401, 403, 410, 422]) {
-    assert.equal(lib.classifyProviderSwapCreateOutcome(status, {}), "definite-rejection", `${status}`);
+  assert.equal(lib.classifyProviderSwapCreateOutcome(422, { intent_state: "failed_definite" }), "definite-rejection");
+  assert.equal(lib.classifyProviderSwapCreateOutcome(400, { orderCreated: false, retrySafe: true }), "definite-rejection");
+  for (const status of [400, 401, 403, 409, 410, 422, 429]) {
+    assert.equal(lib.classifyProviderSwapCreateOutcome(status, {}), "unknown", `${status}`);
   }
   for (const [status, data] of [[500, {}], [502, { orderCreated: false, retrySafe: false }], [503, {}], [504, null]]) {
     assert.equal(lib.classifyProviderSwapCreateOutcome(status, data), "unknown", `${status}`);
@@ -408,4 +414,64 @@ test("proxy: no broad provider-swap allowance, legacy status blocked, writes 405
     assert.equal(res.status, expected, `${method} ${path}`);
   }
   assert.equal(upstreamCalls, 0);
+});
+
+// FE-R01/R02/R03/R04/R05 residual regressions
+test("FE-R01 changed fingerprint/wallet preserves unresolved records", async () => {
+  const lib = await loadLib();
+  const storage = memoryStorage();
+  let n = 0;
+  const make = () => `pswap-${++n}`;
+  const a = lib.resolveProviderSwapIdempotency(storage, "0xaaa|fp-a", make);
+  lib.markProviderSwapIdempotency(storage, "0xaaa|fp-a", a.key, "submitted-unknown");
+  const b = lib.resolveProviderSwapIdempotency(storage, "0xbbb|fp-b", make);
+  assert.notEqual(b.key, a.key);
+  const records = lib.loadProviderSwapIdempotencyRecords(storage);
+  assert.equal(records.length, 2);
+  assert.equal(records.find((r) => r.key === a.key).state, "submitted-unknown");
+  // Original intent still recovers its key.
+  assert.equal(lib.resolveProviderSwapIdempotency(storage, "0xaaa|fp-a", make).key, a.key);
+});
+
+test("FE-R03 cross-tab locked resolve mints one key for one intent", async () => {
+  const lib = await loadLib();
+  const storage = memoryStorage();
+  let chain = Promise.resolve();
+  const locks = { request: (_name, cb) => (chain = chain.then(cb)) };
+  let n = 0;
+  const make = () => `pswap-${++n}`;
+  const [a, b] = await Promise.all([
+    lib.resolveProviderSwapIdempotencyLocked(storage, "fp", make, locks),
+    lib.resolveProviderSwapIdempotencyLocked(storage, "fp", make, locks),
+  ]);
+  assert.equal(a.key, b.key);
+  assert.equal(n, 1);
+});
+
+test("FE-R04 missing venue/network/refund/min blocks funding display", async () => {
+  const lib = await loadLib();
+  const withFloor = { ...input, minReceived: "24" };
+  const okData = { ...created, min_received: "24" };
+  assert.equal(lib.validateProviderSwapCreatedResponse(withFloor, okData).ok, true);
+  for (const patch of [
+    { best_venue: undefined }, { coin_from_network: undefined },
+    { coin_to_network: "" }, { refund_address: "0xdddddddddddddddddddddddddddddddddddddddd" },
+    { refund_address: undefined }, { min_received: "23" },
+    { accepted_output: "23.5", withdrawal_amount: "23.5" },
+    { idempotency_key: "other" },
+  ]) {
+    assert.equal(lib.validateProviderSwapCreatedResponse(withFloor, { ...okData, ...patch }).ok, false,
+      JSON.stringify(patch));
+  }
+});
+
+test("FE-R05 quote-only venue cannot substitute; panel has no fallback", async () => {
+  const lib = await loadLib();
+  for (const v of ["stealthex", "swapzone", "lifi", "openocean", "letsexchange", "", null]) {
+    assert.equal(lib.providerSwapExecutableVenue(v), null, String(v));
+  }
+  assert.equal(lib.providerSwapExecutableVenue("changenow"), "changenow");
+  const panel = await read("../src/components/LetsExchangePanel.tsx");
+  assert.match(panel, /providerSwapExecutableVenue\(estimate\?\.best_venue\)/);
+  assert.doesNotMatch(panel, /estimateVenue[\s\S]{0,120}: "simpleswap"/);
 });

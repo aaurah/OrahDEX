@@ -38,7 +38,7 @@ test("all venues: execution vs quote-only truthful", () => {
     assert.ok(meta.includes('queryVenue("' + v + '"'), v);
 });
 
-test("EVM batch1: verified registry, pair allowlist default, A8 orderbook only", () => {
+test("EVM batch1: verified registry, explicit route allowlist, A8 orderbook only", () => {
   assert.deepEqual([...PROVIDER_SWAP_BATCH1_PAIRS], ["ETH/USDT", "ETH/USDC", "ETH/DAI", "WBTC/ETH"]);
   for (const t of VERIFIED_EVM_TOKENS) {
     assert.equal(t.chainId, 1);
@@ -51,7 +51,7 @@ test("EVM batch1: verified registry, pair allowlist default, A8 orderbook only",
     recipient: owner, refundAddress: owner, ownerWallet: owner,
     idempotencyKey: "batch1-key-1234567890",
   }).value;
-  const env = { PROVIDER_SWAP_WALLET_ALLOWLIST: owner };
+  const env = { PROVIDER_SWAP_WALLET_ALLOWLIST: owner, PROVIDER_SWAP_ROUTE_ALLOWLIST: "simpleswap:ETH/ETH>DAI/ERC20,simpleswap:WBTC/ERC20>ETH/ETH" };
   for (const [a, na, b, nb] of [["ETH","ETH","DAI","ERC20"],["WBTC","ERC20","ETH","ETH"]]) {
     assert.equal(validateProviderSwapEnvelope({ value: mk(a, na, b, nb), amountUsd: 20, env }).ok, true, `${a}/${b}`);
   }

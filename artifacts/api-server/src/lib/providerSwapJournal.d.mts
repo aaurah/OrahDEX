@@ -12,6 +12,7 @@ export interface ProviderSwapIntent {
   networkTo: string;
   amount: number;
   estimatedOutput: number | null;
+  acceptedOutput?: number | null;
   minReceived: number | null;
   quoteExpiresAt: number | null;
   recipient: string;
@@ -37,6 +38,7 @@ export interface ProviderSwapJournalRow {
   networkTo: string;
   amount: string;
   estimatedOutput: string | null;
+  acceptedOutput?: string | null;
   minReceived: string | null;
   quoteExpiresAt: Date | null;
   recipient: string;

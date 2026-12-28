@@ -44,6 +44,7 @@ export function intentToJournalRow(intent) {
     networkTo: intent.networkTo,
     amount: String(intent.amount),
     estimatedOutput: intent.estimatedOutput == null ? null : String(intent.estimatedOutput),
+    acceptedOutput: intent.acceptedOutput == null ? null : String(intent.acceptedOutput),
     minReceived: intent.minReceived == null ? null : String(intent.minReceived),
     quoteExpiresAt: intent.quoteExpiresAt == null ? null : new Date(intent.quoteExpiresAt),
     recipient: intent.recipient,
@@ -70,6 +71,7 @@ export function journalRowToIntent(row) {
     networkTo: row.networkTo,
     amount: num(row.amount),
     estimatedOutput: num(row.estimatedOutput),
+    acceptedOutput: num(row.acceptedOutput),
     minReceived: num(row.minReceived),
     quoteExpiresAt: isoMs(row.quoteExpiresAt),
     recipient: row.recipient,
@@ -93,6 +95,7 @@ export function journalRowToIntent(row) {
 export function createJournalProviderSwapStore(executor) {
   const ownerChains = new Map();
   const reservedByOwner = new Map(); // fallback ledger when executor has no reserve()
+  const reservedRows = new Map(); // key -> {owner, amountUsd, createdAt, state} (PS-R03)
   return {
     async get(key) {
       return journalRowToIntent(await executor.selectByKey(key));
@@ -115,14 +118,20 @@ export function createJournalProviderSwapStore(executor) {
         const existing = await executor.selectByKey(row.idempotencyKey);
         if (existing) return { inserted: false, reason: "duplicate" };
         if (cap.maxDailyUsd != null) {
+          let outstanding = 0;
+          for (const r of reservedRows.values()) {
+            if (r.owner === owner && ["pending_submission", "unknown_submission"].includes(r.state)) outstanding += r.amountUsd;
+          }
           const used = reservedByOwner.get(owner) ?? 0;
-          if (used + Number(cap.amountUsd ?? 0) > Number(cap.maxDailyUsd)) {
+          if (used + Number(cap.amountUsd ?? 0) > Number(cap.maxDailyUsd)
+              || outstanding + Number(cap.amountUsd ?? 0) > Number(cap.maxDailyUsd)) {
             return { inserted: false, reason: "daily_cap" };
           }
         }
         const inserted = await executor.insert(row);
         if (!inserted) return { inserted: false, reason: "duplicate" };
         reservedByOwner.set(owner, (reservedByOwner.get(owner) ?? 0) + Number(cap.amountUsd ?? 0));
+        reservedRows.set(row.idempotencyKey, { owner, amountUsd: Number(cap.amountUsd ?? 0), state: "pending_submission" });
         return { inserted: true };
       };
       const prev = ownerChains.get(owner) ?? Promise.resolve();
@@ -131,12 +140,15 @@ export function createJournalProviderSwapStore(executor) {
       return next;
     },
     async update(key, patch) {
+      const tracked = reservedRows.get(key);
+      if (tracked && patch.state !== undefined) tracked.state = patch.state;
       const row = {};
       if (patch.state !== undefined) row.state = patch.state;
       if (patch.providerId !== undefined) row.providerId = patch.providerId;
       if (patch.depositAddress !== undefined) row.depositAddress = patch.depositAddress;
       if (patch.depositExtraId !== undefined) row.depositExtraId = patch.depositExtraId;
       if (patch.providerError !== undefined) row.providerError = patch.providerError;
+      if (patch.acceptedOutput !== undefined) row.acceptedOutput = patch.acceptedOutput == null ? null : String(patch.acceptedOutput);
       await executor.updateByKey(key, row);
     },
   };
@@ -203,7 +215,7 @@ export function createProviderSwapAdapters(clients) {
  * zero store/provider calls; validation rejects unsupported/A8 pairs before
  * journaling; the journal row lands before the one provider call.
  */
-export async function executeProviderSwapIntent({ gate, gateProvider, store, adapters, request, quoteProvider, envelope, now = Date.now() }) {
+export async function executeProviderSwapIntent({ gate, gateProvider, store, adapters, request, quoteProvider, envelope, now = Date.now(), nowProvider }) {
   if (!gate?.allowed) {
     return { ok: false, status: 503, code: gate?.code ?? "PROVIDER_SWAP_EXECUTION_DISABLED",
       error: gate?.error ?? "Provider swap execution is disabled.",
@@ -234,7 +246,7 @@ export async function executeProviderSwapIntent({ gate, gateProvider, store, ada
   const quoted = applyServerQuote(validated.value, quote, now);
   if (!quoted.ok) return { ...quoted, status: 422, intent: null, disclosure: PROVIDER_SWAP_DISCLOSURE };
   const value = { ...quoted.value, amountUsd: envCheck.amountUsd, maxDailyUsd: envCheck.maxDailyUsd };
-  const result = await createProviderSwap({ gate, gateProvider, store, provider, value, now });
+  const result = await createProviderSwap({ gate, gateProvider, store, provider, value, now, nowProvider });
   return { ...result, disclosure: PROVIDER_SWAP_DISCLOSURE };
 }
 

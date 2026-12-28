@@ -8,7 +8,7 @@
  */
 import { db } from "@workspace/db";
 import { providerSwapIntentsTable } from "@workspace/db/schema";
-import { eq, and, gte, ne, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import {
   createJournalProviderSwapStore,
   createProviderSwapAdapters,
@@ -42,15 +42,16 @@ export const providerSwapJournalStore = createJournalProviderSwapStore({
       if (existing.length) return { inserted: false, reason: "duplicate" };
       if (cap.maxDailyUsd != null) {
         const since = new Date(cap.now - 24 * 60 * 60 * 1000);
+        // PS-R03: rolling daily cap AND outstanding unresolved cap
+        // (pending/unknown never age out until reconciled).
         const rows = await tx
-          .select({ total: sql<string>`coalesce(sum(${providerSwapIntentsTable.amountUsd}), 0)` })
+          .select({
+            total: sql<string>`coalesce(sum(${providerSwapIntentsTable.amountUsd}) filter (where ${providerSwapIntentsTable.createdAt} >= ${since} and ${providerSwapIntentsTable.state} <> 'failed_definite'), 0)`,
+            outstanding: sql<string>`coalesce(sum(${providerSwapIntentsTable.amountUsd}) filter (where ${providerSwapIntentsTable.state} in ('pending_submission','unknown_submission')), 0)`,
+          })
           .from(providerSwapIntentsTable)
-          .where(and(
-            eq(providerSwapIntentsTable.ownerWallet, cap.ownerWallet),
-            gte(providerSwapIntentsTable.createdAt, since),
-            ne(providerSwapIntentsTable.state, "failed_definite"),
-          ));
-        const used = Number(rows[0]?.total ?? 0);
+          .where(eq(providerSwapIntentsTable.ownerWallet, cap.ownerWallet));
+        const used = Math.max(Number(rows[0]?.total ?? 0), Number(rows[0]?.outstanding ?? 0));
         if (used + Number(cap.amountUsd ?? 0) > Number(cap.maxDailyUsd)) {
           return { inserted: false, reason: "daily_cap" };
         }
@@ -197,16 +198,15 @@ export const quoteSimpleSwapForSwap = (value: {
   coinFrom: string; coinTo: string; networkFrom: string; networkTo: string; amount: number;
 }) => quoteProviderForSwap({ venue: "simpleswap", ...value });
 
-/** F5 daily aggregate (USD, last 24h, excluding definite failures). */
+/** F5 aggregate: max(rolling 24h, outstanding unresolved) — PS-R03. */
 export async function providerSwapDailyUsdUsed(ownerWallet: string): Promise<number> {
   const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
   const rows = await db
-    .select({ total: sql<string>`coalesce(sum(${providerSwapIntentsTable.amountUsd}), 0)` })
+    .select({
+      total: sql<string>`coalesce(sum(${providerSwapIntentsTable.amountUsd}) filter (where ${providerSwapIntentsTable.createdAt} >= ${since} and ${providerSwapIntentsTable.state} <> 'failed_definite'), 0)`,
+      outstanding: sql<string>`coalesce(sum(${providerSwapIntentsTable.amountUsd}) filter (where ${providerSwapIntentsTable.state} in ('pending_submission','unknown_submission')), 0)`,
+    })
     .from(providerSwapIntentsTable)
-    .where(and(
-      eq(providerSwapIntentsTable.ownerWallet, ownerWallet.toLowerCase()),
-      gte(providerSwapIntentsTable.createdAt, since),
-      ne(providerSwapIntentsTable.state, "failed_definite"),
-    ));
-  return Number(rows[0]?.total ?? 0);
+    .where(eq(providerSwapIntentsTable.ownerWallet, ownerWallet.toLowerCase()));
+  return Math.max(Number(rows[0]?.total ?? 0), Number(rows[0]?.outstanding ?? 0));
 }

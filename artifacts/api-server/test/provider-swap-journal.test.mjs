@@ -21,7 +21,7 @@ const base = {
   idempotencyKey: "journal-key-1234567890", ownerWallet: EVM,
 };
 const quoteProvider = async () => ({ estimatedOutput: 300, minAmount: 0.01, maxAmount: 10, rateId: "r1", rateType: "fixed", expiresAt: NOW + 60_000, rateType: "fixed", expiresAt: NOW + 60_000 });
-const envelope = { amountUsd: 20, env: { PROVIDER_SWAP_WALLET_ALLOWLIST: EVM, PROVIDER_SWAP_MAX_ORDER_USD: "1000", PROVIDER_SWAP_MAX_DAILY_USD: "1000" } };
+const envelope = { amountUsd: 20, env: { PROVIDER_SWAP_WALLET_ALLOWLIST: EVM, PROVIDER_SWAP_ROUTE_ALLOWLIST: "simpleswap:ETH/ETH>USDT/ERC20,changenow:ETH/ETH>USDT/ERC20,changelly:ETH/ETH>USDT/ERC20", PROVIDER_SWAP_MAX_ORDER_USD: "1000", PROVIDER_SWAP_MAX_DAILY_USD: "1000" } };
 const openGate = { allowed: true };
 
 function fakeExecutor() {
@@ -45,7 +45,7 @@ function mockClients(behavior = {}) {
       calls.push({ venue, args });
       if (behavior.onCreate) behavior.onCreate(venue, args);
       if (behavior.result) return behavior.result;
-      return { ok: true, exchange: { id: `${venue}-1`, depositAddress: EVM2, depositExtraId: null, estimatedAmount: 300, binding: { recipient: args.address, refundAddress: args.refundAddress, from: args.from, to: args.to, amountFrom: args.amount } } };
+      return { ok: true, exchange: { id: `${venue}-1`, depositAddress: EVM2, depositExtraId: null, estimatedAmount: 300, binding: { recipient: args.address, refundAddress: args.refundAddress, from: venue === "changenow" ? args.from : "eth", to: venue === "changenow" ? args.to : (venue === "changelly" ? "usdt20" : "usdterc20"), networkFrom: venue === "changenow" ? "eth" : args.networkFrom, networkTo: venue === "changenow" ? "eth" : args.networkTo, amountFrom: args.amount } } };
     },
     async status() { return { status: "waiting" }; },
   });

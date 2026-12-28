@@ -225,13 +225,18 @@ export function applyServerQuote(value, quote, now = Date.now()) {
 /** F5 tiny-test envelope: allowlisted owner, pair allowlist, hard USD caps. */
 export function validateProviderSwapEnvelope({ value, amountUsd, dailyUsdUsed = 0, env = {} }) {
   const list = (raw) => String(raw ?? "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
-  const wallets = list(env.PROVIDER_SWAP_WALLET_ALLOWLIST || env.SPOT_TRADING_USER_ALLOWLIST);
+  // PS-R06: provider-swap authorization is independent — spot allowlist
+  // never authorizes this surface; missing/empty config denies.
+  const wallets = list(env.PROVIDER_SWAP_WALLET_ALLOWLIST);
   if (!wallets.length || !wallets.includes(value.ownerWallet)) {
     return fail("PROVIDER_SWAP_OWNER_NOT_ALLOWLISTED", "This wallet is not allowlisted for provider swap execution.");
   }
-  const pairs = list(env.PROVIDER_SWAP_PAIR_ALLOWLIST || PROVIDER_SWAP_BATCH1_PAIRS.join(","));
-  if (!pairs.includes(`${value.coinFrom}/${value.coinTo}`.toLowerCase())) {
-    return fail("PROVIDER_SWAP_PAIR_NOT_ALLOWLISTED", "This pair is not allowlisted for provider swap execution.");
+  // Route allowlist binds venue + pair + both networks explicitly:
+  // PROVIDER_SWAP_ROUTE_ALLOWLIST="simpleswap:ETH/ETH>USDT/ERC20,..."
+  const routes = list(env.PROVIDER_SWAP_ROUTE_ALLOWLIST);
+  const route = `${value.venue}:${value.coinFrom}/${value.networkFrom}>${value.coinTo}/${value.networkTo}`.toLowerCase();
+  if (!routes.length || !routes.includes(route)) {
+    return fail("PROVIDER_SWAP_PAIR_NOT_ALLOWLISTED", "This venue/pair/network route is not allowlisted for provider swap execution.");
   }
   const cap = (raw, dflt) => { const n = raw == null || raw === "" ? dflt : Number(raw); return Number.isFinite(n) && n > 0 && n <= 1000 ? n : null; };
   const maxOrder = cap(env.PROVIDER_SWAP_MAX_ORDER_USD, 25);
@@ -290,7 +295,7 @@ export async function recoverProviderSwapIntent({ store, value }) {
  * rejection; anything else is unknown_submission and is NEVER retried
  * automatically — the same key returns the recorded intent.
  */
-export async function createProviderSwap({ gate, gateProvider, store, provider, value, now = Date.now() }) {
+export async function createProviderSwap({ gate, gateProvider, store, provider, value, now = Date.now(), nowProvider = Date.now }) {
   if (!gate?.allowed) {
     return { ok: false, status: 503, code: gate?.code ?? "PROVIDER_SWAP_EXECUTION_DISABLED",
       error: gate?.error ?? "Provider swap execution is disabled.",
@@ -348,6 +353,14 @@ export async function createProviderSwap({ gate, gateProvider, store, provider, 
       error: freshGate?.error ?? "Provider swap creation is halted.",
       orderCreated: false, retrySafe: true, intent: { ...intent, ...patch } };
   }
+  // PS-R05: fixed-rate expiry rechecked after reservation, immediately
+  // before submission. Expired = definite non-creation, never floating.
+  if (!(Number(value.quoteExpiresAt) > Math.max(now, nowProvider()))) {
+    const patch = { state: "failed_definite", providerError: "Fixed-rate quote expired before provider submission; no exchange was created." };
+    await store.update(key, patch).catch(() => {});
+    return { ok: false, status: 422, code: "PROVIDER_SWAP_QUOTE_EXPIRED",
+      error: patch.providerError, orderCreated: false, retrySafe: true, intent: { ...intent, ...patch } };
+  }
   let created;
   try {
     created = await provider.create(value);
@@ -372,10 +385,19 @@ export async function createProviderSwap({ gate, gateProvider, store, provider, 
   // fixed output at or above minReceived. Missing echo = unknown, withheld.
   const b = created.binding ?? {};
   const eq = (a, c) => a != null && String(a).toLowerCase() === String(c).toLowerCase();
-  const pairOk = (eq(b.from, value.coinFrom) || eq(b.from, venueTicker(value.venue, value.coinFrom, value.networkFrom)))
-    && (eq(b.to, value.coinTo) || eq(b.to, venueTicker(value.venue, value.coinTo, value.networkTo)));
-  const networkOk = (b.networkFrom == null || eq(b.networkFrom, value.networkFrom) || eq(b.networkFrom, venueNetwork(value.venue, value.coinFrom, value.networkFrom)))
-    && (b.networkTo == null || eq(b.networkTo, value.networkTo) || eq(b.networkTo, venueNetwork(value.venue, value.coinTo, value.networkTo)));
+  // PS-R01: exact network evidence required. SimpleSwap/Changelly ticker
+  // IS the network binding (usdterc20 != usdt); ChangeNOW must echo both
+  // networks. Generic symbols / missing fields never pass.
+  const tickerFrom = venueTicker(value.venue, value.coinFrom, value.networkFrom);
+  const tickerTo = venueTicker(value.venue, value.coinTo, value.networkTo);
+  const pairOk = value.venue === "changenow"
+    ? eq(b.from, value.coinFrom) && eq(b.to, value.coinTo)
+    : eq(b.from, tickerFrom) && eq(b.to, tickerTo);
+  const networkOk = value.venue === "changenow"
+    ? eq(b.networkFrom, venueNetwork(value.venue, value.coinFrom, value.networkFrom))
+      && eq(b.networkTo, venueNetwork(value.venue, value.coinTo, value.networkTo))
+    : (b.networkFrom == null || eq(b.networkFrom, value.networkFrom))
+      && (b.networkTo == null || eq(b.networkTo, value.networkTo));
   const bindingOk = eq(b.recipient, value.recipient) && eq(b.refundAddress, value.refundAddress)
     && pairOk && networkOk
     && b.amountFrom != null && Math.abs(Number(b.amountFrom) - Number(value.amount)) <= Math.max(1e-12, Number(value.amount) * 1e-9);
@@ -389,9 +411,10 @@ export async function createProviderSwap({ gate, gateProvider, store, provider, 
       error: patch.providerError, orderCreated: false, retrySafe: false,
       intent: { ...intent, ...patch, depositAddress: null } };
   }
+  // PS-R04: persist validated provider-returned fixed output, not estimate.
   const patch = { state: "created", providerId: String(created.providerId),
     depositAddress: String(created.depositAddress),
-    depositExtraId: created.depositExtraId ?? null };
+    depositExtraId: created.depositExtraId ?? null, acceptedOutput: est };
   try { await store.update(key, patch); } catch {
     // Crash/update window (F6): exchange exists, journal still pending.
     // Withhold deposit, never retry; reconciler/operator resolves by key.
@@ -410,7 +433,17 @@ export async function getProviderSwapStatus({ store, provider, idempotencyKey, p
   if (intent && owner && intent.ownerWallet && intent.ownerWallet !== owner) {
     return { ok: false, status: 404, code: "PROVIDER_SWAP_NOT_FOUND", error: "No recorded provider swap matches that key and provider id." };
   }
-  if (!intent || !intent.providerId || intent.providerId !== String(providerId ?? "")) {
+  if (!intent) {
+    return { ok: false, status: 404, code: "PROVIDER_SWAP_NOT_FOUND", error: "No recorded provider swap matches that key and provider id." };
+  }
+  const suppliedId = String(providerId ?? "");
+  // PS-R02: owner+key journal recovery works without a provider id (lost
+  // response / failed journal update). Unresolved stays non-retryable;
+  // deposit instructions only ever come from a created intent.
+  if (!intent.providerId || !suppliedId) {
+    return { ok: true, status: 200, intent, providerStatus: intent.state, recovery: true };
+  }
+  if (intent.providerId !== suppliedId) {
     return { ok: false, status: 404, code: "PROVIDER_SWAP_NOT_FOUND", error: "No recorded provider swap matches that key and provider id." };
   }
   const live = await provider.status(intent.providerId);
@@ -431,12 +464,15 @@ export function createMemoryProviderSwapStore() {
     async reserve(intent, { ownerWallet, amountUsd, maxDailyUsd, now }) {
       if (rows.has(intent.idempotencyKey)) return { inserted: false, reason: "duplicate" };
       if (maxDailyUsd != null) {
-        let used = 0;
+        let used = 0, outstanding = 0;
         for (const r of rows.values()) {
-          if (r.ownerWallet === ownerWallet && r.state !== "failed_definite"
-              && r.createdAt >= now - 24 * 60 * 60 * 1000) used += Number(r.amountUsd ?? 0);
+          if (r.ownerWallet !== ownerWallet) continue;
+          // PS-R03: unresolved exposure never ages out of its cap.
+          if (["pending_submission", "unknown_submission"].includes(r.state)) outstanding += Number(r.amountUsd ?? 0);
+          if (r.state !== "failed_definite" && r.createdAt >= now - 24 * 60 * 60 * 1000) used += Number(r.amountUsd ?? 0);
         }
-        if (used + Number(amountUsd ?? 0) > Number(maxDailyUsd)) return { inserted: false, reason: "daily_cap" };
+        if (used + Number(amountUsd ?? 0) > Number(maxDailyUsd)
+            || outstanding + Number(amountUsd ?? 0) > Number(maxDailyUsd)) return { inserted: false, reason: "daily_cap" };
       }
       rows.set(intent.idempotencyKey, { ...intent });
       return { inserted: true };

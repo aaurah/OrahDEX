@@ -26,7 +26,7 @@ const base = {
 const serverQuote = async () => ({
   estimatedOutput: 30, minAmount: 0.001, maxAmount: 1, rateId: "rate-1", rateType: "fixed", expiresAt: NOW + 60_000,
 });
-const envelope = { amountUsd: 20, dailyUsdUsed: 0, env: { PROVIDER_SWAP_WALLET_ALLOWLIST: OWNER } };
+const envelope = { amountUsd: 20, dailyUsdUsed: 0, env: { PROVIDER_SWAP_WALLET_ALLOWLIST: OWNER, PROVIDER_SWAP_ROUTE_ALLOWLIST: "simpleswap:ETH/ETH>USDT/ERC20" } };
 const openGate = { allowed: true };
 
 function fakeExecutor() {
@@ -42,7 +42,7 @@ function mockSS(behavior = {}) {
   return { calls, clients: { simpleswap: {
     async create(args) { calls.push(args);
       if (behavior.result) return behavior.result;
-      return { ok: true, exchange: { id: "ss-1", depositAddress: EVM2, estimatedAmount: 30, binding: { recipient: args.address, refundAddress: args.refundAddress, from: args.from, to: args.to, amountFrom: args.amount } } }; },
+      return { ok: true, exchange: { id: "ss-1", depositAddress: EVM2, estimatedAmount: 30, binding: { recipient: args.address, refundAddress: args.refundAddress, from: "eth", to: "usdterc20", amountFrom: args.amount } } }; },
     async status() { return { status: "waiting" }; } } } };
 }
 const run = (over = {}) => executeProviderSwapIntent({
@@ -116,7 +116,7 @@ test("F5 envelope: allowlist, pair, order+daily caps, owner-namespaced keys", as
   await run({ store, adapters });
   const other = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
   const r2 = await run({ store, adapters, request: { ...base, ownerWallet: other },
-    envelope: { amountUsd: 20, env: { PROVIDER_SWAP_WALLET_ALLOWLIST: `${OWNER},${other}` } } });
+    envelope: { amountUsd: 20, env: { PROVIDER_SWAP_WALLET_ALLOWLIST: `${OWNER},${other}`, PROVIDER_SWAP_ROUTE_ALLOWLIST: "simpleswap:ETH/ETH>USDT/ERC20" } } });
   assert.equal(r2.status, 201); assert.equal(executor.rows.size, 2);
   const st = await providerSwapIntentStatus({ store, adapters,
     idempotencyKey: base.idempotencyKey, providerId: "ss-1", ownerWallet: other });
