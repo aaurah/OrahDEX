@@ -11,7 +11,24 @@ import { fetchMarketUsdPrices } from "../lib/priceUpdater.js";
 import { pickUsdPrice, withTimeout } from "../lib/catalogUsdSync.mjs";
 import { getCatalogStatus, triggerCatalogSync } from "../lib/catalogSync.js";
 import { catalogStats } from "../lib/auditGaps.mjs";
-import { requireAdminToken } from "../middleware/adminAuth.js";
+import { createHash, timingSafeEqual } from "node:crypto";
+import type { NextFunction, Request, Response } from "express";
+
+/**
+ * Manual sync is an internal/operator action authenticated by a dedicated
+ * header token (CATALOG_SYNC_TOKEN), never the admin cookie — so no CSRF
+ * surface. Fail closed when the token name is not configured.
+ */
+function requireCatalogSyncToken(req: Request, res: Response, next: NextFunction): void {
+  const expected = process.env.CATALOG_SYNC_TOKEN ?? "";
+  const supplied = req.header("x-catalog-sync-token") ?? "";
+  const digest = (v: string) => createHash("sha256").update(v).digest();
+  if (!expected || !supplied || !timingSafeEqual(digest(supplied), digest(expected))) {
+    res.status(401).json({ error: "Catalog sync authorization required." });
+    return;
+  }
+  next();
+}
 
 const router: IRouter = Router();
 
@@ -33,9 +50,9 @@ router.get("/catalog/stats", async (_req, res) => {
   } catch { res.status(500).json({ error: "stats failed" }); }
 });
 
-// Manual refresh consumes provider quota + DB writes: admin-only, and the
+// Manual refresh consumes provider quota + DB writes: token-only, and the
 // sync itself enforces a cooldown + cross-process advisory lock.
-router.post("/catalog/sync", requireAdminToken, async (_req, res) => {
+router.post("/catalog/sync", requireCatalogSyncToken, async (_req, res) => {
   const result = await triggerCatalogSync();
   res.status(result.started ? 202 : 429).json({ ...result, ...getCatalogStatus() });
 });

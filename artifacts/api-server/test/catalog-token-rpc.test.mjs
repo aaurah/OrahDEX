@@ -44,7 +44,7 @@ test("CT-02/07 sync is transactional, advisory-locked, admin+cooldown gated", ()
   assert.match(sync, /ROLLBACK/); assert.match(sync, /coin_catalog_v2/);
   assert.match(sync, /CATALOG_SYNC_COOLDOWN_MS/);
   const route = read("../src/routes/catalog.ts");
-  assert.match(route, /router\.post\("\/catalog\/sync", requireAdminToken/);
+  assert.match(route, /router\.post\("\/catalog\/sync", requireCatalogSyncToken/);
   assert.match(route, /lastPrice: baseRef && quoteRef \?/);
   assert.match(route, /: null,/);
 });
