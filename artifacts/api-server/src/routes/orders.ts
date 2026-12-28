@@ -1450,14 +1450,15 @@ router.post("/orders", async (req, res) => {
           // fills, never all matching.
           const { rows: aggRows } = await pool.query<{
             incoming: string; maker: string; system: string;
-            incoming_unknown: string; maker_unknown: string;
+            incoming_unknown: string; maker_unknown: string; system_unknown: string;
           }>(
             `SELECT
                COALESCE(SUM(COALESCE(total, filled_quantity * price)) FILTER (WHERE LOWER(wallet_address) = LOWER($1)), 0)::text AS incoming,
                COALESCE(SUM(COALESCE(total, filled_quantity * price)) FILTER (WHERE LOWER(wallet_address) = LOWER($2)), 0)::text AS maker,
                COALESCE(SUM(COALESCE(total, filled_quantity * price)), 0)::text AS system,
                COUNT(*) FILTER (WHERE total IS NULL AND price IS NULL AND LOWER(wallet_address) = LOWER($1))::text AS incoming_unknown,
-               COUNT(*) FILTER (WHERE total IS NULL AND price IS NULL AND LOWER(wallet_address) = LOWER($2))::text AS maker_unknown
+               COUNT(*) FILTER (WHERE total IS NULL AND price IS NULL AND LOWER(wallet_address) = LOWER($2))::text AS maker_unknown,
+               COUNT(*) FILTER (WHERE total IS NULL AND price IS NULL)::text AS system_unknown
              FROM orders
              WHERE (filled_quantity > 0
                     OR (status IN ('processing', 'settlement_pending') AND id <> $4 AND id <> $5))
@@ -1468,7 +1469,8 @@ router.post("/orders", async (req, res) => {
             aggregatePriors = {
               incoming: Number(aggRows[0].incoming_unknown) > 0 ? "unknown" : aggRows[0].incoming,
               maker: Number(aggRows[0].maker_unknown) > 0 ? "unknown" : aggRows[0].maker,
-              system: aggRows[0].system,
+              // Any unknown row undercounts the system prior; fail closed.
+              system: Number(aggRows[0].system_unknown) > 0 ? "unknown" : aggRows[0].system,
               unknown: String(Number(aggRows[0].incoming_unknown) + Number(aggRows[0].maker_unknown)),
             };
           }

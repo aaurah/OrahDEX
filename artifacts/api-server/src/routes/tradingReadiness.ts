@@ -256,65 +256,60 @@ router.get(["/trading/readiness", "/order-engine/status"], async (req, res) => {
       const walletAggregateCap = aggregateCaps.error ? null : aggregateCaps.maxWalletAggregateNotional;
       const systemAggregateCap = aggregateCaps.error ? null : aggregateCaps.maxSystemAggregateNotional;
       try {
+        // Mirror order admission exactly (orders.ts R26-9): fills plus
+        // in-flight settlements, COALESCE(total, filled*price) so legacy
+        // recovered rows are valued conservatively, unknown only when a
+        // row has neither total nor price. Readiness must not classify
+        // exposure differently from the money path.
         const { rows } = await pool.query<{
-          system_headroom: string | null;
-          system_unknown: number;
-          wallet_headroom: string | null;
-          wallet_unknown: number;
+          system_used: string; system_unknown: number;
+          wallet_used: string; wallet_unknown: number;
         }>(
           `SELECT
-             CASE WHEN $2::numeric IS NULL OR COUNT(*) FILTER (
-               WHERE filled_quantity::numeric > 0
-                 AND (total IS NULL OR id LIKE 'evm-recovered:%')
-             ) > 0 THEN NULL
-             ELSE GREATEST($2::numeric - COALESCE(SUM(total::numeric) FILTER (
-               WHERE filled_quantity::numeric > 0
-             ), 0), 0)::text END AS system_headroom,
+             COALESCE(SUM(COALESCE(total::numeric, filled_quantity::numeric * price::numeric)), 0)::text AS system_used,
+             COUNT(*) FILTER (WHERE total IS NULL AND price IS NULL)::int AS system_unknown,
+             COALESCE(SUM(COALESCE(total::numeric, filled_quantity::numeric * price::numeric)) FILTER (
+               WHERE $2::text IS NOT NULL AND lower(wallet_address) = lower($2)
+             ), 0)::text AS wallet_used,
              COUNT(*) FILTER (
-               WHERE filled_quantity::numeric > 0
-                 AND (total IS NULL OR id LIKE 'evm-recovered:%')
-             )::int AS system_unknown,
-             CASE WHEN $3::numeric IS NULL OR $4::text IS NULL OR COUNT(*) FILTER (
-               WHERE lower(wallet_address) = lower($4)
-                 AND filled_quantity::numeric > 0
-                 AND (total IS NULL OR id LIKE 'evm-recovered:%')
-             ) > 0 THEN NULL
-             ELSE GREATEST($3::numeric - COALESCE(SUM(total::numeric) FILTER (
-               WHERE lower(wallet_address) = lower($4)
-                 AND filled_quantity::numeric > 0
-             ), 0), 0)::text END AS wallet_headroom,
-             COUNT(*) FILTER (
-               WHERE lower(wallet_address) = lower($4)
-                 AND filled_quantity::numeric > 0
-                 AND (total IS NULL OR id LIKE 'evm-recovered:%')
+               WHERE $2::text IS NOT NULL AND lower(wallet_address) = lower($2)
+                 AND total IS NULL AND price IS NULL
              )::int AS wallet_unknown
            FROM orders
-           WHERE funding_ref LIKE 'evm-order:1:%'
+           WHERE (filled_quantity::numeric > 0
+                  OR status IN ('processing', 'settlement_pending'))
              AND upper(split_part(symbol, '/', 2)) = upper($1)`,
-          [quote, systemAggregateCap, walletAggregateCap, walletAddress],
+          [quote, walletAddress],
         );
         const row = rows[0];
+        const scope = (cap: string | null, used: string | undefined, unknown: number, supplied = true) => {
+          const reliable = supplied && cap !== null && unknown === 0;
+          return {
+            cap,
+            used: used ?? "0",
+            headroom: reliable
+              ? String(Math.max(Number(cap) - Number(used ?? 0), 0))
+              : null,
+            unknownCount: unknown,
+            reliable,
+            reason: reliable ? null
+              : !supplied ? "wallet_not_supplied"
+              : cap === null ? "aggregate_cap_not_configured"
+              : "aggregate_prior_unknown_rows",
+          };
+        };
         return {
           quoteAsset: quote,
           snapshotOnly: true,
-          system: {
-            cap: systemAggregateCap,
-            headroom: row?.system_headroom ?? null,
-            reliable: systemAggregateCap !== null && Number(row?.system_unknown ?? 0) === 0,
-          },
-          wallet: {
-            cap: walletAggregateCap,
-            headroom: row?.wallet_headroom ?? null,
-            reliable: Boolean(walletAddress) && walletAggregateCap !== null &&
-              Number(row?.wallet_unknown ?? 0) === 0,
-          },
+          system: scope(systemAggregateCap, row?.system_used, Number(row?.system_unknown ?? 0)),
+          wallet: scope(walletAggregateCap, row?.wallet_used, Number(row?.wallet_unknown ?? 0), Boolean(walletAddress)),
         };
       } catch {
         return {
           quoteAsset: quote,
           snapshotOnly: true,
-          system: { cap: systemAggregateCap, headroom: null, reliable: false },
-          wallet: { cap: walletAggregateCap, headroom: null, reliable: false },
+          system: { cap: systemAggregateCap, used: null, headroom: null, unknownCount: null, reliable: false, reason: "aggregate_query_failed" },
+          wallet: { cap: walletAggregateCap, used: null, headroom: null, unknownCount: null, reliable: false, reason: "aggregate_query_failed" },
         };
       }
     })();

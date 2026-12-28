@@ -16,6 +16,7 @@ import v1Router from "./routes/v1.js";
 import { docsRouter, rpcRouter } from "./routes/docs.js";
 import quicknodeRouter from "./routes/quicknode.js";
 import { isSlowPost, mergeServerTiming, slowPostLogFields } from "./lib/requestTiming.mjs";
+import { buildIdentity } from "./lib/auditGaps.mjs";
 import { logger } from "./lib/logger";
 import { startPriceUpdater } from "./lib/priceUpdater.js";
 import { startHlWebSocket } from "./lib/hyperliquidWs.js";
@@ -580,6 +581,7 @@ const globalLimiter = rateLimit({
     return p === "/api/ping" ||
       p === "/api/health" ||
       p === "/api/healthz" ||
+      p === "/api/version" ||
       p === "/api/letsexchange/currencies" ||
       p === "/api/letsexchange/pairs" ||
       p === "/api/letsexchange/usd-prices" ||
@@ -742,6 +744,10 @@ app.get("/v1",  (_req, res) => { res.status(200).json({ ok: true, version: 1 });
    FUTURES_ENABLED !== "true". Registering /health here (before the router)
    means Express matches these routes first and never reaches the futures
    middleware, so the health pulse stays green when futures are disabled. ── */
+app.get("/api/version", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.status(200).json({ ok: true, build: buildIdentity(process.env) });
+});
 app.get("/api/health",  healthHandler);
 app.get("/api/healthz", healthHandler);
 app.get("/v1/health",   healthHandler);
@@ -1092,6 +1098,7 @@ async function healthHandler(_req: any, res: any) {
   if (uptimeSec < 15) {
     return res.status(200).json({
       status: "starting",
+      build: buildIdentity(process.env),
       uptime: Math.floor(uptimeSec),
       timestamp: new Date().toISOString(),
       services: [],
@@ -1139,6 +1146,7 @@ async function healthHandler(_req: any, res: any) {
     // carries the actual service state for the public status page and monitors.
     res.status(200).json({
       status,
+      build: buildIdentity(process.env),
       uptime: Math.floor(process.uptime()),
       timestamp: new Date().toISOString(),
       services,
@@ -1149,7 +1157,7 @@ async function healthHandler(_req: any, res: any) {
     // deployment probe doesn't restart the instance due to a reporting bug.
     logger.warn({ err: err?.message }, "healthHandler threw unexpectedly");
     if (!res.headersSent) {
-      res.status(200).json({ status: "unknown", uptime: Math.floor(process.uptime()), timestamp: new Date().toISOString() });
+      res.status(200).json({ status: "unknown", build: buildIdentity(process.env), uptime: Math.floor(process.uptime()), timestamp: new Date().toISOString() });
     }
   }
 }
