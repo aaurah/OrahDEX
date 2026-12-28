@@ -19,7 +19,7 @@ const fixedQuote = async () => ({
   rateId: "rate-1", rateType: "fixed", expiresAt: NOW + 60_000,
 });
 const envelope = { amountUsd: 25, env: {
-  PROVIDER_SWAP_WALLET_ALLOWLIST: EVM,
+  PROVIDER_SWAP_WALLET_ALLOWLIST: EVM, PROVIDER_SWAP_ROUTE_ALLOWLIST: "simpleswap:ETH/ETH>USDT/ERC20",
   PROVIDER_SWAP_MAX_ORDER_USD: "25", PROVIDER_SWAP_MAX_DAILY_USD: "50",
 } };
 const openGate = { allowed: true };
