@@ -12,6 +12,7 @@ import {
 import * as reservedLedgerIdentity from "../src/lib/reservedLedgerIdentity.mjs";
 import * as moneyPathState from "../src/lib/moneyPathState.mjs";
 import * as spotTradingFlags from "../src/lib/spotTradingFlags.mjs";
+import * as dwPolicy from "../src/lib/dwPolicy.mjs";
 
 const nodeRequire = createRequire(import.meta.url);
 const compile = source => ts.transpileModule(source, {
@@ -36,12 +37,13 @@ async function load(relativePath, dependencies, globals = {}, transformSource) {
     console,
     crypto,
     // Harness simulates an active watcher, so deposit crediting is enabled too.
-    process: { env: { DEPOSIT_CREDITING_ENABLED: "true" } },
+    process: { env: { DEPOSIT_CREDITING_ENABLED: "true", DEPOSIT_CREDIT_MAX_PER_EVENT: "1000000" } },
     setTimeout,
     clearTimeout,
     require(name) {
       if (name === "./moneyPathState.mjs" && !(name in dependencies)) return moneyPathState;
       if (name.endsWith("spotTradingFlags.mjs")) return spotTradingFlags;
+      if (name.endsWith("dwPolicy.mjs")) return dwPolicy;
       return name in dependencies ? dependencies[name] : nodeRequire(name);
     },
     ...globals,
@@ -369,7 +371,7 @@ async function loadInternalWallet(db) {
 
 async function loadDeposit(db, overrides = {}, { active = true } = {}) {
   const internalWallet = await loadInternalWallet(db);
-  return load("../src/lib/bsvDepositWatcher.ts", {
+  const mod = await load("../src/lib/bsvDepositWatcher.ts", {
     "@workspace/db": { pool: db.pool },
     "./logger.js": { logger: { info() {}, warn() {}, error() {}, debug() {} } },
     "./bsvNetworkConfig.js": { BSV_NET: { isTestnet: false, wocBase: "http://woc.invalid" } },
@@ -394,6 +396,17 @@ async function loadDeposit(db, overrides = {}, { active = true } = {}) {
       return source.replace(pausedFlag, "const BSV_DEPOSIT_WATCHER_ACTIVE = true;");
     }
     : undefined);
+  // DW-07: harness supplies a verified tx-level event covering the balance.
+  const originalApply = mod.applyDeltaCredit;
+  mod.applyDeltaCredit = (params) => originalApply({
+    ...params,
+    depositEvent: params.depositEvent ?? {
+      verified: true, txId: "fixture-tx", outputId: "0", network: "bsv",
+      ownerWallet: params.userWallet, asset: "BSV",
+      amount: (params.confirmedSat / 1e8).toString(), confirmations: 6,
+    },
+  });
+  return mod;
 }
 
 const ATTACKER = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

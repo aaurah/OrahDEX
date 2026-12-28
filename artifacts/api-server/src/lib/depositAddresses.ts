@@ -1,4 +1,5 @@
 import { spotGateDecision } from "./spotTradingFlags.mjs";
+import { depositEnvelopeDecision } from "./dwPolicy.mjs";
 /**
  * depositAddresses.ts
  *
@@ -251,6 +252,10 @@ export async function recordAndCreditDeposit(params: {
 }): Promise<boolean> {
   const gate = spotGateDecision("depositCrediting", process.env);
   if (!gate.allowed) throw new Error(gate.code ?? "Deposit crediting disabled");
+  // DW-11: explicit per-event cap + allowlist envelope, fail-closed.
+  const envelope = depositEnvelopeDecision(
+    { walletAddress: params.userWallet, amount: params.amount }, process.env);
+  if (!envelope.allowed) throw new Error(envelope.code ?? "Deposit envelope refused");
   assertLedgerIdentityAllowed(params.userWallet);
   await ensureTable();
   const client = await pool.connect();
@@ -272,7 +277,13 @@ export async function recordAndCreditDeposit(params: {
       return false;
     }
 
-    // Credit the user's balance in the same transaction
+    // DW-03: revalidate halt + envelope inside the transaction, immediately
+    // before the ledger mutation; failure rolls back dedup row and credit.
+    const freshGate = spotGateDecision("depositCrediting", process.env);
+    if (!freshGate.allowed) throw new Error(freshGate.code ?? "Deposit crediting disabled");
+    const freshEnvelope = depositEnvelopeDecision(
+      { walletAddress: params.userWallet, amount: params.amount }, process.env);
+    if (!freshEnvelope.allowed) throw new Error(freshEnvelope.code ?? "Deposit envelope refused");
     await creditBalanceCanonical(client, params.userWallet, params.asset, params.amount);
 
     await client.query("COMMIT");

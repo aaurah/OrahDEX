@@ -21,6 +21,7 @@ import {
 import { debitAvailableCanonical } from "../lib/privilegedLedgerMutation.js";
 import { creditBalanceCanonical } from "../lib/canonicalCredit.js";
 import { spotGateDecision } from "../lib/spotTradingFlags.mjs";
+import { bolt11PaymentHash, withdrawalEnvelopeDecision } from "../lib/dwPolicy.mjs";
 import { claimLightningInvoice, type LightningClaimResult } from "../lib/lightningClaim.js";
 import crypto from "node:crypto";
 import { requireFinancialActionProof } from "../lib/financialActionAuth.js";
@@ -233,6 +234,9 @@ router.post("/lightning/invoice/:rHash/claim", async (req, res) => {
 // ── POST /api/lightning/withdraw ──────────────────────────────────────────────
 
 router.post("/lightning/withdraw", async (req, res) => {
+  // DW-09: handler-level halt enforcement (middleware alone is not enough).
+  const entryGate = spotGateDecision("withdrawals", process.env);
+  if (!entryGate.allowed) { res.status(503).json({ error: entryGate.error, code: entryGate.code }); return; }
   const { walletAddress, paymentRequest, signature, nonce } = req.body ?? {};
 
   if (!walletAddress || typeof walletAddress !== "string" || !isValidWalletAddress(walletAddress)) {
@@ -274,8 +278,15 @@ router.post("/lightning/withdraw", async (req, res) => {
 
   const btcAmount = (amountSat / 1e8).toFixed(8);
   const wallet = walletAddress.toLowerCase();
+  // DW-10: canonical payment identity is the BOLT11 payment_hash, not the
+  // invoice string; equivalent representations share one journal identity.
+  const paymentHash = bolt11PaymentHash(paymentRequest);
+  if (!paymentHash) {
+    res.status(400).json({ error: "BOLT-11 invoice has no decodable payment hash.", code: "DW_PAYMENT_HASH_REQUIRED" });
+    return;
+  }
   const idempotencyKey = crypto.createHash("sha256")
-    .update(`lightning-withdraw:${wallet}:${invoiceHash}`, "utf8").digest("hex");
+    .update(`lightning-withdraw:${wallet}:${paymentHash}`, "utf8").digest("hex");
 
   try {
     await ensureLightningTable();
@@ -284,13 +295,56 @@ router.post("/lightning/withdraw", async (req, res) => {
     const debitClient = await pool.connect();
     try {
       await debitClient.query("BEGIN");
+      // DW-09/DW-11: fresh halt + caps envelope immediately before debit,
+      // with atomic daily usage under advisory locks.
+      const preDebitGate = spotGateDecision("withdrawals", process.env);
+      if (!preDebitGate.allowed) {
+        await debitClient.query("ROLLBACK");
+        res.status(503).json({ error: preDebitGate.error, code: preDebitGate.code });
+        return;
+      }
+      await debitClient.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`dw-wallet:${wallet}:BTC`]);
+      await debitClient.query("SELECT pg_advisory_xact_lock(hashtext($1))", ["dw-system:BTC"]);
+      const { rows: usageRows } = await debitClient.query<{ wallet_used: string; system_used: string }>(
+        `SELECT
+           COALESCE(SUM(amount_sat) FILTER (WHERE wallet_address = $1), 0)::text AS wallet_used_sat,
+           COALESCE(SUM(amount_sat), 0)::text AS system_used_sat
+         FROM lightning_withdrawals
+         WHERE status IN ('pending','submitted','confirmed','needs_reconciliation')
+           AND created_at >= date_trunc('day', now() AT TIME ZONE 'UTC')`,
+        [wallet],
+      );
+      const satToBtc = (sat: string) => (Number(sat) / 1e8).toFixed(8);
+      const envelope = withdrawalEnvelopeDecision({
+        walletAddress: wallet, amount: btcAmount,
+        walletDailyUsed: satToBtc((usageRows[0] as any)?.wallet_used_sat ?? "0"),
+        systemDailyUsed: satToBtc((usageRows[0] as any)?.system_used_sat ?? "0"),
+      }, process.env);
+      if (!envelope.allowed) {
+        await debitClient.query("ROLLBACK");
+        res.status(403).json({ error: envelope.error, code: envelope.code });
+        return;
+      }
+      // DW-10: same payment hash under another wallet is reuse, not a new intent.
+      const { rows: hashRows } = await debitClient.query<{ wallet_address: string }>(
+        "SELECT wallet_address FROM lightning_withdrawals WHERE invoice_hash = $1 FOR UPDATE",
+        [paymentHash],
+      );
+      if (hashRows.some((r) => r.wallet_address !== wallet)) {
+        await debitClient.query("ROLLBACK");
+        res.status(409).json({
+          error: "This Lightning payment hash already belongs to another withdrawal intent.",
+          code: "DW_PAYMENT_HASH_REUSED",
+        });
+        return;
+      }
       const inserted = await debitClient.query(
         `INSERT INTO lightning_withdrawals
            (idempotency_key, wallet_address, amount_sat, invoice_hash, status)
          VALUES ($1, $2, $3, $4, 'pending')
          ON CONFLICT (idempotency_key) DO NOTHING
          RETURNING idempotency_key`,
-        [idempotencyKey, wallet, amountSat, invoiceHash],
+        [idempotencyKey, wallet, amountSat, paymentHash],
       );
       if (!inserted.rows.length) {
         const { rows } = await debitClient.query<{ status: string; payment_hash: string | null; fee_sat: number | null }>(
@@ -329,6 +383,20 @@ router.post("/lightning/withdraw", async (req, res) => {
       [idempotencyKey],
     );
 
+    // DW-09: final halt recheck immediately before paying. Reservation is
+    // retained for reconciliation; never auto-refund an ambiguous state.
+    const prePayGate = spotGateDecision("withdrawals", process.env);
+    if (!prePayGate.allowed) {
+      await pool.query(
+        "UPDATE lightning_withdrawals SET status = 'needs_reconciliation', updated_at = now() WHERE idempotency_key = $1 AND status = 'submitted'",
+        [idempotencyKey],
+      ).catch(() => {});
+      res.status(503).json({
+        error: "Withdrawals halted before payment; funds held for reconciliation.",
+        code: prePayGate.code, status: "needs_reconciliation",
+      });
+      return;
+    }
     let payment;
     try {
       payment = await sendPayment({ paymentRequest });

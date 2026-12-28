@@ -41,6 +41,7 @@ const WEI_DECIMALS = 18;
 // Keep disabled until an independently approved production reconciliation.
 import { EVM_DEPOSIT_WATCHER_ACTIVE } from "./moneyPathState.mjs";
 import { spotGateDecision } from "./spotTradingFlags.mjs";
+import { depositEnvelopeDecision, depositEventDecision } from "./dwPolicy.mjs";
 
 /** Format a wei bigint as a fixed-point decimal string with 18 places (lossless). */
 function weiToDecimalString(wei: bigint): string {
@@ -66,6 +67,7 @@ export async function applyEvmDeltaCredit(
     address:    string;
     asset:      string;
     balanceWei: bigint;
+    depositEvent?: Record<string, unknown> | null;
   },
   database: Pick<typeof pool, "connect"> = pool,
 ): Promise<bigint> {
@@ -277,13 +279,23 @@ export async function applyEvmDeltaCredit(
       return 0n;
     }
 
+    // DW-07/DW-08/DW-11: verified event + fresh halt + envelope, in-tx,
+    // immediately before baseline update and ledger mutation.
+    const deltaText = weiToDecimalString(deltaWei);
+    const eventDecision = depositEventDecision({
+      event: params.depositEvent, ownerWallet, asset: params.asset, amount: deltaText });
+    if (!eventDecision.allowed) throw new Error(`EVM deposit credit refused: ${eventDecision.code}.`);
+    const freshGate = spotGateDecision("depositCrediting", process.env);
+    if (!freshGate.allowed) throw new Error(`EVM deposit credit refused: ${freshGate.code}.`);
+    const envelope = depositEnvelopeDecision({ walletAddress: ownerWallet, amount: deltaText }, process.env);
+    if (!envelope.allowed) throw new Error(`EVM deposit credit refused: ${envelope.code}.`);
     await client.query(
       `UPDATE evm_deposits_verified
          SET amount = $3, verified_at = now()
        WHERE tx_hash = $1 AND chain_id = $2`,
       [sweepKey, params.chainId, weiToDecimalString(params.balanceWei)],
     );
-    await creditBalanceCanonical(client, ownerWallet, params.asset, weiToDecimalString(deltaWei));
+    await creditBalanceCanonical(client, ownerWallet, params.asset, deltaText);
     await client.query("COMMIT");
     return deltaWei;
   } catch (err) {

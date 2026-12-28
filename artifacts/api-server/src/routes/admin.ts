@@ -4112,6 +4112,13 @@ router.post("/retry-pending-withdrawals", requireAdminToken, async (req, res) =>
     const results: { id: string; status: string; txid?: string; error?: string }[] = [];
 
     for (const row of rows) {
+      // DW-12: per-item halt recheck; stop claiming new payouts when halted.
+      const itemGate = spotGateDecision("withdrawals", process.env);
+      if (!itemGate.allowed) {
+        failed++;
+        results.push({ id: row.id, status: "pending", error: `Halted (${itemGate.code}); not claimed.` });
+        continue;
+      }
       let knownTxid: string | null = null;
       try {
         const claimed = await pool.query(

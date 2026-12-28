@@ -7,6 +7,7 @@ import ts from "typescript";
 import * as reservedLedgerIdentity from "../src/lib/reservedLedgerIdentity.mjs";
 import * as moneyPathState from "../src/lib/moneyPathState.mjs";
 import * as spotTradingFlags from "../src/lib/spotTradingFlags.mjs";
+import * as dwPolicy from "../src/lib/dwPolicy.mjs";
 
 const nodeRequire = createRequire(import.meta.url);
 const compile = (source) => ts.transpileModule(source, {
@@ -32,7 +33,7 @@ async function loadWatcher({ pool, guardedInterval = () => {}, logs = [] }, acti
     Buffer,
     console,
     // Harness simulates an active watcher, so deposit crediting is enabled too.
-    process: { env: { DEPOSIT_CREDITING_ENABLED: "true" } },
+    process: { env: { DEPOSIT_CREDITING_ENABLED: "true", DEPOSIT_CREDIT_MAX_PER_EVENT: "1000000" } },
     require(name) {
       if (name === "@workspace/db") return { pool };
       if (name === "viem") {
@@ -61,6 +62,7 @@ async function loadWatcher({ pool, guardedInterval = () => {}, logs = [] }, acti
       if (name === "./reservedLedgerIdentity.mjs") return reservedLedgerIdentity;
       if (name === "./moneyPathState.mjs") return moneyPathState;
       if (name.endsWith("spotTradingFlags.mjs")) return spotTradingFlags;
+      if (name.endsWith("dwPolicy.mjs")) return dwPolicy;
       if (name === "./depositAddresses.js") {
         return {
           // Fixture keys encode the address they control; a planted row
@@ -91,6 +93,7 @@ async function loadDepositAddressHelpers() {
       if (name === "./reservedLedgerIdentity.mjs") return reservedLedgerIdentity;
       if (name === "./canonicalCredit.js") return { creditBalanceCanonical: async () => {} };
       if (name === "./spotTradingFlags.mjs") return spotTradingFlags;
+      if (name === "./dwPolicy.mjs") return dwPolicy;
       return nodeRequire(name);
     },
   });
@@ -289,6 +292,12 @@ const fundingParams = (balanceWei, extra = {}) => ({
   address: ADDRESS,
   asset: "ETH",
   balanceWei,
+  // DW-07 verified tx-level event covering the observed balance.
+  depositEvent: {
+    verified: true, txId: "0xfixture", outputId: "0", chainId: 1,
+    ownerWallet: USER_A, asset: "ETH",
+    amount: (Number(balanceWei) / 1e18).toString(), confirmations: 12,
+  },
   ...extra,
 });
 

@@ -29,6 +29,14 @@ import { getOrCreateEvmHotWallet } from "./exchangeHotWallet.js";
 import { isVaultConfigured, vaultWithdraw } from "./orahVault.js";
 import { logger } from "./logger.js";
 import { BSV_NET } from "./bsvNetworkConfig.js";
+import { spotGateDecision } from "./spotTradingFlags.mjs";
+
+// DW-02: fresh halt recheck at the processor/broadcast boundary. Entry-point
+// authorization can go stale while a withdrawal waits; never broadcast on it.
+function assertWithdrawalsAllowed(): void {
+  const gate = spotGateDecision("withdrawals", process.env);
+  if (!gate.allowed) throw new Error(`Withdrawal broadcast refused: ${gate.code}.`);
+}
 import {
   getSolHotWallet,
   getSolBalance,
@@ -333,6 +341,7 @@ async function processEvmWithdrawal(params: {
 
   // ── Vault path: ERC-20 tokens when VAULT_CONTRACT_ADDRESS is set ───────────
   if (!isNative && isVaultConfigured()) {
+    assertWithdrawalsAllowed();
     try {
       const result = await vaultWithdraw({
         asset:     assetUp,
@@ -378,6 +387,7 @@ async function processEvmWithdrawal(params: {
     // Use parseUnits (string → BigInt) to avoid IEEE-754 precision loss on
     // large balances (> ~9007 ETH would overflow Number.MAX_SAFE_INTEGER).
     const weiAmount = parseUnits(params.amount, 18);
+    assertWithdrawalsAllowed();
     txHash = await walletClient.sendTransaction({
       to:    params.recipient as Address,
       value: weiAmount,
@@ -389,7 +399,7 @@ async function processEvmWithdrawal(params: {
 
     // Use parseUnits to avoid precision loss for tokens with up to 18 decimals.
     const tokenAmount = parseUnits(params.amount, tokenInfo.decimals);
-
+    assertWithdrawalsAllowed();
     txHash = await walletClient.writeContract({
       address:      tokenInfo.address,
       abi:          ERC20_ABI,
@@ -453,6 +463,7 @@ async function processBsvWithdrawal(params: {
     );
   }
 
+  assertWithdrawalsAllowed();
   const result = await buildAndBroadcastBsvTx(
     params.recipient,
     satoshis,
@@ -497,6 +508,7 @@ async function processSolWithdrawal(params: {
     recentBlockhash,
   });
 
+  assertWithdrawalsAllowed();
   const txid    = await broadcastSolTx(signedTx);
   const explorer = `https://solscan.io/tx/${txid}`;
 
@@ -550,6 +562,10 @@ export async function processWithdrawal(params: {
     };
   }
   const exactParams = { ...params, amount: normalizedAmount.amount };
+  const gate = spotGateDecision("withdrawals", process.env);
+  if (!gate.allowed) {
+    return { status: "pending", note: `Withdrawal processing halted (${gate.code}); no broadcast attempted.` };
+  }
 
   try {
     // ── Legacy "evm" key — asset determines the chain ─────────────────────────
