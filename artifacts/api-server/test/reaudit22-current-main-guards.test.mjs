@@ -16,9 +16,11 @@ test("pilot admission requires distinct counterparties and serialized aggregate 
   ]);
   assert.match(flags, /SPOT_PILOT_COUNTERPARTIES_REQUIRED/);
   assert.match(flags, /countDistinctEvmPilotWallets\(config\.userAllowlist\) < 2/);
-  assert.match(orders, /router\.post\("\/orders", orderExposureLock/);
+  // R26-2: lock acquired inside handler after auth/funding, not middleware.
+  assert.match(orders, /acquireOrderExposureLock\(\)/);
+  assert.ok(!orders.includes('router.post("/orders", orderExposureLock'));
   assert.match(orders, /UPPER\(split_part\(symbol, '\/', 2\)\) = UPPER\(\$3\)/);
-  assert.match(orders, /COUNT\(\*\) FILTER \(WHERE total IS NULL\)/);
+  assert.match(orders, /COUNT\(\*\) FILTER \(WHERE total IS NULL AND price IS NULL/);
   assert.match(lock, /createAdvisoryLockMiddleware/);
   assert.match(lockMiddleware, /pg_try_advisory_lock/);
   assert.match(lockMiddleware, /pg_advisory_unlock/);

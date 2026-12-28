@@ -5,11 +5,19 @@ type AdvisoryLockClient = {
     sql: string,
     params?: readonly unknown[],
   ): Promise<{ rows: Array<{ locked?: boolean }> }>;
-  release(): void;
+  release(error?: unknown): void;
 };
 
-export function createAdvisoryLockMiddleware(options: {
+type AdvisoryLockOptions = {
   connect: () => Promise<AdvisoryLockClient>;
   namespace: number;
   lockId: number;
-}): RequestHandler;
+};
+
+export function acquireAdvisoryLock(
+  options: AdvisoryLockOptions,
+): Promise<(() => Promise<void>) | null>;
+
+export function createAdvisoryLockMiddleware(
+  options: AdvisoryLockOptions,
+): RequestHandler;

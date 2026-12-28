@@ -60,7 +60,7 @@ import { issueWalletReadChallenge, verifyWalletReadProof } from "../lib/walletRe
 import orderRetryRouter from "./orderRetry.js";
 import { ownSettlementOrders, retainSettlementProof } from "../lib/evmSettlementRecovery.js";
 import { appendTradeExecutionEvent, orderStatusEvent } from "./tradeExecution.js";
-import { orderExposureLock } from "../lib/orderExposureLock.js";
+import { acquireOrderExposureLock } from "../lib/orderExposureLock.js";
 import { requireAdminToken } from "../middleware/adminAuth.js";
 import {
   spotGateDecision,
@@ -485,8 +485,11 @@ router.post("/orders/sol-challenge", (req, res) => {
 // Requires a wallet signature over the canonical order parameters for external
 // EVM, BSV, and Solana orders. The message is built server-side, and the
 // accepted signature path is selected from the validated wallet network.
-router.post("/orders", orderExposureLock, async (req, res) => {
+router.post("/orders", async (req, res) => {
   const releaseSettlementOwners: Array<() => void> = [];
+  // R26-2: exposure lock is acquired inside, after auth/validation/funding
+  // verification — never before authentication.
+  let releaseExposureLock: (() => Promise<void>) | null = null;
   try {
     // Handler-level re-check of the Tranche 3B spot flag (the central
     // gate in routes/index.ts is the first line; this keeps the handler
@@ -1075,6 +1078,21 @@ router.post("/orders", orderExposureLock, async (req, res) => {
     const entryGate = spotPilotDecision(process.env);
     if (!entryGate.allowed) { res.status(503).json(entryGate); return; }
 
+    // R26-2: take the cross-worker exposure lock only now — after the
+    // signed intent, nonce, limits and escrow-lock proof are verified —
+    // so unauthenticated/invalid requests and slow receipt checks never
+    // hold it. Busy fails closed; the signed intent + on-chain lock stay
+    // valid for an exact retry (or quarantined recovery), nothing is
+    // inserted or matched.
+    releaseExposureLock = await acquireOrderExposureLock();
+    if (!releaseExposureLock) {
+      res.status(503).json({
+        code: "ORDERBOOK_MATCHING_BUSY",
+        error: "Another order is checking and matching capped exposure. Retry the same signed order after it finishes; your escrow lock is unchanged.",
+      });
+      return;
+    }
+
     // ── All checks passed — insert the order ──────────────────────────────────
     const newOrder = {
       id,
@@ -1421,21 +1439,38 @@ router.post("/orders", orderExposureLock, async (req, res) => {
           { incoming: "unknown", maker: "unknown", system: "unknown", unknown: "1" };
         try {
           const quoteAssetForExposure = symbol.split("/")[1] ?? "";
-          const { rows: aggRows } = await pool.query<{ incoming: string; maker: string; system: string; unknown: string }>(
+          // R26-9: count in-flight settlements (processing/
+          // settlement_pending, excluding this pair) as well as recorded
+          // fills, so a fill cannot hide from the aggregate while its
+          // receipt is pending or after a cancel flip. A total=NULL
+          // partially-filled row is valued conservatively at
+          // filled_quantity x its limit price (never zero); only a row
+          // with neither total nor price is unknown, and that unknown is
+          // scoped to its own wallet — it quarantines that wallet's
+          // fills, never all matching.
+          const { rows: aggRows } = await pool.query<{
+            incoming: string; maker: string; system: string;
+            incoming_unknown: string; maker_unknown: string;
+          }>(
             `SELECT
-               COALESCE(SUM(total) FILTER (WHERE LOWER(wallet_address) = LOWER($1)), 0)::text AS incoming,
-               COALESCE(SUM(total) FILTER (WHERE LOWER(wallet_address) = LOWER($2)), 0)::text AS maker,
-               COALESCE(SUM(total), 0)::text AS system,
-               COUNT(*) FILTER (WHERE total IS NULL)::text AS unknown
+               COALESCE(SUM(COALESCE(total, filled_quantity * price)) FILTER (WHERE LOWER(wallet_address) = LOWER($1)), 0)::text AS incoming,
+               COALESCE(SUM(COALESCE(total, filled_quantity * price)) FILTER (WHERE LOWER(wallet_address) = LOWER($2)), 0)::text AS maker,
+               COALESCE(SUM(COALESCE(total, filled_quantity * price)), 0)::text AS system,
+               COUNT(*) FILTER (WHERE total IS NULL AND price IS NULL AND LOWER(wallet_address) = LOWER($1))::text AS incoming_unknown,
+               COUNT(*) FILTER (WHERE total IS NULL AND price IS NULL AND LOWER(wallet_address) = LOWER($2))::text AS maker_unknown
              FROM orders
-             WHERE filled_quantity > 0
+             WHERE (filled_quantity > 0
+                    OR (status IN ('processing', 'settlement_pending') AND id <> $4 AND id <> $5))
                AND UPPER(split_part(symbol, '/', 2)) = UPPER($3)`,
-            [body.walletAddress, match.walletAddress, quoteAssetForExposure],
+            [body.walletAddress, match.walletAddress, quoteAssetForExposure, id, match.id],
           );
           if (aggRows[0]) {
-            aggregatePriors = Number(aggRows[0].unknown) > 0
-              ? { incoming: "unknown", maker: "unknown", system: "unknown", unknown: aggRows[0].unknown }
-              : aggRows[0];
+            aggregatePriors = {
+              incoming: Number(aggRows[0].incoming_unknown) > 0 ? "unknown" : aggRows[0].incoming,
+              maker: Number(aggRows[0].maker_unknown) > 0 ? "unknown" : aggRows[0].maker,
+              system: aggRows[0].system,
+              unknown: String(Number(aggRows[0].incoming_unknown) + Number(aggRows[0].maker_unknown)),
+            };
           }
         } catch (aggErr: any) {
           req.log.warn({ err: aggErr?.message }, "orders: aggregate exposure lookup failed — failing closed");
@@ -2641,6 +2676,7 @@ router.post("/orders", orderExposureLock, async (req, res) => {
     res.status(500).json({ error: "Internal server error" });
   } finally {
     for (const release of releaseSettlementOwners) release();
+    if (releaseExposureLock) await releaseExposureLock();
   }
 });
 
@@ -2794,7 +2830,7 @@ router.post("/orders/:orderId/reconcile-evm-cancellation", async (req, res) => {
         WHERE id = $1
           AND LOWER(wallet_address) = LOWER($2)
           AND funding_ref = $4
-          AND status IN ('open', 'pending', 'processing', 'partial', 'cancelled', 'filled', 'recovery_quarantined')
+          AND status IN ('open', 'partial', 'cancelled', 'recovery_quarantined')
         RETURNING *`,
       [req.params.orderId, walletAddress, cancellation.txHash, order.fundingRef],
     );
@@ -2808,7 +2844,7 @@ router.post("/orders/:orderId/reconcile-evm-cancellation", async (req, res) => {
         return;
       }
       if (latest.status !== "cancelled") {
-        res.status(409).json({ error: "Order state changed during refund reconciliation.", code: "ORDER_STATE_CHANGED" });
+        res.status(409).json({ error: "A settlement for this order is still being reconciled, so its state was not changed. Refresh after reconciliation and retry the refund check; no balance was credited.", code: "ORDER_STATE_CHANGED" });
         return;
       }
       res.json({
@@ -2899,7 +2935,7 @@ router.delete("/orders/:orderId", async (req, res) => {
           WHERE id = $1
             AND LOWER(wallet_address) = LOWER($2)
             AND funding_ref = $4
-            AND status IN ('open', 'pending', 'processing', 'partial', 'cancelled', 'filled', 'recovery_quarantined')
+            AND status IN ('open', 'partial', 'cancelled', 'recovery_quarantined')
           RETURNING *`,
         [req.params.orderId, body.walletAddress, cancelTxHash, existingOrder.fundingRef],
       );
@@ -2911,7 +2947,7 @@ router.delete("/orders/:orderId", async (req, res) => {
           res.json(serializeOrder(latest));
           return;
         }
-        res.status(409).json({ error: "Order state changed while cancellation was being confirmed.", code: "ORDERBOOK_CANCEL_INVALID" });
+        res.status(409).json({ error: "A settlement for this order is still being reconciled, so it was not flipped to cancelled. Refresh after reconciliation and retry; the on-chain refund proof stays valid.", code: "ORDER_STATE_CHANGED" });
         return;
       }
       const row = rows[0]!;
@@ -3279,9 +3315,15 @@ router.post("/orders/recover-evm", async (req, res) => {
       const remainingQuantity = formatUnits(remainingRaw, 18);
       const filledQuantity = formatUnits(originalRaw - remainingRaw, 18);
       const price = formatUnits(priceRaw, 18);
+      // R26-9: a partially-filled recovered order must not carry
+      // total=NULL — that poisoned aggregate admission for every fill.
+      // Record the conservative executed notional (filled x limit price,
+      // rounded up): it over-counts price improvement, never under-counts,
+      // and no escrow-backed amount is written off.
       const total = originalRaw === remainingRaw
         ? formatUnits(mulDiv(originalRaw, priceRaw, 1_000_000_000_000_000_000n, "floor"), 18)
-        : null;
+        : formatUnits(mulDiv(originalRaw - remainingRaw, priceRaw, 1_000_000_000_000_000_000n, "ceil"), 18);
+      const partiallyFilled = originalRaw !== remainingRaw;
       const symbol = `${baseSymbol}/${quoteSymbol}`;
       const fundingRef = `evm-order:1:${chainOrder.escrowAddress}:${chainOrder.orderKey}:${chainOrder.lockTxHash}`;
       const recoveredAt = new Date();
@@ -3380,7 +3422,15 @@ router.post("/orders/recover-evm", async (req, res) => {
             )).returning({ id: ordersTable.id });
           if (!activated) { res.status(409).json({ error: "Recovered order changed during activation." }); return; }
           invalidateMarketOrderCaches(symbol);
-          res.json({ count: 1, activated: true, status: "open", orderId: activated.id }); return;
+          res.json({
+            count: 1, activated: true, status: "open", orderId: activated.id,
+            ...(partiallyFilled ? {
+              warning: "This recovered order was already partially filled on-chain. Its prior executed notional is counted conservatively (filled quantity x limit price) toward the aggregate caps; cancel/refund of the remainder stays available.",
+              partiallyFilled: true,
+              filledQuantity,
+              priorExecutedNotional: total,
+            } : {}),
+          }); return;
         }
         // Discovery never rewrites an already active/native order. A cancelled
         // row with no execution proof can only be recovered into quarantine.

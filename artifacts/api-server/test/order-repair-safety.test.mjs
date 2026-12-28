@@ -73,7 +73,10 @@ test("Ethereum cancellation verifies proof even for a previously cancelled datab
   // cancellable statuses, including recovery_quarantined rows restored by
   // recovery: a quarantined order whose escrow cancellation is proven
   // on-chain must be reconcilable to cancelled, never stranded.
-  const cancellable = "status IN ('open', 'pending', 'processing', 'partial', 'cancelled', 'filled', 'recovery_quarantined')";
+  // R26-9: in-flight settlement rows (pending/processing) and filled rows
+  // must never be flipped to cancelled — that hid fills from the recovery
+  // scan and the aggregate cap. They 409 until reconciliation finishes.
+  const cancellable = "status IN ('open', 'partial', 'cancelled', 'recovery_quarantined')";
   assert.equal(source.split(cancellable).length - 1, 2);
 
   // DELETE path: ownership is checked before the evm-order branch, and the
@@ -92,7 +95,7 @@ test("Ethereum cancellation verifies proof even for a previously cancelled datab
   assert.ok(handler.indexOf("await verifyEvmOrderbookCancelTx(") < handler.indexOf(cancellable));
   assert.ok(handler.includes("AND LOWER(wallet_address) = LOWER($2)"));
   assert.ok(handler.includes("AND funding_ref = $4"));
-  assert.match(handler, /status IN \('open', 'pending', 'processing', 'partial', 'cancelled', 'filled', 'recovery_quarantined'\)/);
+  assert.match(handler, /status IN \('open', 'partial', 'cancelled', 'recovery_quarantined'\)/);
 
   // Reconcile path: same ownership + confirmed-cancellation proof before the
   // same CAS, and it still never credits an internal balance.
