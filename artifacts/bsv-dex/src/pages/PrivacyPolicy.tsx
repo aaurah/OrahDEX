@@ -2,7 +2,7 @@ import { ArrowLeft, Shield, Eye, Database, Globe, Lock, Mail, RefreshCw, FileTex
 import { useLocation } from "wouter";
 import { OrahInline } from "@/components/BrandLogo";
 
-const EFFECTIVE_DATE = "28 November 2026";
+const REVISION_DATE = "28 November 2026";
 const COMPANY = "OrahDEX";
 const DOMAIN = "orahdex.com";
 const CONTACT = "privacy@orahdex.com";
@@ -47,7 +47,7 @@ export function PrivacyPolicy() {
             <Shield className="w-4 h-4 text-primary" />
             <span className="font-bold text-sm">Privacy Policy</span>
           </div>
-          <span className="ml-auto text-xs text-muted-foreground">Effective: {EFFECTIVE_DATE}</span>
+          <span className="ml-auto text-xs text-muted-foreground">Draft under review · Revised: {REVISION_DATE}</span>
         </div>
       </div>
 
@@ -55,10 +55,15 @@ export function PrivacyPolicy() {
         {/* Hero */}
         <div className="text-center space-y-3 pb-4 border-b border-border">
           <OrahInline className="text-2xl justify-center" />
-          <h1 className="text-2xl font-black">Privacy Policy</h1>
+          <h1 className="text-2xl font-black">Privacy Notice: Draft Under Review</h1>
           <p className="text-sm text-muted-foreground max-w-xl mx-auto leading-relaxed">
-            This draft describes information that may be processed when you use the {COMPANY} website and its wallet-connected trading features at{" "}
-            <span className="text-primary font-mono">{DOMAIN}</span>.
+            This notice describes categories of information that may be processed through OrahDEX.
+          </p>
+          <p className="text-sm text-muted-foreground max-w-xl mx-auto leading-relaxed">
+            The operator's legal identity, active service-provider inventory, data-retention arrangements and applicable privacy obligations require further verification.
+          </p>
+          <p className="text-sm text-muted-foreground max-w-xl mx-auto leading-relaxed">
+            This draft has not been approved as a final privacy notice.
           </p>
           <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-green-400/10 border border-green-400/20 text-green-400 text-xs font-semibold">
             <Lock className="w-3.5 h-3.5" />
@@ -140,6 +145,11 @@ export function PrivacyPolicy() {
           <p>
             The specific providers can change. Review the provider name and its privacy notice before proceeding. {COMPANY} does not control the privacy practices of independent wallets, blockchains, or providers.
           </p>
+          <Sub title="Third-party services and international processing">
+            <p>OrahDEX may use infrastructure, wallet-connection, blockchain-access, security and support providers.</p>
+            <p>The active providers, categories of personal information disclosed to them, processing locations and applicable international-transfer arrangements must be verified before this notice is finalised.</p>
+            <p>Independent providers may apply their own privacy notices and identity-verification requirements.</p>
+          </Sub>
         </Section>
 
         <Section title="6. Cookies and local storage">
@@ -149,12 +159,11 @@ export function PrivacyPolicy() {
         </Section>
 
         <Section title="7. Retention and deletion" icon={Database}>
-          <p>
-            Off-chain information is kept only as long as needed for the feature, security, support, and any applicable legal obligations. The operator must confirm actual retention periods before this policy is finalized. Deleting browser storage may remove local preferences, but it does not delete server records held by infrastructure providers or public blockchain data.
-          </p>
-          <p>
-            You may ask about, correct, or request deletion of personal information by contacting the address below. The response and available rights depend on applicable law, verification of the request, and whether the information can be separated from public blockchain records or must be retained.
-          </p>
+          <p>OrahDEX may retain off-chain information for service operation, security, support, transaction reconciliation and applicable legal requirements.</p>
+          <p>Retention periods vary by information category and processing system. The operator must verify and document those periods before this notice is finalised.</p>
+          <p>Deleting information from a browser does not necessarily delete corresponding server records.</p>
+          <p>Information recorded on a public blockchain may remain permanently accessible.</p>
+          <p>Requests concerning personal information will be assessed according to applicable law and verified record-retention requirements.</p>
         </Section>
 
         <Section title="8. Security" icon={Shield}>
@@ -189,7 +198,7 @@ export function PrivacyPolicy() {
             <a href={`mailto:${CONTACT}`} className="text-primary hover:underline font-mono">{CONTACT}</a>.
           </p>
           <p className="text-xs text-muted-foreground/70 pt-1">
-            Last updated: {EFFECTIVE_DATE} · Draft pending operator, provider, and retention details.
+            Last updated: {REVISION_DATE} · Draft pending operator, provider, and retention details.
           </p>
         </div>
 
