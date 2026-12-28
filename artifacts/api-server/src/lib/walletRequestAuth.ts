@@ -29,6 +29,8 @@ const FINANCIAL_ACTIONS = new Set([
   "lightning.claim",
   "orders.recover-evm",
   "orders.activate-recovered-evm",
+  "provider-swap.create",
+  "provider-swap.status",
 ]);
 
 type WalletRequestMethod = "GET" | "POST" | "PUT" | "DELETE";

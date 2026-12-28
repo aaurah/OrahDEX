@@ -29,6 +29,8 @@ export const providerSwapIntentsTable = pgTable("provider_swap_intents", {
   depositAddress:   text("deposit_address"),
   depositExtraId:   text("deposit_extra_id"),
   providerError:    text("provider_error"),
+  ownerWallet:      text("owner_wallet"),
+  amountUsd:        numeric("amount_usd", { precision: 36, scale: 18 }),
   createdAt:        timestamp("created_at").defaultNow().notNull(),
   updatedAt:        timestamp("updated_at").defaultNow().notNull(),
 }, t => [
@@ -36,4 +38,5 @@ export const providerSwapIntentsTable = pgTable("provider_swap_intents", {
   index("provider_swap_intents_state_idx").on(t.state),
   index("provider_swap_intents_provider_idx").on(t.venue, t.providerId),
   index("provider_swap_intents_created_idx").on(t.createdAt),
+  index("provider_swap_intents_owner_created_idx").on(t.ownerWallet, t.createdAt),
 ]);

@@ -83,7 +83,7 @@ router.get("/external-swap/quote", async (req, res) => {
 
 // ── POST /external-swap/execute ───────────────────────────────────────────────
 router.post("/external-swap/execute", (_req, res) => {
-  const decision = providerSwapExecutionDecision();
+  const decision = providerSwapExecutionDecision(process.env);
   res.status(503).json({
     code: decision.code,
     error: decision.error,

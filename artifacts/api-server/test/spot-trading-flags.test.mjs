@@ -307,7 +307,7 @@ test("handlers re-check flags and CR-1 hard disables are untouched", async () =>
 });
 
 
-test("R20-2 public provider execution is hard-disabled in every flag state", () => {
+test("R20-2 provider execution default-off; kill distinct; latent routes never revive", () => {
   const paths = [
     "/swap/execute",
     "/buy/execute",
@@ -325,7 +325,8 @@ test("R20-2 public provider execution is hard-disabled in every flag state", () 
       const { res, nextCalled } = runGate(env, "POST", path, { forceSource: "letsexchange" });
       assert.equal(nextCalled, false, path);
       assert.equal(res.statusCode, 503, path);
-      assert.equal(res.body.code, "PROVIDER_SWAP_EXECUTION_DISABLED", path);
+      assert.equal(res.body.code,
+        env.TRADING_KILL_SWITCH ? "SPOT_KILL_SWITCH_ACTIVE" : "PROVIDER_SWAP_EXECUTION_DISABLED", path);
       assert.equal(res.body.orderCreated, false, path);
       assert.equal(res.body.retrySafe, true, path);
     }
@@ -333,7 +334,7 @@ test("R20-2 public provider execution is hard-disabled in every flag state", () 
   assert.deepEqual(providerSwapExecutionDecision(), {
     allowed: false,
     code: "PROVIDER_SWAP_EXECUTION_DISABLED",
-    error: "Provider swap execution is disabled until exact-route authorisation, idempotent recovery, settlement and refund paths are verified together.",
+    error: "Provider swap execution is disabled.",
     orderCreated: false,
     retrySafe: true,
   });

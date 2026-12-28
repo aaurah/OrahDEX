@@ -31,30 +31,15 @@ import {
 import { fetchGatePairPrices, fetchMarketUsdPrices, getCoinChangeMap } from "../lib/priceUpdater.js";
 import { getBuiltInLeCoins } from "../lib/leAllCoins.js";
 import { getBestExternalQuote, type ExternalVenue } from "../lib/metaRouter.js";
-import { getCNExchange } from "../lib/changenow.js";
-import { getSXExchange } from "../lib/stealthex.js";
-import { getSsExchange, fetchSSCurrencies, quoteFromSSPair } from "../lib/simpleswap.js";
-import { getChangellyExchange } from "../lib/changelly.js";
-import { recordPlatformFee } from "../lib/feeCollector.js";
+import { fetchSSCurrencies, quoteFromSSPair } from "../lib/simpleswap.js";
 import { getExchangePairCounts } from "../lib/marketPairCounts.js";
 import { providerSwapExecutionDecision } from "../lib/spotTradingFlags.mjs";
 import { executeProviderSwapIntent, providerSwapIntentStatus } from "../lib/providerSwapJournal.mjs";
-import { providerSwapJournalStore, providerSwapAdapters } from "../lib/providerSwapJournalDb.js";
+import { providerSwapJournalStore, providerSwapAdapters, quoteLetsExchangeForSwap, providerSwapDailyUsdUsed } from "../lib/providerSwapJournalDb.js";
+import { requireFinancialActionProof } from "../lib/financialActionAuth.js";
 
 const router: IRouter = Router();
 
-const BRIDGE_COMMISSION_RATE = 0.003; // 0.3% of deposit USD — estimated affiliate commission
-
-function recordBridgeFee(amt: number, fromCoin: string, txRef: string, venue = "") {
-  const leUsd = getCachedLEPrices();
-  const fromUsdPrice = leUsd[fromCoin.toUpperCase()] ?? 0;
-  if (fromUsdPrice <= 0) return;
-  const depositUsd = amt * fromUsdPrice;
-  const commission = depositUsd * BRIDGE_COMMISSION_RATE;
-  if (commission > 0) {
-    recordPlatformFee({ source: "bridge_pending", amount: commission, asset: "USD", txRef }).catch(() => {});
-  }
-}
 
 /**
  * Returns the built-in coin catalog as NormalisedCoin[] stubs.
@@ -1199,29 +1184,54 @@ router.post("/letsexchange/estimate", async (req, res) => {
 router.post("/letsexchange/exchange", async (req, res) => {
   const providerDecision = providerSwapExecutionDecision(process.env);
   const body = req.body ?? {};
-  const quote = (body.quote ?? {}) as Record<string, unknown>;
+  if (!providerDecision.allowed) {
+    res.status(503).json({ code: providerDecision.code, error: providerDecision.error,
+      orderCreated: false, retrySafe: true });
+    return;
+  }
+  // F5: authenticated allowlisted owner only (wallet-signature proof bound
+  // to this create), server-valued USD caps, LetsExchange only.
+  const ownerWallet = String(body.owner_wallet ?? "").trim().toLowerCase();
+  if (!/^0x[0-9a-f]{40}$/.test(ownerWallet)) {
+    res.status(401).json({ code: "PROVIDER_SWAP_OWNER_REQUIRED", error: "Authenticated owner wallet required.", orderCreated: false });
+    return;
+  }
+  const proofOk = await requireFinancialActionProof(req, res, ownerWallet, {
+    action: "provider-swap.create",
+    idempotencyKey: String(body.idempotency_key ?? ""),
+    pair: `${String(body.coin_from ?? "").toUpperCase()}/${String(body.coin_to ?? "").toUpperCase()}`,
+    amount: String(body.deposit_amount ?? ""),
+    recipient: String(body.withdrawal ?? ""),
+  });
+  if (!proofOk) return;
   try {
+    const coinFrom = String(body.coin_from ?? "").toUpperCase();
+    const amount = Number(body.deposit_amount);
+    const usdPrice = ["USDT", "USDC", "DAI"].includes(coinFrom) ? 1 : (getCachedLEPrices()[coinFrom] ?? 0);
+    const amountUsd = usdPrice > 0 && amount > 0 ? amount * usdPrice : NaN;
     const result = await executeProviderSwapIntent({
       gate: providerDecision,
       store: providerSwapJournalStore,
       adapters: providerSwapAdapters,
+      quoteProvider: quoteLetsExchangeForSwap,
+      envelope: {
+        amountUsd,
+        dailyUsdUsed: await providerSwapDailyUsdUsed(ownerWallet),
+        env: process.env,
+      },
       request: {
-        venue: String(body.best_venue ?? body.venue ?? "letsexchange").toLowerCase(),
+        venue: "letsexchange",
         coinFrom: body.coin_from,
         coinTo: body.coin_to,
         networkFrom: body.network_from,
         networkTo: body.network_to,
-        amount: Number(body.deposit_amount),
+        amount,
         recipient: body.withdrawal,
         refundAddress: body.return ?? body.refund_address,
+        recipientExtraId: body.withdrawal_extra_id || undefined,
         idempotencyKey: body.idempotency_key,
-        minReceived: body.min_received ?? quote.min_received,
-        quote: {
-          estimatedOutput: Number(quote.estimated_output ?? body.estimated_output),
-          minAmount: quote.min_amount == null ? undefined : Number(quote.min_amount),
-          maxAmount: quote.max_amount == null ? undefined : Number(quote.max_amount),
-          expiresAt: Number(quote.expires_at ?? body.quote_expires_at),
-        },
+        ownerWallet,
+        minReceived: body.min_received,
       },
     });
     if (!result.ok || !result.intent) {
@@ -1236,9 +1246,7 @@ router.post("/letsexchange/exchange", async (req, res) => {
       return;
     }
     const intent = result.intent;
-    if (!result.duplicate && intent.providerId) {
-      recordBridgeFee(intent.amount, intent.coinFrom, intent.providerId, intent.venue);
-    }
+    // F9: no commission booked at creation; book only on confirmed completion.
     res.status(result.status).json({
       transaction_id: intent.providerId,
       status: intent.state === "created" ? "wait" : intent.state,
@@ -1268,16 +1276,22 @@ router.post("/letsexchange/exchange", async (req, res) => {
 router.get("/letsexchange/intent-status", async (req, res) => {
   const idempotencyKey = typeof req.query.idempotency_key === "string" ? req.query.idempotency_key : "";
   const providerId = typeof req.query.provider_id === "string" ? req.query.provider_id : "";
-  if (!idempotencyKey || !providerId) {
-    res.status(400).json({ error: "idempotency_key and provider_id are required" });
+  const ownerWallet = typeof req.query.owner_wallet === "string" ? req.query.owner_wallet.trim().toLowerCase() : "";
+  if (!idempotencyKey || !providerId || !/^0x[0-9a-f]{40}$/.test(ownerWallet)) {
+    res.status(400).json({ error: "idempotency_key, provider_id and owner_wallet are required" });
     return;
   }
+  const proofOk = await requireFinancialActionProof(req, res, ownerWallet, {
+    action: "provider-swap.status", idempotencyKey, providerId,
+  });
+  if (!proofOk) return;
   try {
     const result = await providerSwapIntentStatus({
       store: providerSwapJournalStore,
       adapters: providerSwapAdapters,
       idempotencyKey,
       providerId,
+      ownerWallet,
     });
     if (!result.ok || !result.intent) {
       res.status(result.status).json({ code: result.code, error: result.error });
@@ -1299,85 +1313,10 @@ router.get("/letsexchange/intent-status", async (req, res) => {
 // ── GET /api/letsexchange/status/:id ─────────────────────────────────────────
 // Query exactly one named venue and return a small status projection. A status
 // read must not probe other providers, update local orders, or book revenue.
-router.get("/letsexchange/status/:id", async (req, res) => {
-  const { id } = req.params;
-  const venue = typeof req.query.venue === "string" ? req.query.venue : "letsexchange";
-  if (!id) { res.status(400).json({ error: "id is required" }); return; }
-  const allowedVenues = new Set(["letsexchange", "changenow", "stealthex", "simpleswap", "changelly"]);
-  if (!allowedVenues.has(venue)) {
-    res.status(400).json({ error: "A supported exact venue is required." });
-    return;
-  }
-
-  // Map venue-specific status strings to the LE vocabulary used by the frontend
-  const normalizeStatus = (raw: string): string => {
-    const map: Record<string, string> = {
-      new: "wait", waiting: "wait",
-      confirming: "confirmation", verifying: "confirmation",
-      exchanging: "exchanging", sending: "sending",
-      finished: "finished", failed: "failed",
-      refunded: "refunded", overdue: "overdue",
-      emergency: "failed",
-    };
-    return map[raw.toLowerCase()] ?? raw;
-  };
-
-  // Helper: try to get status from one specific venue.
-  // Returns the normalised status object or null if not found.
-  const tryGetStatus = async (v: string, exchangeId: string): Promise<Record<string, unknown> | null> => {
-    try {
-      if (v === "changenow") {
-        const result = await getCNExchange(exchangeId);
-        if (!result || !result.status) return null;
-        return { transaction_id: exchangeId, status: normalizeStatus(result.status), hash_out: result.txTo ?? null, best_venue: "changenow" };
-      }
-      if (v === "stealthex") {
-        const result = await getSXExchange(exchangeId);
-        if (!result || !result.status) return null;
-        return { transaction_id: exchangeId, status: normalizeStatus(result.status), hash_out: result.txTo ?? null, best_venue: "stealthex" };
-      }
-      if (v === "simpleswap") {
-        const result = await getSsExchange(exchangeId);
-        if (!result || !result.status) return null;
-        return { transaction_id: exchangeId, status: normalizeStatus(result.status), hash_out: result.txTo ?? null, best_venue: "simpleswap" };
-      }
-      if (v === "changelly") {
-        const result = await getChangellyExchange(exchangeId);
-        if (!result || !result.status) return null;
-        return { transaction_id: exchangeId, status: normalizeStatus(result.status), hash_out: result.txTo ?? null, best_venue: "changelly" };
-      }
-      // LetsExchange
-      const { ok: leOk, data: leData, status: leHttpStatus } = await leRequest(`/v1/transaction/${encodeURIComponent(exchangeId)}`);
-      if (leHttpStatus === 403) return null;
-      if (!leOk || !leData || typeof leData !== "object") return null;
-      const d = leData as Record<string, unknown>;
-      if (!d.transaction_id && !d.status) return null;
-      return { ...d, best_venue: "letsexchange" };
-    } catch {
-      return null;
-    }
-  };
-
-  try {
-    const result = await tryGetStatus(venue, id);
-    if (!result) {
-      res.status(404).json({ error: "Exchange not found at the selected venue." });
-      return;
-    }
-    res.set("Cache-Control", "no-store");
-    res.json({
-      transaction_id: id,
-      status: normalizeStatus(String(result.status ?? "unknown")),
-      hash_in: typeof result.hash_in === "string" ? result.hash_in : null,
-      hash_out: typeof result.hash_out === "string" ? result.hash_out : null,
-      real_deposit_amount: typeof result.real_deposit_amount === "string" ? result.real_deposit_amount : null,
-      real_withdrawal_amount: typeof result.real_withdrawal_amount === "string" ? result.real_withdrawal_amount : null,
-      best_venue: venue,
-    });
-  } catch (err: any) {
-    logger.error({ err }, "letsexchange /status failed");
-    res.status(502).json({ error: "Failed to reach exchange provider" });
-  }
+router.get("/letsexchange/status/:id", (_req, res) => {
+  // F8: legacy unbound status deleted; use owner-bound intent-status.
+  res.status(410).json({ code: "PROVIDER_SWAP_LEGACY_STATUS_DISABLED",
+    error: "Legacy provider status is disabled; use intent-status." });
 });
 
 // ── GET /api/letsexchange/config ─────────────────────────────────────────────
