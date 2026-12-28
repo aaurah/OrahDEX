@@ -18,6 +18,7 @@ test("DB-01: journal exactly matches SQL files on disk", async () => {
     "0003_user_balances_case_insensitive_unique",
     "0004_provider_swap_intents",
     "0005_provider_swap_owner_caps",
+    "0006_support_ticket_access_token",
   ]);
 });
 

@@ -1,4 +1,5 @@
 import { signFuturesChallengeIfNeeded } from "@/lib/futuresSig";
+import { withCachedWalletReadProof } from "@/lib/walletReadProof";
 import { useParams, useLocation } from "wouter";
 import { CoinLogo } from "@/components/CoinLogo";
 import { useSEO } from "@/hooks/useSEO";
@@ -252,7 +253,7 @@ export function FuturesTrading() {
     if (!address) { setPositions([]); return; }
     setPositionsLoading(true);
     try {
-      const r = await fetch(`${API_BASE}/futures/positions?walletAddress=${encodeURIComponent(address)}&_t=${Date.now()}`);
+      const r = await fetch(withCachedWalletReadProof(`${API_BASE}/futures/positions?walletAddress=${encodeURIComponent(address)}&_t=${Date.now()}`, address));
       if (r.ok) setPositions(await r.json());
     } catch { /* silently ignore */ }
     finally { setPositionsLoading(false); }

@@ -6,7 +6,8 @@ export type WalletReadScope =
   | "deposit-history"
   | "deposit-pending"
   | "stripe-orders"
-  | "stripe-order-status";
+  | "stripe-order-status"
+  | "portfolio";
 
 const READ_PROOF_TTL_SECONDS = 5 * 60;
 
@@ -65,4 +66,37 @@ export function verifyWalletReadProof(params: {
     walletReadMessage(walletAddress, scope, nonce, expiresAt),
     signature,
   );
+}
+
+/**
+ * Express guard for private wallet reads (R27-2). Accepts a proof for any
+ * listed scope so an existing "orders" sign-once also unlocks portfolio
+ * reads for its 5-minute life — no extra wallet prompt. Returns false and
+ * sends 401 when proof is missing/invalid. Proof may arrive as query
+ * (existing clients) or headers (preferred, keeps it out of URLs/logs).
+ */
+export function requireWalletReadProof(
+  req: { query: Record<string, unknown>; headers: Record<string, unknown> },
+  res: { setHeader(k: string, v: string): void; status(c: number): { json(b: unknown): void } },
+  walletAddress: string,
+  scopes: WalletReadScope[] = ["portfolio", "orders"],
+): boolean {
+  res.setHeader("Cache-Control", "private, no-store");
+  const sig = String(req.headers["x-wallet-read-sig"] ?? req.query.sig ?? "");
+  const nonce = String(req.headers["x-wallet-read-nonce"] ?? req.query.nonce ?? "");
+  const expiresAt = Number(req.headers["x-wallet-read-expires"] ?? req.query.expiresAt);
+  if (sig && nonce && Number.isSafeInteger(expiresAt)) {
+    for (const scope of scopes) {
+      try {
+        verifyWalletReadProof({ walletAddress, scope, nonce, expiresAt, signature: sig });
+        return true;
+      } catch { /* try next scope */ }
+    }
+  }
+  res.status(401).json({
+    error: "Signed wallet ownership is required to read account data.",
+    code: "WALLET_READ_PROOF_REQUIRED",
+    instructions: "Request GET /account/read-challenge?scope=portfolio, sign its message, and pass sig, nonce, and expiresAt.",
+  });
+  return false;
 }

@@ -10,6 +10,7 @@ import {
   ExternalLink, CheckCircle2, Loader2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { withCachedWalletReadProof } from "@/lib/walletReadProof";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useWalletStore } from "@/store/useWalletStore";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
@@ -38,7 +39,7 @@ function useBackendBalances(address: string | null) {
   const fetchBalances = useCallback(async () => {
     if (!address) { setBalances([]); return; }
     try {
-      const res = await fetch(`${LP_BASE}/api/balances?walletAddress=${encodeURIComponent(address)}`);
+      const res = await fetch(withCachedWalletReadProof(`${LP_BASE}/api/balances?walletAddress=${encodeURIComponent(address)}`, address));
       if (!res.ok) return;
       const data = await res.json();
       if (data.balances && Array.isArray(data.balances)) {

@@ -4,7 +4,7 @@ import { useLocation } from "wouter";
 import { CoinLogo } from "@/components/CoinLogo";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useSignMessage, useAccount, useBalance, useReadContract } from "wagmi";
-import { getWalletReadQuery } from "@/lib/walletReadProof";
+import { getWalletReadQuery, withCachedWalletReadProof } from "@/lib/walletReadProof";
 import { erc20Abi, formatUnits } from "viem";
 import { Bell, Star, Share2, AlignJustify, X, TrendingUp, CheckCircle2, AlertCircle, Info, Zap, Check, Wallet, Clock, ListOrdered, ChevronDown, ChevronRight, Plus, Minus, ShoppingCart, Link2, XCircle, ShieldCheck } from "lucide-react";
 import { Chart } from "@/components/trading/Chart";
@@ -564,7 +564,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     const fetchOne = async (asset: string) => {
       try {
         const r = await fetch(
-          `${BASE}/api/balances/${asset}?walletAddress=${encodeURIComponent(addr)}`,
+          withCachedWalletReadProof(`${BASE}/api/balances/${asset}?walletAddress=${encodeURIComponent(addr)}`, addr),
           { cache: "no-store" },
         );
         if (!r.ok) return { available: 0 };

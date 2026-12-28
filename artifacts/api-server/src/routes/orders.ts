@@ -56,7 +56,7 @@ import {
 } from "../lib/walletAuth.js";
 import { invalidateMarketOrderCaches } from "./markets.js";
 import { requireFinancialActionProof } from "../lib/financialActionAuth.js";
-import { issueWalletReadChallenge, verifyWalletReadProof } from "../lib/walletReadAccess.js";
+import { issueWalletReadChallenge, verifyWalletReadProof, requireWalletReadProof } from "../lib/walletReadAccess.js";
 import orderRetryRouter from "./orderRetry.js";
 import { ownSettlementOrders, retainSettlementProof } from "../lib/evmSettlementRecovery.js";
 import { appendTradeExecutionEvent, orderStatusEvent } from "./tradeExecution.js";
@@ -260,8 +260,11 @@ function ethereumSymbolForAddress(address: string): string | null {
 
 // ── Helper: serialize an order row for API response ──────────────────────────
 function serializeOrder(o: typeof ordersTable.$inferSelect) {
+  // Never disclose the order signature or replay nonce (R27-2), even to the
+  // signed owner list. fundingRef stays: owner flows need escrow details.
+  const { signedTx: _signedTx, nonce: _nonce, ...safe } = o;
   return {
-    ...o,
+    ...safe,
     priceExact:        o.price ?? undefined,
     stopPriceExact:    o.stopPrice ?? undefined,
     quantityExact:     o.quantity,
@@ -2696,6 +2699,7 @@ router.get("/orders/escrow-locked", async (req, res) => {
     res.status(400).json({ error: "walletAddress is required" });
     return;
   }
+  if (!requireWalletReadProof(req, res, walletAddress, ["orders", "portfolio"])) return;
   try {
     // Only orders funded by an on-chain escrow lock can hold a deposit.
     const { rows } = await pool.query<{ id: string; symbol: string; side: string }>(
@@ -2745,14 +2749,27 @@ router.get("/orders/escrow-locked", async (req, res) => {
 
 // ── GET /orders/:orderId ──────────────────────────────────────────────────────
 router.get("/orders/:orderId", async (req, res) => {
+  res.setHeader("Cache-Control", "private, no-store");
   try {
     const [order] = await db.select().from(ordersTable).where(eq(ordersTable.id, req.params.orderId));
     if (!order) {
       res.status(404).json({ error: "Order not found" });
       return;
     }
+    // Public-safe projection only (R27-2): status verification for cancel
+    // flows. No signedTx, nonce, fundingRef, fee or bot flags; full owner
+    // detail is the signed GET /orders list.
+    const full = serializeOrder(order);
     res.json({
-      ...serializeOrder(order),
+      id: full.id, symbol: full.symbol, walletAddress: full.walletAddress,
+      networkType: full.networkType, side: full.side, type: full.type,
+      status: full.status, price: full.price, priceExact: full.priceExact,
+      quantity: full.quantity, quantityExact: full.quantityExact,
+      filledQuantity: full.filledQuantity, filledQuantityExact: full.filledQuantityExact,
+      remainingQuantity: full.remainingQuantity, remainingQuantityExact: full.remainingQuantityExact,
+      total: full.total, totalExact: full.totalExact, txid: full.txid,
+      matchedOrderId: full.matchedOrderId, chainId: full.chainId,
+      createdAt: full.createdAt, updatedAt: full.updatedAt,
       explorerUrl: settlementExplorerUrl(order.txid, null),
     });
   } catch (err) {
@@ -3638,7 +3655,6 @@ router.get("/settlements", async (req, res) => {
         total:       parseFloat(o.total ?? "0"),
         fee:         parseFloat(o.fee),
         feeAsset:    o.feeAsset,
-        walletAddress: o.walletAddress,
         networkType: o.networkType,
         matchedOrderId: o.matchedOrderId,
         timestamp:   o.updatedAt.toISOString(),

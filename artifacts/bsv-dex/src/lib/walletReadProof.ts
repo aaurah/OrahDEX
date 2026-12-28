@@ -9,7 +9,8 @@ export type WalletReadScope =
   | "deposit-history"
   | "deposit-pending"
   | "stripe-orders"
-  | "stripe-order-status";
+  | "stripe-order-status"
+  | "portfolio";
 type WalletReadProof = { sig: string; nonce: string; expiresAt: number };
 
 /**
@@ -129,4 +130,17 @@ export async function signWalletReadMessage(
     });
   }
   throw new Error("Signed account reads are not supported by this wallet network.");
+}
+
+/**
+ * Append an already-signed proof (orders or portfolio scope) to a private
+ * read URL when one is cached. Never triggers a signature: background
+ * polls and page loads stay prompt-free, and the server answers 401
+ * (handled fail-soft by callers) until the user signs once elsewhere.
+ */
+export function withCachedWalletReadProof(url: string, walletAddress: string): string {
+  const proof = cachedProof(walletAddress, "portfolio") ?? cachedProof(walletAddress, "orders");
+  if (!proof) return url;
+  const sep = url.includes("?") ? "&" : "?";
+  return `${url}${sep}sig=${encodeURIComponent(proof.sig)}&nonce=${proof.nonce}&expiresAt=${proof.expiresAt}`;
 }

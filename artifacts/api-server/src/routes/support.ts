@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { db } from "@workspace/db";
 import { supportTicketsTable, supportFaqsTable, platformSettingsTable } from "@workspace/db/schema";
 import { eq, desc, asc } from "drizzle-orm";
@@ -31,7 +32,28 @@ function escapeHtml(s: string): string {
     .replace(/'/g, "&#x27;");
 }
 
+
+/* Per-ticket capability token (R27-1): issued once at creation, only its
+   SHA-256 hash is stored. Reading a ticket requires presenting the token;
+   sequential ids alone disclose nothing. Legacy tickets (NULL hash) are
+   admin/email-only. */
+export function supportTicketTokenHash(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+export function validSupportTicketToken(token: unknown, storedHash: string | null | undefined): boolean {
+  if (typeof token !== "string" || !token.startsWith("st1_") || !storedHash) return false;
+  const actual = Buffer.from(supportTicketTokenHash(token), "hex");
+  const expected = Buffer.from(storedHash, "hex");
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+function publicTicket<T extends { accessTokenHash?: unknown }>(ticket: T) {
+  const { accessTokenHash: _omit, ...rest } = ticket;
+  return rest;
+}
+
 const router = Router();
+// Defense in depth: admin support routes do not depend on mount order.
+router.use("/admin/support", requireAdminToken);
 
 /* ── PUBLIC: Submit contact form ticket ────────────────────────────────────── */
 router.post("/support/contact", async (req, res) => {
@@ -47,7 +69,9 @@ router.post("/support/contact", async (req, res) => {
       return;
     }
 
+    const accessToken = `st1_${randomBytes(32).toString("base64url")}`;
     const [ticket] = await db.insert(supportTicketsTable).values({
+      accessTokenHash: supportTicketTokenHash(accessToken),
       name: name.trim(),
       email: email.trim().toLowerCase(),
       subject: subject.trim(),
@@ -73,7 +97,17 @@ router.post("/support/contact", async (req, res) => {
       logger.warn({ err: mailErr?.message }, "Support ticket mail notification failed");
     }
 
-    logger.info({ id: ticket.id, email: ticket.email }, "Support ticket created");
+    try {
+      await sendMail({
+        from: supportEmail,
+        to: ticket.email,
+        subject: `[Support Ticket #${ticket.id}] We received your message`,
+        text: `Hi ${ticket.name},\n\nWe received your support ticket. View it privately here (keep this link secret):\nhttps://orahdex.com/support/thread/${ticket.id}#token=${accessToken}\n\nOrahDEX Support`,
+      });
+    } catch (mailErr: any) {
+      logger.warn({ err: mailErr?.message }, "Support ticket confirmation mail failed");
+    }
+    logger.info({ id: ticket.id }, "Support ticket created");
 
     notifyNewTicket({
       id: ticket.id,
@@ -85,22 +119,30 @@ router.post("/support/contact", async (req, res) => {
       priority: ticket.priority,
     }).catch(e => logger.warn({ err: e?.message }, "notifyNewTicket failed"));
 
-    res.json({ success: true, ticketId: ticket.id, message: "Your message has been received. We'll get back to you shortly." });
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ success: true, ticketId: ticket.id, accessToken, message: "Your message has been received. We'll get back to you shortly." });
   } catch (err: any) {
     logger.error({ err: err?.message }, "Support contact error");
     res.status(500).json({ error: "Failed to submit ticket" });
   }
 });
 
-/* ── PUBLIC: Get a single ticket by ID (user can view their own ticket) ────── */
+/* ── OWNER: Get a single ticket — requires its capability token ─────────── */
 router.get("/support/tickets/:id", async (req, res) => {
+  res.setHeader("Cache-Control", "private, no-store");
   try {
+    if (!/^[1-9]\d*$/.test(req.params.id)) { res.status(404).json({ error: "Ticket not found" }); return; }
     const id = parseInt(req.params.id, 10);
-    if (!id || isNaN(id)) { res.status(400).json({ error: "Invalid ticket ID" }); return; }
+    const auth = req.headers.authorization;
+    const token = req.headers["x-support-ticket-token"]
+      ?? (typeof auth === "string" && auth.startsWith("Bearer ") ? auth.slice(7) : undefined);
     const [ticket] = await db.select().from(supportTicketsTable)
       .where(eq(supportTicketsTable.id, id));
-    if (!ticket) { res.status(404).json({ error: "Ticket not found" }); return; }
-    res.json(ticket);
+    // Same 404 for missing, legacy and wrong-token: ids are not enumerable.
+    if (!ticket || !validSupportTicketToken(token, ticket.accessTokenHash)) {
+      res.status(404).json({ error: "Ticket not found" }); return;
+    }
+    res.json(publicTicket(ticket));
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });
   }
@@ -123,7 +165,7 @@ router.get("/admin/support/tickets", async (req, res) => {
   try {
     const tickets = await db.select().from(supportTicketsTable)
       .orderBy(desc(supportTicketsTable.createdAt));
-    res.json(tickets);
+    res.json(tickets.map(publicTicket));
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });
   }
@@ -166,7 +208,7 @@ router.patch("/admin/support/tickets/:id", async (req, res) => {
       }
     }
 
-    res.json(ticket);
+    res.json(publicTicket(ticket));
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });
   }
