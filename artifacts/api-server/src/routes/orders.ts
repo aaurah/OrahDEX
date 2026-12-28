@@ -17,6 +17,7 @@ import {
   orderPriceAllowsFill,
   planEvmOrderbookFill,
   remainingIocLockRaw,
+  isDustRemainderRaw,
 } from "../lib/orderMatchingAmounts.js";
 import { isSameChainExternalEvmCounterOrder } from "../lib/evmOrderMatching.js";
 import { initiateEvmHtlcSession, EVM_CHAINS } from "../lib/evmHtlc.js";
@@ -1339,6 +1340,9 @@ router.post("/orders", orderExposureLock, async (req, res) => {
         // (that would double-count and produce negative availability).
         const matchAvailRaw = parseUnits(match.remainingQuantity ?? match.quantity, LEDGER_DECIMALS);
         if (matchAvailRaw <= 0n) continue;
+        // Dust remainders (below minimum order size) cannot match;
+        // they remain escrow-backed and maker-cancellable, never swept.
+        if (isDustRemainderRaw(matchAvailRaw) || isDustRemainderRaw(remainingQtyRawTotal)) continue;
         const matchAvail = parseFloat(formatUnits(matchAvailRaw, LEDGER_DECIMALS));
 
         let fillQtyRaw = remainingQtyRawTotal < matchAvailRaw ? remainingQtyRawTotal : matchAvailRaw;

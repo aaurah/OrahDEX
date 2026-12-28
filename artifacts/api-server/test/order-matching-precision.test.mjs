@@ -30,6 +30,8 @@ const {
   orderPriceAllowsFill,
   planEvmOrderbookFill,
   remainingIocLockRaw,
+  isDustRemainderRaw,
+  DUST_REMAINDER_RAW,
 } = await loadModule(
   "../src/lib/orderMatchingAmounts.ts", { "./money.js": money },
 );
@@ -252,7 +254,7 @@ test("actual route plans both directions before deriving settlement and accounti
     const counter = side === "buy" ? "374.08020941" : "374.08";
     const incoming = side === "buy" ? "374.08" : "374.08020941";
     const context = {
-      ...money, planEvmOrderbookFill, orderPriceAllowsFill, planExecutionCappedFill, evaluateOrderLimits, side,
+      ...money, planEvmOrderbookFill, orderPriceAllowsFill, planExecutionCappedFill, evaluateOrderLimits, isDustRemainderRaw, side,
       symbol: "BSV/USDT", id: "incoming-order", quantityText: incoming,
       body: { walletAddress: "0xincoming" },
       match: {
@@ -316,4 +318,26 @@ test("partially filled IOC market orders atomically cancel and release their rem
   assert.match(route, /await finalizeIocRemainder\(\{/);
   assert.match(route, /status = 'cancelled'[\s\S]*filled_quantity = \$2[\s\S]*WHERE id = \$1 AND status = 'pending'/);
   assert.match(route, /ORDER_REMAINDER_UNLOCK_PENDING/);
+});
+
+test("dust remainders are excluded from book, exact threshold kept", () => {
+  // 2026-12-28 pilot fill remainder: 1.013196e-12 A8 crossed in book.
+  assert.equal(isDustRemainderRaw(1013196n), true);
+  assert.equal(isDustRemainderRaw(0n), false);
+  assert.equal(isDustRemainderRaw(DUST_REMAINDER_RAW), false);
+  assert.equal(isDustRemainderRaw(DUST_REMAINDER_RAW - 1n), true);
+  const levels = aggregateExactOrderbookLevels([
+    { side: "buy", price: "0.00000105", remainingQuantity: "0.000000000001013196" },
+    { side: "sell", price: "0.00000105", remainingQuantity: "0.000000000001013196" },
+    { side: "sell", price: "0.00000105", remainingQuantity: "0.00000001" },
+    { side: "buy", price: "0.00000105", remainingQuantity: "375.0002094138" },
+  ], 10);
+  assert.equal(JSON.stringify(levels.bids), JSON.stringify([{ price: "0.00000105", quantity: "375.0002094138" }]));
+  assert.equal(JSON.stringify(levels.asks), JSON.stringify([{ price: "0.00000105", quantity: "0.00000001" }]));
+});
+
+test("matcher skips dust remainders without sweeping escrow", async () => {
+  const source = await readFile(new URL("../src/routes/orders.ts", import.meta.url), "utf8");
+  assert.match(source, /isDustRemainderRaw\(matchAvailRaw\)/);
+  assert.match(source, /isDustRemainderRaw\(remainingQtyRawTotal\)/);
 });
