@@ -29,6 +29,7 @@ import {
   PROVIDER_SWAP_STATUS_UNAVAILABLE,
 } from "@/lib/providerSwapFrontend";
 import { PairRouteExplorer } from "@/components/trading/PairRouteExplorer";
+import { LetsExchangePanel } from "@/components/LetsExchangePanel";
 
 // ─── Types ─────────────────────────────────────────────────────────────────
 
@@ -657,199 +658,20 @@ export function ExchangePage() {
 
         </div>
 
-        {/* ── Middle: Order Form ── */}
-        <div className="bg-card border border-border rounded-xl overflow-hidden self-start">
-          <div className="flex items-center gap-1.5 px-4 py-3 border-b border-border/50">
-            <ArrowRight size={13} className="text-primary" />
-            <span className="text-xs font-medium">Execution status</span>
-          </div>
-
-          <div className="p-4">
-            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3">
-              <div className="flex items-center gap-2 text-sm font-semibold text-amber-300">
-                <AlertTriangle size={14} />
-                Provider execution is disabled
-              </div>
-              <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-                {EXCHANGE_READ_ONLY_NOTICE} No order can be created until authorization,
-                settlement, confirmation, refund and recovery are verified end to end.
-              </p>
-              <button type="button" onClick={() => openWallet()} className="mt-3 rounded-lg border border-border px-3 py-2 text-xs font-semibold">Connect wallet (read-only)</button>
-            </div>
-            {/* Keep legacy execution disabled without defeating TypeScript's
-                null checks inside this retained, non-executable reference UI. */}
-            {Boolean(false) && (
-              <div className="mt-3">
-              {/* Legacy order form remains disabled. */}
-              <div className="space-y-3">
-                {/* Amount in */}
-                <div>
-                  <label className="text-xs text-muted-foreground mb-1.5 block">You send</label>
-                  <div className="flex items-center gap-2 bg-background border border-border rounded-xl px-3 py-2.5">
-                    <input
-                      type="number"
-                      value={amountIn}
-                      onChange={e => setAmountIn(e.target.value)}
-                      className="flex-1 bg-transparent text-sm font-mono outline-none"
-                      placeholder="0.00"
-                      min="0"
-                      step="any"
-                    />
-                    {fromCoin && (
-                      <div className="flex items-center gap-1.5 text-sm font-medium shrink-0">
-                        <CoinLogo symbol={fromCoin.symbol} size={16} />
-                        {fromCoin.symbol}
-                      </div>
-                    )}
-                  </div>
-                  {quote?.best && (
-                    <p className="text-[10px] text-muted-foreground mt-1 pl-1">
-                      ≈ {fmtUsd(amountNum * (quote.inputUsdPrice ?? 1))}
-                    </p>
-                  )}
-                </div>
-
-                {/* Arrow */}
-                <div className="flex items-center justify-center">
-                  <div className="w-px h-4 bg-border" />
-                  <ArrowRight size={14} className="text-muted-foreground mx-2" />
-                  <div className="w-px h-4 bg-border" />
-                </div>
-
-                {/* Estimated out */}
-                <div>
-                  <label className="text-xs text-muted-foreground mb-1.5 block">You receive (estimated)</label>
-                  <div className="flex items-center gap-2 bg-background border border-border rounded-xl px-3 py-2.5">
-                    {quoteLoading ? (
-                      <div className="flex items-center gap-2 flex-1">
-                        <Loader2 size={13} className="animate-spin text-muted-foreground" />
-                        <span className="text-sm text-muted-foreground">Calculating…</span>
-                      </div>
-                    ) : (
-                      <span className={cn(
-                        "flex-1 text-sm font-mono font-medium",
-                        estimatedOut > 0 ? "text-foreground" : "text-muted-foreground"
-                      )}>
-                        {estimatedOut > 0 ? fmtNum(estimatedOut) : "—"}
-                      </span>
-                    )}
-                    {toCoin && (
-                      <div className="flex items-center gap-1.5 text-sm font-medium shrink-0">
-                        <CoinLogo symbol={toCoin.symbol} size={16} />
-                        {toCoin.symbol}
-                      </div>
-                    )}
-                  </div>
-                  {quote?.best && estimatedOut > 0 && (
-                    <p className="text-[10px] text-muted-foreground mt-1 pl-1">
-                      ≈ {fmtUsd(estimatedOut * (quote.outputUsdPrice ?? 1))}
-                      {" · "}
-                      Provider fee breakdown unavailable
-                    </p>
-                  )}
-                </div>
-
-                {/* Withdrawal address */}
-                <div>
-                  <label className="text-xs text-muted-foreground mb-1.5 block">
-                    Your {toCoin?.symbol ?? "destination"} address
-                  </label>
-                  <input
-                    type="text"
-                    value={withdrawalAddress}
-                    onChange={e => setWithdrawalAddress(e.target.value)}
-                    placeholder={`Enter ${toCoin?.symbol ?? "destination"} address`}
-                    className="w-full bg-background border border-border rounded-xl px-3 py-2.5 text-xs font-mono outline-none focus:border-primary/60 transition-colors"
-                  />
-                </div>
-
-                {/* Extra ID (for coins that need it, e.g. XRP tag, XMR payment ID) */}
-                {(toCoin?.hasExtraId || fromCoin?.hasExtraId) && (
-                  <div>
-                    <label className="text-xs text-muted-foreground mb-1.5 block">
-                      Memo / Tag / Extra ID (if required)
-                    </label>
-                    <input
-                      type="text"
-                      value={extraId}
-                      onChange={e => setExtraId(e.target.value)}
-                      placeholder="Optional extra ID"
-                      className="w-full bg-background border border-border rounded-xl px-3 py-2.5 text-xs font-mono outline-none focus:border-primary/60 transition-colors"
-                    />
-                  </div>
-                )}
-
-                {/* Min/max */}
-                {quote?.best && (
-                  <div className="flex justify-between text-[10px] text-muted-foreground px-1">
-                    <span>Min: {quote.best.minAmount != null ? `${fmtNum(quote.best.minAmount)} ${fromCoin?.symbol}` : "—"}</span>
-                    <span>Max: {quote.best.maxAmount != null ? `${fmtNum(quote.best.maxAmount)} ${fromCoin?.symbol}` : "—"}</span>
-                  </div>
-                )}
-
-                {/* Quote error */}
-                {quoteError && (
-                  <div className="flex items-center gap-2 text-xs text-yellow-400 bg-yellow-400/10 rounded-lg px-3 py-2">
-                    <AlertTriangle size={12} />
-                    {quoteError}
-                  </div>
-                )}
-
-                {/* Submit error */}
-                {submitError && (
-                  <div className="flex items-center gap-2 text-xs text-red-400 bg-red-400/10 rounded-lg px-3 py-2">
-                    <AlertTriangle size={12} />
-                    {submitError}
-                  </div>
-                )}
-
-                {/* Submit button */}
-                {!address ? (
-                  <button
-                    onClick={() => openWallet()}
-                    className="w-full py-3 rounded-xl text-sm font-semibold bg-gradient-to-r from-red-500 to-primary text-white shadow-md shadow-primary/20 hover:opacity-90 transition-opacity"
-                  >
-                    Connect Wallet
-                  </button>
-                ) : (
-                  <button
-                    onClick={() => {}}
-                    disabled={submitting || !quote?.best || !fromCoin || !toCoin || quoteLoading}
-                    className={cn(
-                      "w-full py-3 rounded-xl text-sm font-semibold transition-all",
-                      submitting || !quote?.best || !fromCoin || !toCoin
-                        ? "bg-secondary text-muted-foreground cursor-not-allowed"
-                        : "bg-gradient-to-r from-primary/80 to-primary text-white shadow-md shadow-primary/20 hover:opacity-90"
-                    )}
-                  >
-                    {submitting ? (
-                      <span className="flex items-center justify-center gap-2">
-                        <Loader2 size={14} className="animate-spin" />
-                        Creating exchange…
-                      </span>
-                    ) : (
-                      <span className="flex items-center justify-center gap-2">
-                        <Zap size={14} />
-                        Exchange {fromCoin?.symbol ?? ""} → {toCoin?.symbol ?? ""}
-                      </span>
-                    )}
-                  </button>
-                )}
-
-                {/* Best venue badge */}
-                {quote?.best && (
-                  <p className="text-center text-[10px] text-muted-foreground">
-                    Best rate via{" "}
-                    <span className={cn(VENUE_COLORS[quote.best.venue] ?? "text-primary")}>
-                      {VENUE_LABELS[quote.best.venue] ?? quote.best.venue}
-                    </span>
-                    {" "}out of {quote.all.filter(q => q.canExecute).length} providers
-                  </p>
-                )}
-              </div>
-              </div>
-            )}
-          </div>
+        {/* ── Middle: OrahDEX swap panel ──
+            Token search, wallet balances and provider quote comparison live
+            here, not in Reown AppKit (its Swap/Send/Fund/Activity surfaces
+            are disabled). Execution stays gated inside the panel: readiness
+            is checked before any signature, and no deposit address is shown
+            while provider execution is off. */}
+        <div className="self-start" data-testid="exchange-swap-panel">
+          <LetsExchangePanel
+            key={`${fromCoin?.symbol ?? "ETH"}-${toCoin?.symbol ?? "USDT"}`}
+            walletAddress={address}
+            onConnectWallet={openWallet}
+            initialFrom={fromCoin?.symbol}
+            initialTo={toCoin?.symbol}
+          />
         </div>
 
         {/* ── Right: Recent history ── */}

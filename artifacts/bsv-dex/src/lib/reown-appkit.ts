@@ -1,6 +1,7 @@
 import { createAppKit } from "@reown/appkit/react";
 import { ConnectionController, StorageUtil } from "@reown/appkit-controllers";
 import { createReownConnectionFlow } from "./reownConnectionFlow";
+import { parseReownCaipAddress } from "./reown-account-sync";
 import { restoreWalletSession, type WalletRestoreStatus } from "./walletSessionRestore";
 import { WagmiAdapter } from "@reown/appkit-adapter-wagmi";
 import { SolanaAdapter } from "@reown/appkit-adapter-solana";
@@ -88,13 +89,23 @@ const appKit = createAppKit({
       ? [`${window.location.origin}${import.meta.env.BASE_URL}icon-512.png`]
       : ["https://orahdex.com/icon-512.png"],
   },
+  // AppKit is connect/account-management only. Its built-in Swap, Send,
+  // Fund/onramp and Activity/history surfaces bypass OrahDEX provider-swap
+  // gates, caps, allowlists and fees, so every money feature stays off and
+  // swapping happens only in the Exchange tab's own gated panel. The Reown
+  // dashboard project toggles must match (swaps/onramp/activity off) — remote
+  // config can re-show a surface this code disables.
   features: {
     analytics:     false,
     email:         false,   // native social login handled in WalletChooserDialog
     socials:       false,   // native social login handled in WalletChooserDialog
     onramp:        false,
     swaps:         false,
-    smartAccounts: true,
+    send:          false,
+    receive:       false,
+    history:       false,
+    activity:      false,
+    smartAccounts: false,
     reownBranding: false,
   } as any,
   // Universal links work more reliably than custom wallet URI schemes in
@@ -447,33 +458,54 @@ async function resolveLiveReownChainId(address: string, appKitChainId: unknown):
 export function subscribeReownAccount(
   cb: (address: string | null, chainId: number, isSocialOrEmail: boolean) => void
 ): () => void {
-  try {
-    return appKit.subscribeAccount((acc: any) => {
-      if (acc?.isConnected && acc?.address) {
+  const handleAccount = (acc: any) => {
+    // Restored sessions may carry only caipAddress; derive address+chain from
+    // it instead of dropping a live connection (header stuck on "Connect"
+    // while Reown showed the account connected).
+    const caip = parseReownCaipAddress(acc?.caipAddress);
+    const address: string | null =
+      (typeof acc?.address === "string" && acc.address) || caip?.address || null;
+    if (acc?.isConnected && address) {
+      if (_suppressNextConnect) return;
+      const ct: string = ((acc as any).connectorType ?? "").toUpperCase();
+      const isSocialOrEmail = ct === "EMAIL" || ct === "SOCIAL" || isReownSocialOrEmail();
+      const fallbackChain =
+        parseReownChainId(acc.chainId) ?? caip?.chainId ??
+        parseReownChainId((appKit as any).getNetwork?.()?.id) ??
+        parseReownChainId((appKit as any).getNetwork?.()?.chainId);
+      void resolveLiveReownChainId(address, fallbackChain).then((chainId) => {
+        // Ignore a late result if the user disconnected or changed accounts while
+        // the provider request was pending. Never invent Ethereum Mainnet (1).
         if (_suppressNextConnect) return;
-        const address = acc.address as string;
-        const ct: string = ((acc as any).connectorType ?? "").toUpperCase();
-        const isSocialOrEmail = ct === "EMAIL" || ct === "SOCIAL" || isReownSocialOrEmail();
-        void resolveLiveReownChainId(address, acc.chainId).then((chainId) => {
-          // Ignore a late result if the user disconnected or changed accounts while
-          // the provider request was pending. Never invent Ethereum Mainnet (1).
-          if (_suppressNextConnect) return;
-          const current = (appKit as any).getAccount?.();
-          if (current?.isConnected === false) return;
-          if (current?.address && current.address.toLowerCase() !== address.toLowerCase()) return;
-          if (chainId === null) {
-            console.warn("[OrahDEX] Reown connected, but the wallet did not provide a verifiable EVM chain ID.");
-            return;
-          }
-          cb(address, chainId, isSocialOrEmail);
-        }).catch(() => {
-          console.warn("[OrahDEX] Could not read the active Reown wallet chain ID.");
-        });
-      } else {
-        _suppressNextConnect = false;
-        cb(null, 1, false);
-      }
-    }, "eip155");
+        const current = (appKit as any).getAccount?.("eip155") ?? (appKit as any).getAccount?.();
+        if (current?.isConnected === false) return;
+        const currentAddress =
+          current?.address ?? parseReownCaipAddress(current?.caipAddress)?.address;
+        if (currentAddress && currentAddress.toLowerCase() !== address.toLowerCase()) return;
+        if (chainId === null) {
+          console.warn("[OrahDEX] Reown connected, but the wallet did not provide a verifiable EVM chain ID.");
+          return;
+        }
+        cb(address, chainId, isSocialOrEmail);
+      }).catch(() => {
+        console.warn("[OrahDEX] Could not read the active Reown wallet chain ID.");
+      });
+    } else if (acc && acc.isConnected === false) {
+      _suppressNextConnect = false;
+      cb(null, 1, false);
+    }
+    // Undefined/not-yet-initialized account state is not a disconnect.
+  };
+  try {
+    const unsub = appKit.subscribeAccount(handleAccount, "eip155");
+    // subscribeAccount only fires on change: a session restored before this
+    // subscription (refresh, return from wallet app) would never sync.
+    // Emit the current account once, silently — no modal, no popup.
+    try {
+      const current = (appKit as any).getAccount?.("eip155");
+      if (current?.isConnected) handleAccount(current);
+    } catch { /* subscription will deliver the next change */ }
+    return unsub;
   } catch {
     return () => {};
   }
