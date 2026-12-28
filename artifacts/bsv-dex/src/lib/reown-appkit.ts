@@ -618,12 +618,15 @@ export async function fetchReownSwapCoins(chainIds?: readonly number[]): Promise
             token.symbol.trim().length > 0 &&
             typeof token.name === "string" &&
             typeof token.address === "string" &&
-            token.address.toLowerCase().startsWith(`eip155:${network.chainId}:`),
+            Number.isInteger(token.decimals) &&
+            token.decimals >= 0 && token.decimals <= 36 &&
+            new RegExp(`^eip155:${network.chainId}:0x[0-9a-fA-F]{40}$`).test(token.address),
           )
           .map(token => ({
             symbol: token.symbol.trim().toUpperCase(),
             name: token.name.trim(),
-            address: token.address,
+            // Bare contract address; chainId carries the chain identity.
+            address: token.address.slice(`eip155:${network.chainId}:`.length),
             decimals: token.decimals,
             logoUri: token.logoUri || null,
             chainId: network.chainId,
@@ -637,7 +640,7 @@ export async function fetchReownSwapCoins(chainIds?: readonly number[]): Promise
     }));
     results.push(...batches.flat());
   }
-  return [...new Map(results.map(token => [token.address.toLowerCase(), token])).values()];
+  return [...new Map(results.map(token => [`eip155:${token.chainId}:${token.address.toLowerCase()}`, token])).values()];
 }
 
 export function disconnectReown(): Promise<void> {
