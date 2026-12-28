@@ -645,16 +645,6 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   return next();
 });
 
-/* KYC submission — 5 per minute per IP to prevent enumeration/spam */
-const kycLimiter = rateLimit({
-  windowMs:        60_000,
-  max:             5,
-  standardHeaders: "draft-7",
-  legacyHeaders:   false,
-  handler: (_req, res) => res.status(429).json({ error: "Too many KYC requests — please wait before resubmitting." }),
-});
-app.use("/api/kyc/submit", kycLimiter);
-
 /* Email inbound webhook — 20 per minute to prevent admin inbox flooding */
 const emailWebhookLimiter = rateLimit({
   windowMs:        60_000,
@@ -667,7 +657,7 @@ app.use("/api/webhook/email-inbound", emailWebhookLimiter);
 
 /* ── Smart cache headers for common API routes ──────────────────────────── */
 app.use("/api", (req: Request, res: Response, next: NextFunction) => {
-  const url = req.path;
+  const url = req.path.toLowerCase();
   const method = req.method;
 
   if (method !== "GET") {
@@ -706,8 +696,8 @@ app.use("/api", (req: Request, res: Response, next: NextFunction) => {
     return next();
   }
 
-  /* Admin endpoints — never cache */
-  if (url.startsWith("/admin")) {
+  /* Admin and disabled-KYC endpoints — never cache (case variants too) */
+  if (url.startsWith("/admin") || url === "/kyc" || url.startsWith("/kyc/")) {
     res.setHeader("Cache-Control", "no-store, no-cache");
     return next();
   }
