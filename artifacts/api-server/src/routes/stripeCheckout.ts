@@ -522,19 +522,8 @@ router.get("/admin/stripe-orders", requireAdminToken, async (req, res) => {
              co.fulfillment_state, co.fulfillment_event_id, co.fulfillment_attempt_id,
              co.fulfillment_started_at, co.le_transaction_id, co.le_deposit_address,
              co.le_deposit_extra_id, co.ss_transaction_id, co.ss_deposit_address,
-             co.ss_deposit_extra_id, co.error_message, co.created_at, co.updated_at,
-             kv.first_name       AS kyc_first_name,
-             kv.last_name        AS kyc_last_name,
-             kv.date_of_birth    AS kyc_date_of_birth,
-             kv.nationality      AS kyc_nationality,
-             kv.country_of_residence AS kyc_country,
-             kv.id_type          AS kyc_id_type,
-             kv.id_number        AS kyc_id_number,
-             kv.status           AS kyc_status,
-             kv.submitted_at     AS kyc_submitted_at
+             co.ss_deposit_extra_id, co.error_message, co.created_at, co.updated_at
         FROM crypto_orders co
-        LEFT JOIN kyc_verifications kv
-          ON kv.wallet_address = LOWER(COALESCE(co.user_wallet, co.wallet_address))
         ${where.length ? "WHERE " + where.join(" AND ") : ""}
         ORDER BY co.created_at DESC
         LIMIT $${params.length}

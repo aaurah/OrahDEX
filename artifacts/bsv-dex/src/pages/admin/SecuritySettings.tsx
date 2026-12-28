@@ -10,13 +10,12 @@ import { useAdminAuthStore } from "@/store/useAdminAuthStore";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
-type Tab = "auth" | "access" | "withdrawal" | "kyc_gates" | "sessions" | "private_keys" | "wallet_whitelist";
+type Tab = "auth" | "access" | "withdrawal" | "sessions" | "private_keys" | "wallet_whitelist";
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "auth",             label: "Authentication" },
   { id: "access",           label: "Access Control" },
   { id: "withdrawal",       label: "Withdrawal Security" },
-  { id: "kyc_gates",        label: "KYC Gates" },
   { id: "sessions",         label: "Sessions & Tokens" },
   { id: "private_keys",     label: "🔑 Private Keys" },
   { id: "wallet_whitelist", label: "🛡 Admin Whitelist" },
@@ -48,9 +47,6 @@ const DEFAULT_SEC = {
   withdrawalCooldownMin: 0,
   withdrawalMinConfirmations: 1,
   withdrawalDailyLimitNoKyc: "500",
-  withdrawalDailyLimitKyc1: "5000",
-  withdrawalDailyLimitKyc2: "50000",
-  withdrawalDailyLimitKyc3: "500000",
   depositMinConfirmations: 1,
   antiPhishingEnabled: false,
   antiPhishingCode: "",
@@ -554,13 +550,10 @@ export function AdminSecuritySettings() {
             <NumberInput value={sec.depositMinConfirmations} onChange={set("depositMinConfirmations")} label="Min. Blockchain Confirmations for Deposit" min={1} max={100} suffix="confirmations" />
             <div className="pt-4">
               <p className="text-sm font-bold text-foreground mb-1">Daily Withdrawal Limits (USD equivalent)</p>
-              <p className="text-xs text-muted-foreground mb-4">Applied based on user's KYC level</p>
+              <p className="text-xs text-muted-foreground mb-4">Single wallet-based limit — OrahDEX collects no KYC</p>
               <div className="space-y-3">
                 {[
-                  ["withdrawalDailyLimitNoKyc", "No KYC"],
-                  ["withdrawalDailyLimitKyc1", "KYC Level 1"],
-                  ["withdrawalDailyLimitKyc2", "KYC Level 2"],
-                  ["withdrawalDailyLimitKyc3", "KYC Level 3"],
+                  ["withdrawalDailyLimitNoKyc", "All wallets"],
                 ].map(([key, label]) => (
                   <div key={key} className="flex items-center gap-4 p-3 bg-background rounded-xl border border-border">
                     <span className="text-sm font-medium text-foreground w-36 shrink-0">{label}</span>
@@ -579,32 +572,6 @@ export function AdminSecuritySettings() {
               </div>
             </div>
           </>
-        )}
-
-        {tab === "kyc_gates" && (
-          <div>
-            <p className="text-sm text-muted-foreground mb-4">Configure which actions require which KYC level to be completed.</p>
-            {[
-              { key: "kyc_spot",    label: "Spot Trading",            desc: "Required KYC level to open spot orders" },
-              { key: "kyc_futures", label: "Futures / Leveraged",     desc: "Required KYC level for leveraged products" },
-              { key: "kyc_p2p",     label: "P2P Marketplace",         desc: "Required KYC level for P2P trading" },
-              { key: "kyc_fiat",    label: "Fiat On/Off Ramp",        desc: "Required KYC level for fiat deposits/withdrawals" },
-              { key: "kyc_api",     label: "API Access",              desc: "Required KYC level to use the trading API" },
-            ].map(item => (
-              <div key={item.key} className="flex items-center gap-4 py-4 border-b border-border last:border-0">
-                <div className="flex-1">
-                  <p className="text-sm font-medium text-foreground">{item.label}</p>
-                  <p className="text-xs text-muted-foreground mt-0.5">{item.desc}</p>
-                </div>
-                <select className="bg-background border border-border rounded-xl px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-primary shrink-0">
-                  <option value="none">No KYC required</option>
-                  <option value="level1">KYC Level 1 (ID)</option>
-                  <option value="level2">KYC Level 2 (+ Address)</option>
-                  <option value="level3">KYC Level 3 (+ Video)</option>
-                </select>
-              </div>
-            ))}
-          </div>
         )}
 
         {tab === "sessions" && (

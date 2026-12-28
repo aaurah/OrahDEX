@@ -21,7 +21,6 @@ const CATEGORIES = [
   { value: "trading",    label: "Trading & Orders" },
   { value: "wallet",     label: "Wallet & P2P Trading" },
   { value: "withdrawal", label: "Withdrawals" },
-  { value: "kyc",        label: "KYC / Verification" },
   { value: "technical",  label: "Technical Issue" },
   { value: "fees",       label: "Fees & Billing" },
   { value: "security",   label: "Security" },
@@ -56,8 +55,8 @@ const DEFAULT_FAQS = [
   {
     id: 5,
     question: "Is KYC required to trade?",
-    answer: "OrahDEX supports trading without KYC under certain thresholds. For larger volumes and fiat on-ramps, KYC verification may be required. Check the Platform Settings or contact support for current thresholds.",
-    category: "kyc",
+    answer: "No. OrahDEX is decentralised and non-custodial: connect your wallet and trade wallet-to-wallet. OrahDEX does not collect identity documents or personal details. External fiat providers may run their own checks on their own checkout.",
+    category: "wallet",
   },
   {
     id: 6,

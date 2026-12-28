@@ -19,8 +19,6 @@ const DEFAULT_FLAGS: Record<string, boolean> = {
   options_trading: false, copy_trading: true, amm_pools: true, dex_hub: true,
   yield_farming: false, staking: false, lending: false, borrowing: false, nft_trading: false,
   fiat_onramp: true, fiat_offramp: false, moonpay: true, transak: false, ramp_network: false,
-  kyc_required_withdraw: true, kyc_required_spot: false, kyc_required_futures: true, kyc_required_p2p: true,
-  kyc_level1: true, kyc_level2: true, kyc_level3: false,
   referral_program: true, affiliate_program: false, vip_tiers: true, airdrop_manager: false,
   launchpad: false, ido_platform: false,
   api_access: true, websocket_streaming: true, advanced_charts: true, tradingview: true,
@@ -76,18 +74,6 @@ const GROUPS: Group[] = [
       { id: "moonpay",          label: "MoonPay Integration",   description: "Use MoonPay as the fiat on-ramp provider" },
       { id: "transak",          label: "Transak Integration",   description: "Use Transak as an alternative fiat on-ramp", beta: true },
       { id: "ramp_network",     label: "Ramp Network",          description: "Ramp.Network fiat gateway", beta: true },
-    ],
-  },
-  {
-    title: "KYC & Compliance", icon: "🪪",
-    flags: [
-      { id: "kyc_required_withdraw", label: "KYC for Withdrawal",    description: "Require KYC verification before any withdrawal" },
-      { id: "kyc_required_spot",     label: "KYC for Spot Trading",  description: "Require KYC before opening spot orders" },
-      { id: "kyc_required_futures",  label: "KYC for Futures",       description: "Require KYC before accessing leverage products" },
-      { id: "kyc_required_p2p",      label: "KYC for P2P",           description: "Require KYC before P2P marketplace access" },
-      { id: "kyc_level1",            label: "KYC Level 1 (ID)",      description: "Government ID verification tier" },
-      { id: "kyc_level2",            label: "KYC Level 2 (Address)", description: "Proof of address verification tier" },
-      { id: "kyc_level3",            label: "KYC Level 3 (Enhanced)","description": "Video verification for high-limit accounts", beta: true },
     ],
   },
   {
