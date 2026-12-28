@@ -40,6 +40,7 @@ import { getWalletReadQuery } from "@/lib/walletReadProof";
 import { useEscrowLocks } from "@/hooks/useEscrowLocks";
 import { getViemAccountForAddress } from "@/lib/walletSigner";
 import { buildOrderIntentMessage, signWalletMessage } from "@/lib/tradeAuth";
+import { withWalletRequestTimeout } from "@/lib/walletRequestTimeout.mjs";
 import { formatExactOrderAmount, isPositiveOrderAmount, subtractExactOrderAmounts } from "@/lib/orderAmountDisplay";
 import {
   CHAIN_DISPLAY, ADDRESS_PLACEHOLDERS,
@@ -1117,11 +1118,15 @@ export function OrderForm({
         setSigningOrder(true);
         if (isOrahWallet) {
           // Self-custody Orah wallet: sign with the in-app key (PIN/passkey unlock)
-          const account = await getViemAccountForAddress(address!, {
-            title:    "Authorize trade",
-            subtitle: `${side.toUpperCase()} ${amount} ${base} on ${symbol}`,
-          });
-          evmSignature = await account.signMessage!({ message: orderMsg });
+          // Bound the unlock/sign wait: cancelling the prompt must return
+          // Buy/Sell to normal (finally below), never load forever.
+          evmSignature = await withWalletRequestTimeout((async () => {
+            const account = await getViemAccountForAddress(address!, {
+              title:    "Authorize trade",
+              subtitle: `${side.toUpperCase()} ${amount} ${base} on ${symbol}`,
+            });
+            return account.signMessage!({ message: orderMsg });
+          })(), 60_000);
         } else {
           // Sign only through the selected connection that still exposes this
           // exact account; never prompt a different injected wallet as fallback.
@@ -1130,6 +1135,7 @@ export function OrderForm({
             provider ?? undefined,
             orderMsg,
             async ({ message }) => signMessageAsync({ message }),
+            { timeoutMs: 90_000 },
           );
         }
       } catch (signErr: any) {

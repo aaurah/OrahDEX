@@ -27,3 +27,40 @@ test("stopping a wallet wait ignores a signature that resolves later", async () 
   resolveWalletRequest("late signature");
   await Promise.resolve();
 });
+
+import { runWalletSignExclusive } from "../src/lib/walletSignQueue.ts";
+
+test("cancelled-in-wallet prompt that never rejects times out and frees the sign queue", async () => {
+  // WalletConnect-style cancel: underlying request never settles.
+  const hung = runWalletSignExclusive(() => new Promise(() => {}), { timeoutMs: 10 });
+  await assert.rejects(hung, /Wallet did not respond/);
+  // Next Buy/Sell signature must not queue behind the hung request.
+  const next = await runWalletSignExclusive(async () => "signature-2", { timeoutMs: 1_000 });
+  assert.equal(next, "signature-2");
+});
+
+test("stopping the wait frees the sign queue immediately", async () => {
+  const controller = new AbortController();
+  const waiting = runWalletSignExclusive(() => new Promise(() => {}), {
+    timeoutMs: 60_000,
+    signal: controller.signal,
+  });
+  controller.abort();
+  await assert.rejects(waiting, { name: "AbortError" });
+  assert.equal(
+    await runWalletSignExclusive(async () => "after-stop", { timeoutMs: 1_000 }),
+    "after-stop",
+  );
+});
+
+test("rejected (cancelled) signature does not block the next sign", async () => {
+  const cancelled = Object.assign(new Error("User rejected"), { code: 4001 });
+  await assert.rejects(
+    runWalletSignExclusive(async () => { throw cancelled; }, { timeoutMs: 1_000 }),
+    /User rejected/,
+  );
+  assert.equal(
+    await runWalletSignExclusive(async () => "retry-ok", { timeoutMs: 1_000 }),
+    "retry-ok",
+  );
+});
