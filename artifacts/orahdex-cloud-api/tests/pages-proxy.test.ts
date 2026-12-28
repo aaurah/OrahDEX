@@ -261,6 +261,7 @@ test("Pages proxy hard-disables provider swap creation without calling upstream"
   };
 
   for (const path of [
+    "/api/provider-swap/exchange",
     "/api/letsexchange/exchange",
     "/api/swap/execute",
     "/api/buy/execute",
@@ -284,10 +285,10 @@ test("Pages proxy hard-disables provider swap creation without calling upstream"
   assert.equal(upstreamCalled, false);
 });
 
-test("Pages proxy loads swap status from the active API", async () => {
-  let capturedUrl = "";
-  globalThis.fetch = async (input) => {
-    capturedUrl = String(input);
+test("Pages proxy blocks legacy swap status without calling upstream", async () => {
+  let upstreamCalled = false;
+  globalThis.fetch = async () => {
+    upstreamCalled = true;
     return Response.json({ transaction_id: "swap-123", status: "waiting" });
   };
 
@@ -297,11 +298,60 @@ test("Pages proxy loads swap status from the active API", async () => {
     ),
   });
 
+  // FE-10: the unauthenticated legacy status route is retired; only the
+  // exact owner-bound provider-swap read routes below are proxied.
+  assert.equal(response.status, 403);
+  assert.equal(upstreamCalled, false);
+});
+
+test("Pages proxy loads provider-swap intent status with proof headers", async () => {
+  let capturedUrl = "";
+  let capturedHeaders = new Headers();
+  globalThis.fetch = async (input, init) => {
+    capturedUrl = String(input);
+    capturedHeaders = new Headers(init?.headers);
+    return Response.json({ providerId: "swap-123", status: "waiting" });
+  };
+
+  const response = await onRequest({
+    request: new Request(
+      "https://orahdex-preview.pages.dev/api/provider-swap/intent-status?providerId=swap-123",
+      {
+        headers: {
+          "x-wallet-auth-challenge": "challenge-1",
+          "x-wallet-auth-signature": "signature-1",
+        },
+      },
+    ),
+  });
+
   assert.equal(response.status, 200);
   const upstream = new URL(capturedUrl);
   assert.equal(upstream.origin, "https://orah-dex.replit.app");
-  assert.equal(upstream.pathname, "/api/letsexchange/status/swap-123");
-  assert.equal(upstream.searchParams.get("venue"), "changenow");
+  assert.equal(upstream.pathname, "/api/provider-swap/intent-status");
+  assert.equal(upstream.searchParams.get("providerId"), "swap-123");
+  assert.equal(capturedHeaders.get("x-wallet-auth-challenge"), "challenge-1");
+  assert.equal(capturedHeaders.get("x-wallet-auth-signature"), "signature-1");
+});
+
+test("Pages proxy loads provider-swap pairs and blocks other provider-swap routes", async () => {
+  let upstreamCalls = 0;
+  globalThis.fetch = async () => {
+    upstreamCalls += 1;
+    return Response.json({ executionEnabled: false, pairs: [] });
+  };
+
+  const pairs = await onRequest({
+    request: new Request("https://orahdex-preview.pages.dev/api/provider-swap/pairs"),
+  });
+  assert.equal(pairs.status, 200);
+  assert.equal(upstreamCalls, 1);
+
+  const other = await onRequest({
+    request: new Request("https://orahdex-preview.pages.dev/api/provider-swap/anything-else"),
+  });
+  assert.equal(other.status, 403);
+  assert.equal(upstreamCalls, 1);
 });
 
 test("Pages proxy exposes the live BSV status route", async () => {
