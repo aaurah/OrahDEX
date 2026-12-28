@@ -36,7 +36,8 @@ test("catalog staleness: unknown age and >7h are stale", () => {
 
 test("USD reference: stablecoin is 1 (USDT->USDT regression), fresh beats stale", () => {
   assert.equal(stableUsdPrice("USDT"), 1);
-  assert.equal(pickUsdPrice("USDT", []).price, 1);
+  const nominal = pickUsdPrice("USDT", []);
+  assert.equal(nominal.price, 1); assert.equal(nominal.nominal, true); assert.equal(nominal.stale, true);
   const now = Date.now();
   const hit = pickUsdPrice("ETH", [
     { source: "old", prices: { ETH: 100 }, asOf: now - 3 * 3600_000 },

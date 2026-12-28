@@ -46,18 +46,18 @@ test("R17-3 RPC proxy allows reads, refuses relay/signing/debug/batch abuse", ()
   }
   // One bad method poisons the batch; oversized/malformed bodies fail closed.
   assert.equal(rpcProxyDecision("8453", [
-    { method: "eth_blockNumber" }, { method: "eth_sendRawTransaction" },
+    { jsonrpc: "2.0", id: 1, method: "eth_blockNumber", params: [] }, { jsonrpc: "2.0", id: 2, method: "eth_sendRawTransaction", params: [] },
   ]).allowed, false);
-  assert.equal(rpcProxyDecision("1", Array.from({ length: MAX_RPC_BATCH + 1 }, () => ({ method: "eth_blockNumber" }))).allowed, false);
+  assert.equal(rpcProxyDecision("1", Array.from({ length: MAX_RPC_BATCH + 1 }, (_, i) => ({ jsonrpc: "2.0", id: i, method: "eth_blockNumber", params: [] }))).allowed, false);
   assert.equal(rpcProxyDecision("1", []).allowed, false);
   assert.equal(rpcProxyDecision("1", { params: [] }).allowed, false);
   assert.equal(rpcProxyDecision("1", null).allowed, false);
   // Solana: reads/simulate allowed, send/airdrop refused.
-  assert.equal(rpcProxyDecision("solana", { method: "getBalance" }).allowed, true);
-  assert.equal(rpcProxyDecision("solana", { method: "simulateTransaction" }).allowed, true);
-  assert.equal(rpcProxyDecision("solana", { method: "sendTransaction" }).allowed, false);
-  assert.equal(rpcProxyDecision("solana", { method: "requestAirdrop" }).allowed, false);
-  assert.equal(rpcProxyDecision("solana", { method: "eth_getBalance" }).allowed, false);
+  assert.equal(rpcProxyDecision("solana", { jsonrpc: "2.0", id: 1, method: "getBalance", params: [] }).allowed, true);
+  assert.equal(rpcProxyDecision("solana", { jsonrpc: "2.0", id: 1, method: "simulateTransaction", params: [] }).allowed, true);
+  assert.equal(rpcProxyDecision("solana", { jsonrpc: "2.0", id: 1, method: "sendTransaction", params: [] }).allowed, false);
+  assert.equal(rpcProxyDecision("solana", { jsonrpc: "2.0", id: 1, method: "requestAirdrop", params: [] }).allowed, false);
+  assert.equal(rpcProxyDecision("solana", { jsonrpc: "2.0", id: 1, method: "eth_getBalance", params: [] }).allowed, false);
 });
 
 test("R17-3 LiFi quote withholds opaque calldata and approval target", () => {

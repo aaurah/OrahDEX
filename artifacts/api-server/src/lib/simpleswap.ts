@@ -370,6 +370,7 @@ export interface SsCurrency {
   network:    string | null;
   image:      string | null;
   hasExtraId: boolean;
+  contractAddress: string | null;
 }
 
 /**
@@ -385,5 +386,7 @@ export async function fetchSSCurrencies(): Promise<SsCurrency[]> {
     network:    c.network  ? String(c.network)  : null,
     image:      c.image    ? String(c.image)    : null,
     hasExtraId: !!(c.has_extra_id),
+    contractAddress: [c.contractAddress, c.contract_address, c.tokenAddress, c.token_address, c.address]
+      .find(v => typeof v === "string" && v.trim()) as string | undefined ?? null,
   }));
 }

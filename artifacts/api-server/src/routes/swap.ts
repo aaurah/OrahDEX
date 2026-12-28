@@ -178,8 +178,8 @@ router.post("/swap/multi-quote", async (req, res) => {
       inputUsdPrice,
       outputUsdPrice,
       usdReference: {
-        input: { source: inRef.source, stale: inRef.stale, ageMs: inRef.ageMs },
-        output: { source: outRef.source, stale: outRef.stale, ageMs: outRef.ageMs },
+        input: { source: inRef.source, stale: inRef.stale, ageMs: inRef.ageMs, nominal: inRef.nominal ?? false, observed: inRef.observed ?? true },
+        output: { source: outRef.source, stale: outRef.stale, ageMs: outRef.ageMs, nominal: outRef.nominal ?? false, observed: outRef.observed ?? true },
       },
       best:   result.best ? { ...result.best, canExecute: false } : null,
       all:    result.all.map((quote) => ({ ...quote, canExecute: false })),
@@ -226,10 +226,10 @@ router.get("/swap/exchange/:venue/:id", (_req, res) => {
     error: "Legacy provider status is disabled; use intent-status." });
 });
 
-type UsdReference = { price: number; source: string; stale: boolean; ageMs: number | null };
+type UsdReference = { price: number; source: string; stale: boolean; ageMs: number | null; nominal?: boolean; observed?: boolean };
 
 async function fetchBinanceUsd(symbol: string): Promise<UsdReference | null> {
-  if (stableUsdPrice(symbol)) return null;
+  if (stableUsdPrice(symbol)) return null; // Binance has no USDT/USDT; observed stable comes from market map
   try {
     // data-api.binance.vision is the public mirror (not geo-restricted).
     const res = await fetch(
@@ -245,8 +245,8 @@ async function fetchBinanceUsd(symbol: string): Promise<UsdReference | null> {
 }
 
 async function resolveUsdReference(symbol: string): Promise<UsdReference | null> {
-  const stable = stableUsdPrice(symbol);
-  if (stable) return { price: stable, source: "stablecoin-reference", stale: false, ageMs: 0 };
+  // Observed prices first (depeg must show); nominal peg only as a labelled
+  // stale scoring fallback, never as a fresh market observation.
 
   // 1) Fresh DB market row (bounded; stale rows are not verified references).
   try {

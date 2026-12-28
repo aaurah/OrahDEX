@@ -4,6 +4,10 @@ import { TOKEN_REGISTRY, NATIVE_SYMBOLS } from "./tokenRegistry.js";
 export interface RouteCatalogAsset extends CanonicalAsset {
   identityStatus: "configured";
   settlementVerified: false;
+  /** Registry config is not on-chain authenticity evidence (CT-08). */
+  requiresOnChainVerification: true;
+  /** Same chain+contract aliases share one asset/balance identity. */
+  aliases: string[];
 }
 
 /** Registry coverage is discoverability, not evidence of deployed settlement.
@@ -24,7 +28,12 @@ export function mergeRouteAssets(
       rejected.add(asset.id);
       return;
     }
-    if (!previous) assets.set(asset.id, { ...asset, identityStatus: "configured", settlementVerified: false });
+    if (!previous) {
+      assets.set(asset.id, { ...asset, identityStatus: "configured", settlementVerified: false,
+        requiresOnChainVerification: true, aliases: [asset.symbol] });
+    } else if (!previous.aliases.includes(asset.symbol)) {
+      previous.aliases.push(asset.symbol);
+    }
   };
   for (const asset of canonical) add(asset);
   for (const [rawChainId, entries] of Object.entries(tokens)) {
@@ -69,4 +78,18 @@ export function sameRouteAsset(asset: Pick<CanonicalAsset, "chainRef" | "tokenAd
   return Boolean(verified && asset.chainRef === "eip155:1" && asset.decimals === verified.decimals
     && asset.symbol.toUpperCase() === verified.symbol.toUpperCase()
     && (asset.tokenAddress?.toLowerCase() ?? null) === (verified.address?.toLowerCase() ?? null));
+}
+
+/**
+ * Settlement eligibility requires an independently verified identity
+ * (issuer/bytecode/decimals/proxy checks done by the operator process)
+ * matching chain, contract and decimals exactly. Configured registry
+ * presence, symbol, catalog listing or price never suffice.
+ */
+export function settlementEligible(
+  asset: Pick<RouteCatalogAsset, "id" | "chainRef" | "tokenAddress" | "decimals">,
+  verified: ReadonlySet<string>,
+): boolean {
+  if (!asset.tokenAddress) return verified.has(asset.id);
+  return verified.has(`${asset.chainRef}/erc20:${asset.tokenAddress.toLowerCase()}:${asset.decimals}`);
 }

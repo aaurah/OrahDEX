@@ -67,7 +67,18 @@ export function normalizeSimpleSwapCurrency(c) {
     }
   }
   if (c?.network) network = String(c.network).trim().toUpperCase() || network;
+  const contractRaw = c?.contractAddress ?? c?.contract_address ?? c?.tokenAddress ?? c?.token_address ?? c?.address;
+  const contractAddress = typeof contractRaw === "string" && contractRaw.trim() ? contractRaw.trim() : null;
+  // Canonical catalog identity is provider ticker + network (+ contract when
+  // supplied), never the display symbol alone: same-symbol contracts and
+  // wrapped/bridged variants remain distinct, unverified discovery records.
+  const assetId = `${CATALOG_SOURCE}:${network.toLowerCase()}:${ticker}${contractAddress ? `:${contractAddress.toLowerCase()}` : ""}`;
   return {
+    assetId,
+    providerTicker: ticker,
+    contractAddress,
+    identityStatus: contractAddress ? "provider_contract_unverified" : "provider_ticker_unverified",
+    settlementVerified: false,
     symbol,
     name: String(c?.name ?? symbol) || symbol,
     network,
@@ -76,8 +87,43 @@ export function normalizeSimpleSwapCurrency(c) {
     has_extra_id: Boolean(c?.hasExtraId ?? c?.has_extra_id),
     min_amount: null,
     max_amount: null,
-    raw: JSON.stringify({ source: CATALOG_SOURCE, ticker, network }),
+    raw: JSON.stringify({ source: CATALOG_SOURCE, ticker, network, contractAddress }),
   };
+}
+
+/**
+ * Deduplicate by canonical assetId. Contradictory records for one provider
+ * identity are quarantined (both copies) instead of last-write-wins.
+ */
+export function dedupeCatalogCoins(coins) {
+  const byId = new Map(); const quarantined = [];
+  for (const coin of coins ?? []) {
+    if (!coin?.assetId) { quarantined.push(coin); continue; }
+    const prev = byId.get(coin.assetId);
+    if (!prev) { byId.set(coin.assetId, coin); continue; }
+    const conflict = prev.symbol !== coin.symbol || prev.network !== coin.network
+      || (prev.contractAddress ?? null) !== (coin.contractAddress ?? null);
+    if (conflict) { byId.delete(coin.assetId); quarantined.push(prev, coin); }
+  }
+  return { coins: [...byId.values()], quarantined };
+}
+
+/** Generated discovery candidates only — never executable/verified pairs. */
+export function catalogPairCandidates(coins, quotes = CATALOG_QUOTE_ASSETS) {
+  const out = [];
+  for (const coin of coins ?? []) {
+    if (!coin?.assetId || !coin?.symbol) continue;
+    for (const quoteSymbol of quotes) {
+      if (coin.symbol === quoteSymbol) continue;
+      out.push({
+        baseAssetId: coin.assetId, baseSymbol: coin.symbol, baseNetwork: coin.network,
+        quoteAssetId: null, quoteSymbol,
+        classification: "generated_candidate", executable: false,
+        identityVerified: false, settlementVerified: false,
+      });
+    }
+  }
+  return out;
 }
 
 /** Quotable catalog pairs: every catalog symbol against major quotes. */
@@ -109,14 +155,13 @@ export function stableUsdPrice(symbol) {
 }
 
 /**
- * Pick a positive USD price from ordered {source, prices, asOf} maps.
- * prices values may be numbers or {usd}. Stale maps are skipped unless
- * allowStale, and the result always says whether it is stale.
+ * Pick a positive observed USD price from ordered {source, prices, asOf}
+ * maps. A stablecoin peg is nominal reference data, not a fresh market
+ * observation: it is returned only after observed sources miss, marked
+ * nominal+stale, and can be refused with allowNominal:false.
  */
-export function pickUsdPrice(symbol, sources, { now = Date.now(), allowStale = false } = {}) {
+export function pickUsdPrice(symbol, sources, { now = Date.now(), allowStale = false, allowNominal = true } = {}) {
   const sym = String(symbol ?? "").toUpperCase();
-  const stable = stableUsdPrice(sym);
-  if (stable) return { price: stable, source: "stablecoin-reference", stale: false, ageMs: 0 };
   let staleHit = null;
   for (const s of sources ?? []) {
     const raw = s?.prices?.[sym];
@@ -124,11 +169,16 @@ export function pickUsdPrice(symbol, sources, { now = Date.now(), allowStale = f
     if (!Number.isFinite(price) || price <= 0) continue;
     const ageMs = s.asOf ? Math.max(0, now - Number(s.asOf)) : null;
     const stale = ageMs === null || ageMs > USD_REFERENCE_STALE_MS;
-    const hit = { price, source: String(s.source ?? "unknown"), stale, ageMs };
+    const hit = { price, source: String(s.source ?? "unknown"), stale, ageMs, nominal: false, observed: true };
     if (!stale) return hit;
     staleHit ??= hit;
   }
-  return allowStale ? staleHit : null;
+  if (allowStale && staleHit) return staleHit;
+  const stable = stableUsdPrice(sym);
+  if (stable && allowNominal) {
+    return { price: stable, source: "stablecoin-nominal", stale: true, ageMs: null, nominal: true, observed: false };
+  }
+  return null;
 }
 
 /** Reject after ms so a hung DB/provider cannot hold a quote open. */
