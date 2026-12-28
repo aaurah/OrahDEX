@@ -48,8 +48,11 @@ test("other provider holding an address stays isolated from Reown session", () =
 
 test("AppKit money features are disabled; connect-only", async () => {
   const appkit = await readFile(new URL("../src/lib/reown-appkit.ts", import.meta.url), "utf8");
-  for (const feature of ["onramp", "swaps", "send", "receive", "history", "activity", "smartAccounts"]) {
-    assert.match(appkit, new RegExp(`${feature}:\\s*false`), feature);
+  for (const featurePattern of [
+    /onramp:\s*false/, /swaps:\s*false/, /send:\s*false/, /receive:\s*false/,
+    /history:\s*false/, /activity:\s*false/, /smartAccounts:\s*false/,
+  ]) {
+    assert.match(appkit, featurePattern);
   }
   assert.doesNotMatch(appkit, /swaps:\s*true|onramp:\s*true|smartAccounts:\s*true/);
   // Current account emitted on subscribe so restored sessions sync silently.
