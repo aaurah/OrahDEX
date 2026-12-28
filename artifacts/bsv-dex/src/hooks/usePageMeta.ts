@@ -53,10 +53,6 @@ const STATIC: Record<string, PageMeta> = {
     title: `Staking — Earn Passive Rewards${S}`,
     description: "Stake crypto on OrahDEX and earn rewards. Flexible and locked staking options available.",
   },
-  "/nft": {
-    title: `NFT Marketplace${S}`,
-    description: "Discover, buy, and sell NFTs on OrahDEX. Multi-chain NFT marketplace supporting EVM and BSV.",
-  },
   "/prediction": {
     title: `Prediction Markets${S}`,
     description: "Trade prediction markets on OrahDEX. Bet on crypto price outcomes and earn from market movements.",

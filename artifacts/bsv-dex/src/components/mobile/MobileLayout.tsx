@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { useLocation } from "wouter";
-import { BarChart2, Briefcase, Settings, ArrowRightLeft, Layers, Sun, Moon, MonitorSmartphone, Circle, MessageCircle, QrCode, Image, Target, TrendingUp, Copy, Waves, Users, Wallet, Flame, Blocks, BookOpen, Bell, Plus, X } from "lucide-react";
+import { BarChart2, Briefcase, Settings, ArrowRightLeft, Layers, Sun, Moon, MonitorSmartphone, Circle, MessageCircle, QrCode, Target, TrendingUp, Copy, Waves, Users, Wallet, Flame, Blocks, BookOpen, Bell, Plus, X } from "lucide-react";
 
 import { BrandLogo } from "@/components/BrandLogo";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
@@ -21,7 +21,6 @@ const NAV_TABS = [
   { path: "/explorer",                   matchPrefix: "/explorer",   label: "Explorer",   Icon: Blocks },
   { path: "/staking",                    matchPrefix: "/staking",    label: "Stake",      Icon: Flame },
   { path: "/dex",                        matchPrefix: "/dex",        label: "Mkt Hub",    Icon: Layers },
-  { path: "/nft",                        matchPrefix: "/nft",        label: "NFT",        Icon: Image },
   { path: "/p2p",                        matchPrefix: "/p2p",         label: "P2P",        Icon: Users },
   { path: "/copy",                       matchPrefix: "/copy",       label: "Copy Trade", Icon: Copy },
   { path: "/wallet",                     matchPrefix: "/wallet",     label: "Wallet",     Icon: Briefcase },
@@ -36,7 +35,6 @@ const MORE_NAV_DESCRIPTIONS: Record<string, string> = {
   "/explorer": "Inspect blocks and on-chain activity",
   "/staking": "Explore staking options and rewards",
   "/dex": "Discover tokens and decentralized markets",
-  "/nft": "Browse digital collectibles",
   "/p2p": "Trade directly with other users",
   "/copy": "Follow copy-trading strategies",
   "/wallet": "Manage wallets and assets",
@@ -108,7 +106,7 @@ export function MobileLayout({ children }: { children: React.ReactNode }) {
             onClick={() => navigate("/swap")}
             className="flex items-center h-full px-2 active:opacity-70 transition-opacity shrink-0"
           >
-            <BrandLogo textSize="text-2xl" suffix={location.startsWith("/nft") ? "NFT" : "DEX"} />
+            <BrandLogo textSize="text-2xl" suffix="DEX" />
           </button>
 
           <button
@@ -256,7 +254,7 @@ export function MobileLayout({ children }: { children: React.ReactNode }) {
         </div>
       )}
 
-      {!chatOpen && !location.startsWith("/nft") && (
+      {!chatOpen && (
         <button
           onClick={() => setChatOpen(true)}
           title="Live Support"
@@ -266,9 +264,7 @@ export function MobileLayout({ children }: { children: React.ReactNode }) {
           <MessageCircle size={20} className="text-white" />
         </button>
       )}
-      {!location.startsWith("/nft") && (
-        <ChatWidget open={chatOpen} onClose={() => setChatOpen(false)} />
-      )}
+      <ChatWidget open={chatOpen} onClose={() => setChatOpen(false)} />
     </div>
   );
 }

@@ -683,7 +683,6 @@ export function LandingPage() {
               { href: "/futures/BSV-USDT-PERP", label: "Futures" },
               { href: "/swap",             label: "Bridge"   },
               { href: "/prediction",       label: "Predict"  },
-              { href: "/nft",              label: "NFT"      },
             ].map(({ href, label }) => (
               <Link key={href} href={href}
                 className="px-3.5 py-1.5 rounded-lg text-xs font-semibold text-muted-foreground hover:text-foreground hover:bg-white/5 transition-colors">
@@ -1128,7 +1127,6 @@ export function LandingPage() {
           <div className="flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-xs text-muted-foreground/40 font-semibold mt-4">
             {[
               { href: "/markets", label: "Markets" },
-              { href: "/nft", label: "NFT" },
               { href: "/whitepaper", label: "Whitepaper" },
               { href: "/full-audit", label: "Audit" },
               { href: "/escrow-audit", label: "Escrow" },
