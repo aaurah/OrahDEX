@@ -95,6 +95,12 @@ export function TermsOfService() {
             <li>Blockchain transactions may be irreversible once confirmed. {COMPANY} cannot promise that a lost key, mistaken transfer, or failed third-party transaction can be recovered.</li>
           </ul>
           <p>Never provide a recovery phrase or private key to {COMPANY} or enter it into a support request. Do not send funds to an address unless the selected feature clearly displays and explains the required transaction.</p>
+          <Sub title="Feature availability and controlled pilot">
+            <p>OrahDEX operates under feature-specific safety restrictions.</p>
+            <p>The presence of a trading interface, market listing, quote, wallet connection or smart-contract integration does not mean that live financial execution is available.</p>
+            <p>Spot trading is subject to separate technical, security and operator approval requirements. Other financial features may be disabled.</p>
+            <p>Users must not transfer funds or sign transactions solely because an interface displays a potential trading route.</p>
+          </Sub>
         </Section>
 
         {/* 3. Eligibility */}
@@ -152,8 +158,11 @@ export function TermsOfService() {
               <li>Use the Platform to trade assets that are securities without appropriate licensing.</li>
             </ul>
           </Sub>
-          <Sub title="5.3 Know Your Customer (KYC) / Anti-Money Laundering (AML)">
-            <p>Some features or independent providers may require a separate account, identity checks, or other information. This draft does not promise that every route is available without registration or verification, and does not claim that the operator is exempt from applicable legal duties.</p>
+          <Sub title="5.3 Identity verification and financial crime compliance">
+            <p>Connecting a wallet does not establish eligibility to use a financial service.</p>
+            <p>Depending on the feature, provider, jurisdiction and applicable legal requirements, users may be required to complete identity verification or provide additional information.</p>
+            <p>OrahDEX does not guarantee that any financial service is available without KYC, AML/CTF checks, registration or other legally required controls.</p>
+            <p>The operator must determine and satisfy its applicable regulatory obligations before enabling regulated services.</p>
           </Sub>
         </Section>
 
@@ -228,7 +237,11 @@ export function TermsOfService() {
           <p><span className="font-medium text-foreground">Severability:</span> If any provision of these Terms is held invalid or unenforceable, the remaining provisions shall remain in full force and effect.</p>
           <p><span className="font-medium text-foreground">No Waiver:</span> Failure by {COMPANY} to enforce any right or provision of these Terms shall not constitute a waiver of such right or provision.</p>
           <p><span className="font-medium text-foreground">Assignment:</span> You may not assign or transfer your rights under these Terms without {COMPANY}'s written consent. {COMPANY} may freely assign these Terms.</p>
-          <p><span className="font-medium text-foreground">Updates:</span> {COMPANY} will post updates to these Terms on the Platform. It is your responsibility to review these Terms periodically. Your continued use of the Platform following any update constitutes acceptance of the updated Terms.</p>
+          <Sub title="Updates">
+            <p>OrahDEX may publish updated Terms.</p>
+            <p>Where required by applicable law, users will receive appropriate notice or be asked to provide additional consent.</p>
+            <p>The legal effect of continued use following an update depends on applicable law and the circumstances of the change.</p>
+          </Sub>
         </Section>
 
         {/* Contact */}
