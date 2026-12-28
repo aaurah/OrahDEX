@@ -17,7 +17,7 @@ import Stripe from "stripe";
 import { randomUUID } from "node:crypto";
 import { pool } from "@workspace/db";
 import { leRequest, AFFILIATE_ID } from "./lib/lePriceCache.js";
-import { createSsExchange, getSsExchange } from "./lib/simpleswap.js";
+import { createSsExchange } from "./lib/simpleswap.js";
 import { logger } from "./lib/logger.js";
 import { getLeCoinNetwork } from "./lib/leCoinNetwork.js";
 import { STRIPE_API_VERSION } from "./lib/stripeVersion.js";
@@ -155,107 +155,6 @@ export async function fulfillOrder(
   });
   logger.info({ orderId, action: result.action, attemptId: result.attemptId }, "Stripe fulfillment attempt finished");
   return result;
-}
-
-// ── Sync a single order's status from the active provider ─────────────────────
-export async function syncLeStatus(orderId: string): Promise<void> {
-  await ensureStripeOrdersSchema();
-  const res = await pool.query(
-    `SELECT provider, le_transaction_id, le_status,
-            ss_transaction_id, ss_status, status
-       FROM crypto_orders WHERE id = $1`,
-    [orderId]
-  );
-  if (!res.rows.length) return;
-  const row = res.rows[0];
-  const status = row.status as string;
-  if (status === "completed" || status === "failed") return;
-
-  const provider = (row.provider as string) || "letsexchange";
-
-  // SimpleSwap branch
-  if (provider === "simpleswap") {
-    const ssId = row.ss_transaction_id as string | null;
-    const ssSt = row.ss_status as string | null;
-    if (!ssId) return;
-    if (ssSt === "finished" || ssSt === "failed" || ssSt === "expired" || ssSt === "refunded") return;
-    try {
-      const info = await getSsExchange(ssId);
-      if (!info) return;
-      const newSs = info.status || ssSt || "waiting";
-      let newStatus = status;
-      let fulfilledAt: Date | null = null;
-      if (newSs === "finished") { newStatus = "completed"; fulfilledAt = new Date(); }
-      else if (newSs === "failed" || newSs === "expired" || newSs === "refunded") { newStatus = "failed"; }
-      await pool.query(
-        `UPDATE crypto_orders
-         SET ss_status    = $1,
-             status       = $2,
-             fulfillment_state = CASE
-               WHEN $1 = 'finished' THEN 'completed'
-               WHEN $1 IN ('failed', 'expired', 'refunded') THEN 'provider_failed'
-               ELSE fulfillment_state
-             END,
-             fulfilled_at = COALESCE($3, fulfilled_at),
-             error_message = CASE WHEN $1 = 'finished' THEN NULL ELSE error_message END,
-             updated_at   = NOW()
-         WHERE id = $4`,
-        [newSs, newStatus, fulfilledAt, orderId]
-      );
-      if (info.txTo && newSs === "finished") {
-        logger.info({ orderId, ssId, txTo: info.txTo }, "SimpleSwap exchange finished — crypto delivered");
-      }
-    } catch (err: any) {
-      logger.warn({ err: err?.message, orderId }, "syncLeStatus: SimpleSwap API error (non-fatal)");
-    }
-    return;
-  }
-
-  // LetsExchange branch (default)
-  const leTxId = row.le_transaction_id as string | null;
-  const leStatus = row.le_status as string | null;
-  if (!leTxId) return;
-  if (leStatus === "finished" || leStatus === "failed" || leStatus === "refunded") return;
-
-  try {
-    const { ok, data } = await leRequest(`/v1/transaction/${leTxId}`);
-    if (!ok || !data) return;
-    const d           = data as Record<string, unknown>;
-    const newLeStatus = String(d.status ?? leStatus);
-    const hashOut     = d.hash_out ? String(d.hash_out) : null;
-
-    let newStatus   = status as string;
-    let fulfilledAt: Date | null = null;
-
-    if (newLeStatus === "finished") {
-      newStatus   = "completed";
-      fulfilledAt = new Date();
-    } else if (newLeStatus === "failed" || newLeStatus === "refunded") {
-      newStatus = "failed";
-    }
-
-    await pool.query(
-      `UPDATE crypto_orders
-       SET le_status    = $1,
-           status       = $2,
-           fulfillment_state = CASE
-             WHEN $1 = 'finished' THEN 'completed'
-             WHEN $1 IN ('failed', 'refunded') THEN 'provider_failed'
-             ELSE fulfillment_state
-           END,
-           fulfilled_at = COALESCE($3, fulfilled_at),
-           error_message = CASE WHEN $1 = 'finished' THEN NULL ELSE error_message END,
-           updated_at   = NOW()
-       WHERE id = $4`,
-      [newLeStatus, newStatus, fulfilledAt, orderId]
-    );
-
-    if (hashOut && newLeStatus === "finished") {
-      logger.info({ orderId, leTxId, hashOut }, "LE exchange finished — crypto delivered");
-    }
-  } catch (err: any) {
-    logger.warn({ err: err?.message, orderId }, "syncLeStatus: LE API error (non-fatal)");
-  }
 }
 
 // ── Stripe signature verification (no external sync library needed) ────────────

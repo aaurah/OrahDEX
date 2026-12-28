@@ -1,4 +1,4 @@
-import { Router, type IRouter } from "express";
+import { Router, type IRouter, type NextFunction, type Request, type Response } from "express";
 import healthRouter from "./health.js";
 import diagnosticsRouter from "./diagnostics.js";
 import marketsRouter from "./markets.js";
@@ -83,9 +83,16 @@ import {
   verifyPasskeyBackupAssertion,
   verifyPasskeyBackupAssertionAgainstAny,
   verifyPasskeyRegistration,
+  recordPasskeySignCount,
   type PasskeyAttestation,
   type PasskeyBackupAssertion,
 } from "../lib/passkeyBackupAuth.js";
+import {
+  parsePasskeyTransferRequestBody,
+  type PasskeyChallengePayload,
+  type PasskeyChallengePurpose,
+  type PasskeyTransferRequestBody,
+} from "../lib/passkeyChallengeBinding.js";
 import {
   mergePasskeyBackupEntry,
   mergePasskeyRegistration,
@@ -554,9 +561,20 @@ const passkeyBackupLimiter = rateLimit({
   message: { error: "Too many passkey backup requests. Try again later." },
 });
 
-router.post("/passkey/backup/challenge", passkeyBackupLimiter, async (_req, res) => {
+router.post("/passkey/backup/challenge", passkeyBackupLimiter, async (req, res) => {
+  const { purpose, payload } = (req.body ?? {}) as {
+    purpose?: PasskeyChallengePurpose;
+    payload?: PasskeyChallengePayload;
+  };
+  if (
+    (purpose !== "backup" && purpose !== "restore" && purpose !== "transfer") ||
+    !payload || typeof payload !== "object"
+  ) {
+    res.status(400).json({ error: "A valid passkey operation purpose is required." });
+    return;
+  }
   try {
-    const challenge = await issuePasskeyBackupChallenge();
+    const challenge = await issuePasskeyBackupChallenge(purpose, payload);
     res.setHeader("Cache-Control", "no-store");
     res.json(challenge);
   } catch {
@@ -566,7 +584,7 @@ router.post("/passkey/backup/challenge", passkeyBackupLimiter, async (_req, res)
 
 router.post("/passkey/register/challenge", passkeyBackupLimiter, async (_req, res) => {
   try {
-    const challenge = await issuePasskeyBackupChallenge();
+    const challenge = await issuePasskeyBackupChallenge("registration", {});
     res.setHeader("Cache-Control", "no-store");
     res.json(challenge);
   } catch {
@@ -719,16 +737,21 @@ router.post("/passkey/backup", passkeyBackupLimiter, async (req, res) => {
     // this is only an ordering hint, never a trust decision.
     const trustedKeys = [...trustedByFingerprint.values()].sort((a, b) =>
       Number(b.spki === assertion.publicKeySpki) - Number(a.spki === assertion.publicKeySpki));
+    const payloadLabel = typeof label === "string" ? label.slice(0, 80) : "Passkey Wallet";
+    const backupPayload = { credentialId, encryptedKey, iv, address, label: payloadLabel };
     const registeredKey = await verifyPasskeyBackupAssertionAgainstAny(
       { challengeId, credentialId, assertion },
       req.get("origin"),
       trustedKeys,
+      "backup",
+      backupPayload,
     );
+    await recordPasskeySignCount(credentialId, registeredKey, registeredKey.signCount);
     const entry: PasskeyBackupEntry = {
       encryptedKey,
       iv,
       address,
-      label: typeof label === "string" ? label.slice(0, 80) : "Passkey Wallet",
+      label: payloadLabel,
       publicKeySpki: registeredKey.publicKeySpki,
       algorithm: registeredKey.algorithm,
       savedAt: Date.now(),
@@ -850,7 +873,10 @@ router.post("/passkey/backup/restore", passkeyBackupLimiter, async (req, res) =>
       { challengeId, credentialId, assertion },
       req.get("origin"),
       entries.map(item => ({ spki: item.publicKeySpki, algorithm: item.algorithm })),
+      "restore",
+      { credentialId },
     );
+    await recordPasskeySignCount(credentialId, registeredKey, registeredKey.signCount);
     const matched = entries.find(item =>
       item.publicKeySpki === registeredKey.publicKeySpki && item.algorithm === registeredKey.algorithm
     );
@@ -874,20 +900,21 @@ router.post("/passkey/backup/restore", passkeyBackupLimiter, async (req, res) =>
   }
 });
 
-router.post("/passkey/transfer", passkeyBackupLimiter, async (req, res) => {
+function requirePasskeyTransferRequest(req: Request, res: Response, next: NextFunction): void {
+  const transferRequest = parsePasskeyTransferRequestBody(req.body);
+  if (!transferRequest) {
+    res.status(400).json({ error: "Passkey proof and encrypted wallet data are required." });
+    return;
+  }
+  res.locals.passkeyTransferRequest = transferRequest;
+  next();
+}
+
+router.post("/passkey/transfer", passkeyBackupLimiter, requirePasskeyTransferRequest, async (req, res) => {
   try {
-    const { credentialId, encryptedKey, iv, address, label, publicKeySpki, algorithm, challengeId, assertion } = req.body as {
-      credentialId: string; encryptedKey: string; iv: string; address: string; label?: string;
-      publicKeySpki: string; algorithm: number; challengeId: string; assertion: PasskeyBackupAssertion;
-    };
-    if (!credentialId || !encryptedKey || !iv || !address || !publicKeySpki || !algorithm || !challengeId || !assertion) {
-      res.status(400).json({ error: "Passkey proof and encrypted wallet data are required." });
-      return;
-    }
-    if (typeof encryptedKey !== "string" || !encryptedKey.startsWith("prf2:")) {
-      res.status(400).json({ error: "Only PRF-encrypted wallets can create transfer codes." });
-      return;
-    }
+    const {
+      credentialId, encryptedKey, iv, address, label, publicKeySpki, algorithm, challengeId, assertion,
+    } = res.locals.passkeyTransferRequest as PasskeyTransferRequestBody;
     // AUTH-02: transfer codes are issued only for the exact stored backup
     // entry, verified against its stored key. Client-supplied key/encrypted
     // data that does not match a stored entry is rejected outright.
@@ -904,22 +931,30 @@ router.post("/passkey/transfer", passkeyBackupLimiter, async (req, res) => {
       alternates?: Array<{ publicKeySpki?: string; algorithm?: number; encryptedKey?: string; iv?: string; address?: string; label?: string }>;
     };
     const storedEntries = [storedBackup, ...(Array.isArray(storedBackup.alternates) ? storedBackup.alternates : [])];
+    const payloadLabel = label;
     const matchedEntry = storedEntries.find(item =>
       item.publicKeySpki === publicKeySpki &&
       item.algorithm === algorithm &&
       item.encryptedKey === encryptedKey &&
       item.iv === iv &&
-      item.address === address
+      item.address === address &&
+      (item.label ?? "Passkey Wallet") === payloadLabel
     );
     if (!matchedEntry?.publicKeySpki || !matchedEntry.algorithm) {
       res.status(403).json({ error: "Transfer data does not match the registered cloud backup for this passkey." });
       return;
     }
-    await verifyPasskeyBackupAssertion(
+    const verifiedKey = await verifyPasskeyBackupAssertion(
       { challengeId, credentialId, assertion },
       req.get("origin"),
+      "transfer",
+      {
+        credentialId, encryptedKey, iv, address, label: payloadLabel,
+        publicKeySpki, algorithm,
+      },
       { spki: matchedEntry.publicKeySpki, algorithm: matchedEntry.algorithm },
     );
+    await recordPasskeySignCount(credentialId, verifiedKey, verifiedKey.signCount);
     // Generate a 12-char alphanumeric code using rejection sampling (no modulo bias).
     // Only its SHA-256 digest is stored; the plaintext is returned once.
     const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32 chars

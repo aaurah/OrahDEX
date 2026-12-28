@@ -13,13 +13,14 @@
  * References implemented from the attached design document:
  *   connectEvmWallet / getEvmTokenBalance / approveEvmToken / evmTrade /
  *   connectBsvWallet / fetchBsvUtxos / bsvTrade / signAndBroadcastBsvTx /
- *   runEvmFlow / runBsvFlow
+ *   runBsvFlow
  */
 
 import { encodeFunctionData, decodeFunctionResult } from "viem";
 import { CHAIN_RPC_URLS } from "./reown";
 import { getChainRouter as _getChainRouter } from "./chainConfig";
 import { getOrahAmm } from "./orahAmmAddresses";
+import { calculateMinimumOut, encodeExactApprovalData } from "./evmTransactionSafety";
 
 /**
  * Return the correct DEX router for a chain.
@@ -195,9 +196,7 @@ export async function approveEvmToken(
   const eth = (window as any).ethereum;
   if (!eth) return null;
   try {
-    const paddedSpender = spenderAddress.replace("0x", "").padStart(64, "0");
-    const paddedAmount  = amount.toString(16).padStart(64, "0");
-    const data = "0x095ea7b3" + paddedSpender + paddedAmount; // approve(address,uint256)
+    const data = encodeExactApprovalData(spenderAddress, amount);
     const txHash: string = await eth.request({
       method: "eth_sendTransaction",
       params: [{ from: fromAddress, to: tokenAddress, data }],
@@ -269,18 +268,18 @@ export interface EvmTradeParams {
  * Throws with code "USER_REJECTED" when the user cancels the wallet prompt.
  */
 export async function evmTrade(params: EvmTradeParams): Promise<string | null> {
-  const eth = (window as any).ethereum;
-  if (!eth) return null;
-
   const {
     routerAddress, amountIn, amountOutMin,
     path, to, slippageBps = 50, deadlineMinutes = 10,
     isNativeIn = false, isNativeOut = false,
   } = params;
 
+  if (amountIn <= 0n) throw new Error("Swap input amount must be positive.");
+  const minOut = calculateMinimumOut(amountOutMin, slippageBps);
+  const eth = (window as any).ethereum;
+  if (!eth) return null;
+
   const deadline = BigInt(Math.floor(Date.now() / 1000) + deadlineMinutes * 60);
-  // Apply slippage: reduce amountOutMin by slippageBps
-  const minOut = amountOutMin - (amountOutMin * BigInt(slippageBps)) / 10_000n;
 
   let calldata: string;
   let value = "0x0";
@@ -326,69 +325,6 @@ export async function evmTrade(params: EvmTradeParams): Promise<string | null> {
     }
     throw err;
   }
-}
-
-/**
- * High-level EVM flow helper — mirrors runEvmFlow() from the reference.
- *
- * 1. Ensure allowance is sufficient (approve if needed)
- * 2. Quote the expected output via getAmountsOut
- * 3. Execute the swap via evmTrade
- *
- * Returns { txHash, amountOutMin } on success.
- */
-export async function runEvmFlow(opts: {
-  chainId:      number;
-  fromAddress:  string;
-  tokenInAddr:  string;    // "native" for chain's native coin
-  tokenOutAddr: string;
-  amountIn:     bigint;
-  tokenInDecimals:  number;
-  tokenOutDecimals: number;
-  slippageBps?: number;
-}): Promise<{ txHash: string; amountOutMin: bigint } | null> {
-  const {
-    chainId, fromAddress, tokenInAddr, tokenOutAddr,
-    amountIn, slippageBps = 50,
-  } = opts;
-
-  const routerAddress = getChainRouter(chainId);
-  const wNative       = WRAPPED_NATIVE[chainId];
-  const isNativeIn    = tokenInAddr === "native";
-  const isNativeOut   = tokenOutAddr === "native";
-
-  // Build the token path (native uses its wrapped equivalent in the pool)
-  const inAddr  = isNativeIn  ? wNative : tokenInAddr;
-  const outAddr = isNativeOut ? wNative : tokenOutAddr;
-  const path    = [inAddr, outAddr].filter(Boolean) as string[];
-
-  // Step 1: Approve router to spend tokenIn (skip for native-in)
-  if (!isNativeIn && tokenInAddr !== "native") {
-    const padAddr  = (a: string) => a.replace("0x", "").padStart(64, "0");
-    const rpc      = CHAIN_RPC_URLS[chainId];
-    if (rpc) {
-      const allowData   = "0xdd62ed3e" + padAddr(fromAddress) + padAddr(routerAddress);
-      const allowResult = await ethCall(rpc, tokenInAddr, allowData);
-      const allowed     = allowResult ? BigInt(allowResult) : 0n;
-      if (allowed < amountIn) {
-        const maxApproval = 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffn;
-        await approveEvmToken(tokenInAddr, routerAddress, maxApproval, fromAddress);
-      }
-    }
-  }
-
-  // Step 2: Quote expected output
-  const quoted = await getAmountsOut(routerAddress, amountIn, path, chainId);
-  const amountOutMin = quoted ?? 0n;
-
-  // Step 3: Execute swap
-  const txHash = await evmTrade({
-    chainId, routerAddress, amountIn, amountOutMin,
-    path, to: fromAddress, slippageBps, isNativeIn, isNativeOut,
-  });
-
-  if (!txHash) return null;
-  return { txHash, amountOutMin };
 }
 
 // ── BSV SIDE ──────────────────────────────────────────────────────────────────

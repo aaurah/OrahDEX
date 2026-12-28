@@ -2,6 +2,7 @@ import { spotGateDecision } from "../lib/spotTradingFlags.mjs";
 import { Router } from "express";
 import crypto from "node:crypto";
 import { BoundedMap } from "../lib/boundedMap.js";
+import { AdminWalletChallengeStore } from "../lib/adminWalletChallengeStore.js";
 import { db, pool } from "@workspace/db";
 import { getWatcherState, getWatcherSummary } from "../lib/errorWatcher.js";
 
@@ -148,16 +149,14 @@ function recoverEthAddress(message: string, sigHex: string): string {
 
 /* ─── WALLET AUTH NONCES (in-memory) ─────────────────────────────────────── */
 
-const pendingNonces = new BoundedMap<string, { nonce: string; message: string; expiresAt: number }>(10_000);
+const pendingNonces = new AdminWalletChallengeStore();
 const pendingTotpChallenges = new BoundedMap<string, {
   expiresAt: number;
   session: AdminSessionClaims;
 }>(10_000);
 setInterval(() => {
   const now = Date.now();
-  for (const [k, v] of pendingNonces.entries()) {
-    if (v.expiresAt < now) pendingNonces.delete(k);
-  }
+  pendingNonces.sweep(now);
   for (const [challengeId, challenge] of pendingTotpChallenges.entries()) {
     if (challenge.expiresAt < now) pendingTotpChallenges.delete(challengeId);
   }
@@ -434,7 +433,12 @@ router.post("/auth/wallet-challenge", (req, res) => {
   const nonce   = crypto.randomBytes(16).toString("hex");
   const ts      = new Date().toISOString();
   const message = `Sign in to OrahDEX Admin Panel\n\nNonce: ${nonce}\nTimestamp: ${ts}\n\nThis request will not trigger a blockchain transaction.`;
-  pendingNonces.set(address.toLowerCase(), { nonce, message, expiresAt: Date.now() + 5 * 60 * 1000 });
+  try {
+    pendingNonces.issue(address, nonce, message, Date.now() + 5 * 60 * 1000);
+  } catch {
+    res.status(429).json({ error: "Too many active sign-in challenges. Use an existing challenge or wait for expiry." });
+    return;
+  }
   res.json({ nonce, message });
 });
 
@@ -450,25 +454,37 @@ router.post("/auth/wallet", async (req, res) => {
     res.status(400).json({ error: "address and signature are required" });
     return;
   }
-  const stored = pendingNonces.get(address.toLowerCase());
-  if (!stored || stored.expiresAt < Date.now()) {
+  const candidates = pendingNonces.forWallet(address);
+  if (candidates.length === 0) {
     recordAuthFailure(req);
     res.status(401).json({ error: "Challenge expired or not found. Request a new one." });
     return;
   }
-  let recovered: string;
-  try {
-    recovered = recoverEthAddress(stored.message, signature);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    req.log.error({ msg }, "admin wallet-auth: recoverEthAddress threw");
+  let matchedNonce: string | undefined;
+  let signatureError: unknown;
+  for (const [nonce, challenge] of candidates) {
+    try {
+      const recovered = recoverEthAddress(challenge.message, signature);
+      if (recovered.toLowerCase() === address.toLowerCase()) {
+        matchedNonce = nonce;
+        break;
+      }
+    } catch (error) {
+      signatureError = error;
+    }
+  }
+  if (!matchedNonce) {
+    if (signatureError) {
+      const msg = signatureError instanceof Error ? signatureError.message : String(signatureError);
+      req.log.error({ msg }, "admin wallet-auth: recoverEthAddress threw");
+    }
     recordAuthFailure(req);
-    res.status(401).json({ error: `Invalid signature format: ${msg}` });
+    res.status(401).json({ error: "Signature does not match an active challenge for this address." });
     return;
   }
-  if (recovered.toLowerCase() !== address.toLowerCase()) {
+  if (!pendingNonces.consume(matchedNonce, address)) {
     recordAuthFailure(req);
-    res.status(401).json({ error: "Signature does not match address" });
+    res.status(401).json({ error: "Challenge expired or already used. Request a new one." });
     return;
   }
   const rows = await db.select().from(platformSettingsTable)
@@ -490,7 +506,6 @@ router.post("/auth/wallet", async (req, res) => {
     res.status(403).json({ error: "This administrator account is disabled." });
     return;
   }
-  pendingNonces.delete(address.toLowerCase());
   if (await isAdminTotpEnabled()) {
     if (!process.env.ADMIN_TOTP_SECRET) {
       res.status(503).json({ error: "Two-factor authentication is enabled but not configured on this server." });

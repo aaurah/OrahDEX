@@ -731,13 +731,19 @@ test("Git automation requires an interactive explicit push confirmation", async 
 });
 
 test("internal admin metadata and authentication state have bounded capacity", async () => {
-  const [adminSrc, rateLimitSrc, walletAuthSrc, boundedMapSrc] = await Promise.all([
+  const [adminSrc, adminChallengeSrc, rateLimitSrc, walletAuthSrc, boundedMapSrc] = await Promise.all([
     read(adminRoutesPath),
+    read(path.join(__dirname, "..", "src", "lib", "adminWalletChallengeStore.ts")),
     read(adminAuthRateLimitPath),
     read(path.join(__dirname, "..", "src", "lib", "walletAuth.ts")),
     read(path.join(__dirname, "..", "src", "lib", "boundedMap.ts")),
   ]);
-  assert.match(adminSrc, /new BoundedMap<string, \{ nonce: string; message: string; expiresAt: number \}>\(10_000\)/);
+  assert.match(adminSrc, /new AdminWalletChallengeStore\(\)/);
+  assert.match(adminSrc, /pendingNonces\.forWallet\(address\)/);
+  assert.match(adminSrc, /pendingNonces\.consume\(matchedNonce, address\)/);
+  assert.match(adminChallengeSrc, /DEFAULT_MAX_ENTRIES = 10_000/);
+  assert.match(adminChallengeSrc, /DEFAULT_MAX_PER_WALLET = 20/);
+  assert.match(adminChallengeSrc, /this\.#entries\.size >= this\.#maxEntries/);
   assert.match(adminSrc, /adminAuthRateLimiter\.check/);
   assert.doesNotMatch(adminSrc, /AUTH_ACCOUNT_MAX_FAILURES|ADMIN_ACCOUNT_BUCKET/);
   assert.match(rateLimitSrc, /MAX_AUTH_BUCKETS/);

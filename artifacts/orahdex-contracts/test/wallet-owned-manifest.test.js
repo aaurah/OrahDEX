@@ -57,7 +57,13 @@ describe("wallet-owned EVM deployment manifest", function () {
   it("requires the specified wallet for future deployment and an explicit broadcast opt-in", function () {
     assert.match(deployScript, /wallet\.address\.toLowerCase\(\) !== REQUIRED_WALLET\.toLowerCase\(\)/);
     assert.match(deployScript, /feeRecipient\.toLowerCase\(\) !== REQUIRED_WALLET\.toLowerCase\(\)/);
-    assert.match(deployScript, /EVM_ORDERBOOK_DEPLOY_BROADCAST !== "true"/);
+    assert.match(deployScript, /export function shouldBroadcastDeployment\(env = process\.env\)/);
+    assert.match(deployScript, /return env\.EVM_ORDERBOOK_DEPLOY_BROADCAST === "true"/);
+    const gate = deployScript.indexOf("const broadcastApproved = shouldBroadcastDeployment(process.env)");
+    const dryRun = deployScript.indexOf("if (!broadcastApproved)");
+    const signer = deployScript.indexOf("loadVerifiedDeploymentInputs()");
+    const rpc = deployScript.indexOf('rpc("eth_chainId")');
+    assert.ok(gate >= 0 && dryRun > gate && signer > dryRun && rpc > signer);
   });
 
   it("accepts the requested fee wallet as immutable deployment configuration in local tests", async function () {

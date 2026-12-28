@@ -85,7 +85,7 @@ test("AUTH-01 attestation binds credential ID to the authenticator public key", 
   const fixture = attestationFixture();
   assert.deepEqual(
     verifyPasskeyAttestation(fixture.credentialId, fixture.attestation, CHALLENGE, ORIGIN),
-    { publicKeySpki: fixture.expectedSpki, algorithm: -7 },
+    { publicKeySpki: fixture.expectedSpki, algorithm: -7, signCount: 0 },
   );
   // Wrong challenge / origin / missing UV+AT flags are rejected.
   assert.throws(() =>
