@@ -5,7 +5,16 @@ import zlib from "zlib";
 import crypto from "crypto";
 import { fileURLToPath } from "url";
 import { resolveStaticPath } from "./static-path.mjs";
-import { isProbeRoot, isReadinessPath, startingBody } from "../api-server/src/lib/healthProbe.mjs";
+// Bare Replit publish-healthcheck roots: liveness-only 200 "starting,
+// ready:false" while the API boots; readiness/trading stay 503. Inlined
+// (not imported) because this file is also run standalone; keep in sync
+// with artifacts/api-server/src/lib/healthProbe.mjs.
+const PROBE_ROOT_PATHS = new Set(["/", "/api", "/api/", "/v1", "/v1/", "/docs", "/docs/", "/rpc", "/rpc/"]);
+const probePathname = url => String(url ?? "/").split("?")[0] || "/";
+const isProbeRoot = (method, url) =>
+  (method === "GET" || method === "HEAD") && PROBE_ROOT_PATHS.has(probePathname(url));
+const isReadinessPath = url => ["/ready", "/api/ping", "/api/health", "/api/healthz", "/v1/health", "/v1/healthz", "/health", "/healthz"].includes(probePathname(url));
+const startingBody = () => JSON.stringify({ ok: false, status: "starting", ready: false });
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, "dist", "public");
