@@ -1060,7 +1060,7 @@ export function SpotTrading() {
                 const rows = openOrders;
                 return rows.length === 0 ? (
                   <div className="h-full flex items-center justify-center text-muted-foreground text-xs">
-                    {orderPages.isPending && address ? "Loading orders…" : orderPages.isError ? "Orders unavailable—retry above." : address ? "No open orders in the loaded pages." : "Log in or connect wallet to view open orders."}
+                    {orderPages.needsAuthorization ? "Sign once above to view your open orders." : orderPages.isPending && address ? "Loading orders…" : orderPages.isError ? "Orders unavailable—retry above." : address ? "No open orders in the loaded pages." : "Log in or connect wallet to view open orders."}
                   </div>
                 ) : (
                   <table className="w-full text-left text-[11px] font-mono">
@@ -1139,7 +1139,7 @@ export function SpotTrading() {
                 const rows = filledOrders;
                 return rows.length === 0 ? (
                   <div className="h-full flex items-center justify-center text-muted-foreground text-xs">
-                    {!address ? "Log in or connect wallet to view order history." : orderPages.isPending ? "Loading orders…" : orderPages.isError ? "Orders unavailable—retry above." : "No history in the loaded pages."}
+                    {!address ? "Log in or connect wallet to view order history." : orderPages.needsAuthorization ? "Sign once above to view your order history." : orderPages.isPending ? "Loading orders…" : orderPages.isError ? "Orders unavailable—retry above." : "No history in the loaded pages."}
                   </div>
                 ) : (
                   <table className="w-full text-left text-[11px] font-mono">

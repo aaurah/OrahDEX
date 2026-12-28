@@ -6,15 +6,13 @@
  * Used on the Portfolio pages (mobile and desktop).
  */
 
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import {
   Wallet, ChevronDown, ChevronUp, Copy, Check,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useWalletStore } from "@/store/useWalletStore";
-import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
-
-const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
+import { provisionInternalBsvWallet } from "@/hooks/useInternalBsvWallet";
 
 interface AddressRowProps {
   label:     string;
@@ -65,44 +63,35 @@ export function ExchangeAddressesCard({ walletAddress, defaultOpen = false }: Pr
   const [copiedEvm, setCopiedEvm] = useState(false);
   const connectedAddress = useWalletStore(s => s.address);
   const connectedNetwork = useWalletStore(s => s.network);
-  const connectedProvider = useWalletStore(s => s.provider);
   const [copiedBsv, setCopiedBsv] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const isOwner = connectedNetwork === "evm" && !!connectedAddress &&
+    connectedAddress.toLowerCase() === walletAddress.toLowerCase();
 
-  useEffect(() => {
-    if (!expanded || !walletAddress) return;
+  // Explicit user action only: expanding this card (or tapping retry) is
+  // what signs. Nothing here runs on page load/refresh, and a declined
+  // signature is not re-prompted until the user taps retry.
+  const loadBsvAddress = async (force = false) => {
+    if (!walletAddress || bsvAddr || loading) return;
     setEvmAddr(walletAddress);
-    if (bsvAddr) return;
+    if (!isOwner) return;
     setLoading(true);
-    // AUTH-04: only the connected owner can provision/fetch its BSV wallet.
-    const provision = async () => {
-      if (
-        connectedNetwork !== "evm" ||
-        !connectedAddress ||
-        connectedAddress.toLowerCase() !== walletAddress.toLowerCase()
-      ) return null;
-      const authHeaders = await walletRequestAuthHeaders({
-        address: walletAddress,
-        network: "evm",
-        provider: connectedProvider ?? undefined,
-        resource: "internal-wallet",
-        method: "POST",
-        resourceId: "bsv",
-      });
-      const r = await fetch(`${BASE}/api/user/bsv-wallet`, {
-        method:  "POST",
-        headers: { "Content-Type": "application/json", ...authHeaders },
-        body:    JSON.stringify({ evmAddress: walletAddress }),
-      });
-      return r.ok ? r.json() : null;
-    };
-    provision().then(d => d)
-      .then(d => d?.bsvAddress ?? null)
-      .catch(() => null)
-      .then((bsv) => {
-      setBsvAddr(bsv);
+    setLoadError(null);
+    try {
+      const data = await provisionInternalBsvWallet({ force });
+      setBsvAddr(data.bsvAddress);
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : "Could not load BSV address.");
+    } finally {
       setLoading(false);
-    });
-  }, [expanded, walletAddress, bsvAddr, connectedAddress, connectedNetwork, connectedProvider]);
+    }
+  };
+
+  const toggleExpanded = () => {
+    const next = !expanded;
+    setExpanded(next);
+    if (next) void loadBsvAddress();
+  };
 
   const copyEvm = () => {
     if (!evmAddr) return;
@@ -122,7 +111,7 @@ export function ExchangeAddressesCard({ walletAddress, defaultOpen = false }: Pr
     <div className="rounded-2xl border border-border bg-card overflow-hidden">
       {/* Header toggle */}
       <button
-        onClick={() => setExpanded(v => !v)}
+        onClick={toggleExpanded}
         className="w-full flex items-center justify-between px-4 py-3 hover:bg-muted/30 transition-colors"
       >
         <div className="flex items-center gap-2">
@@ -167,6 +156,18 @@ export function ExchangeAddressesCard({ walletAddress, defaultOpen = false }: Pr
                 copied={copiedBsv}
                 onCopy={copyBsv}
               />
+            </div>
+          )}
+          {!loading && !bsvAddr && isOwner && (
+            <div className="space-y-1">
+              {loadError && <p className="text-[11px] text-amber-400" role="alert">{loadError}</p>}
+              <button
+                type="button"
+                className="text-[11px] font-semibold text-primary underline"
+                onClick={() => void loadBsvAddress(true)}
+              >
+                Sign to load BSV address
+              </button>
             </div>
           )}
         </div>

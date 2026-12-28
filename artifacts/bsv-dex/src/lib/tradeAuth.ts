@@ -1,4 +1,5 @@
 import { getViemAccountForAddress } from "@/lib/walletSigner";
+import { runWalletSignExclusive } from "@/lib/walletSignQueue";
 
 export interface OrderIntentMessageParams {
   walletAddress: string;
@@ -49,6 +50,17 @@ export function buildOrderActionMessage(params: {
 }
 
 export async function signWalletMessage(
+  address: string,
+  provider: string | undefined,
+  message: string,
+  wagmiSign?: (args: { message: string }) => Promise<string>,
+): Promise<string> {
+  // Every EVM signature prompt serialises through the single sign queue so
+  // concurrent requests never stack wallet popups.
+  return runWalletSignExclusive(() => signWalletMessageNow(address, provider, message, wagmiSign));
+}
+
+async function signWalletMessageNow(
   address: string,
   provider: string | undefined,
   message: string,

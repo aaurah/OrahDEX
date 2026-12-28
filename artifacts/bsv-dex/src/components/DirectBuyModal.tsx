@@ -287,6 +287,7 @@ export function DirectBuyModal({
     crypto_amount: string | null;
   } | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const statusSignedRef = useRef(false);
 
   /* Auto-fill address when coin changes: EVM coins → connected wallet, others → clear */
   useEffect(() => {
@@ -314,6 +315,7 @@ export function DirectBuyModal({
     setCreateErr(null);
     setPayErr(null);
     setOrderStatus(null);
+    statusSignedRef.current = false;
     if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; }
   }, [open, defaultCoin, address]);
 
@@ -325,7 +327,9 @@ export function DirectBuyModal({
       try {
         if (!address || !network) return;
         const query = await getWalletReadQuery(address, "stripe-order-status", (message) =>
-          signWalletReadMessage(address, network, provider, message));
+          signWalletReadMessage(address, network, provider, message),
+          undefined, { allowSign: !statusSignedRef.current });
+        statusSignedRef.current = true;
         const r = await fetch(`${API_BASE}/stripe/order/${encodeURIComponent(orderId)}?${query}`);
         if (!r.ok) return;
         const data = await r.json();

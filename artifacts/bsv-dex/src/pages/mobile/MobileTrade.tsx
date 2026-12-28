@@ -2130,7 +2130,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
         for (let attempt = 0; attempt < 2 && !serverHasOrder; attempt += 1) {
           if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1000));
           try {
-            const params = await getWalletReadQuery(address, "orders", (message) => signMessageAsync({ message }));
+            const params = await getWalletReadQuery(address, "orders", (message) => signMessageAsync({ message }), undefined, { allowSign: false });
             const response = await fetch(`${BASE}/api/orders?${params}`, { cache: "no-store" });
             const rows = response.ok ? await response.json() : [];
             serverHasOrder = Array.isArray(rows) && rows.some((order: any) => String(order.nonce) === String(orderNonce));
@@ -2609,7 +2609,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   Connect Wallet
                 </button>
               </div>
-            ) : (orderPages.isPending || orderPages.isError) && myOrders.length === 0 ? null : openOrders.length === 0 && historyOrders.length === 0 ? (
+            ) : (orderPages.isPending || orderPages.isError || orderPages.needsAuthorization) && myOrders.length === 0 ? null : openOrders.length === 0 && historyOrders.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-10 gap-2 text-muted-foreground">
                 <ListOrdered size={28} className="opacity-30" />
                 <p className="text-sm">No orders across any pair yet</p>

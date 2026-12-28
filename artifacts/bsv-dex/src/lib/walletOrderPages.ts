@@ -32,10 +32,13 @@ export async function fetchWalletOrderPage(
   offset: number,
   signal?: AbortSignal,
   signMessage?: (message: string) => Promise<string>,
+  options?: { allowSign?: boolean },
 ) {
   const pages = await Promise.all(wallets.map(async wallet => {
     if (!signMessage) throw new Error("Sign a wallet ownership message to view order history.");
-    const proof = await getWalletReadProof(wallet, "orders", signMessage, signal);
+    // Background polls/page-load queries pass allowSign:false so a refresh
+    // never pops the wallet; only an explicit sign-once action may sign.
+    const proof = await getWalletReadProof(wallet, "orders", signMessage, signal, options);
     const params = new URLSearchParams({ walletAddress: wallet, prioritizeSymbol: symbol,
       offset: String(offset), limit: String(ORDER_PAGE_SIZE), includeTotals: "true",
       sig: proof.sig, nonce: proof.nonce, expiresAt: String(proof.expiresAt) });
