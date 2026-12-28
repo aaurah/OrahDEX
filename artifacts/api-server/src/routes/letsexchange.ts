@@ -21,7 +21,7 @@
 import { Router, type IRouter } from "express";
 import { logger } from "../lib/logger.js";
 import { db, pool } from "@workspace/db";
-import { marketsTable, leSwapsTable, keeperEarningsTable } from "@workspace/db/schema";
+import { marketsTable } from "@workspace/db/schema";
 import { eq, and, ne, inArray, sql } from "drizzle-orm";
 import {
   leRequest, fetchLEPricesUSD, getCachedLEPrices, fetchLEKeyPricesIfNeeded, AFFILIATE_ID,
@@ -31,13 +31,15 @@ import {
 import { fetchGatePairPrices, fetchMarketUsdPrices, getCoinChangeMap } from "../lib/priceUpdater.js";
 import { getBuiltInLeCoins } from "../lib/leAllCoins.js";
 import { getBestExternalQuote, type ExternalVenue } from "../lib/metaRouter.js";
-import { createCNExchange, getCNExchange } from "../lib/changenow.js";
-import { createSXExchange, getSXExchange } from "../lib/stealthex.js";
-import { createSsExchangePair, getSsExchange, fetchSSCurrencies, quoteFromSSPair } from "../lib/simpleswap.js";
-import { createChangellyExchange, getChangellyExchange, isChangellyConfigured } from "../lib/changelly.js";
+import { getCNExchange } from "../lib/changenow.js";
+import { getSXExchange } from "../lib/stealthex.js";
+import { getSsExchange, fetchSSCurrencies, quoteFromSSPair } from "../lib/simpleswap.js";
+import { getChangellyExchange } from "../lib/changelly.js";
 import { recordPlatformFee } from "../lib/feeCollector.js";
 import { getExchangePairCounts } from "../lib/marketPairCounts.js";
 import { providerSwapExecutionDecision } from "../lib/spotTradingFlags.mjs";
+import { executeProviderSwapIntent, providerSwapIntentStatus } from "../lib/providerSwapJournal.mjs";
+import { providerSwapJournalStore, providerSwapAdapters } from "../lib/providerSwapJournalDb.js";
 
 const router: IRouter = Router();
 
@@ -1188,262 +1190,108 @@ router.post("/letsexchange/estimate", async (req, res) => {
 });
 
 // ── POST /api/letsexchange/exchange ──────────────────────────────────────────
-// Hybrid: routes to the winning venue from /estimate (passed as best_venue).
-// Falls back to LetsExchange when best_venue is omitted or "letsexchange".
-// Response is normalised to the same OrderResult shape regardless of venue.
+// Single-venue provider swap through the durable intent journal
+// (providerSwapJournal.mjs): journal row before the one provider call, no
+// auto-fallback (a second venue after an unknown outcome could duplicate
+// the exchange), exact coin+network, recipient + refund required, fresh
+// quote + idempotency key required. Execution stays hard-gated OFF until
+// migration publish, key verification, re-audit and a tiny live test land.
 router.post("/letsexchange/exchange", async (req, res) => {
-  const providerDecision = providerSwapExecutionDecision();
-  if (!providerDecision.allowed) {
-    res.status(503).json({
-      code: providerDecision.code,
-      error: providerDecision.error,
-      orderCreated: providerDecision.orderCreated,
-      retrySafe: providerDecision.retrySafe,
-    });
-    return;
-  }
-  const {
-    coin_from, coin_to, network_from, network_to,
-    deposit_amount, withdrawal, withdrawal_extra_id,
-    return: refund, return_extra_id,
-    rate_id, float: isFloat, email,
-    best_venue: rawBestVenue,
-    provider_ticker_from, provider_ticker_to,
-  } = req.body ?? {};
-
-  if (!coin_from || !coin_to || !network_from || !network_to || !deposit_amount || !withdrawal) {
-    res.status(400).json({ error: "coin_from, coin_to, network_from, network_to, deposit_amount, and withdrawal are required" }); return;
-  }
-  const amt = parseFloat(String(deposit_amount));
-  if (!isFinite(amt) || amt <= 0) { res.status(400).json({ error: "deposit_amount must be positive" }); return; }
-  const withdrawalStr = String(withdrawal).trim();
-  if (withdrawalStr.length < 10 || withdrawalStr.length > 200) {
-    res.status(400).json({ error: "Invalid withdrawal address" }); return;
-  }
-
-  const bestVenue: string = typeof rawBestVenue === "string" ? rawBestVenue : "letsexchange";
-  const fromU       = String(coin_from).toUpperCase();
-  const toU         = String(coin_to).toUpperCase();
-  const fromNetwork = String(network_from).trim().toUpperCase();
-  const toNetwork   = String(network_to).trim().toUpperCase();
-
+  const providerDecision = providerSwapExecutionDecision(process.env);
+  const body = req.body ?? {};
+  const quote = (body.quote ?? {}) as Record<string, unknown>;
   try {
-    // ── Auto-fallback exchange creation ───────────────────────────────────────
-    // Try the winning venue first; on any failure fall through to the next in
-    // priority order so a single-venue outage never blocks the whole flow.
-    const VENUE_PRIORITY = ["changenow", "stealthex", "simpleswap", "changelly", "letsexchange"] as const;
-    const providerLocked = bestVenue === "simpleswap" && (!!provider_ticker_from || !!provider_ticker_to);
-    const orderedVenues = providerLocked
-      ? ["simpleswap"]
-      : [bestVenue, ...VENUE_PRIORITY.filter(v => v !== bestVenue)];
-
-    const venueErrors: Record<string, string> = {};
-
-    for (const venue of orderedVenues) {
-      // ── ChangeNOW ───────────────────────────────────────────────────────────
-      if (venue === "changenow") {
-        const result = await createCNExchange({
-          from:          fromU,
-          to:            toU,
-          amount:        amt,
-          address:       withdrawalStr,
-          extraId:       withdrawal_extra_id ? String(withdrawal_extra_id) : undefined,
-          refundAddress: refund ? String(refund) : undefined,
-        });
-        if (result.ok) {
-          if (venue !== bestVenue) logger.warn({ originalVenue: bestVenue, fallbackVenue: venue }, "exchange: fell back to alternate venue");
-          const ex = result.exchange;
-          recordBridgeFee(amt, fromU, ex.id ?? "changenow", "changenow");
-          res.json({
-            transaction_id:    ex.id,
-            status:            "wait",
-            deposit:           ex.depositAddress,
-            deposit_extra_id:  ex.depositExtraId ?? null,
-            deposit_amount:    String(amt),
-            withdrawal_amount: ex.estimatedAmount ?? "0",
-            withdrawal:        withdrawalStr,
-            coin_from:         fromU,
-            coin_to:           toU,
-            coin_from_network: fromNetwork,
-            coin_to_network:   toNetwork,
-            best_venue:        "changenow",
-          });
-          return;
-        }
-        venueErrors["changenow"] = result.error;
-        logger.warn({ error: result.error, from: fromU, to: toU }, "exchange: changenow failed, trying next venue");
-        continue;
-      }
-
-      // ── StealthEX ───────────────────────────────────────────────────────────
-      if (venue === "stealthex") {
-        const result = await createSXExchange({
-          from:    fromU,
-          to:      toU,
-          amount:  amt,
-          address: withdrawalStr,
-          extraId: withdrawal_extra_id ? String(withdrawal_extra_id) : undefined,
-          providerTickerFrom: provider_ticker_from ? String(provider_ticker_from) : undefined,
-          providerTickerTo: provider_ticker_to ? String(provider_ticker_to) : undefined,
-        });
-        if (result.ok) {
-          if (venue !== bestVenue) logger.warn({ originalVenue: bestVenue, fallbackVenue: venue }, "exchange: fell back to alternate venue");
-          const ex = result.exchange;
-          recordBridgeFee(amt, fromU, ex.id ?? "stealthex", "stealthex");
-          res.json({
-            transaction_id:    ex.id,
-            status:            "wait",
-            deposit:           ex.depositAddress,
-            deposit_extra_id:  ex.depositExtraId ?? null,
-            deposit_amount:    String(amt),
-            withdrawal_amount: ex.estimatedAmount ?? "0",
-            withdrawal:        withdrawalStr,
-            coin_from:         fromU,
-            coin_to:           toU,
-            coin_from_network: fromNetwork,
-            coin_to_network:   toNetwork,
-            best_venue:        "stealthex",
-          });
-          return;
-        }
-        venueErrors["stealthex"] = result.error;
-        logger.warn({ error: result.error, from: fromU, to: toU }, "exchange: stealthex failed, trying next venue");
-        continue;
-      }
-
-      // ── SimpleSwap ──────────────────────────────────────────────────────────
-      if (venue === "simpleswap") {
-        const result = await createSsExchangePair({
-          from:    fromU,
-          to:      toU,
-          amount:  amt,
-          address: withdrawalStr,
-          extraId: withdrawal_extra_id ? String(withdrawal_extra_id) : undefined,
-        });
-        if (result.ok) {
-          if (venue !== bestVenue) logger.warn({ originalVenue: bestVenue, fallbackVenue: venue }, "exchange: fell back to alternate venue");
-          const ex = result.exchange;
-          recordBridgeFee(amt, fromU, ex.id ?? "simpleswap", "simpleswap");
-          res.json({
-            transaction_id:    ex.id,
-            status:            "wait",
-            deposit:           ex.depositAddress,
-            deposit_extra_id:  ex.depositExtraId ?? null,
-            deposit_amount:    String(amt),
-            withdrawal_amount: ex.withdrawalAmount ?? "0",
-            withdrawal:        withdrawalStr,
-            coin_from:         fromU,
-            coin_to:           toU,
-            coin_from_network: fromNetwork,
-            coin_to_network:   toNetwork,
-            best_venue:        "simpleswap",
-          });
-          return;
-        }
-        venueErrors["simpleswap"] = result.error;
-        logger.warn({ error: result.error, from: fromU, to: toU }, "exchange: simpleswap failed, trying next venue");
-        continue;
-      }
-
-      // ── Changelly ───────────────────────────────────────────────────────────
-      if (venue === "changelly") {
-        if (!isChangellyConfigured()) {
-          venueErrors["changelly"] = "CHANGELLY_API_KEY or CHANGELLY_API_SECRET not configured";
-          continue;
-        }
-        const result = await createChangellyExchange({
-          from:           fromU,
-          to:             toU,
-          amount:         amt,
-          address:        withdrawalStr,
-          extraId:        withdrawal_extra_id ? String(withdrawal_extra_id) : undefined,
-          refundAddress:  refund ? String(refund) : undefined,
-        });
-        if (result.ok) {
-          if (venue !== bestVenue) logger.warn({ originalVenue: bestVenue, fallbackVenue: venue }, "exchange: fell back to alternate venue");
-          const ex = result.exchange;
-          recordBridgeFee(amt, fromU, ex.id ?? "changelly", "changelly");
-          res.json({
-            transaction_id:    ex.id,
-            status:            "wait",
-            deposit:           ex.depositAddress,
-            deposit_extra_id:  ex.depositExtraId ?? null,
-            deposit_amount:    String(amt),
-            withdrawal_amount: ex.estimatedAmount ?? "0",
-            withdrawal:        withdrawalStr,
-            coin_from:         fromU,
-            coin_to:           toU,
-            coin_from_network: fromNetwork,
-            coin_to_network:   toNetwork,
-            best_venue:        "changelly",
-          });
-          return;
-        }
-        venueErrors["changelly"] = result.error;
-        logger.warn({ error: result.error, from: fromU, to: toU }, "exchange: changelly failed, trying next venue");
-        continue;
-      }
-
-      // ── LetsExchange (default / last-resort) ─────────────────────────────────
-      if (!(await isLetsExchangeConfigured())) {
-        venueErrors["letsexchange"] = "LETSEXCHANGE_API_KEY not configured";
-        continue;
-      }
-
-      const leBody: Record<string, unknown> = {
-        float:               isFloat ?? false,
-        coin_from:           fromU,
-        coin_to:             toU,
-        network_from:        fromNetwork,
-        network_to:          toNetwork,
-        deposit_amount:      amt,
-        withdrawal:          withdrawalStr,
-        withdrawal_extra_id: withdrawal_extra_id != null ? String(withdrawal_extra_id) : "",
-        affiliate_id:        AFFILIATE_ID,
-      };
-      if (refund)          leBody["return"]          = String(refund);
-      if (return_extra_id) leBody["return_extra_id"] = String(return_extra_id);
-      if (rate_id)         leBody["rate_id"]         = String(rate_id);
-      if (email)           leBody["email"]           = String(email);
-
-      const { ok: leOk, data: leData, status: leStatus } = await leRequest("/v1/transaction", "POST", leBody);
-      if (leStatus === 403) { res.status(403).json({ error: "Invalid API key", detail: leData }); return; }
-      if (!leOk) {
-        venueErrors["letsexchange"] = `LetsExchange HTTP ${leStatus}`;
-        logger.warn({ status: leStatus, from: fromU, to: toU }, "exchange: letsexchange failed, no more venues");
-        continue;
-      }
-
-      if (venue !== bestVenue) logger.warn({ originalVenue: bestVenue, fallbackVenue: "letsexchange" }, "exchange: fell back to alternate venue");
-      const d = leData as Record<string, unknown>;
-      if (d?.transaction_id) {
-        recordBridgeFee(amt, fromU, String(d.transaction_id), "letsexchange");
-        const leUsd = getCachedLEPrices();
-        const fromUsd = leUsd[fromU] ?? 0;
-        const depositUsd = fromUsd > 0 ? (amt * fromUsd).toFixed(4) : null;
-        db.insert(leSwapsTable).values({
-          id:               String(d.transaction_id),
-          coinFrom:         fromU,
-          coinTo:           toU,
-          networkFrom:      fromNetwork,
-          networkTo:        toNetwork,
-          depositAmount:    String(amt),
-          withdrawalAmount: d.withdrawal_amount ? String(d.withdrawal_amount) : null,
-          depositAmountUsd: depositUsd,
-          status:           String(d.status ?? "waiting"),
-          withdrawal:       withdrawalStr,
-        }).onConflictDoNothing().catch(e => logger.warn({ err: e }, "le_swaps insert failed"));
-      }
-      res.json({ ...d, best_venue: "letsexchange" });
+    const result = await executeProviderSwapIntent({
+      gate: providerDecision,
+      store: providerSwapJournalStore,
+      adapters: providerSwapAdapters,
+      request: {
+        venue: String(body.best_venue ?? body.venue ?? "letsexchange").toLowerCase(),
+        coinFrom: body.coin_from,
+        coinTo: body.coin_to,
+        networkFrom: body.network_from,
+        networkTo: body.network_to,
+        amount: Number(body.deposit_amount),
+        recipient: body.withdrawal,
+        refundAddress: body.return ?? body.refund_address,
+        idempotencyKey: body.idempotency_key,
+        minReceived: body.min_received ?? quote.min_received,
+        quote: {
+          estimatedOutput: Number(quote.estimated_output ?? body.estimated_output),
+          minAmount: quote.min_amount == null ? undefined : Number(quote.min_amount),
+          maxAmount: quote.max_amount == null ? undefined : Number(quote.max_amount),
+          expiresAt: Number(quote.expires_at ?? body.quote_expires_at),
+        },
+      },
+    });
+    if (!result.ok || !result.intent) {
+      res.status(result.status).json({
+        code: result.code,
+        error: result.error,
+        orderCreated: result.orderCreated,
+        retrySafe: result.retrySafe,
+        intent_state: result.intent?.state ?? null,
+        disclosure: result.disclosure,
+      });
       return;
     }
-
-    // All venues failed
-    const errorSummary = Object.entries(venueErrors).map(([v, e]) => `${v}: ${e}`).join("; ");
-    logger.error({ venueErrors, from: fromU, to: toU }, "exchange: all venues failed");
-    res.status(422).json({ error: "No exchange provider could fulfil this pair at this amount. Please try a different amount or contact support.", detail: errorSummary });
+    const intent = result.intent;
+    if (!result.duplicate && intent.providerId) {
+      recordBridgeFee(intent.amount, intent.coinFrom, intent.providerId, intent.venue);
+    }
+    res.status(result.status).json({
+      transaction_id: intent.providerId,
+      status: intent.state === "created" ? "wait" : intent.state,
+      intent_state: intent.state,
+      duplicate: result.duplicate ?? false,
+      deposit: intent.depositAddress,
+      deposit_extra_id: intent.depositExtraId,
+      deposit_amount: String(intent.amount),
+      withdrawal_amount: intent.estimatedOutput == null ? "0" : String(intent.estimatedOutput),
+      withdrawal: intent.recipient,
+      coin_from: intent.coinFrom,
+      coin_to: intent.coinTo,
+      coin_from_network: intent.networkFrom,
+      coin_to_network: intent.networkTo,
+      best_venue: intent.venue,
+      disclosure: result.disclosure,
+    });
   } catch (err: any) {
     logger.error({ err }, "letsexchange /exchange failed");
+    res.status(502).json({ error: "Failed to reach exchange provider", orderCreated: false, retrySafe: false });
+  }
+});
+
+// ── GET /api/letsexchange/intent-status ──────────────────────────────────────
+// Status bound to the journaled intent: both the idempotency key and the
+// recorded provider id must match, so status cannot probe other exchanges.
+router.get("/letsexchange/intent-status", async (req, res) => {
+  const idempotencyKey = typeof req.query.idempotency_key === "string" ? req.query.idempotency_key : "";
+  const providerId = typeof req.query.provider_id === "string" ? req.query.provider_id : "";
+  if (!idempotencyKey || !providerId) {
+    res.status(400).json({ error: "idempotency_key and provider_id are required" });
+    return;
+  }
+  try {
+    const result = await providerSwapIntentStatus({
+      store: providerSwapJournalStore,
+      adapters: providerSwapAdapters,
+      idempotencyKey,
+      providerId,
+    });
+    if (!result.ok || !result.intent) {
+      res.status(result.status).json({ code: result.code, error: result.error });
+      return;
+    }
+    res.set("Cache-Control", "no-store");
+    res.json({
+      transaction_id: result.intent.providerId,
+      intent_state: result.intent.state,
+      status: result.providerStatus ?? "unknown",
+      best_venue: result.intent.venue,
+    });
+  } catch (err: any) {
+    logger.error({ err }, "letsexchange /intent-status failed");
     res.status(502).json({ error: "Failed to reach exchange provider" });
   }
 });

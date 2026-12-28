@@ -1,0 +1,108 @@
+export const PROVIDER_SWAP_DISCLOSURE: string;
+export const PROVIDER_SWAP_KEY_NAMES: Readonly<Record<string, string[]>>;
+
+export interface ProviderSwapIntent {
+  idempotencyKey: string;
+  fingerprint: string;
+  state: string;
+  venue: string;
+  coinFrom: string;
+  networkFrom: string;
+  coinTo: string;
+  networkTo: string;
+  amount: number;
+  estimatedOutput: number | null;
+  minReceived: number | null;
+  quoteExpiresAt: number | null;
+  recipient: string;
+  refundAddress: string;
+  providerId: string | null;
+  depositAddress: string | null;
+  depositExtraId: string | null;
+  providerError: string | null;
+  createdAt?: number | null;
+  updatedAt?: number | null;
+}
+
+export interface ProviderSwapJournalRow {
+  idempotencyKey: string;
+  fingerprint: string;
+  state: string;
+  venue: string;
+  coinFrom: string;
+  networkFrom: string;
+  coinTo: string;
+  networkTo: string;
+  amount: string;
+  estimatedOutput: string | null;
+  minReceived: string | null;
+  quoteExpiresAt: Date | null;
+  recipient: string;
+  refundAddress: string;
+  providerId: string | null;
+  depositAddress: string | null;
+  depositExtraId: string | null;
+  providerError: string | null;
+  createdAt?: Date;
+  updatedAt?: Date;
+}
+
+export interface ProviderSwapJournalExecutor {
+  insert(row: ProviderSwapJournalRow): Promise<boolean>;
+  selectByKey(key: string): Promise<ProviderSwapJournalRow | null>;
+  updateByKey(key: string, patch: Partial<ProviderSwapJournalRow>): Promise<void>;
+}
+
+export interface ProviderSwapStore {
+  get(key: string): Promise<ProviderSwapIntent | null>;
+  put(intent: ProviderSwapIntent): Promise<void>;
+  update(key: string, patch: Partial<ProviderSwapIntent>): Promise<void>;
+}
+
+export function intentToJournalRow(intent: ProviderSwapIntent): ProviderSwapJournalRow;
+export function journalRowToIntent(row: ProviderSwapJournalRow | null): ProviderSwapIntent | null;
+export function createJournalProviderSwapStore(executor: ProviderSwapJournalExecutor): ProviderSwapStore;
+
+export interface ProviderSwapClientResult {
+  ok: boolean;
+  error?: string;
+  status?: number;
+  exchange?: { id: string; depositAddress: string; depositExtraId?: string | null };
+}
+export interface ProviderSwapClient {
+  create(args: Record<string, unknown>): Promise<ProviderSwapClientResult>;
+  status(id: string): Promise<{ status: string } | null>;
+}
+export interface ProviderSwapAdapter {
+  create(value: Record<string, unknown>): Promise<{ providerId: string; depositAddress: string; depositExtraId: string | null }>;
+  status(providerId: string): Promise<{ status: string }>;
+}
+export function createProviderSwapAdapters(
+  clients: Record<string, ProviderSwapClient>,
+): Record<string, ProviderSwapAdapter>;
+
+export interface ProviderSwapExecuteResult {
+  ok: boolean;
+  status: number;
+  code: string | null;
+  error: string | null;
+  orderCreated: boolean;
+  retrySafe: boolean;
+  intent: ProviderSwapIntent | null;
+  duplicate?: boolean;
+  disclosure: string;
+}
+export function executeProviderSwapIntent(args: {
+  gate: { allowed: boolean; code?: string; error?: string };
+  store: ProviderSwapStore;
+  adapters: Record<string, ProviderSwapAdapter>;
+  request: Record<string, unknown>;
+  now?: number;
+}): Promise<ProviderSwapExecuteResult>;
+
+export function providerSwapIntentStatus(args: {
+  store: ProviderSwapStore;
+  adapters: Record<string, ProviderSwapAdapter>;
+  idempotencyKey: string;
+  providerId: string;
+}): Promise<{ ok: boolean; status: number; code?: string; error?: string; intent?: ProviderSwapIntent; providerStatus?: string }>;
