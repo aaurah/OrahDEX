@@ -7,7 +7,8 @@ import { triggerStopOrders } from "./stopOrderEngine.js";
 import { serviceState } from "./serviceState.js";
 import { BSV_NET } from "./bsvNetworkConfig.js";
 import { updateGenesisPrice } from "../routes/virtualAmm.js";
-import { getCachedLEPrices, warmLEPriceCache, leRequest, fetchLEKeyPricesIfNeeded } from "./lePriceCache.js";
+import { leRequest } from "./lePriceCache.js";
+import { triggerCatalogSync } from "./catalogSync.js";
 import { fetchSSCurrencies, isSimpleSwapConfigured } from "./simpleswap.js";
 import { BoundedMap } from "./boundedMap.js";
 import { decryptPlatformSecret } from "./platformSecrets.js";
@@ -791,28 +792,17 @@ async function fetchSovereignPrices(): Promise<Record<string, CoinGeckoPrice>> {
     logger.warn({ err }, "Binance 24h-ticker fetch failed");
   }
 
-  // ── 1b. LetsExchange live prices — direct fetch when Binance is unavailable ─
-  // Triggered when Binance didn't return ETH (blocked / down in this environment).
-  // Fetches the top liquid coins directly from LE /v1/info in parallel and
-  // populates the shared LE cache so subsequent cycles benefit from it too.
+  // ── 1b. Gate/CoinGecko live prices when Binance is unavailable ─────────
+  // LetsExchange ceased operations 2026-10-01; never call it for prices.
   if (!out["ETH"]) {
     try {
-      const lePrices = await fetchLEKeyPricesIfNeeded();
-      for (const [sym, usd] of Object.entries(lePrices)) {
-        if (!out[sym] && usd > 0) {
-          out[sym] = {
-            usd,
-            usd_24h_change: 0,
-            usd_24h_vol:    usd * 1_000_000,
-            usd_market_cap: 0,
-          };
-        }
+      const market = await fetchMarketUsdPrices();
+      for (const [sym, data] of Object.entries(market)) {
+        if (!out[sym] && data.usd > 0) out[sym] = data;
       }
-      if (out["ETH" as string]) {
-        logger.debug({ count: Object.keys(lePrices).length }, "Key coin prices from LetsExchange (Binance unavailable)");
-      }
+      if (out["ETH"]) logger.debug({ count: Object.keys(market).length }, "Key coin prices from Gate/CoinGecko (Binance unavailable)");
     } catch (err) {
-      logger.warn({ err }, "LetsExchange key-coin direct fetch failed");
+      logger.warn({ err }, "Gate/CoinGecko key-coin fetch failed");
     }
   }
 
@@ -947,34 +937,8 @@ async function fetchSovereignPrices(): Promise<Record<string, CoinGeckoPrice>> {
     }
   }
 
-  // ── LetsExchange live prices — fills all remaining gaps before static fallback
-  // Moved BEFORE FALLBACK_PRICES so live LE rates always take priority over
-  // stale hardcoded values (especially critical when Binance is blocked).
-  try {
-    const lePrices = getCachedLEPrices();
-    for (const [sym, usd] of Object.entries(lePrices)) {
-      if (!out[sym] && usd > 0) {
-        // Coin not yet priced — use LE live rate
-        out[sym] = {
-          usd,
-          usd_24h_change: simulateDailyChange(sym),
-          usd_24h_vol: usd * 100_000,
-          usd_market_cap: 0,
-        };
-      } else if (out[sym] && out[sym].usd === 0 && usd > 0) {
-        // Zero-price entry — replace with LE rate
-        out[sym].usd = usd;
-      }
-    }
-    if (Object.keys(lePrices).length > 0) {
-      logger.debug({ count: Object.keys(lePrices).length }, "LE prices merged into sovereign engine");
-    }
-  } catch (err) {
-    logger.warn({ err }, "LE price merge failed (non-fatal)");
-  }
-
   // ── Merge any missing symbols from FALLBACK_PRICES (last resort) ────────────
-  // Only reached for coins that neither Binance nor LetsExchange could price.
+  // Only reached for coins no live feed could price.
   for (const [sym, usd] of Object.entries(FALLBACK_PRICES)) {
     if (!out[sym]) {
       out[sym] = {
@@ -1319,6 +1283,7 @@ const LE_SEED_QUOTES = [
 ] as const;
 
 export async function seedLEPairsIfNeeded() {
+  return; // LetsExchange closed 2026-10-01; SimpleSwap catalog owns listings.
   try {
     // Fetch the canonical LE coin list — leRequest returns { ok, data }
     const res = await leRequest("/v2/coins");
@@ -1336,7 +1301,7 @@ export async function seedLEPairsIfNeeded() {
     }
 
     // Current live LE USD prices (may be empty if warm-up still running)
-    const lePrices = getCachedLEPrices();
+    const lePrices: Record<string, number> = {};
 
     // Pull prices for the five quote coins so we can compute cross-rates
     const bsvUSD  = lePrices["BSV"]  ?? FALLBACK_PRICES["BSV"]  ?? 16;
@@ -1462,6 +1427,8 @@ export async function seedLEPairsIfNeeded() {
  *   4. Upsert in 500-row DB chunks (no giant transactions).
  */
 export async function syncAllLEPairs(): Promise<{ coins: number; inserted: number; updated: number; deleted: number; quotes: number }> {
+  throw new Error("LetsExchange ceased operations 2026-10-01 (closed); use SimpleSwap catalog sync");
+  // eslint-disable-next-line no-unreachable
   const { getBuiltInLeCoins } = await import("./leAllCoins.js");
 
   // 1. Determine coin list — live API preferred, built-in fallback
@@ -1589,6 +1556,10 @@ export async function syncAllLEPairs(): Promise<{ coins: number; inserted: numbe
  *   - onConflictDoNothing — safe to run at any time, never clobbers live prices
  */
 export async function syncNewLECoins(): Promise<{ newCoins: number; inserted: number }> {
+  // LetsExchange closed 2026-10-01: catalog now syncs from SimpleSwap.
+  await triggerCatalogSync();
+  return { newCoins: 0, inserted: 0 };
+  // eslint-disable-next-line no-unreachable
   // 1. Fetch live LE coin list
   let liveCoins: string[] = [];
   try {
@@ -2097,27 +2068,16 @@ export function startPriceUpdater() {
     .then(m => m.notifyPriceEngineStarted())
     .catch(() => { /* non-critical */ });
 
-  // Warm the LE price cache at 90 s (price lookups only — no pair sync).
-  // syncAllLEPairs() is intentionally NOT called at startup: the DB already
-  // holds 36K+ LE pairs from a previous run, and inserting them again while
-  // the markets endpoint is live causes JSON.stringify OOM on the full table.
-  // The /api/letsexchange/pairs route serves from the DB when ≥100 rows exist.
-  setTimeout(() => {
-    warmLEPriceCache()
-      .catch(err => logger.warn({ err }, "Startup: LE price cache warm failed"));
-  }, 90_000);
-
   // Seed any missing market rows at 15 s (lightweight DB write, no network).
   // Do NOT call updateMarketPrices() here — the guarded interval below owns that.
   setTimeout(() => {
     seedMarketsIfNeeded().catch(err => logger.warn({ err }, "seedMarketsIfNeeded failed"));
   }, 15_000);
 
-  // Incremental LE coin sync — automatically picks up new coins added by LetsExchange.
+  // SimpleSwap catalog sync — picks up new provider listings.
   // First run at 5 min (server fully warmed up), then every 4 hours.
-  // onConflictDoNothing makes it safe to run at any time; no-op when DB is current.
   guardedInterval(
-    "le-coin-sync", () => syncNewLECoins().then(() => {}), 4 * 60 * 60 * 1000,
+    "ss-catalog-sync", () => triggerCatalogSync().then(() => {}), 4 * 60 * 60 * 1000,
     { timeoutMs: 5 * 60 * 1000, initialDelayMs: 5 * 60 * 1000 },
   );
 

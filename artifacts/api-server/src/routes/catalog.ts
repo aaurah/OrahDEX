@@ -4,7 +4,8 @@
  */
 import { Router, type IRouter } from "express";
 import { pool } from "@workspace/db";
-import { getCachedLEPrices, fetchLEKeyPricesIfNeeded } from "../lib/lePriceCache.js";
+import { fetchMarketUsdPrices } from "../lib/priceUpdater.js";
+import { pickUsdPrice, withTimeout } from "../lib/catalogUsdSync.mjs";
 import { getCatalogStatus, triggerCatalogSync } from "../lib/catalogSync.js";
 import { catalogStats } from "../lib/auditGaps.mjs";
 
@@ -46,8 +47,13 @@ router.get("/catalog/pairs", async (req, res) => {
   const offset = Math.max(parseInt(String(req.query.offset ?? "0"), 10) || 0, 0);
   if (!base && !quote && !search) return res.status(400).json({ error: "provide base=, quote=, or search=" });
 
-  let usd = getCachedLEPrices();
-  if (Object.keys(usd).length === 0) fetchLEKeyPricesIfNeeded().catch(() => {});
+  // USD references from Gate/CoinGecko (Binance mirror is used by the
+  // multi-quote path); bounded so a hung feed cannot hold this route open.
+  const market = await withTimeout(fetchMarketUsdPrices(), 4_000, "USD reference fetch")
+    .catch(() => ({} as Record<string, { usd: number }>));
+  const asOf = Date.now();
+  const usdOf = (sym: string) =>
+    pickUsdPrice(sym, [{ source: "gate/coingecko", prices: market, asOf }])?.price ?? 0;
 
   try {
     let where = "", args: unknown[] = [];
@@ -58,7 +64,7 @@ router.get("/catalog/pairs", async (req, res) => {
       `SELECT base, quote FROM pair_matrix ${where} ORDER BY base, quote LIMIT ${limit} OFFSET ${offset}`, args);
     const rows = r.rows.map(({ base: b, quote: q }) => ({
       symbol: `${b}-${q}`, baseAsset: b, quoteAsset: q,
-      lastPrice: usd[b] && usd[q] ? +(usd[b] / usd[q]) : 0,
+      lastPrice: usdOf(b) && usdOf(q) ? +(usdOf(b) / usdOf(q)) : 0,
       priceChangePercent24h: null, volume: null,
     }));
     res.json(rows);

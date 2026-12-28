@@ -1,13 +1,16 @@
 /**
- * catalogSync.ts — Coin catalog + full pair-matrix snapshot (LetsExchange).
- * Fetches the complete /v2/coins catalog (paginated), persists it to
- * coin_catalog, then materializes every ordered symbol pair into pair_matrix.
- * Runs at startup (+30 s grace) and every 6 h. Prices are NOT stored —
- * they are cross-rates computed at query time from the USD price cache.
+ * catalogSync.ts — Coin catalog + quotable pair-matrix snapshot (SimpleSwap).
+ * LetsExchange ceased operations 2026-10-01; its /v2/coins catalog 403s.
+ * Fetches the SimpleSwap currency catalog, persists it to coin_catalog,
+ * then materializes symbol x major-quote pairs into pair_matrix (quotable
+ * listings, not executable orderbook liquidity). Runs at startup (+30 s
+ * grace) and every 6 h. Prices are NOT stored — cross-rates are computed
+ * at query time from Binance/Gate/CoinGecko USD references.
  */
 import { pool } from "@workspace/db";
 import { logger } from "./logger.js";
-import { leRequest } from "./lePriceCache.js";
+import { fetchSSCurrencies, isSimpleSwapConfigured } from "./simpleswap.js";
+import { normalizeSimpleSwapCurrency, catalogPairs, catalogStaleness, CATALOG_SOURCE, withTimeout } from "./catalogUsdSync.mjs";
 
 const MATRIX_SYNC_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const INSERT_CHUNK = 25000;
@@ -39,47 +42,17 @@ async function ensureTables(): Promise<void> {
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_pair_matrix_quote ON pair_matrix (quote)`);
 }
 
-function normCoin(c: any) {
-  const symbol = String(c.code ?? c.symbol ?? c.ticker ?? "").toUpperCase();
-  const net0 = Array.isArray(c.networks) ? c.networks[0] : null;
-  return {
-    symbol,
-    name:         c.name ?? symbol,
-    network:      String(c.default_network_code ?? net0?.network_code ?? c.network ?? "").toUpperCase() || symbol,
-    network_name: c.default_network_name ?? net0?.network_name ?? null,
-    image:        c.icon ?? c.image ?? c.image_url ?? c.logo ?? null,
-    has_extra_id: !!(c.additional_info_get ?? c.additional_info_send ?? c.has_extra_id ?? false),
-    min_amount:   c.min_amount != null ? String(c.min_amount) : null,
-    max_amount:   c.max_amount != null ? String(c.max_amount) : null,
-    raw:          JSON.stringify(c),
-  };
-}
-
-async function fetchAllCoins(): Promise<any[]> {
-  const all: any[] = [];
-  const seen = new Set<string>();
-  let offset = 0;
-  const LIMIT = 1000;
-  for (let page = 0; page < 20; page++) {
-    const { ok, data, status } = await Promise.race([
-      leRequest(`/v2/coins?limit=${LIMIT}&offset=${offset}`),
-      new Promise((_, reject) => setTimeout(() => reject(new Error("page timeout")), 20000)),
-    ]) as any;
-    if (!ok) throw new Error(`LE /v2/coins ${status} at offset ${offset}`);
-    const batch = Array.isArray(data) ? data : [];
-    const fresh = batch.filter((c: any) => {
-      const k = String(c.code ?? c.symbol ?? c.ticker ?? "");
-      if (!k || seen.has(k)) return false;
-      seen.add(k);
-      return true;
-    });
-    all.push(...fresh);
-    logger.info({ offset, got: batch.length, fresh: fresh.length, unique: all.length }, "catalog sync: page fetched");
-    if (batch.length < LIMIT || fresh.length === 0) break; // end of catalog OR offset not honoured
-    offset += LIMIT;
-    await new Promise(r => setTimeout(r, 300));
+async function fetchAllCoins() {
+  if (!isSimpleSwapConfigured()) {
+    throw new Error("SimpleSwap catalog unavailable: SIMPLESWAP_API_KEY not configured");
   }
-  return all;
+  const currencies = await withTimeout(fetchSSCurrencies(), 15_000, "SimpleSwap catalog fetch");
+  if (!currencies.length) {
+    throw new Error("SimpleSwap catalog unavailable: get_all_currencies returned no currencies");
+  }
+  return currencies
+    .map(c => normalizeSimpleSwapCurrency(c))
+    .filter((c): c is NonNullable<typeof c> => Boolean(c?.symbol));
 }
 
 export async function triggerCatalogSync(): Promise<void> {
@@ -88,8 +61,7 @@ export async function triggerCatalogSync(): Promise<void> {
   const t0 = Date.now();
   try {
     await ensureTables();
-    const raw = await fetchAllCoins();
-    const coins = raw.filter(c => c.is_active !== false && c.disabled !== true).map(normCoin).filter(c => c.symbol.length > 0);
+    const coins = await fetchAllCoins();
 
     // Replace catalog atomically: truncate + dedupe + plain chunked inserts
     const uniq = new Map<string, (typeof coins)[number]>();
@@ -113,31 +85,21 @@ export async function triggerCatalogSync(): Promise<void> {
       }
     }
 
-    // Unique symbols → full ordered pair matrix
+    // Unique symbols x major quotes -> quotable pair matrix. The old
+    // all-to-all matrix claimed pairs no venue quotes; major-quote pairs
+    // match the SimpleSwap pair sync and stay bounded (~symbols x 22).
     const symbols = [...new Set(coins.map(c => c.symbol))].sort();
     await pool.query(`TRUNCATE pair_matrix`);
     let pairs = 0;
-    for (const b of symbols) {
-      for (const q of symbols) {
-        if (b === q) continue;
-        // generated below in chunks — see insert loop
-      }
-    }
-    // chunked generation
-    const rows: string[] = [];
     let params: string[] = [];
     let args: unknown[] = [];
     let n = 0;
-    for (const b of symbols) {
-      for (const q of symbols) {
-        if (b === q) continue;
-        n++; args.push(b, q);
-        params.push(`($${n*2-1},$${n*2})`);
-        if (params.length >= INSERT_CHUNK) {
-          await pool.query(`INSERT INTO pair_matrix (base, quote) VALUES ${params.join(",")} ON CONFLICT DO NOTHING`, args);
-          pairs += params.length; params = []; args = []; n = 0;
-          if (pairs % 500000 === 0) logger.info({ pairs }, "catalog sync: pair_matrix progress");
-        }
+    for (const [b, q] of catalogPairs(symbols)) {
+      n++; args.push(b, q);
+      params.push(`($${n*2-1},$${n*2})`);
+      if (params.length >= INSERT_CHUNK) {
+        await pool.query(`INSERT INTO pair_matrix (base, quote) VALUES ${params.join(",")} ON CONFLICT DO NOTHING`, args);
+        pairs += params.length; params = []; args = []; n = 0;
       }
     }
     if (params.length) { await pool.query(`INSERT INTO pair_matrix (base, quote) VALUES ${params.join(",")} ON CONFLICT DO NOTHING`, args); pairs += params.length; }
@@ -157,9 +119,11 @@ export async function triggerCatalogSync(): Promise<void> {
 }
 
 export function getCatalogStatus() {
-  return { running: syncRunning, lastSyncAt, lastSyncStats, lastSyncError };
+  const { stale, ageMs } = catalogStaleness(lastSyncAt);
+  return { running: syncRunning, lastSyncAt, lastSyncStats, lastSyncError,
+    source: CATALOG_SOURCE, stale, ageMs };
 }
 
-// Boot: grace 30 s (let LE warm up), then sync; repeat every 6 h
+// Boot: grace 30 s, then sync; repeat every 6 h
 setTimeout(() => { triggerCatalogSync().catch(() => {}); }, 30_000).unref?.();
 setInterval(() => { triggerCatalogSync().catch(() => {}); }, MATRIX_SYNC_INTERVAL_MS).unref?.();

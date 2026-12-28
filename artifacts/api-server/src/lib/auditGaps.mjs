@@ -24,17 +24,24 @@ export function buildIdentity(env = {}) {
  * as a real zero-coin market, and must distinguish provider catalog pairs
  * (display/quote) from executable orderbook pairs.
  */
-export function catalogStats({ coins, pairs, running = false, lastSyncAt = null, lastSyncError = null } = {}) {
+export function catalogStats({ coins, pairs, running = false, lastSyncAt = null, lastSyncError = null,
+  source = "simpleswap", stale = null, ageMs = null } = {}) {
   const c = Number.isFinite(Number(coins)) ? Number(coins) : 0;
   const p = Number.isFinite(Number(pairs)) ? Number(pairs) : 0;
-  const available = c > 0 && p > 0;
+  const populated = c > 0 && p > 0;
+  // Rows of unknown age (e.g. pre-restart) are not presented as fresh.
+  const isStale = stale === null ? (populated && !lastSyncAt) : Boolean(stale);
+  const available = populated && !isStale;
   const reason = available ? null
-    : running ? "catalog_sync_running"
-    : lastSyncError ? "catalog_sync_failed"
+    : running && !populated ? "catalog_sync_running"
+    : lastSyncError && !populated ? "catalog_sync_failed"
     : c === 0 && p === 0 ? "catalog_empty_never_synced"
-    : "catalog_partial";
+    : !populated ? "catalog_partial"
+    : lastSyncError ? "catalog_sync_failed"
+    : "catalog_stale";
   return {
     coins: c, pairs: p, running: Boolean(running), lastSyncAt, lastSyncError,
+    source, stale: isStale, ageMs,
     available, reason,
     providerCatalogCoins: c,
     providerCatalogPairs: p,

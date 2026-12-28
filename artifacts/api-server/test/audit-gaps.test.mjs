@@ -15,9 +15,14 @@ test("catalog zero is unavailable with reason, never executable pairs", () => {
   assert.equal(empty.reason, "catalog_empty_never_synced");
   assert.equal(empty.executableOrderbookPairs, null);
   assert.equal(catalogStats({ coins: 0, pairs: 0, lastSyncError: "LE /v2/coins 503" }).reason, "catalog_sync_failed");
-  const ok = catalogStats({ coins: 10, pairs: 90 });
+  const ok = catalogStats({ coins: 10, pairs: 90, lastSyncAt: Date.now() });
   assert.equal(ok.available, true);
   assert.equal(ok.providerCatalogPairs, 90);
+  assert.equal(ok.source, "simpleswap");
+  const stale = catalogStats({ coins: 10, pairs: 90, lastSyncAt: Date.now() - 8 * 3600_000, stale: true, ageMs: 8 * 3600_000 });
+  assert.equal(stale.available, false);
+  assert.equal(stale.reason, "catalog_stale");
+  assert.equal(catalogStats({ coins: 10, pairs: 90 }).available, false); // unknown age != fresh
 });
 
 test("aggregate: legacy recovered row valued filled*price, reliable", () => {

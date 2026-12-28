@@ -48,7 +48,7 @@ interface AdminHealth {
 }
 
 const GROUP_MAP: Record<string, string> = {
-  "le-coin-sync":        "Bridge",
+  "ss-catalog-sync":        "Bridge",
   "ss-pairs-sync":       "Bridge",
   "universal-markets":   "Bridge",
   "liquidity-bot":       "Trading",
