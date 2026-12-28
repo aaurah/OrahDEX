@@ -2,17 +2,17 @@ import { Router } from "express";
 import { logger } from "../lib/logger.js";
 import { rpcProxyDecision } from "../lib/rpcProxyPolicy.mjs";
 import {
-  chainIdentityResponse,
-  configuredRpcProvider,
+  publicRpcProvider,
   createRpcCascade,
-  withConfiguredProvider,
+  withPublicProvider,
 } from "../lib/rpcCascade.mjs";
+import { SUPPORTED_EVM_CHAIN_IDS } from "../lib/rpcProxyPolicy.mjs";
 
 const router = Router();
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Hybrid RPC provider chain: configured <CHAIN>_RPC_URL → QuickNode →
-// Alchemy → GetBlock → public RPC. A 429 circuit-breaks that provider for
+// Public RPC pool: PUBLIC_<CHAIN>_RPC_URL → QuickNode → Alchemy →
+// GetBlock → public RPC. Settlement <CHAIN>_RPC_URL is never used here. A 429 circuit-breaks that provider for
 // a bounded cooldown (see lib/rpcCascade.mjs) so a rate-limited key is
 // not retried — and waited on — for every browser read.
 //
@@ -95,9 +95,7 @@ function rpcProviders(chainId: number): { name: string; url: string }[] {
   const pub = PUBLIC_RPCS[chainId];
   if (pub) list.push({ name: "public", url: pub });
 
-  // 0. Operator-configured RPC (e.g. ETH_RPC_URL) wins over all of the
-  // above — it is the endpoint the operator verified for this chain.
-  return withConfiguredProvider(chainId, list);
+  return withPublicProvider(chainId, list);
 }
 
 function solanaProviders(): { name: string; url: string }[] {
@@ -151,6 +149,7 @@ router.post("/rpc/:chain", async (req, res) => {
       code: "RPC_METHOD_NOT_ALLOWED",
       error: "Only read-only JSON-RPC methods are proxied. Broadcast through the connected wallet provider.",
       method: decision.method,
+      reason: decision.reason,
     });
     return;
   }
@@ -173,19 +172,19 @@ router.post("/rpc/:chain", async (req, res) => {
   }
 
   // ── EVM (numeric chainId) ─────────────────────────────────────────────────
-  const chainId = parseInt(chain, 10);
-  if (isNaN(chainId)) { res.status(400).json({ error: "Invalid chainId — use a numeric EVM chainId or 'solana'" }); return; }
-
-  // eth_chainId / net_version are known from the chain-scoped endpoint —
-  // answer without a provider round trip.
-  const identity = chainIdentityResponse(chainId, req.body);
-  if (identity) { res.set("X-RPC-Provider", "cache"); res.json(identity); return; }
+  // Strict chain identity: no parseInt prefixes, no unsupported chains,
+  // and eth_chainId/net_version are forwarded upstream (never synthetic).
+  if (!/^(0|[1-9]\d*)$/.test(chain) || !SUPPORTED_EVM_CHAIN_IDS.has(Number(chain))) {
+    res.status(400).json({ error: "Unsupported chainId — use a supported numeric EVM chainId or 'solana'" });
+    return;
+  }
+  const chainId = Number(chain);
 
   const providers = rpcProviders(chainId);
   if (!providers.length) { res.status(400).json({ error: `No RPC endpoint for chain ${chainId}` }); return; }
 
   try {
-    const result = await cascadeRpc(String(chainId), providers, req.body);
+    const result = await cascadeRpc(String(chainId), providers, req.body, { expectedChainId: chainId });
     res.set("X-RPC-Provider", result.provider);
     if (result.attempts.length > 1) res.set("X-RPC-Attempts", result.attempts.join(","));
     if (result.skipped.length) res.set("X-RPC-Skipped", result.skipped.join(","));
@@ -250,7 +249,7 @@ router.get("/quicknode/status", (_req, res) => {
 
   res.json({
     providers: {
-      configured: CHAINS.some(id => !!configuredRpcProvider(id)),
+      configured: CHAINS.some(id => !!publicRpcProvider(id)),
       quicknode: CHAINS.some(id => !!rpcProviders(id).find(p => p.name === "quicknode")),
       alchemy:   !!process.env["ALCHEMY_API_KEY"],
       getblock:  CHAINS.some(id => !!rpcProviders(id).find(p => p.name === "getblock")),

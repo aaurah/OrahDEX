@@ -16,7 +16,7 @@ const ok = (result) => ({
 });
 const status = (code) => ({ status: code, json: async () => ({}) });
 
-test("ETH_RPC_URL takes precedence over Alchemy/public providers", () => {
+test("public pool is isolated from settlement ETH_RPC_URL (RPC-03)", () => {
   const providers = withConfiguredProvider(
     1,
     [
@@ -25,9 +25,10 @@ test("ETH_RPC_URL takes precedence over Alchemy/public providers", () => {
     ],
     { ETH_RPC_URL: "https://ethereum-rpc.publicnode.com" },
   );
-  assert.equal(providers[0].name, "configured");
-  assert.equal(providers[0].url, "https://ethereum-rpc.publicnode.com");
-  assert.deepEqual(providers.map((p) => p.name), ["configured", "alchemy", "public"]);
+  assert.deepEqual(providers.map((p) => p.name), ["alchemy", "public"]);
+  const withPublic = withConfiguredProvider(1, providers,
+    { PUBLIC_ETH_RPC_URL: "https://public-pool.example" });
+  assert.equal(withPublic[0].name, "public-configured");
 });
 
 test("configured RPC rejects non-https and credentialed URLs, dedupes exact repeats", () => {
@@ -40,7 +41,7 @@ test("configured RPC rejects non-https and credentialed URLs, dedupes exact repe
     [{ name: "public", url: "https://base.publicnode.com" }],
     { BASE_RPC_URL: "https://base.publicnode.com" },
   );
-  assert.deepEqual(providers.map((p) => p.name), ["configured"]);
+  assert.deepEqual(providers, [], "settlement URL removed from public pool");
 });
 
 test("429 circuit-breaks the provider for the cooldown, then it is retried", async () => {
@@ -110,7 +111,7 @@ test("JSON-RPC rate-limit errors also circuit-break; ordinary errors do not", as
   assert.deepEqual(res.attempts, ["limited"]);
 });
 
-test("fallback still works on 5xx/network failure and all-open tries earliest expiry", async () => {
+test("fallback still works on 5xx/network failure and all-open fails fast", async () => {
   const { cascadeRpc } = createRpcCascade({
     fetchImpl: async (url) => {
       if (url.includes("down")) throw new TypeError("fetch failed");
@@ -134,11 +135,12 @@ test("fallback still works on 5xx/network failure and all-open tries earliest ex
   await assert.rejects(
     solo.cascadeRpc("1", [{ name: "only", url: "https://only.example" }], {}),
   );
-  // Sole provider circuit-open: still attempted rather than failing fast.
+  // Sole provider circuit-open: fail fast, no hammering during cooldown.
   await assert.rejects(
     solo.cascadeRpc("1", [{ name: "only", url: "https://only.example" }], {}),
     (err) => {
-      assert.deepEqual(err.attempts, ["only"]);
+      assert.deepEqual(err.attempts, []);
+      assert.equal(err.code, "RPC_CIRCUIT_OPEN");
       return true;
     },
   );
@@ -160,25 +162,19 @@ test("events never carry provider URLs or keys", async () => {
   assert.ok(!JSON.stringify(events).includes("alchemy.example"));
 });
 
-test("eth_chainId/net_version answered from the chain-scoped endpoint", () => {
-  assert.deepEqual(chainIdentityResponse(1, { id: 7, method: "eth_chainId" }), {
-    jsonrpc: "2.0",
-    id: 7,
-    result: "0x1",
-  });
-  assert.equal(chainIdentityResponse(8453, { id: 1, method: "net_version" }).result, "8453");
-  assert.equal(chainIdentityResponse(1, { id: 1, method: "eth_call" }), null);
-  assert.equal(chainIdentityResponse(1, [{ id: 1, method: "eth_chainId" }]), null);
+test("eth_chainId/net_version are never answered synthetically (RPC-01)", () => {
+  assert.equal(chainIdentityResponse(1, { id: 7, method: "eth_chainId" }), null);
+  assert.equal(chainIdentityResponse(8453, { id: 1, method: "net_version" }), null);
 });
 
 test("per-provider timeout is short and read-only allowlist/gates unchanged", async () => {
   assert.ok(RPC_PROVIDER_TIMEOUT_MS <= 3_000);
-  assert.equal(rpcProxyDecision("1", { method: "eth_call" }).allowed, true);
-  assert.equal(rpcProxyDecision("1", { method: "eth_sendRawTransaction" }).allowed, false);
+  assert.equal(rpcProxyDecision("1", { jsonrpc: "2.0", id: 1, method: "eth_call", params: [] }).allowed, true);
+  assert.equal(rpcProxyDecision("1", { jsonrpc: "2.0", id: 1, method: "eth_sendRawTransaction", params: [] }).allowed, false);
 
   const route = await readFile(new URL("../src/routes/quicknode.ts", import.meta.url), "utf8");
-  assert.match(route, /withConfiguredProvider\(chainId, list\)/);
-  assert.match(route, /chainIdentityResponse\(chainId, req\.body\)/);
+  assert.match(route, /withPublicProvider\(chainId, list\)/);
+  assert.match(route, /expectedChainId: chainId/);
   assert.doesNotMatch(route, /logger\.(warn|error)\(\{\s*err[,}]/);
   const cascade = await readFile(new URL("../src/lib/rpcCascade.mjs", import.meta.url), "utf8");
   assert.doesNotMatch(cascade, /console\.(log|warn|error)/);
