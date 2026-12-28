@@ -654,6 +654,13 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
       setEstLoading(false);
       return;
     }
+    if (fromCoin.symbol === "A8" || toCoin.symbol === "A8") {
+      // A8 has no provider listing/liquidity; never fabricate a quote.
+      setEstimate(null);
+      setEstLoading(false);
+      setEstError("No provider liquidity for A8 — use Trade tab A8/ETH");
+      return;
+    }
     const controller = new AbortController();
     estimateControllerRef.current = controller;
     const timeout = window.setTimeout(() => controller.abort(), 15_000);
@@ -1069,7 +1076,7 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
             {activeEstimate.stale && (
               <div className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-amber-500/8 border border-amber-500/20 text-[10px] text-amber-400/80">
                 <AlertTriangle className="w-3 h-3 shrink-0" />
-                Live rates temporarily unavailable — using last known rate. Swap will use best live price at execution.
+                Live rates temporarily unavailable — cached reference only, not an executable quote.
               </div>
             )}
           </div>
@@ -2570,7 +2577,7 @@ export function LetsExchangePanel({
           <>
             <div className="mb-4 rounded-xl bg-amber-500/10 border border-amber-500/30 p-3 text-xs text-amber-300 flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>LetsExchange ceased operations on 1 Oct 2026 and is closed — not a live venue. Provider execution disabled — estimates only, gated off until a replacement provider is wired and re-audited; no signature and no deposit address while disabled, and existing-order status remain available via sign-to-refresh. {PROVIDER_SWAP_DISCLOSURE}</span>
+              <span>Provider swap execution is gated OFF — quote comparison only; no signature and no deposit address while disabled. A8 is not provider-listed, so ETH ⇄ A8 has no provider liquidity here — use the Trade tab A8/ETH orderbook (pilot restrictions apply). LetsExchange ceased operations on 1 Oct 2026 and is closed — not a live venue. Existing-order status remains available via sign-to-refresh. {PROVIDER_SWAP_DISCLOSURE}</span>
             </div>
             {createError && (
               <div className="mb-4 rounded-xl bg-red-500/10 border border-red-500/30 p-3 text-xs text-red-400 flex items-start gap-2">
