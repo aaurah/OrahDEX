@@ -7,7 +7,7 @@ import { triggerStopOrders } from "./stopOrderEngine.js";
 import { serviceState } from "./serviceState.js";
 import { BSV_NET } from "./bsvNetworkConfig.js";
 import { updateGenesisPrice } from "../routes/virtualAmm.js";
-import { getCachedLEPrices, warmLEPriceCache, leRequest, fetchLEKeyPricesIfNeeded } from "./lePriceCache.js";
+import { triggerCatalogSync } from "./catalogSync.js";
 import { fetchSSCurrencies, isSimpleSwapConfigured } from "./simpleswap.js";
 import { BoundedMap } from "./boundedMap.js";
 import { decryptPlatformSecret } from "./platformSecrets.js";
@@ -791,28 +791,17 @@ async function fetchSovereignPrices(): Promise<Record<string, CoinGeckoPrice>> {
     logger.warn({ err }, "Binance 24h-ticker fetch failed");
   }
 
-  // ── 1b. LetsExchange live prices — direct fetch when Binance is unavailable ─
-  // Triggered when Binance didn't return ETH (blocked / down in this environment).
-  // Fetches the top liquid coins directly from LE /v1/info in parallel and
-  // populates the shared LE cache so subsequent cycles benefit from it too.
+  // ── 1b. Gate/CoinGecko live prices when Binance is unavailable ─────────
+  // LetsExchange ceased operations 2026-10-01; never call it for prices.
   if (!out["ETH"]) {
     try {
-      const lePrices = await fetchLEKeyPricesIfNeeded();
-      for (const [sym, usd] of Object.entries(lePrices)) {
-        if (!out[sym] && usd > 0) {
-          out[sym] = {
-            usd,
-            usd_24h_change: 0,
-            usd_24h_vol:    usd * 1_000_000,
-            usd_market_cap: 0,
-          };
-        }
+      const market = await fetchMarketUsdPrices();
+      for (const [sym, data] of Object.entries(market)) {
+        if (!out[sym] && data.usd > 0) out[sym] = data;
       }
-      if (out["ETH" as string]) {
-        logger.debug({ count: Object.keys(lePrices).length }, "Key coin prices from LetsExchange (Binance unavailable)");
-      }
+      if (out["ETH"]) logger.debug({ count: Object.keys(market).length }, "Key coin prices from Gate/CoinGecko (Binance unavailable)");
     } catch (err) {
-      logger.warn({ err }, "LetsExchange key-coin direct fetch failed");
+      logger.warn({ err }, "Gate/CoinGecko key-coin fetch failed");
     }
   }
 
@@ -947,34 +936,8 @@ async function fetchSovereignPrices(): Promise<Record<string, CoinGeckoPrice>> {
     }
   }
 
-  // ── LetsExchange live prices — fills all remaining gaps before static fallback
-  // Moved BEFORE FALLBACK_PRICES so live LE rates always take priority over
-  // stale hardcoded values (especially critical when Binance is blocked).
-  try {
-    const lePrices = getCachedLEPrices();
-    for (const [sym, usd] of Object.entries(lePrices)) {
-      if (!out[sym] && usd > 0) {
-        // Coin not yet priced — use LE live rate
-        out[sym] = {
-          usd,
-          usd_24h_change: simulateDailyChange(sym),
-          usd_24h_vol: usd * 100_000,
-          usd_market_cap: 0,
-        };
-      } else if (out[sym] && out[sym].usd === 0 && usd > 0) {
-        // Zero-price entry — replace with LE rate
-        out[sym].usd = usd;
-      }
-    }
-    if (Object.keys(lePrices).length > 0) {
-      logger.debug({ count: Object.keys(lePrices).length }, "LE prices merged into sovereign engine");
-    }
-  } catch (err) {
-    logger.warn({ err }, "LE price merge failed (non-fatal)");
-  }
-
   // ── Merge any missing symbols from FALLBACK_PRICES (last resort) ────────────
-  // Only reached for coins that neither Binance nor LetsExchange could price.
+  // Only reached for coins no live feed could price.
   for (const [sym, usd] of Object.entries(FALLBACK_PRICES)) {
     if (!out[sym]) {
       out[sym] = {
@@ -1312,365 +1275,20 @@ export async function seedMarketsIfNeeded() {
   }
 }
 
-// ── Quote currencies to seed for every LE coin ────────────────────────────────
-// Extended set of major quote currencies so every LE token gets full coverage.
-const LE_SEED_QUOTES = [
-  "USDT", "USDC", "BSV", "BTC", "ETH", "BNB", "SOL", "XRP", "TRX", "DOGE",
-] as const;
-
-export async function seedLEPairsIfNeeded() {
-  try {
-    // Fetch the canonical LE coin list — leRequest returns { ok, data }
-    const res = await leRequest("/v2/coins");
-    if (!res.ok || !Array.isArray(res.data) || res.data.length === 0) return;
-    const rawCoins = res.data as Record<string, unknown>[];
-
-    // Deduplicate by ticker (same coin, multiple networks)
-    const seen = new Set<string>();
-    const coins: Array<{ code: string }> = [];
-    for (const item of rawCoins) {
-      const code = ((item.code ?? item.ticker ?? item.symbol ?? "") as string).toUpperCase();
-      if (!code || seen.has(code)) continue;
-      seen.add(code);
-      coins.push({ code });
-    }
-
-    // Current live LE USD prices (may be empty if warm-up still running)
-    const lePrices = getCachedLEPrices();
-
-    // Pull prices for the five quote coins so we can compute cross-rates
-    const bsvUSD  = lePrices["BSV"]  ?? FALLBACK_PRICES["BSV"]  ?? 16;
-    const btcUSD  = lePrices["BTC"]  ?? FALLBACK_PRICES["BTC"]  ?? 95000;
-    const ethUSD  = lePrices["ETH"]  ?? FALLBACK_PRICES["ETH"]  ?? 3500;
-    const bnbUSD  = lePrices["BNB"]  ?? FALLBACK_PRICES["BNB"]  ?? 600;
-
-    // Existing DB symbols (to avoid duplicates)
-    const existing = await withDbRetry(() =>
-      db.select({ symbol: marketsTable.symbol }).from(marketsTable)
-    );
-    const existingSymbols = new Set(existing.map(r => r.symbol));
-
-    const toInsert: any[] = [];
-
-    for (const coin of coins) {
-      // LE /v2/coins uses "code" as the ticker symbol
-      const base = (coin.code ?? "").toUpperCase().trim();
-      if (!base) continue;
-
-      // Base USD price from LE cache, then fallback map, then 0
-      const baseUSD = lePrices[base] ?? FALLBACK_PRICES[base] ?? 0;
-
-      for (const quote of LE_SEED_QUOTES) {
-        if (base === quote) continue;                 // skip e.g. USDT/USDT
-        const sym = `${base}/${quote}`;
-        if (existingSymbols.has(sym)) continue;       // already seeded
-
-        let price = 0;
-        if (quote === "USDT") {
-          price = baseUSD;
-        } else if (quote === "BSV" && bsvUSD > 0) {
-          price = baseUSD / bsvUSD;
-        } else if (quote === "BTC" && btcUSD > 0) {
-          price = baseUSD / btcUSD;
-        } else if (quote === "ETH" && ethUSD > 0) {
-          price = baseUSD / ethUSD;
-        } else if (quote === "BNB" && bnbUSD > 0) {
-          price = baseUSD / bnbUSD;
-        }
-
-        const p = price > 0 ? price.toFixed(price < 0.0001 ? 10 : 8) : "0";
-        toInsert.push({
-          symbol: sym, baseAsset: base, quoteAsset: quote,
-          lastPrice: p, priceChange24h: "0", priceChangePercent24h: "0",
-          volume24h: "0", high24h: p, low24h: p,
-          status: "active", type: "letsexchange",
-        });
-        existingSymbols.add(sym); // prevent duplicates within this batch
-      }
-    }
-
-    if (toInsert.length > 0) {
-      // Insert in chunks to avoid giant DB transactions
-      const CHUNK = 500;
-      for (let i = 0; i < toInsert.length; i += CHUNK) {
-        await db.insert(marketsTable).values(toInsert.slice(i, i + CHUNK)).onConflictDoNothing();
-      }
-      logger.info({ count: toInsert.length, coins: coins.length }, "LE pairs seeded into DB");
-    } else {
-      logger.info("LE pairs: all already present in DB");
-    }
-
-    // ── One-time migration: reclassify existing LE-seeded pairs ──────────────
-    // Any "spot" pair whose quote is one of the 5 LE quotes AND whose base is
-    // NOT in the pre-LE original static list gets marked "letsexchange" so the
-    // frontend knows to route trades through the LE swap panel.
-    try {
-      const leCodes = new Set(coins.map(c => c.code));
-      // Original coins seeded before LE — keep as "spot" (internal order book)
-      const originalBases = new Set(USDT_PAIRS);
-      // LE-only = in LE coin list AND not in the original Binance seeded list
-      const leBases = [...leCodes].filter(s => !originalBases.has(s));
-      if (leBases.length > 0) {
-        const MCHUNK = 500;
-        let migrated = 0;
-        for (let i = 0; i < leBases.length; i += MCHUNK) {
-          const chunk = leBases.slice(i, i + MCHUNK);
-          const res = await db.update(marketsTable)
-            .set({ type: "letsexchange" })
-            .where(and(
-              eq(marketsTable.type, "spot"),
-              inArray(marketsTable.quoteAsset, [...LE_SEED_QUOTES]),
-              inArray(marketsTable.baseAsset, chunk),
-            ));
-          migrated += ((res as any).rowsAffected ?? (res as any).changes ?? 0);
-        }
-        if (migrated > 0) {
-          logger.info({ migrated }, "Migrated existing LE pairs → type:letsexchange");
-        }
-      }
-    } catch (migErr) {
-      logger.warn({ migErr }, "LE type migration failed (non-fatal)");
-    }
-  } catch (err) {
-    logger.warn({ err }, "seedLEPairsIfNeeded failed (non-fatal)");
-  }
+// LetsExchange ceased operations 2026-10-01. Dead LE pair-sync bodies were
+// deleted (not left gated) so no later enablement can revive them; the
+// SimpleSwap catalog sync owns provider listings now.
+export async function seedLEPairsIfNeeded(): Promise<void> {
+  return;
 }
 
-/**
- * syncAllLEPairs — Full forced resync of ALL LetsExchange pairs in the DB.
- *
- * Unlike seedLEPairsIfNeeded (onConflictDoNothing), this function:
- *   1. Fetches the full LE coin list from the API
- *   2. Runs a fresh sovereign price pass (Binance + LE cache + fallbacks)
- *   3. UPSERTS every coin × every quote — updating zero-price rows with real prices
- *   4. Returns { coins, inserted, updated } for the admin endpoint
- *
- * Called by POST /api/admin/le-sync (admin panel) and at startup after warm-up.
- */
-/**
- * syncAllLEPairs — Full all-to-all LetsExchange pair sync.
- *
- * Generates every coin×coin combination (excluding self-pairs) from the
- * LetsExchange coin catalog — producing ~36,099+ pairs depending on the
- * live LE coin list. Falls back to the built-in catalog when the API key
- * is not configured.
- *
- * Strategy:
- *   1. Try LE /v2/coins (needs API key). If 403/unavailable → use built-in list.
- *   2. Fetch sovereign prices for cross-rate math.
- *   3. For every (base, quote) pair where base ≠ quote, compute price = baseUSD / quoteUSD.
- *   4. Upsert in 500-row DB chunks (no giant transactions).
- */
 export async function syncAllLEPairs(): Promise<{ coins: number; inserted: number; updated: number; deleted: number; quotes: number }> {
-  const { getBuiltInLeCoins } = await import("./leAllCoins.js");
-
-  // 1. Determine coin list — live API preferred, built-in fallback
-  let coinTickers: string[] = [];
-  let source = "api";
-
-  try {
-    const res = await leRequest("/v2/coins");
-    if (res.ok && Array.isArray(res.data) && res.data.length > 0) {
-      const seen = new Set<string>();
-      for (const item of res.data as Record<string, unknown>[]) {
-        const code = ((item.code ?? item.ticker ?? item.symbol ?? "") as string).toUpperCase().trim();
-        if (code && !seen.has(code)) { seen.add(code); coinTickers.push(code); }
-      }
-    } else {
-      source = "builtin";
-      coinTickers = getBuiltInLeCoins();
-    }
-  } catch {
-    source = "builtin";
-    coinTickers = getBuiltInLeCoins();
-  }
-
-  if (coinTickers.length === 0) throw new Error("LE sync: no coins available from API or built-in list");
-
-  logger.info({ coins: coinTickers.length, source }, "LE sync: coin list loaded");
-
-  // 2. Get sovereign prices for cross-rate computation
-  const prices = await fetchSovereignPrices();
-
-  // Build a USD price lookup (sovereign engine → FALLBACK_PRICES → 0)
-  const usdOf = (sym: string): number =>
-    prices[sym]?.usd || FALLBACK_PRICES[sym] || 0;
-
-  // 3. All-to-all: every base paired with every other coin as quote
-  const CHUNK = 500;
-  let inserted = 0;
-  let updated  = 0;
-  let totalPairs = 0;
-
-  // Process base coins in batches of 20 to keep memory bounded
-  // Each batch of 20 bases produces up to 20 × (N-1) rows
-  const BASE_BATCH = 20;
-
-  for (let bi = 0; bi < coinTickers.length; bi += BASE_BATCH) {
-    const baseBatch = coinTickers.slice(bi, bi + BASE_BATCH);
-    const rows: Record<string, unknown>[] = [];
-
-    for (const base of baseBatch) {
-      const baseUSD = usdOf(base);
-
-      for (const quote of coinTickers) {
-        if (base === quote) continue; // skip self-pair
-        const quoteUSD = usdOf(quote);
-
-        let price = 0;
-        if (baseUSD > 0 && quoteUSD > 0) {
-          price = baseUSD / quoteUSD;
-        }
-
-        const p = fmtPrice(price);
-        rows.push({
-          symbol:               `${base}/${quote}`,
-          baseAsset:            base,
-          quoteAsset:           quote,
-          lastPrice:            p,
-          priceChange24h:       "0",
-          priceChangePercent24h:"0",
-          volume24h:            "0",
-          high24h:              p,
-          low24h:               p,
-          status:               "active",
-          type:                 "letsexchange",
-        });
-      }
-    }
-
-    totalPairs += rows.length;
-
-    // Upsert in DB chunks — only update price fields, never touch type/status
-    for (let i = 0; i < rows.length; i += CHUNK) {
-      const chunk = rows.slice(i, i + CHUNK);
-      const result = await db.insert(marketsTable)
-        .values(chunk as any[])
-        .onConflictDoUpdate({
-          target: marketsTable.symbol,
-          set: {
-            lastPrice: sql`CASE WHEN ${marketsTable.type} = 'letsexchange' AND excluded.last_price != '0' THEN excluded.last_price ELSE ${marketsTable.lastPrice} END`,
-            high24h:   sql`CASE WHEN ${marketsTable.type} = 'letsexchange' AND excluded.high_24h  != '0' THEN excluded.high_24h  ELSE ${marketsTable.high24h}  END`,
-            low24h:    sql`CASE WHEN ${marketsTable.type} = 'letsexchange' AND excluded.low_24h   != '0' THEN excluded.low_24h   ELSE ${marketsTable.low24h}   END`,
-          },
-        });
-      const affected = (result as any).rowCount ?? (result as any).rowsAffected ?? 0;
-      inserted += affected;
-    }
-  }
-
-  // ── Tombstone: remove LE markets whose base or quote coin was dropped from LE ─
-  // Pass the live coin ticker list as a PostgreSQL text[] array so PostgreSQL can
-  // evaluate != ALL(array) inline without a gigantic IN(...) clause.
-  const delResult = await pool.query<{ rowcount: number }>(
-    `DELETE FROM markets
-     WHERE type = 'letsexchange'
-       AND (base_asset != ALL($1::text[]) OR quote_asset != ALL($1::text[]))`,
-    [coinTickers],
-  );
-  const deleted = delResult.rowCount ?? 0;
-
-  logger.info(
-    { coins: coinTickers.length, totalPairs, inserted, deleted, source },
-    "LE all-to-all pairs sync complete",
-  );
-  return { coins: coinTickers.length, inserted, updated, deleted, quotes: coinTickers.length - 1 };
+  throw new Error("LetsExchange ceased operations 2026-10-01 (closed); use SimpleSwap catalog sync");
 }
 
-/**
- * syncNewLECoins — lightweight incremental sync for newly-listed LE coins.
- *
- * Runs every 4 hours automatically. Fetches the live LE /v2/coins list,
- * compares it with coins already in the DB, and only inserts pairs for
- * genuinely new coins. This means:
- *   - New LetsExchange coins are permanently added within 4 hours automatically
- *   - No manual admin le-sync required for new listings
- *   - Much cheaper than full syncAllLEPairs (only N×new_coins rows, not N²)
- *   - onConflictDoNothing — safe to run at any time, never clobbers live prices
- */
 export async function syncNewLECoins(): Promise<{ newCoins: number; inserted: number }> {
-  // 1. Fetch live LE coin list
-  let liveCoins: string[] = [];
-  try {
-    const res = await leRequest("/v2/coins");
-    if (res.ok && Array.isArray(res.data) && res.data.length > 0) {
-      const seen = new Set<string>();
-      for (const item of res.data as Record<string, unknown>[]) {
-        const code = ((item.code ?? item.ticker ?? item.symbol ?? "") as string).toUpperCase().trim();
-        if (code && !seen.has(code)) { seen.add(code); liveCoins.push(code); }
-      }
-    }
-  } catch (err) {
-    logger.warn({ err }, "syncNewLECoins: failed to fetch LE coins (skipping cycle)");
-    return { newCoins: 0, inserted: 0 };
-  }
-  if (liveCoins.length === 0) return { newCoins: 0, inserted: 0 };
-
-  // 2. Get coins already in the DB as base assets
-  const dbResult = await pool.query<{ base_asset: string }>(
-    `SELECT DISTINCT base_asset FROM markets WHERE type = 'letsexchange'`,
-  );
-  const dbCoins = new Set(dbResult.rows.map(r => r.base_asset));
-
-  // 3. Find genuinely new coins not yet in the DB
-  const newCoins = liveCoins.filter(c => !dbCoins.has(c));
-  if (newCoins.length === 0) {
-    logger.debug({ total: liveCoins.length }, "syncNewLECoins: no new coins detected");
-    return { newCoins: 0, inserted: 0 };
-  }
-
-  logger.info(
-    { count: newCoins.length, sample: newCoins.slice(0, 10) },
-    "syncNewLECoins: new LE coins detected — inserting pairs",
-  );
-
-  // 4. Fetch sovereign prices for cross-rate math
-  const prices = await fetchSovereignPrices();
-  const usdOf = (sym: string): number => prices[sym]?.usd || FALLBACK_PRICES[sym] || 0;
-
-  const CHUNK = 500;
-  let inserted = 0;
-
-  for (const newCoin of newCoins) {
-    const newUSD = usdOf(newCoin);
-    const rows: (typeof marketsTable.$inferInsert)[] = [];
-
-    // newCoin as base paired with every other live coin as quote
-    for (const quote of liveCoins) {
-      if (quote === newCoin) continue;
-      const quoteUSD = usdOf(quote);
-      const p = (newUSD > 0 && quoteUSD > 0) ? fmtPrice(newUSD / quoteUSD) : "0";
-      rows.push({
-        symbol: `${newCoin}/${quote}`, baseAsset: newCoin, quoteAsset: quote,
-        lastPrice: p, priceChange24h: "0", priceChangePercent24h: "0",
-        volume24h: "0", high24h: p, low24h: p,
-        status: "active", type: "letsexchange",
-      });
-    }
-
-    // Every other live coin as base paired with newCoin as quote (reverse direction)
-    for (const base of liveCoins) {
-      if (base === newCoin) continue;
-      const baseUSD = usdOf(base);
-      const p = (baseUSD > 0 && newUSD > 0) ? fmtPrice(baseUSD / newUSD) : "0";
-      rows.push({
-        symbol: `${base}/${newCoin}`, baseAsset: base, quoteAsset: newCoin,
-        lastPrice: p, priceChange24h: "0", priceChangePercent24h: "0",
-        volume24h: "0", high24h: p, low24h: p,
-        status: "active", type: "letsexchange",
-      });
-    }
-
-    // Insert in chunks — onConflictDoNothing preserves any live prices already present
-    for (let i = 0; i < rows.length; i += CHUNK) {
-      const chunk = rows.slice(i, i + CHUNK);
-      const result = await db.insert(marketsTable).values(chunk).onConflictDoNothing();
-      inserted += (result as any).rowCount ?? 0;
-    }
-  }
-
-  logger.info({ newCoins: newCoins.length, inserted }, "syncNewLECoins: complete");
-  return { newCoins: newCoins.length, inserted };
+  await triggerCatalogSync();
+  return { newCoins: 0, inserted: 0 };
 }
 
 // ── SimpleSwap pair sync ──────────────────────────────────────────────────────
@@ -2097,27 +1715,16 @@ export function startPriceUpdater() {
     .then(m => m.notifyPriceEngineStarted())
     .catch(() => { /* non-critical */ });
 
-  // Warm the LE price cache at 90 s (price lookups only — no pair sync).
-  // syncAllLEPairs() is intentionally NOT called at startup: the DB already
-  // holds 36K+ LE pairs from a previous run, and inserting them again while
-  // the markets endpoint is live causes JSON.stringify OOM on the full table.
-  // The /api/letsexchange/pairs route serves from the DB when ≥100 rows exist.
-  setTimeout(() => {
-    warmLEPriceCache()
-      .catch(err => logger.warn({ err }, "Startup: LE price cache warm failed"));
-  }, 90_000);
-
   // Seed any missing market rows at 15 s (lightweight DB write, no network).
   // Do NOT call updateMarketPrices() here — the guarded interval below owns that.
   setTimeout(() => {
     seedMarketsIfNeeded().catch(err => logger.warn({ err }, "seedMarketsIfNeeded failed"));
   }, 15_000);
 
-  // Incremental LE coin sync — automatically picks up new coins added by LetsExchange.
+  // SimpleSwap catalog sync — picks up new provider listings.
   // First run at 5 min (server fully warmed up), then every 4 hours.
-  // onConflictDoNothing makes it safe to run at any time; no-op when DB is current.
   guardedInterval(
-    "le-coin-sync", () => syncNewLECoins().then(() => {}), 4 * 60 * 60 * 1000,
+    "ss-catalog-sync", () => triggerCatalogSync().then(() => {}), 4 * 60 * 60 * 1000,
     { timeoutMs: 5 * 60 * 1000, initialDelayMs: 5 * 60 * 1000 },
   );
 

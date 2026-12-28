@@ -9,16 +9,14 @@
 import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
 import { marketsTable } from "@workspace/db/schema";
-import { or, eq, and, ne, desc } from "drizzle-orm";
+import { eq, and, ne, desc } from "drizzle-orm";
 import { getHybridRoute } from "../lib/hybridRouter.js";
-import { leRequest, AFFILIATE_ID } from "../lib/lePriceCache.js";
 import { issueExchangeChallenge } from "../lib/walletAuth.js";
 import { logger } from "../lib/logger.js";
-import { getBestExternalQuote, type ExternalVenue } from "../lib/metaRouter.js";
-import { createCNExchange, getCNExchange } from "../lib/changenow.js";
-import { createSXExchange, getSXExchange }  from "../lib/stealthex.js";
-import { createChangellyExchange, getChangellyExchange } from "../lib/changelly.js";
+import { getBestExternalQuote } from "../lib/metaRouter.js";
 import { providerSwapExecutionDecision } from "../lib/spotTradingFlags.mjs";
+import { fetchMarketUsdPrices } from "../lib/priceUpdater.js";
+import { pickUsdPrice, stableUsdPrice, withTimeout, USD_REFERENCE_STALE_MS } from "../lib/catalogUsdSync.mjs";
 
 const router: IRouter = Router();
 
@@ -152,17 +150,18 @@ router.post("/swap/multi-quote", async (req, res) => {
   const [a, b] = [String(assetIn).toUpperCase(), String(assetOut).toUpperCase()];
 
   try {
-    // Resolve USD prices for both tokens using the oracle (best-effort)
-    const [inUsd, outUsd] = await Promise.all([
-      resolveRate(a, "USDT").catch(() => null),
-      resolveRate(b, "USDT").catch(() => null),
-    ]);
-    if (!(inUsd && inUsd > 0) || !(outUsd && outUsd > 0)) {
+    // Resolve USD reference prices (scoring only) with a hard deadline:
+    // stablecoin = 1, fresh DB market, Binance mirror, Gate/CoinGecko.
+    // Previously USDT->USDT resolved null and DB hangs held quotes ~50s.
+    const [inRef, outRef] = await withTimeout(Promise.all([
+      resolveUsdReference(a), resolveUsdReference(b),
+    ]), 6_000, "USD reference resolution").catch(() => [null, null] as const);
+    if (!inRef || !outRef) {
       res.status(503).json({ error: "Verified USD reference prices are unavailable." });
       return;
     }
-    const inputUsdPrice  = inUsd;
-    const outputUsdPrice = outUsd;
+    const inputUsdPrice  = inRef.price;
+    const outputUsdPrice = outRef.price;
 
     const result = await getBestExternalQuote(a, b, amt, inputUsdPrice, outputUsdPrice, {
       networkFrom: networkFrom.trim(),
@@ -178,6 +177,10 @@ router.post("/swap/multi-quote", async (req, res) => {
       networkTo: networkTo.trim(),
       inputUsdPrice,
       outputUsdPrice,
+      usdReference: {
+        input: { source: inRef.source, stale: inRef.stale, ageMs: inRef.ageMs },
+        output: { source: outRef.source, stale: outRef.stale, ageMs: outRef.ageMs },
+      },
       best:   result.best ? { ...result.best, canExecute: false } : null,
       all:    result.all.map((quote) => ({ ...quote, canExecute: false })),
       executionStatus: "quote_only",
@@ -223,54 +226,51 @@ router.get("/swap/exchange/:venue/:id", (_req, res) => {
     error: "Legacy provider status is disabled; use intent-status." });
 });
 
-async function resolveRate(assetIn: string, assetOut: string): Promise<number | null> {
-  const STABLES = new Set(["USDT", "USDC", "BUSD", "TUSD"]);
+type UsdReference = { price: number; source: string; stale: boolean; ageMs: number | null };
 
-  // Direct pair A/B
-  const direct = `${assetIn}/${assetOut}`;
-  // Inverse pair B/A
-  const inverse = `${assetOut}/${assetIn}`;
-
+async function fetchBinanceUsd(symbol: string): Promise<UsdReference | null> {
+  if (stableUsdPrice(symbol)) return null;
   try {
-    const [mkt] = await db
-      .select({ symbol: marketsTable.symbol, lastPrice: marketsTable.lastPrice })
+    // data-api.binance.vision is the public mirror (not geo-restricted).
+    const res = await fetch(
+      `https://data-api.binance.vision/api/v3/ticker/price?symbol=${encodeURIComponent(symbol)}USDT`,
+      { signal: AbortSignal.timeout(2_500) },
+    );
+    if (!res.ok) return null;
+    const d = await res.json() as { price?: string };
+    const price = Number(d.price);
+    return Number.isFinite(price) && price > 0
+      ? { price, source: "binance", stale: false, ageMs: 0 } : null;
+  } catch { return null; }
+}
+
+async function resolveUsdReference(symbol: string): Promise<UsdReference | null> {
+  const stable = stableUsdPrice(symbol);
+  if (stable) return { price: stable, source: "stablecoin-reference", stale: false, ageMs: 0 };
+
+  // 1) Fresh DB market row (bounded; stale rows are not verified references).
+  try {
+    const [mkt] = await withTimeout(db
+      .select({ lastPrice: marketsTable.lastPrice, updatedAt: marketsTable.updatedAt })
       .from(marketsTable)
-      .where(and(
-        or(eq(marketsTable.symbol, direct), eq(marketsTable.symbol, inverse)),
-        ne(marketsTable.type, "letsexchange"),
-      ))
+      .where(and(eq(marketsTable.symbol, `${symbol}/USDT`), ne(marketsTable.type, "letsexchange")))
       .orderBy(desc(marketsTable.updatedAt))
-      .limit(1);
-
-    if (!mkt) {
-      // Try routing via USDT if neither is stablecoin
-      if (!STABLES.has(assetIn) && !STABLES.has(assetOut)) {
-        const [inMkt]  = await db.select({ lastPrice: marketsTable.lastPrice })
-          .from(marketsTable)
-          .where(and(eq(marketsTable.symbol, `${assetIn}/USDT`), ne(marketsTable.type, "letsexchange")))
-          .orderBy(desc(marketsTable.updatedAt)).limit(1);
-        const [outMkt] = await db.select({ lastPrice: marketsTable.lastPrice })
-          .from(marketsTable)
-          .where(and(eq(marketsTable.symbol, `${assetOut}/USDT`), ne(marketsTable.type, "letsexchange")))
-          .orderBy(desc(marketsTable.updatedAt)).limit(1);
-        if (inMkt && outMkt) {
-          const inPrice  = parseFloat(inMkt.lastPrice);
-          const outPrice = parseFloat(outMkt.lastPrice);
-          if (outPrice > 0) return inPrice / outPrice;
-        }
-      }
-      return null;
+      .limit(1), 3_000, "USD reference DB lookup");
+    const price = Number(mkt?.lastPrice);
+    const ageMs = mkt?.updatedAt ? Date.now() - new Date(mkt.updatedAt).getTime() : null;
+    if (Number.isFinite(price) && price > 0 && ageMs !== null && ageMs <= USD_REFERENCE_STALE_MS) {
+      return { price, source: "markets-db", stale: false, ageMs };
     }
+  } catch { /* fall through to live feeds */ }
 
-    const price = parseFloat(mkt.lastPrice);
-    if (!price || !Number.isFinite(price)) return null;
-
-    // If we got the inverse, flip it
-    if (mkt.symbol === inverse) return 1 / price;
-    return price;
-  } catch {
-    return null;
-  }
+  // 2) Binance mirror, then Gate/CoinGecko market map — in parallel, bounded.
+  const [binance, market] = await Promise.all([
+    fetchBinanceUsd(symbol),
+    withTimeout(fetchMarketUsdPrices(), 4_000, "USD reference market fetch")
+      .catch(() => ({} as Record<string, { usd: number }>)),
+  ]);
+  if (binance) return binance;
+  return pickUsdPrice(symbol, [{ source: "gate/coingecko", prices: market, asOf: Date.now() }]);
 }
 
 export default router;

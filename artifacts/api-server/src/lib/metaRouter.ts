@@ -77,7 +77,7 @@ export interface MetaQuoteResult {
 /** Weight applied to slippage when computing the score penalty. */
 const SLIPPAGE_WEIGHT = 0.5;
 /** Keep one slow venue from holding the whole multi-provider quote open. */
-const PROVIDER_QUOTE_DEADLINE_MS = 11_000;
+const PROVIDER_QUOTE_DEADLINE_MS = 9_000;
 
 /**
  * Estimated flat venue fees (ratio of input amount) where the provider

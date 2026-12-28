@@ -12,7 +12,8 @@
  */
 
 import { Router } from "express";
-import { getCachedLEPrices } from "../lib/lePriceCache.js";
+import { fetchMarketUsdPrices } from "../lib/priceUpdater.js";
+import { pickUsdPrice, withTimeout } from "../lib/catalogUsdSync.mjs";
 import { getBestExternalQuote } from "../lib/metaRouter.js";
 import { logger } from "../lib/logger.js";
 import { providerSwapExecutionDecision } from "../lib/spotTradingFlags.mjs";
@@ -37,9 +38,11 @@ router.get("/external-swap/quote", async (req, res) => {
   }
 
   try {
-    const prices   = getCachedLEPrices();
-    const inUsd    = prices[from]  ?? (from  === "USDT" ? 1 : 0);
-    const outUsd   = prices[to]    ?? (to    === "USDT" ? 1 : 0);
+    const market = await withTimeout(fetchMarketUsdPrices(), 4_000, "USD reference fetch")
+      .catch(() => ({} as Record<string, { usd: number }>));
+    const asOf = Date.now();
+    const inUsd  = pickUsdPrice(from, [{ source: "gate/coingecko", prices: market, asOf }])?.price ?? 0;
+    const outUsd = pickUsdPrice(to, [{ source: "gate/coingecko", prices: market, asOf }])?.price ?? 0;
     if (!(inUsd > 0) || !(outUsd > 0)) {
       res.status(503).json({ error: "Verified USD reference prices are unavailable." });
       return;
