@@ -57,6 +57,7 @@ test("every ledger mutator rejects reserved/garbage before touching DB", async (
     "./reservedLedgerIdentity.mjs": await import("../src/lib/reservedLedgerIdentity.mjs"),
     "./unverifiedMoneyPaths.mjs": await import("../src/lib/unverifiedMoneyPaths.mjs"),
     "./spotTradingFlags.mjs": await import("../src/lib/spotTradingFlags.mjs"),
+    "./dwPolicy.mjs": await import("../src/lib/dwPolicy.mjs"),
     "./money.js": await loadTs("../src/lib/money.ts", {}),
     "./canonicalCredit.js": {
       creditBalanceCanonical: async () => { throw new Error("DB_REACHED"); },
@@ -126,6 +127,7 @@ test("real-key EVM deposit verification derives address from decrypted key", asy
     "@workspace/db": { pool: { query: async () => { throw new Error("no DB in this test"); } } },
     "./reservedLedgerIdentity.mjs": await import("../src/lib/reservedLedgerIdentity.mjs"),
     "./spotTradingFlags.mjs": await import("../src/lib/spotTradingFlags.mjs"),
+    "./dwPolicy.mjs": await import("../src/lib/dwPolicy.mjs"),
     "./canonicalCredit.js": { creditBalanceCanonical: async () => { throw new Error("no DB in this test"); } },
   }, { process: { env: { EVM_WALLET_SECRET: secret } } });
 
