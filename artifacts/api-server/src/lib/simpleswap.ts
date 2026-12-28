@@ -14,6 +14,16 @@
 import { logger } from "./logger.js";
 
 const SS_BASE = "https://api.simpleswap.io";
+// PS-R10: provider-confirmed expiry only. Parse ISO / epoch-seconds /
+// epoch-ms provider fields; never fabricate a local expiry.
+function parseProviderExpiryMs(raw: unknown): number | undefined {
+  if (raw == null || raw === "") return undefined;
+  const n = Number(raw);
+  if (Number.isFinite(n) && n > 0) return n > 1e12 ? n : n * 1000;
+  const t = Date.parse(String(raw));
+  return Number.isFinite(t) ? t : undefined;
+}
+
 const API_KEY = process.env.SIMPLESWAP_API_KEY ?? "";
 
 /* OrahDEX coin symbol → SimpleSwap currency ticker.
@@ -142,14 +152,13 @@ export async function quoteFromSSPair(
     const d = ed as Record<string, unknown>;
     estimatedAmount = parseFloat(String(d.estimated_amount ?? d.amount ?? "")) || 0;
     if (d.rate_id) rateId = String(d.rate_id);
-    const exp = d.valid_until ?? d.expires_at ?? d.rate_id_expired_at;
-    if (exp) { const t = Date.parse(String(exp)); if (Number.isFinite(t)) expiresAt = t; }
+    expiresAt = parseProviderExpiryMs(d.valid_until ?? d.expires_at ?? d.rate_id_expired_at);
   }
   if (estimatedAmount <= 0) return null;
   // PS-01: fixed quote without a rate lock is not executable.
-  if (opts?.fixed && !rateId) return null;
+  if (opts?.fixed && (!rateId || !expiresAt)) return null;
   return { estimatedAmount, minAmount, maxAmount,
-    ...(opts?.fixed ? { rateId, rateType: "fixed", expiresAt: expiresAt ?? Date.now() + 60_000 } : {}) };
+    ...(opts?.fixed ? { rateId, rateType: "fixed", expiresAt } : {}) };
 }
 
 /**

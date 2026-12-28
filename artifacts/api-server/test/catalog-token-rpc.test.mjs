@@ -50,16 +50,16 @@ test("CT-02/07 sync is transactional, advisory-locked, admin+cooldown gated", ()
 });
 
 test("RPC-02/05 strict schema, supported chain, cost and params bounds", () => {
-  assert.equal(rpcProxyDecision("1", req("eth_call", [{ to: "0x0", data: "0x" }, "latest"])).allowed, true);
+  assert.equal(rpcProxyDecision("1", req("eth_call", [{ to: "0x0000000000000000000000000000000000000001", data: "0x" }, "latest"])).allowed, true);
+  assert.equal(rpcProxyDecision("1", req("eth_call", [{ to: "0x0", data: "0x" }, "latest"])).allowed, false);
   assert.equal(rpcProxyDecision("999", req("eth_blockNumber")).reason, "unsupported_chain");
   assert.equal(rpcProxyDecision("1abc", req("eth_blockNumber")).allowed, false);
   assert.equal(rpcProxyDecision("1", { method: "eth_blockNumber" }).allowed, false);
   assert.equal(rpcProxyDecision("1", { jsonrpc: "1.0", id: 1, method: "eth_blockNumber", params: [] }).allowed, false);
   assert.equal(rpcProxyDecision("1", [req("eth_blockNumber"), req("eth_sendRawTransaction")]).allowed, false);
   assert.equal(rpcProxyDecision("1", [req("eth_getLogs", [{ fromBlock: "0x0", toBlock: "0x10000" }])]).allowed, false);
-  assert.equal(rpcProxyDecision("1", [req("eth_getLogs", [{ fromBlock: "0x0", toBlock: "0x10" }]),
-    req("eth_getLogs", [{ fromBlock: "0x0", toBlock: "0x10" }]),
-    req("eth_getLogs", [{ fromBlock: "0x0", toBlock: "0x10" }])]).reason, "cost_budget");
+  assert.equal(rpcProxyDecision("1", [1, 2, 3].map(id => (
+    { ...req("eth_getLogs", [{ fromBlock: "0x0", toBlock: "0x10" }]), id }))).reason, "cost_budget");
   assert.equal(rpcProxyDecision("solana", req("getMultipleAccounts", [Array(21).fill("x")])).allowed, false);
 });
 

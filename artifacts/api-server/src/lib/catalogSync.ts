@@ -13,11 +13,11 @@ import { fetchSSCurrencies, isSimpleSwapConfigured } from "./simpleswap.js";
 import {
   normalizeSimpleSwapCurrency, catalogPairs, catalogPairCandidates,
   dedupeCatalogCoins, catalogStaleness, CATALOG_SOURCE, withTimeout,
+  planArrayInsertChunks, planValuesInsertChunks,
 } from "./catalogUsdSync.mjs";
 
 const MATRIX_SYNC_INTERVAL_MS = 6 * 60 * 60 * 1000;
 export const CATALOG_SYNC_COOLDOWN_MS = 5 * 60 * 1000;
-const INSERT_CHUNK = 25000;
 
 let syncRunning = false;
 let lastSyncAt: number | null = null;
@@ -94,8 +94,8 @@ export async function triggerCatalogSync(
       // on commit/rollback, and readers keep the old snapshot until commit.
       await client.query(`SELECT pg_advisory_xact_lock(hashtext('orahdex-catalog-sync'))`);
       await client.query(`TRUNCATE coin_catalog_v2, pair_matrix_v2, coin_catalog, pair_matrix`);
-      for (let i = 0; i < clean.length; i += 500) {
-        const chunk = clean.slice(i, i + 500);
+      for (const plan of planValuesInsertChunks(clean.length, 13, 500)) {
+        const chunk = clean.slice(plan.start, plan.end);
         const vals: unknown[] = [];
         const ph = chunk.map((c, j) => {
           const b = j * 13;
@@ -112,8 +112,8 @@ export async function triggerCatalogSync(
       const legacy = new Map<string, (typeof clean)[number]>();
       for (const c of clean) legacy.set(`${c.symbol}|${c.network ?? ""}`, c);
       const legacyRows = [...legacy.values()];
-      for (let i = 0; i < legacyRows.length; i += 500) {
-        const chunk = legacyRows.slice(i, i + 500);
+      for (const plan of planValuesInsertChunks(legacyRows.length, 9, 500)) {
+        const chunk = legacyRows.slice(plan.start, plan.end);
         const vals: unknown[] = [];
         const ph = chunk.map((c, j) => {
           const b = j * 9;
@@ -124,25 +124,30 @@ export async function triggerCatalogSync(
           `INSERT INTO coin_catalog (symbol,name,network,network_name,image,has_extra_id,min_amount,max_amount,raw,updated_at)
            VALUES ${ph}`, vals);
       }
+      // CT-08: array/UNNEST bulk binds one param per column (4 / 2), never
+      // rows x width. The old 25,000-row VALUES chunk needed 100,000 bind
+      // params, above PostgreSQL's 65,535 ceiling, so large syncs failed.
       let pairs = 0;
-      for (let i = 0; i < candidates.length; i += INSERT_CHUNK) {
-        const chunk = candidates.slice(i, i + INSERT_CHUNK);
-        const vals: unknown[] = [];
-        const ph = chunk.map((c, j) => {
-          const b = j * 4;
-          vals.push(c.baseAssetId, c.baseSymbol, c.baseNetwork, c.quoteSymbol);
-          return `($${b+1},$${b+2},$${b+3},NULL,$${b+4},'generated_candidate',false,false,false)`;
-        }).join(",");
+      for (const plan of planArrayInsertChunks(candidates.length, 4)) {
+        const chunk = candidates.slice(plan.start, plan.end);
         await client.query(
           `INSERT INTO pair_matrix_v2 (base_asset_id,base,base_network,quote_asset_id,quote,classification,executable,identity_verified,settlement_verified)
-           VALUES ${ph} ON CONFLICT DO NOTHING`, vals);
+           SELECT base_asset_id, base, base_network, NULL, quote,
+                  'generated_candidate', false, false, false
+           FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[])
+             AS t(base_asset_id, base, base_network, quote)
+           ON CONFLICT DO NOTHING`,
+          [chunk.map(c => c.baseAssetId), chunk.map(c => c.baseSymbol),
+           chunk.map(c => c.baseNetwork), chunk.map(c => c.quoteSymbol)]);
         pairs += chunk.length;
       }
-      for (let i = 0; i < legacyPairs.length; i += INSERT_CHUNK) {
-        const chunk = legacyPairs.slice(i, i + INSERT_CHUNK);
-        const vals: unknown[] = [];
-        const ph = chunk.map(([b, q], j) => { vals.push(b, q); return `($${j*2+1},$${j*2+2})`; }).join(",");
-        await client.query(`INSERT INTO pair_matrix (base, quote) VALUES ${ph} ON CONFLICT DO NOTHING`, vals);
+      for (const plan of planArrayInsertChunks(legacyPairs.length, 2)) {
+        const chunk = legacyPairs.slice(plan.start, plan.end);
+        await client.query(
+          `INSERT INTO pair_matrix (base, quote)
+           SELECT base, quote FROM UNNEST($1::text[], $2::text[]) AS t(base, quote)
+           ON CONFLICT DO NOTHING`,
+          [chunk.map(([b]) => b), chunk.map(([, q]) => q)]);
       }
       await client.query("COMMIT");
       lastSyncAt = Date.now();

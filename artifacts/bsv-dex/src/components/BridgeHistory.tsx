@@ -9,7 +9,7 @@ import { useWalletStore } from "@/store/useWalletStore";
 import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
 import {
   providerSwapIntentStatusUrl, providerSwapStatusProofContext,
-  PROVIDER_SWAP_STATUS_UNAVAILABLE,
+  PROVIDER_SWAP_STATUS_UNAVAILABLE, evaluateHistoricalProviderSwapDeposit,
 } from "@/lib/providerSwapFrontend";
 
 const LS_KEY = "le_swap_history";
@@ -30,6 +30,8 @@ interface BridgeEntry {
   venue?:            string;
   idempotency_key?:  string;
   owner_wallet?:     string;
+  asset_from?:       string | null;
+  asset_to?:         string | null;
   createdAt?:        string | number;
   created_at?:       string;
 }
@@ -86,7 +88,7 @@ function statusMeta(status: string) {
   };
 }
 
-function Row({ entry, liveStatus, onRemove, onRefreshStatus, refreshingStatus }: { entry: BridgeEntry; liveStatus?: any; onRemove?: () => void; onRefreshStatus?: () => void; refreshingStatus?: boolean }) {
+function Row({ entry, liveStatus, connectedOwner, onRemove, onRefreshStatus, refreshingStatus }: { entry: BridgeEntry; liveStatus?: any; connectedOwner?: string | null; onRemove?: () => void; onRefreshStatus?: () => void; refreshingStatus?: boolean }) {
   const [expanded,   setExpanded]   = useState(false);
   const [copied,     setCopied]     = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -158,17 +160,22 @@ function Row({ entry, liveStatus, onRemove, onRefreshStatus, refreshingStatus }:
             </div>
           </div>
 
-          {entry.deposit && (
-            <div className="rounded-lg bg-card/60 px-3 py-2">
-              <p className="text-[10px] text-muted-foreground mb-0.5">Deposit address</p>
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-mono truncate flex-1">{entry.deposit}</span>
-                <button onClick={() => copy(entry.deposit!, "dep")} className="p-1 rounded hover:bg-white/10">
-                  {copied === "dep" ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3 text-muted-foreground" />}
-                </button>
+          {(() => {
+            const decision = evaluateHistoricalProviderSwapDeposit(entry, liveStatus, connectedOwner);
+            return decision.allowed ? (
+              <div className="rounded-lg bg-card/60 px-3 py-2">
+                <p className="text-[10px] text-muted-foreground mb-0.5">Deposit address</p>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-mono truncate flex-1">{decision.deposit}</span>
+                  <button onClick={() => copy(decision.deposit!, "dep")} className="p-1 rounded hover:bg-white/10">
+                    {copied === "dep" ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3 text-muted-foreground" />}
+                  </button>
+                </div>
               </div>
-            </div>
-          )}
+            ) : (
+              <p className="text-[11px] text-yellow-200">{decision.reason}</p>
+            );
+          })()}
 
           {entry.withdrawal && (
             <div className="rounded-lg bg-card/60 px-3 py-2">
@@ -296,6 +303,12 @@ export function BridgeHistory() {
   }, [refreshFromStorage]);
 
   const { address: storeAddress, network: storeNetwork, provider: storeProvider } = useWalletStore();
+  const prevOwnerRef = useRef(storeAddress?.toLowerCase() ?? "");
+  useEffect(() => {
+    const current = storeAddress?.toLowerCase() ?? "";
+    if (prevOwnerRef.current && prevOwnerRef.current !== current) setLiveStatuses({});
+    prevOwnerRef.current = current;
+  }, [storeAddress]);
   const [refreshingId, setRefreshingId] = useState<string | null>(null);
   const refreshInFlightRef = useRef(new Set<string>());
 
@@ -309,8 +322,8 @@ export function BridgeHistory() {
     setRefreshingId(entry.transaction_id);
     setRefreshing(true);
     try {
-      const owner = (storeAddress && /^0x[0-9a-fA-F]{40}$/.test(storeAddress))
-        ? storeAddress : entry.owner_wallet;
+      const owner = (storeAddress && /^0x[0-9a-fA-F]{40}$/.test(storeAddress)) ? storeAddress : null;
+      if (!owner || owner.toLowerCase() !== entry.owner_wallet.toLowerCase()) throw new Error("owner mismatch");
       const authHeaders = await walletRequestAuthHeaders({
         address: owner,
         network: storeNetwork ?? "evm",
@@ -395,6 +408,7 @@ export function BridgeHistory() {
                   key={e.transaction_id}
                   entry={e}
                   liveStatus={liveStatuses[e.transaction_id]}
+                  connectedOwner={storeAddress}
                   onRemove={() => removeEntry(e.transaction_id)}
                   onRefreshStatus={() => void refreshStatus(e)}
                   refreshingStatus={refreshingId === e.transaction_id}

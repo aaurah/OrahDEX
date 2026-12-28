@@ -17,7 +17,7 @@ const base = {
   venue: "simpleswap", coinFrom: "ETH", networkFrom: "ETH",
   coinTo: "USDT", networkTo: "ERC20", amount: 0.1,
   recipient: EVM, refundAddress: EVM2,
-  idempotencyKey: "test-key-1234567890", ownerWallet: EVM,
+  idempotencyKey: "test-key-1234567890", ownerWallet: EVM, minReceived: 290,
 };
 const quoted = (req = base) => applyServerQuote(
   validateProviderSwapRequest(req, NOW).value,

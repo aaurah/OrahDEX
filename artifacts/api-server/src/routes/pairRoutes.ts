@@ -6,8 +6,8 @@ import { atomicToDecimal, getProviderQuoteDepth } from "../lib/universalLiquidit
 import {
   getDeployedOrderbookEscrowConfig, getEvmOrderbookEscrowConfig,
   getVerifiedEthereumOrderbookAsset, verifyEthereumMainnetRpc,
-  publicClient,
 } from "../lib/evmOrderbookEscrow.js";
+import { createPublicEvmReadClient } from "../lib/publicRpc.js";
 import { quoteNativeEthereumAmm, type AmmReadClient } from "../lib/verifiedAmmRoute.js";
 import { getActiveEthereumOrderbookPairs } from "../lib/ethereumOrderbookMarkets.js";
 import { evaluateEthereumOrderbookReadiness } from "../lib/tradingReadinessPolicy.js";
@@ -43,12 +43,22 @@ router.post("/trading/routes", limiter, async (req, res) => {
     if (wallet && (!/^0x[0-9a-f]{40}$/i.test(wallet) || /^0x0{40}$/i.test(wallet))) throw new Error("Invalid wallet address");
     const routes: Array<Record<string, unknown>> = [];
     const sameChain = from.chainRef === to.chainRef;
+    // RPC-09: public discovery reads run on the isolated public RPC
+    // pool through the shared cascade (attestation, circuits,
+    // concurrency, streamed size bound), under one per-request weighted
+    // budget/deadline — never on the settlement endpoint client.
+    // Settlement itself re-verifies with the settlement client at order
+    // submission; nothing here authorises a trade.
+    const publicClient = createPublicEvmReadClient(1);
     if (from.chainRef === "eip155:1" && to.chainRef === "eip155:1") {
       try {
       const [pairs, deployed, runtime, rpc, fromIdentity, toIdentity] = await Promise.all([
-        getActiveEthereumOrderbookPairs(), getDeployedOrderbookEscrowConfig(),
-        getEvmOrderbookEscrowConfig(), verifyEthereumMainnetRpc(),
-        getVerifiedEthereumOrderbookAsset(from.symbol), getVerifiedEthereumOrderbookAsset(to.symbol),
+        getActiveEthereumOrderbookPairs(publicClient),
+        getDeployedOrderbookEscrowConfig(publicClient),
+        getEvmOrderbookEscrowConfig(publicClient),
+        verifyEthereumMainnetRpc(publicClient),
+        getVerifiedEthereumOrderbookAsset(from.symbol, publicClient),
+        getVerifiedEthereumOrderbookAsset(to.symbol, publicClient),
       ]);
       const forward = `${from.symbol}/${to.symbol}`;
       const reverse = `${to.symbol}/${from.symbol}`;
@@ -119,7 +129,7 @@ router.post("/trading/routes", limiter, async (req, res) => {
     }
     if (sameChain && from.id === "eip155:1/slip44:60" && wallet && chainId === 1) {
       try {
-        const quote = await quoteNativeEthereumAmm(publicClient() as AmmReadClient, {
+        const quote = await quoteNativeEthereumAmm(publicClient as AmmReadClient, {
           from, to, amountInAtomic: input.amountInAtomic, recipient: wallet, slippageBps,
         });
         routes.push({ id: "same-chain-amm", kind: "same-chain-market", eligible: true,

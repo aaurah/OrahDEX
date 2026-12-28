@@ -32,8 +32,17 @@ test("R17-3 QuickNode firm-quote route is hard-disabled, no upstream quote fetch
 });
 
 test("R17-3 RPC proxy allows reads, refuses relay/signing/debug/batch abuse", () => {
-  for (const method of ["eth_getBalance", "eth_call", "eth_blockNumber", "eth_getTransactionReceipt", "eth_chainId"]) {
-    assert.equal(rpcProxyDecision("1", { jsonrpc: "2.0", id: 1, method, params: [] }).allowed, true, method);
+  // RPC-07: reads are allowed with method-specific valid params.
+  const addr = "0x0000000000000000000000000000000000000001";
+  const hash = `0x${"ab".repeat(32)}`;
+  for (const [method, params] of [
+    ["eth_getBalance", [addr, "latest"]],
+    ["eth_call", [{ to: addr, data: "0x" }, "latest"]],
+    ["eth_blockNumber", []],
+    ["eth_getTransactionReceipt", [hash]],
+    ["eth_chainId", []],
+  ]) {
+    assert.equal(rpcProxyDecision("1", { jsonrpc: "2.0", id: 1, method, params }).allowed, true, method);
   }
   for (const method of [
     "eth_sendRawTransaction", "eth_sendTransaction", "eth_sign", "eth_signTransaction",
@@ -53,8 +62,8 @@ test("R17-3 RPC proxy allows reads, refuses relay/signing/debug/batch abuse", ()
   assert.equal(rpcProxyDecision("1", { params: [] }).allowed, false);
   assert.equal(rpcProxyDecision("1", null).allowed, false);
   // Solana: reads/simulate allowed, send/airdrop refused.
-  assert.equal(rpcProxyDecision("solana", { jsonrpc: "2.0", id: 1, method: "getBalance", params: [] }).allowed, true);
-  assert.equal(rpcProxyDecision("solana", { jsonrpc: "2.0", id: 1, method: "simulateTransaction", params: [] }).allowed, true);
+  assert.equal(rpcProxyDecision("solana", { jsonrpc: "2.0", id: 1, method: "getBalance", params: ["11111111111111111111111111111111"] }).allowed, true);
+  assert.equal(rpcProxyDecision("solana", { jsonrpc: "2.0", id: 1, method: "simulateTransaction", params: ["aGVsbG8="] }).allowed, true);
   assert.equal(rpcProxyDecision("solana", { jsonrpc: "2.0", id: 1, method: "sendTransaction", params: [] }).allowed, false);
   assert.equal(rpcProxyDecision("solana", { jsonrpc: "2.0", id: 1, method: "requestAirdrop", params: [] }).allowed, false);
   assert.equal(rpcProxyDecision("solana", { jsonrpc: "2.0", id: 1, method: "eth_getBalance", params: [] }).allowed, false);

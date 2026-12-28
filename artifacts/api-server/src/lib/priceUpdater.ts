@@ -433,6 +433,14 @@ interface CoinGeckoPrice {
   has24hChange?: boolean;
   has24hVolume?: boolean;
   hasMarketCap?: boolean;
+  // CT-11 provenance: when/where this price was actually observed.
+  // Cached entries keep their original observedAt; nominal peg/fallback
+  // values are nominal+not observed, never dressed as fresh market data.
+  observedAt?: number | null;
+  source?: string;
+  nominal?: boolean;
+  observed?: boolean;
+  derivedFromNominalQuote?: boolean;
 }
 
 /* ── CoinGecko free-tier batch price fetch ─────────────────────────────────
@@ -558,6 +566,7 @@ export async function fetchCoinGeckoPrices(): Promise<Record<string, CoinGeckoPr
   const idToSym: Record<string, string> = {};
   for (const [sym, id] of Object.entries(coinIds)) idToSym[id] = sym;
 
+  const observedAt = Date.now();
   const out: Record<string, CoinGeckoPrice> = {};
   for (const [id, v] of Object.entries(data)) {
     const sym = idToSym[id];
@@ -571,11 +580,12 @@ export async function fetchCoinGeckoPrices(): Promise<Record<string, CoinGeckoPr
       has24hChange:   v.usd_24h_change !== null && v.usd_24h_change !== undefined,
       has24hVolume:   v.usd_24h_vol !== null && v.usd_24h_vol !== undefined,
       hasMarketCap:   v.usd_market_cap !== null && v.usd_market_cap !== undefined && v.usd_market_cap > 0,
+      observedAt, source: "coingecko", nominal: false, observed: true,
     };
     if (cap > 0) cgMarketCapCache.set(sym, cap);
   }
   _cgCache = out;
-  _cgCacheTs = Date.now();
+  _cgCacheTs = observedAt;
   return out;
 }
 
@@ -624,6 +634,14 @@ async function getGateSpotTickers(): Promise<GateSpotTicker[]> {
   return _gateTickerPending;
 }
 
+/** Gate pair prices with observation provenance (CT-11). */
+export async function fetchGatePairPricesWithMeta(): Promise<{
+  prices: Record<string, number>; observedAt: number | null; source: string;
+}> {
+  const prices = await fetchGatePairPrices();
+  return { prices, observedAt: _gateTickerCacheTs || null, source: "gate" };
+}
+
 export async function fetchGatePairPrices(): Promise<Record<string, number>> {
   const tickers = await getGateSpotTickers();
   const pairPrices: Record<string, number> = {};
@@ -652,6 +670,9 @@ export async function fetchGateSpotPrices(): Promise<Record<string, CoinGeckoPri
         USDT: 1, USDC: 1, DAI: 1, TUSD: 1, BUSD: 1, FDUSD: 1, USDD: 1,
       };
       const prices: Record<string, CoinGeckoPrice> = {};
+      // CT-11: observation time is when tickers were fetched; reusing the
+      // ticker cache must not mint a fresh timestamp for old prices.
+      const observedAt = _gateTickerCacheTs || Date.now();
       const quoteUsd: Record<string, number> = { ...stableQuotes };
       const ordered = tickers
         .filter((ticker) => typeof ticker.currency_pair === "string" && Number(ticker.last) > 0)
@@ -672,6 +693,9 @@ export async function fetchGateSpotPrices(): Promise<Record<string, CoinGeckoPri
           usd_24h_change: Number(ticker.change_percentage || 0),
           usd_24h_vol: volumeUsd,
           usd_market_cap: 0,
+          observedAt, source: "gate", nominal: false, observed: true,
+          // Ticker is observed; USD conversion used the nominal stable peg.
+          derivedFromNominalQuote: true,
         };
         quoteUsd[base] = usd;
       }
@@ -689,13 +713,14 @@ export async function fetchGateSpotPrices(): Promise<Record<string, CoinGeckoPri
             usd_24h_change: Number(ticker.change_percentage || 0),
             usd_24h_vol: volumeUsd,
             usd_market_cap: 0,
+            observedAt, source: "gate", nominal: false, observed: true,
           };
           quoteUsd[base] = usd;
         }
       }
 
       _gatePriceCache = prices;
-      _gatePriceCacheTs = Date.now();
+      _gatePriceCacheTs = observedAt;
       return prices;
     } catch (err) {
       if (Object.keys(_gatePriceCache).length && Date.now() - _gatePriceCacheTs < 10 * 60_000) {
@@ -783,6 +808,8 @@ async function fetchSovereignPrices(): Promise<Record<string, CoinGeckoPrice>> {
           usd_24h_change: parseFloat(t.priceChangePercent),
           usd_24h_vol:    parseFloat(t.quoteVolume),
           usd_market_cap: 0,
+          observedAt: Date.now(), source: "binance", nominal: false, observed: true,
+          derivedFromNominalQuote: true,
         };
       }
       logger.debug({ count: Object.keys(out).length }, "Binance prices loaded");
@@ -851,6 +878,7 @@ async function fetchSovereignPrices(): Promise<Record<string, CoinGeckoPrice>> {
           usd_24h_change: out["BSV"]?.usd_24h_change ?? 0,
           usd_24h_vol:    out["BSV"]?.usd_24h_vol ?? rate * 100_000,
           usd_market_cap: 0,
+          observedAt: Date.now(), source: "whatsonchain", nominal: false, observed: true,
         };
         logger.debug({ bsvUsd: rate }, "BSV price from WhatsOnChain");
       }
@@ -866,6 +894,8 @@ async function fetchSovereignPrices(): Promise<Record<string, CoinGeckoPrice>> {
       usd_24h_change: 0,
       usd_24h_vol:    _lastKnownBsvUsd * 100_000,
       usd_market_cap: 0,
+      // Last-known/fallback value: no observation time, not fresh.
+      observedAt: null, source: "bsv-last-known-fallback", nominal: true, observed: false,
     };
     logger.debug({ bsvUsd: _lastKnownBsvUsd }, "BSV price: using last-known-good");
   }
@@ -912,6 +942,9 @@ async function fetchSovereignPrices(): Promise<Record<string, CoinGeckoPrice>> {
           usd_24h_change: 0,
           usd_24h_vol:    parseFloat(trade.total),
           usd_market_cap: 0,
+          observedAt: trade.timestamp ? new Date(trade.timestamp).getTime() : null,
+          source: "orahdex-last-trade", nominal: false, observed: true,
+          derivedFromNominalQuote: true,
         };
       }
       // If coin has FALLBACK_PRICES but Binance is down, skip VAMM price —
@@ -945,6 +978,8 @@ async function fetchSovereignPrices(): Promise<Record<string, CoinGeckoPrice>> {
         usd_24h_change: simulateDailyChange(sym),
         usd_24h_vol: usd * 500_000,
         usd_market_cap: 0,
+        // CT-11: static fallback is nominal reference data, not observed.
+        observedAt: null, source: "static-fallback", nominal: true, observed: false,
       };
     }
   }

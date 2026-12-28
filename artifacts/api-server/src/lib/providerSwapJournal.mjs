@@ -17,6 +17,8 @@ import {
   validateProviderSwapEnvelope,
   validateProviderSwapRequest,
   recoverProviderSwapIntent,
+  providerAssetIdentityString,
+  isProviderSwapExposureState,
 } from "./providerSwapExecution.mjs";
 
 export const PROVIDER_SWAP_DISCLOSURE =
@@ -81,6 +83,10 @@ export function journalRowToIntent(row) {
     depositExtraId: row.depositExtraId ?? null,
     providerError: row.providerError ?? null,
     ownerWallet: row.ownerWallet ?? null,
+    // PS-R07: identity is deterministic from venue+coin+network, so the
+    // journal row re-derives the exact signed asset binding on recovery.
+    assetFrom: providerAssetIdentityString(row.venue, row.coinFrom, row.networkFrom),
+    assetTo: providerAssetIdentityString(row.venue, row.coinTo, row.networkTo),
     amountUsd: num(row.amountUsd),
     createdAt: isoMs(row.createdAt),
     updatedAt: isoMs(row.updatedAt),
@@ -118,11 +124,13 @@ export function createJournalProviderSwapStore(executor) {
         const existing = await executor.selectByKey(row.idempotencyKey);
         if (existing) return { inserted: false, reason: "duplicate" };
         if (cap.maxDailyUsd != null) {
-          let outstanding = 0;
+          let outstanding = 0, used = 0;
           for (const r of reservedRows.values()) {
-            if (r.owner === owner && ["pending_submission", "unknown_submission"].includes(r.state)) outstanding += r.amountUsd;
+            if (r.owner !== owner) continue;
+            // PS-R09: created-but-unsettled exposure retained till terminal.
+            if (isProviderSwapExposureState(r.state)) outstanding += r.amountUsd;
+            if (r.state !== "failed_definite" && r.createdAt >= cap.now - 24 * 60 * 60 * 1000) used += r.amountUsd;
           }
-          const used = reservedByOwner.get(owner) ?? 0;
           if (used + Number(cap.amountUsd ?? 0) > Number(cap.maxDailyUsd)
               || outstanding + Number(cap.amountUsd ?? 0) > Number(cap.maxDailyUsd)) {
             return { inserted: false, reason: "daily_cap" };
@@ -131,7 +139,7 @@ export function createJournalProviderSwapStore(executor) {
         const inserted = await executor.insert(row);
         if (!inserted) return { inserted: false, reason: "duplicate" };
         reservedByOwner.set(owner, (reservedByOwner.get(owner) ?? 0) + Number(cap.amountUsd ?? 0));
-        reservedRows.set(row.idempotencyKey, { owner, amountUsd: Number(cap.amountUsd ?? 0), state: "pending_submission" });
+        reservedRows.set(row.idempotencyKey, { owner, amountUsd: Number(cap.amountUsd ?? 0), state: "pending_submission", createdAt: cap.now });
         return { inserted: true };
       };
       const prev = ownerChains.get(owner) ?? Promise.resolve();
@@ -196,6 +204,7 @@ export function createProviderSwapAdapters(clients) {
           from: value.coinFrom, to: value.coinTo, amount: value.amount,
           address: value.recipient, refundAddress: value.refundAddress,
           networkFrom: value.networkFrom, networkTo: value.networkTo,
+          assetFrom: value.assetFrom ?? null, assetTo: value.assetTo ?? null,
           rateId: value.rateId ?? null, rateType: value.rateType ?? null,
           minReceived: value.minReceived ?? null,
           estimatedOutput: value.estimatedOutput ?? null,
@@ -233,12 +242,24 @@ export async function executeProviderSwapIntent({ gate, gateProvider, store, ada
   // retry never depends on a fresh quote or remaining daily capacity.
   const recovered = await recoverProviderSwapIntent({ store, value: validated.value });
   if (recovered) return { ...recovered, disclosure: PROVIDER_SWAP_DISCLOSURE };
-  // F5 envelope before quote/journal/provider: allowlist + caps (daily sum
-  // supplied by caller from journal; amountUsd server-valued by caller).
-  const envCheck = validateProviderSwapEnvelope({
-    value: validated.value, amountUsd: envelope?.amountUsd,
-    dailyUsdUsed: envelope?.dailyUsdUsed ?? 0, env: envelope?.env ?? {},
+  // F5 envelope before quote/journal/provider: allowlist + caps. PS-R08:
+  // USD valuation is fetched only after allowlist/route checks inside the
+  // envelope validator's inputs are known, from a fresh identity-bound
+  // observed price; a caller-supplied amountUsd is never trusted.
+  let valuation = envelope?.valuation ?? null;
+  let envCheck = validateProviderSwapEnvelope({
+    value: validated.value, valuation,
+    dailyUsdUsed: envelope?.dailyUsdUsed ?? 0, env: envelope?.env ?? {}, now,
   });
+  if (!envCheck.ok && envCheck.code === "PROVIDER_SWAP_USD_VALUATION_UNAVAILABLE"
+      && !valuation && typeof envelope?.valuationProvider === "function") {
+    try { valuation = await envelope.valuationProvider(validated.value); }
+    catch { valuation = null; }
+    envCheck = validateProviderSwapEnvelope({
+      value: validated.value, valuation,
+      dailyUsdUsed: envelope?.dailyUsdUsed ?? 0, env: envelope?.env ?? {}, now,
+    });
+  }
   if (!envCheck.ok) return { ...envCheck, status: 403, intent: null, disclosure: PROVIDER_SWAP_DISCLOSURE };
   // F3 fresh server re-quote; client quote fields never used.
   let quote;

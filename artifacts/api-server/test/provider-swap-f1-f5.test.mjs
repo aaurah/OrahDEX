@@ -19,14 +19,14 @@ const base = {
   venue: "simpleswap", coinFrom: "ETH", networkFrom: "ETH",
   coinTo: "USDT", networkTo: "ERC20", amount: 0.01,
   recipient: EVM, refundAddress: EVM2, ownerWallet: OWNER,
-  idempotencyKey: "f1f5-key-1234567890",
+  idempotencyKey: "f1f5-key-1234567890", minReceived: 29,
   // Client-fabricated quote must be ignored (F3).
   quote: { estimatedOutput: 999999, minAmount: 0, maxAmount: 999, expiresAt: NOW + 99999999 },
 };
 const serverQuote = async () => ({
   estimatedOutput: 30, minAmount: 0.001, maxAmount: 1, rateId: "rate-1", rateType: "fixed", expiresAt: NOW + 60_000,
 });
-const envelope = { amountUsd: 20, dailyUsdUsed: 0, env: { PROVIDER_SWAP_WALLET_ALLOWLIST: OWNER, PROVIDER_SWAP_ROUTE_ALLOWLIST: "simpleswap:ETH/ETH>USDT/ERC20" } };
+const envelope = { valuation: { assetIdentity: "simpleswap|ETH|ETH|1|-|18|eth|-", priceId: "ethereum", priceUsd: 2000, observedAt: NOW, source: "coingecko:ethereum", nominal: false }, dailyUsdUsed: 0, env: { PROVIDER_SWAP_WALLET_ALLOWLIST: OWNER, PROVIDER_SWAP_ROUTE_ALLOWLIST: "simpleswap:ETH/ETH>USDT/ERC20" } };
 const openGate = { allowed: true };
 
 function fakeExecutor() {
@@ -103,12 +103,12 @@ test("F4 SimpleSwap-only (LetsExchange closed), memo coins excluded, extra-id re
 
 test("F5 envelope: allowlist, pair, order+daily caps, owner-namespaced keys", async () => {
   const v = validateProviderSwapRequest(base, NOW).value;
-  assert.equal(validateProviderSwapEnvelope({ value: v, amountUsd: 20, env: {} }).ok, false);
-  assert.equal(validateProviderSwapEnvelope({ value: v, amountUsd: 26, env: envelope.env }).code,
+  assert.equal(validateProviderSwapEnvelope({ value: v, valuation: { assetIdentity: "simpleswap|ETH|ETH|1|-|18|eth|-", priceId: "ethereum", priceUsd: 2000, observedAt: NOW, source: "coingecko:ethereum", nominal: false }, env: {}, now: NOW }).ok, false);
+  assert.equal(validateProviderSwapEnvelope({ value: v, valuation: { assetIdentity: "simpleswap|ETH|ETH|1|-|18|eth|-", priceId: "ethereum", priceUsd: 2600, observedAt: NOW, source: "coingecko:ethereum", nominal: false }, env: envelope.env, now: NOW }).code,
     "PROVIDER_SWAP_ORDER_CAP_EXCEEDED");
-  assert.equal(validateProviderSwapEnvelope({ value: v, amountUsd: 20, dailyUsdUsed: 40, env: envelope.env }).code,
+  assert.equal(validateProviderSwapEnvelope({ value: v, valuation: { assetIdentity: "simpleswap|ETH|ETH|1|-|18|eth|-", priceId: "ethereum", priceUsd: 2000, observedAt: NOW, source: "coingecko:ethereum", nominal: false }, dailyUsdUsed: 40, env: envelope.env, now: NOW }).code,
     "PROVIDER_SWAP_DAILY_CAP_EXCEEDED");
-  assert.equal(validateProviderSwapEnvelope({ value: { ...v, coinTo: "BTC" }, amountUsd: 20, env: envelope.env }).code,
+  assert.equal(validateProviderSwapEnvelope({ value: { ...v, coinTo: "BTC" }, valuation: { assetIdentity: "simpleswap|ETH|ETH|1|-|18|eth|-", priceId: "ethereum", priceUsd: 2000, observedAt: NOW, source: "coingecko:ethereum", nominal: false }, env: envelope.env, now: NOW }).code,
     "PROVIDER_SWAP_PAIR_NOT_ALLOWLISTED");
   // Same client key, different owner: separate intent, no read-back.
   const executor = fakeExecutor(); const store = createJournalProviderSwapStore(executor);
@@ -116,7 +116,7 @@ test("F5 envelope: allowlist, pair, order+daily caps, owner-namespaced keys", as
   await run({ store, adapters });
   const other = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
   const r2 = await run({ store, adapters, request: { ...base, ownerWallet: other },
-    envelope: { amountUsd: 20, env: { PROVIDER_SWAP_WALLET_ALLOWLIST: `${OWNER},${other}`, PROVIDER_SWAP_ROUTE_ALLOWLIST: "simpleswap:ETH/ETH>USDT/ERC20" } } });
+    envelope: { valuation: { assetIdentity: "simpleswap|ETH|ETH|1|-|18|eth|-", priceId: "ethereum", priceUsd: 2000, observedAt: NOW, source: "coingecko:ethereum", nominal: false }, env: { PROVIDER_SWAP_WALLET_ALLOWLIST: `${OWNER},${other}`, PROVIDER_SWAP_ROUTE_ALLOWLIST: "simpleswap:ETH/ETH>USDT/ERC20" } } });
   assert.equal(r2.status, 201); assert.equal(executor.rows.size, 2);
   const st = await providerSwapIntentStatus({ store, adapters,
     idempotencyKey: base.idempotencyKey, providerId: "ss-1", ownerWallet: other });

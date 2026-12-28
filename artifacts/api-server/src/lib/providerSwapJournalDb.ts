@@ -15,7 +15,7 @@ import {
   type ProviderSwapJournalRow,
 } from "./providerSwapJournal.mjs";
 import { createSsExchangePair, getSsExchange, quoteFromSSPair } from "./simpleswap.js";
-import { simpleSwapTicker, venueTicker, venueNetwork } from "./providerSwapExecution.mjs";
+import { simpleSwapTicker, venueTicker, venueNetwork, providerAssetIdentity } from "./providerSwapExecution.mjs";
 import { createCNExchange, getCNExchange, quoteFromCN } from "./changenow.js";
 import { createChangellyExchange, getChangellyExchange, quoteFromChangelly } from "./changelly.js";
 
@@ -42,12 +42,12 @@ export const providerSwapJournalStore = createJournalProviderSwapStore({
       if (existing.length) return { inserted: false, reason: "duplicate" };
       if (cap.maxDailyUsd != null) {
         const since = new Date(cap.now - 24 * 60 * 60 * 1000);
-        // PS-R03: rolling daily cap AND outstanding unresolved cap
-        // (pending/unknown never age out until reconciled).
+        // PS-R03/PS-R09: rolling daily cap AND outstanding unsettled cap
+        // (pending/unknown/created never age out until terminal).
         const rows = await tx
           .select({
             total: sql<string>`coalesce(sum(${providerSwapIntentsTable.amountUsd}) filter (where ${providerSwapIntentsTable.createdAt} >= ${since} and ${providerSwapIntentsTable.state} <> 'failed_definite'), 0)`,
-            outstanding: sql<string>`coalesce(sum(${providerSwapIntentsTable.amountUsd}) filter (where ${providerSwapIntentsTable.state} in ('pending_submission','unknown_submission')), 0)`,
+            outstanding: sql<string>`coalesce(sum(${providerSwapIntentsTable.amountUsd}) filter (where ${providerSwapIntentsTable.state} not in ('failed_definite','terminal_settled','terminal_failed')), 0)`,
           })
           .from(providerSwapIntentsTable)
           .where(eq(providerSwapIntentsTable.ownerWallet, cap.ownerWallet));
@@ -198,15 +198,48 @@ export const quoteSimpleSwapForSwap = (value: {
   coinFrom: string; coinTo: string; networkFrom: string; networkTo: string; amount: number;
 }) => quoteProviderForSwap({ venue: "simpleswap", ...value });
 
-/** F5 aggregate: max(rolling 24h, outstanding unresolved) — PS-R03. */
+/** F5 aggregate: max(rolling 24h, outstanding unsettled) — PS-R03/PS-R09. */
 export async function providerSwapDailyUsdUsed(ownerWallet: string): Promise<number> {
   const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
   const rows = await db
     .select({
       total: sql<string>`coalesce(sum(${providerSwapIntentsTable.amountUsd}) filter (where ${providerSwapIntentsTable.createdAt} >= ${since} and ${providerSwapIntentsTable.state} <> 'failed_definite'), 0)`,
-      outstanding: sql<string>`coalesce(sum(${providerSwapIntentsTable.amountUsd}) filter (where ${providerSwapIntentsTable.state} in ('pending_submission','unknown_submission')), 0)`,
+      outstanding: sql<string>`coalesce(sum(${providerSwapIntentsTable.amountUsd}) filter (where ${providerSwapIntentsTable.state} not in ('failed_definite','terminal_settled','terminal_failed')), 0)`,
     })
     .from(providerSwapIntentsTable)
     .where(eq(providerSwapIntentsTable.ownerWallet, ownerWallet.toLowerCase()));
   return Math.max(Number(rows[0]?.total ?? 0), Number(rows[0]?.outstanding ?? 0));
+}
+
+/**
+ * PS-R08: fresh identity-bound observed USD price for the exact signed
+ * asset. No cache, no nominal stable peg, no symbol-only fallback: the
+ * CoinGecko id comes from the verified asset registry and the provider's
+ * own last_updated_at is the observation time. Any failure returns null
+ * and the envelope validator fails closed.
+ */
+export async function providerSwapUsdValuation(value: {
+  venue: string; coinFrom: string; networkFrom: string; assetFrom: string;
+}): Promise<{ assetIdentity: string; priceId: string; priceUsd: number;
+  observedAt: number; source: string; nominal: false } | null> {
+  const identity = providerAssetIdentity(value.venue, value.coinFrom, value.networkFrom);
+  if (!identity) return null;
+  try {
+    const apiKey = process.env.COINGECKO_API_KEY?.trim() || null;
+    const usePro = Boolean(apiKey && !apiKey.startsWith("CG-"));
+    const apiBase = usePro ? "https://pro-api.coingecko.com/api/v3" : "https://api.coingecko.com/api/v3";
+    const headers: Record<string, string> = { Accept: "application/json" };
+    if (apiKey) headers[apiKey.startsWith("CG-") ? "x-cg-demo-api-key" : "x-cg-pro-api-key"] = apiKey;
+    const url = `${apiBase}/simple/price?ids=${encodeURIComponent(identity.priceId)}`
+      + `&vs_currencies=usd&include_last_updated_at=true`;
+    const res = await fetch(url, { headers, signal: AbortSignal.timeout(8_000) });
+    if (!res.ok) return null;
+    const data = await res.json() as Record<string, { usd?: number; last_updated_at?: number }>;
+    const row = data?.[identity.priceId];
+    const priceUsd = Number(row?.usd);
+    const observedAt = Number(row?.last_updated_at) * 1000;
+    if (!(priceUsd > 0) || !Number.isFinite(observedAt) || observedAt <= 0) return null;
+    return { assetIdentity: value.assetFrom, priceId: identity.priceId,
+      priceUsd, observedAt, source: `coingecko:${identity.priceId}`, nominal: false };
+  } catch { return null; }
 }
