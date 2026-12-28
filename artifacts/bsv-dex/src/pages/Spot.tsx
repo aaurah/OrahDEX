@@ -397,14 +397,14 @@ export function SpotTrading() {
     "@context": "https://schema.org",
     "@type": "WebPage",
     "name": `${base}/${quote} Spot Trading on OrahDEX`,
-    "description": `Live ${base}/${quote} spot trading with real-time charts and order book`,
+    "description": rawSymbol === "A8-ETH" ? "Restricted A8/ETH orderbook pilot for allowlisted wallets with caps." : `${base}/${quote} market reference and orderbook information; trading availability varies by pair.`,
     "url": `https://orahdex.com/trade/${rawSymbol}`
   }), [base, quote, rawSymbol]);
 
   const priceSign = ticker.priceChangePercent >= 0 ? "▲" : "▼";
   useSEO({
     title: `${priceSign} ${formatPrice(ticker.lastPrice)} | ${base}/${quote}`,
-    description: `Trade ${base}/${quote} on OrahDEX spot market. Real-time price chart, order book, and depth data. Place limit, market, and stop orders instantly.`,
+    description: rawSymbol === "A8-ETH" ? "Restricted A8/ETH wallet-to-wallet orderbook pilot for allowlisted wallets with caps. Check readiness before placing an order." : `View ${base}/${quote} market reference, chart and orderbook information on OrahDEX. Trading availability varies by pair; only enabled pilot pairs can place orders.`,
     keywords: `${base} ${quote} trading, ${base} price, buy ${base}, sell ${base}, ${rawSymbol} spot, OrahDEX spot`,
     url: `/trade/${rawSymbol}`,
     jsonLd: seoJsonLd,

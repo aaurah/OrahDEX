@@ -1,5 +1,7 @@
 # Spot trading staged rollout runbook (Tranche 3B)
 
+> **Precedence:** Where historical rollout documentation conflicts with [spot-only readiness](spot-only-readiness.md), the stricter current security controls govern. No document independently authorises real-fund activation. Historical ledger deposit/withdrawal stages and provider-swap descriptions below are superseded unless re-approved against current readiness.
+
 Status at introduction: **trading stays OFF.** This document describes the
 flags and the only approved sequence for turning spot trading on. Nothing
 here authorises enabling anything by itself — each stage needs its own

@@ -469,7 +469,8 @@ export function ExchangePage() {
 
   useSEO({
     title: "Provider Quote Comparison — OrahDEX",
-    description: "Compare read-only provider quote samples without mixing them into native orderbook liquidity.",
+    description: "Compare provider swap quotes for verified pairs. Provider swap execution is gated; check live status before sending funds.",
+    url: "/exchange",
   });
 
   // ── Coins
