@@ -192,7 +192,7 @@ test("API middleware and all configured web servers share strict security header
   const scriptBlocks = [...html.matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/gi)]
     .filter(([, attributes]) => /application\/ld\+json/i.test(attributes))
     .map(([, , body]) => body);
-  assert.equal(scriptBlocks.length, 4);
+  assert.equal(scriptBlocks.length, 5);
   for (const body of scriptBlocks) {
     const digest = createHash("sha256").update(body).digest("base64");
     assert.ok(csp.includes(`'sha256-${digest}'`), "CSP must allow the exact static JSON-LD script hash");

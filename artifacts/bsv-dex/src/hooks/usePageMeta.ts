@@ -9,110 +9,37 @@ interface PageMeta {
 const S = " | OrahDEX";
 
 const STATIC: Record<string, PageMeta> = {
-  "/": {
-    title: "OrahDEX — Trade Means DEX | Spot, Futures & P2P Crypto Exchange",
-    description: "Multi-chain DEX: spot trading, perpetual futures, P2P markets, BSV on-chain settlement. 900+ markets across EVM, TRON and BSV networks.",
-  },
-  "/home": {
-    title: "OrahDEX — Trade Means DEX | Spot, Futures & P2P Crypto Exchange",
-    description: "Multi-chain DEX: spot trading, perpetual futures, P2P markets, BSV on-chain settlement. 900+ markets across EVM, TRON and BSV networks.",
-  },
-  "/markets": {
-    title: `Markets — Live Crypto Prices${S}`,
-    description: "Browse 900+ live crypto markets. Real-time prices, 24h volume, and charts for spot and futures pairs on OrahDEX.",
-  },
-  "/dex": {
-    title: `DEX Hub — Decentralized Exchange${S}`,
-    description: "All OrahDEX tools in one place: spot, futures, P2P, copy trading, liquidity pools, and cross-chain bridge.",
-  },
-  "/swap": {
-    title: `Swap & Bridge — Cross-Chain Tokens${S}`,
-    description: "Swap and bridge tokens across EVM chains, TRON, and BSV on OrahDEX. Best routes, lowest slippage.",
-  },
-  "/bridge": {
-    title: `Bridge — Cross-Chain Swap${S}`,
-    description: "Bridge crypto across EVM, TRON, and BSV networks on OrahDEX. Fast, non-custodial cross-chain swaps.",
-  },
-  "/p2p": {
-    title: `P2P — Peer-to-Peer Markets${S}`,
-    description: "Buy and sell crypto peer-to-peer on OrahDEX. Fiat on-ramp and off-ramp with 100+ payment methods.",
-  },
-  "/liquidity": {
-    title: `Liquidity — AMM Pools${S}`,
-    description: "Provide liquidity to OrahDEX AMM pools and earn fees. Genesis Liquidity Engine with BSV on-chain settlement.",
-  },
-  "/genesis": {
-    title: `Genesis Liquidity Engine${S}`,
-    description: "Bootstrap AMM pools on OrahDEX with BSV-backed liquidity and earn protocol fees. Genesis Liquidity Engine.",
-  },
-  "/copy": {
-    title: `Copy Trading — Follow Top Traders${S}`,
-    description: "Copy the best OrahDEX traders automatically. Set allocation, risk level, and start earning passively.",
-  },
-  "/staking": {
-    title: `Staking — Earn Passive Rewards${S}`,
-    description: "Stake crypto on OrahDEX and earn rewards. Flexible and locked staking options available.",
-  },
-  "/nft": {
-    title: `NFT Marketplace${S}`,
-    description: "Discover, buy, and sell NFTs on OrahDEX. Multi-chain NFT marketplace supporting EVM and BSV.",
-  },
-  "/prediction": {
-    title: `Prediction Markets${S}`,
-    description: "Trade prediction markets on OrahDEX. Bet on crypto price outcomes and earn from market movements.",
-  },
-  "/keeper": {
-    title: `Keeper Program — Fee Tiers & Rewards${S}`,
-    description: "Join the OrahDEX Keeper Program. Earn reduced trading fees and protocol rewards as a liquidity keeper.",
-  },
-  "/sovereign": {
-    title: `Sovereign Overview — OrahDEX Protocol${S}`,
-    description: "OrahDEX Sovereign: self-custodial, BSV-settled DEX protocol. Full chain sovereignty for traders.",
-  },
-  "/portfolio": {
-    title: `Portfolio — My Holdings${S}`,
-    description: "Track your crypto portfolio on OrahDEX. View balances, P&L, and full transaction history.",
-  },
-  "/wallet": {
-    title: `Wallet — My Crypto Assets${S}`,
-    description: "Manage your crypto wallet on OrahDEX. Deposit, withdraw, and view balances across EVM, TRON, and BSV.",
-  },
-  "/settings": {
-    title: `Account Settings${S}`,
-    description: "Manage your OrahDEX account: preferences, API keys, security, and notification settings.",
-  },
-  "/settings/api-keys": {
-    title: `API Keys${S}`,
-    description: "Manage your OrahDEX API keys for automated trading and third-party integrations.",
-  },
-  "/terms": {
-    title: `Terms of Service${S}`,
-    description: "OrahDEX Terms of Service. Read your rights and responsibilities when using the OrahDEX platform.",
-  },
-  "/privacy": {
-    title: `Privacy Policy${S}`,
-    description: "OrahDEX Privacy Policy: how we collect, use, and protect your personal data.",
-  },
-  "/whitepaper": {
-    title: `White Paper — OrahDEX Protocol${S}`,
-    description: "Read the OrahDEX technical white paper. Protocol design, BSV settlement, Genesis Liquidity Engine, and tokenomics.",
-  },
-  "/full-audit": {
-    title: `Full Project Audit${S}`,
-    description: "Static full-project audit of the OrahDEX codebase: 1 critical, 4 high, 5 medium and 6 low findings with evidence, impact and fixes across the API server, the contracts and CI.",
-  },
-  "/escrow-audit": {
-    title: `Trading Escrow & Balance Audit${S}`,
-    description: "Static audit of the OrahDEX trading escrow and trade balance: order funding, the internal ledger, per-fill settlement, the matching loop and the EVM escrow relayer.",
-  },
-  "/support": {
-    title: `Support Center${S}`,
-    description: "Get help with OrahDEX. Browse FAQs, submit a support ticket, or chat with the team.",
-  },
-  "/fees": {
-    title: `Fee Schedule${S}`,
-    description: "OrahDEX trading fees for spot, futures, and P2P. Keeper Program discounts and zero-fee tiers explained.",
-  },
+  "/": { title: "OrahDEX — Decentralised Wallet-to-Wallet Orderbook Exchange", description: "OrahDEX is a decentralised, non-custodial, wallet-to-wallet orderbook exchange in restricted pilot. Explore Markets, Trade, Exchange swap quotes, P2P, Futures reference and Predict; availability varies by feature." },
+  "/home": { title: "OrahDEX — Decentralised Wallet-to-Wallet Orderbook Exchange", description: "OrahDEX is a decentralised, non-custodial, wallet-to-wallet orderbook exchange in restricted pilot. Explore Markets, Trade, Exchange swap quotes, P2P, Futures reference and Predict; availability varies by feature." },
+  "/markets": { title: `Markets — Live Crypto Prices & Discovery${S}`, description: "Browse crypto prices, 24h change, volume and charts on OrahDEX. A listed market is discovery and price reference, not a promise the pair is executable today." },
+  "/exchange": { title: `Exchange — Swap Quote Comparison${S}`, description: "Compare instant swap quotes across providers for verified EVM pairs including ETH/USDT, ETH/USDC, ETH/DAI and WBTC/ETH. Provider swap execution is gated; check live status before sending funds." },
+  "/dex": { title: `DEX Hub — All OrahDEX Tabs${S}`, description: "All OrahDEX tabs in one place: Markets, Trade, Exchange, P2P, Futures reference, Predict, NFT, Staking and Liquidity. Availability varies by feature." },
+  "/explorer": { title: `Explorer — Blocks, Assets & Activity${S}`, description: "Explore chain activity, assets and settlement references linked from OrahDEX. Verify network and contract before sending any funds." },
+  "/swap": { title: `Swap — Quote Comparison${S}`, description: "Compare swap quotes for verified pairs on OrahDEX Exchange. Swap is instant-quote based and different from orderbook Trade; execution is gated until re-audit." },
+  "/bridge": { title: `Bridge — Availability & Routes${S}`, description: "Cross-chain route information on OrahDEX. Bridge execution availability varies; verify exact network, recipient and live status before sending funds." },
+  "/p2p": { title: `P2P Trading — Peer-to-Peer Markets${S}`, description: "Peer-to-peer market information and offers where available on OrahDEX. Verify counterparty, payment method, network and live status before sending funds." },
+  "/liquidity": { title: `Liquidity — Pools & Availability${S}`, description: "Liquidity pool information on OrahDEX. Providing liquidity carries risk and availability varies; read live pool status before depositing." },
+  "/genesis": { title: `Genesis Liquidity — Availability${S}`, description: "Genesis liquidity information on OrahDEX. Availability varies and liquidity provision carries risk; check live status before participating." },
+  "/copy": { title: `Copy Trading — Availability${S}`, description: "Copy-trading information on OrahDEX. Past performance does not guarantee future results and availability varies by feature." },
+  "/copy-trading": { title: `Copy Trading — Availability${S}`, description: "Copy-trading information on OrahDEX. Past performance does not guarantee future results and availability varies by feature." },
+  "/staking": { title: `Staking — Rewards & Availability${S}`, description: "Staking information on OrahDEX. Rewards are not guaranteed, lockups carry risk, and availability varies by asset." },
+  "/nft": { title: `NFT — Marketplace & Collections${S}`, description: "Discover NFT collections and marketplace activity on OrahDEX. Verify contract, network and ownership before buying." },
+  "/prediction": { title: `Predict — Prediction Markets${S}`, description: "Prediction market tab on OrahDEX. Availability varies, outcomes are uncertain, and you can lose funds; check live rules before participating." },
+  "/keeper": { title: `Keeper Program — Fees & Rewards${S}`, description: "OrahDEX Keeper Program information: fee tiers, rewards and eligibility where available." },
+  "/sovereign": { title: `Sovereign — Self-Custody Overview${S}`, description: "How OrahDEX approaches self-custody and wallet-to-wallet settlement. Your keys stay in your wallet; feature availability varies." },
+  "/status": { title: `Status — Live Feature Availability${S}`, description: "Live OrahDEX status: trading pilot, swap gating, deposits, withdrawals and service health. Check here before trading or sending funds." },
+  "/tutorials": { title: `Tutorials — Learn OrahDEX${S}`, description: "Guides for connecting a wallet, reading markets, orderbook Trade versus instant Swap, P2P safety and checking feature availability on OrahDEX." },
+  "/portfolio": { title: `Portfolio — My Holdings${S}`, description: "Track your OrahDEX portfolio, balances and history after connecting your wallet." },
+  "/wallet": { title: `Wallet — My Crypto Assets${S}`, description: "Manage connected wallet assets on OrahDEX. Deposits and withdrawals availability varies; check live status first." },
+  "/settings": { title: `Account Settings${S}`, description: "Manage your OrahDEX preferences, security and notification settings." },
+  "/settings/api-keys": { title: `API Keys${S}`, description: "Manage OrahDEX API keys for integrations. Never share secret keys." },
+  "/terms": { title: `Terms of Service${S}`, description: "OrahDEX Terms of Service: rights, responsibilities, risks and feature availability." },
+  "/privacy": { title: `Privacy Policy${S}`, description: "OrahDEX Privacy Policy: how data is collected, used and protected." },
+  "/whitepaper": { title: `White Paper — OrahDEX Protocol${S}`, description: "Read the OrahDEX white paper: wallet-to-wallet orderbook design, settlement, fees and roadmap. Live availability may differ from roadmap features." },
+  "/full-audit": { title: `Full Project Audit${S}`, description: "Static full-project audit of the OrahDEX codebase with findings, evidence, impact and fixes." },
+  "/escrow-audit": { title: `Trading Escrow & Balance Audit${S}`, description: "Static audit of OrahDEX trading escrow, order funding, matching and settlement." },
+  "/support": { title: `Support Center${S}`, description: "Get help with OrahDEX: wallet connection, Trade versus Swap, feature availability, fees and safety. Never share seed phrases or secret keys." },
+  "/fees": { title: `Fee Schedule${S}`, description: "OrahDEX fee schedule and how fees apply by feature. Check the live confirmation screen for the exact fee before approving any transaction." },
 };
 
 function setMetaTag(name: string, content: string) {
@@ -139,7 +66,7 @@ export function usePageMeta() {
       const pair = tradeMatch[1].replace(/-/g, "/");
       meta = {
         title: `${pair} Spot Trading${S}`,
-        description: `Trade ${pair} spot on OrahDEX. Live order book, depth chart, and instant BSV-settled execution.`,
+        description: pair === "A8/ETH" ? `Restricted A8/ETH wallet-to-wallet orderbook pilot on OrahDEX for allowlisted wallets with caps. Check readiness before placing an order.` : `View ${pair} market and orderbook information on OrahDEX. Trading availability varies by pair; only enabled pilot pairs can place orders.`,
       };
     } else if (futuresMatch) {
       const pair = futuresMatch[1].replace(/-PERP$/, "").replace(/-/g, "/");
@@ -159,5 +86,19 @@ export function usePageMeta() {
 
     document.title = meta.title;
     setMetaTag("description", meta.description);
+    const canonical = `https://orahdex.com${location === "/" ? "/" : location}`;
+    let link = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    if (!link) { link = document.createElement("link"); link.rel = "canonical"; document.head.appendChild(link); }
+    link.href = canonical;
+    const setProperty = (property: string, content: string) => {
+      let el = document.querySelector<HTMLMetaElement>(`meta[property="${property}"]`);
+      if (!el) { el = document.createElement("meta"); el.setAttribute("property", property); document.head.appendChild(el); }
+      el.setAttribute("content", content);
+    };
+    setProperty("og:title", meta.title);
+    setProperty("og:description", meta.description);
+    setProperty("og:url", canonical);
+    setMetaTag("twitter:title", meta.title);
+    setMetaTag("twitter:description", meta.description);
   }, [location]);
 }

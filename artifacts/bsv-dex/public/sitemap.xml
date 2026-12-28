@@ -5,7 +5,7 @@
   <!-- Home / Landing -->
   <url>
     <loc>https://orahdex.com/</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>always</changefreq>
     <priority>1.0</priority>
   </url>
@@ -13,7 +13,7 @@
   <!-- Markets overview -->
   <url>
     <loc>https://orahdex.com/markets</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>always</changefreq>
     <priority>0.9</priority>
   </url>
@@ -37,85 +37,85 @@
   <!-- Spot Trading — top pairs -->
   <url>
     <loc>https://orahdex.com/trade/BTC-USDT</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>always</changefreq>
     <priority>0.9</priority>
   </url>
   <url>
     <loc>https://orahdex.com/trade/ETH-USDT</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>always</changefreq>
     <priority>0.9</priority>
   </url>
   <url>
     <loc>https://orahdex.com/trade/BSV-USDT</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>always</changefreq>
     <priority>0.9</priority>
   </url>
   <url>
     <loc>https://orahdex.com/trade/BCH-USDT</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>always</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
     <loc>https://orahdex.com/trade/SOL-USDT</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>always</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
     <loc>https://orahdex.com/trade/BNB-USDT</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>always</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
     <loc>https://orahdex.com/trade/XRP-USDT</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>always</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
     <loc>https://orahdex.com/trade/DOGE-USDT</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>always</changefreq>
     <priority>0.7</priority>
   </url>
   <url>
     <loc>https://orahdex.com/trade/ADA-USDT</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>always</changefreq>
     <priority>0.7</priority>
   </url>
   <url>
     <loc>https://orahdex.com/trade/AVAX-USDT</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>always</changefreq>
     <priority>0.7</priority>
   </url>
   <url>
     <loc>https://orahdex.com/trade/MATIC-USDT</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>always</changefreq>
     <priority>0.7</priority>
   </url>
   <url>
     <loc>https://orahdex.com/trade/DOT-USDT</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>always</changefreq>
     <priority>0.7</priority>
   </url>
   <url>
     <loc>https://orahdex.com/trade/LINK-USDT</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>always</changefreq>
     <priority>0.7</priority>
   </url>
   <url>
     <loc>https://orahdex.com/trade/SUI-USDT</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>always</changefreq>
     <priority>0.7</priority>
   </url>
@@ -123,25 +123,25 @@
   <!-- Futures -->
   <url>
     <loc>https://orahdex.com/futures/BTC-USDT-PERP</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>always</changefreq>
     <priority>0.9</priority>
   </url>
   <url>
     <loc>https://orahdex.com/futures/ETH-USDT-PERP</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>always</changefreq>
     <priority>0.9</priority>
   </url>
   <url>
     <loc>https://orahdex.com/futures/BSV-USDT-PERP</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>always</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
     <loc>https://orahdex.com/futures/SOL-USDT-PERP</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>always</changefreq>
     <priority>0.8</priority>
   </url>
@@ -149,19 +149,19 @@
   <!-- Swap / Bridge / DEX -->
   <url>
     <loc>https://orahdex.com/swap</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>daily</changefreq>
     <priority>0.9</priority>
   </url>
   <url>
     <loc>https://orahdex.com/bridge</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>daily</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
     <loc>https://orahdex.com/dex</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>daily</changefreq>
     <priority>0.8</priority>
   </url>
@@ -169,7 +169,7 @@
   <!-- P2P -->
   <url>
     <loc>https://orahdex.com/p2p</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>hourly</changefreq>
     <priority>0.8</priority>
   </url>
@@ -177,7 +177,7 @@
   <!-- Copy Trading -->
   <url>
     <loc>https://orahdex.com/copy</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>daily</changefreq>
     <priority>0.8</priority>
   </url>
@@ -185,13 +185,13 @@
   <!-- Liquidity / Genesis -->
   <url>
     <loc>https://orahdex.com/liquidity</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>daily</changefreq>
     <priority>0.7</priority>
   </url>
   <url>
     <loc>https://orahdex.com/genesis</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.7</priority>
   </url>
@@ -199,7 +199,7 @@
   <!-- NFT -->
   <url>
     <loc>https://orahdex.com/nft</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>daily</changefreq>
     <priority>0.7</priority>
   </url>
@@ -207,7 +207,7 @@
   <!-- Prediction -->
   <url>
     <loc>https://orahdex.com/prediction</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>daily</changefreq>
     <priority>0.7</priority>
   </url>
@@ -215,7 +215,7 @@
   <!-- Staking -->
   <url>
     <loc>https://orahdex.com/staking</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.7</priority>
   </url>
@@ -223,7 +223,7 @@
   <!-- Keeper Program -->
   <url>
     <loc>https://orahdex.com/keeper</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.7</priority>
   </url>
@@ -231,7 +231,7 @@
   <!-- Revenue / Fees -->
   <url>
     <loc>https://orahdex.com/fees</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.6</priority>
   </url>
@@ -239,7 +239,7 @@
   <!-- Sovereign -->
   <url>
     <loc>https://orahdex.com/sovereign</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
   </url>
@@ -247,7 +247,7 @@
   <!-- Support -->
   <url>
     <loc>https://orahdex.com/support</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.6</priority>
   </url>
@@ -255,21 +255,57 @@
   <!-- Informational / Legal -->
   <url>
     <loc>https://orahdex.com/whitepaper</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
   </url>
   <url>
     <loc>https://orahdex.com/terms</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.4</priority>
   </url>
   <url>
     <loc>https://orahdex.com/privacy</loc>
-    <lastmod>2026-05-16</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.4</priority>
   </url>
 
+  <url>
+    <loc>https://orahdex.com/exchange</loc>
+    <lastmod>2026-12-29</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.9</priority>
+  </url>
+  <url>
+    <loc>https://orahdex.com/trade/A8-ETH</loc>
+    <lastmod>2026-12-29</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.9</priority>
+  </url>
+  <url>
+    <loc>https://orahdex.com/explorer</loc>
+    <lastmod>2026-12-29</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.7</priority>
+  </url>
+  <url>
+    <loc>https://orahdex.com/status</loc>
+    <lastmod>2026-12-29</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.7</priority>
+  </url>
+  <url>
+    <loc>https://orahdex.com/tutorials</loc>
+    <lastmod>2026-12-29</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.7</priority>
+  </url>
+  <url>
+    <loc>https://orahdex.com/copy-trading</loc>
+    <lastmod>2026-12-29</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.6</priority>
+  </url>
 </urlset>

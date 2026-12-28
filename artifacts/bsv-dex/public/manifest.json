@@ -2,7 +2,7 @@
   "id": "orahdex",
   "name": "OrahDEX — Trade Means DEX",
   "short_name": "OrahDEX",
-  "description": "Multi-chain DEX with spot trading, perpetual futures, P2P markets, and on-chain BSV settlement. 900+ markets across EVM, TRON and BSV networks.",
+  "description": "Decentralised wallet-to-wallet orderbook exchange in restricted pilot. Markets, Trade, Exchange swap quotes and more — availability varies by feature.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
@@ -17,10 +17,10 @@
   "screenshots": [],
   "shortcuts": [
     {
-      "name": "Trade BTC/USDT",
-      "short_name": "BTC/USDT",
-      "description": "Open Bitcoin spot trading",
-      "url": "/trade/BTC-USDT",
+      "name": "Trade A8/ETH Pilot",
+      "short_name": "A8/ETH",
+      "description": "Open restricted A8/ETH orderbook pilot",
+      "url": "/trade/A8-ETH",
       "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
     },
     {
@@ -40,7 +40,7 @@
     {
       "name": "BTC Futures",
       "short_name": "BTC Perp",
-      "description": "Bitcoin perpetual futures",
+      "description": "Bitcoin perpetual futures reference — execution disabled",
       "url": "/futures/BTC-USDT-PERP",
       "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
     }
