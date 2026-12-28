@@ -59,6 +59,10 @@ export const ordersTable = pgTable("orders", {
   index("orders_wallet_status_idx").on(t.walletAddress, t.status),
   index("orders_chain_status_idx").on(t.chainId, t.status),
   uniqueIndex("orders_wallet_nonce_uidx").on(sql`lower(${t.walletAddress})`, t.nonce),
+  // R24-A1: one escrow lock funds exactly one order row, atomically.
+  uniqueIndex("orders_evm_funding_ref_uidx")
+    .on(sql`lower(${t.fundingRef})`)
+    .where(sql`${t.fundingRef} LIKE 'evm-order:%'`),
 ]);
 
 export const insertOrderSchema = createInsertSchema(ordersTable).omit({ createdAt: true, updatedAt: true });

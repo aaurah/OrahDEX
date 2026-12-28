@@ -24,7 +24,14 @@ import { mainnet } from "viem/chains";
 import { privateKeyToAccount } from "viem/accounts";
 import { getTokenInfo, isNativeAsset } from "./tokenRegistry.js";
 import { BoundedMap } from "./boundedMap.js";
-import { serializedSettlementSubmission } from "./evmSettlementSubmission.js";
+import {
+  serializedSettlementSubmission, assertRelayerNonceClear,
+  recordSignedSettlement, markSettlementSubmission,
+} from "./evmSettlementSubmission.js";
+import {
+  validateSettlementBinding, assertPriorsNotUndercounted, broadcastAfterProof,
+} from "./escrowRelayerGuard.mjs";
+import { pool } from "@workspace/db";
 import { hasOrderbookRelayerGasReserve, checkOrderbookRelayerGasReserve } from "./evmOrderbookDiagnostics.js";
 
 const CHAIN_ID = 1;
@@ -1040,6 +1047,9 @@ export interface SettlementPolicyContext {
   symbol: string;
   buyerAddress: string;
   sellerAddress: string;
+  /** DB order ids of both legs; aggregate priors are re-read excluding them. */
+  buyerOrderId: string;
+  sellerOrderId: string;
   fillPrice: string;
   buyerPriorExecutedNotional: string;
   sellerPriorExecutedNotional: string;
@@ -1079,6 +1089,43 @@ function assertSettlementPolicy(params: {
   if (!plan.allowed || plan.capped) {
     throw new Error(plan.code ?? "Settlement exceeds execution/aggregate caps");
   }
+}
+
+/**
+ * ER-02 caps: re-read authoritative aggregate exposure inside the
+ * serialized submission (route exposure lock + settlement lock held), so
+ * supplied priors can never undercount recorded/in-flight fills.
+ */
+async function assertAuthoritativeAggregatePriors(ctx: SettlementPolicyContext): Promise<void> {
+  const quoteAsset = ctx.symbol.split("/")[1] ?? "";
+  const { rows } = await pool.query(
+    `SELECT
+       COALESCE(SUM(COALESCE(total, filled_quantity * price)) FILTER (WHERE LOWER(wallet_address) = LOWER($1)), 0)::text AS buyer,
+       COALESCE(SUM(COALESCE(total, filled_quantity * price)) FILTER (WHERE LOWER(wallet_address) = LOWER($2)), 0)::text AS seller,
+       COALESCE(SUM(COALESCE(total, filled_quantity * price)), 0)::text AS system,
+       COUNT(*) FILTER (WHERE total IS NULL AND price IS NULL AND LOWER(wallet_address) = LOWER($1))::text AS buyer_unknown,
+       COUNT(*) FILTER (WHERE total IS NULL AND price IS NULL AND LOWER(wallet_address) = LOWER($2))::text AS seller_unknown,
+       COUNT(*) FILTER (WHERE total IS NULL AND price IS NULL)::text AS system_unknown
+     FROM orders
+     WHERE (filled_quantity > 0
+            OR (status IN ('processing', 'settlement_pending') AND id <> $4 AND id <> $5))
+       AND UPPER(split_part(symbol, '/', 2)) = UPPER($3)`,
+    [ctx.buyerAddress, ctx.sellerAddress, quoteAsset, ctx.buyerOrderId, ctx.sellerOrderId],
+  );
+  const row = rows[0];
+  if (!row) throw new Error("Settlement aggregate exposure unavailable; failing closed");
+  assertPriorsNotUndercounted(
+    {
+      buyer: ctx.buyerAggregatePriorNotional,
+      seller: ctx.sellerAggregatePriorNotional,
+      system: ctx.systemAggregatePriorNotional,
+    },
+    {
+      buyer: Number(row.buyer_unknown) > 0 ? "unknown" : row.buyer,
+      seller: Number(row.seller_unknown) > 0 ? "unknown" : row.seller,
+      system: Number(row.system_unknown) > 0 ? "unknown" : row.system,
+    },
+  );
 }
 
 export async function settleEvmOrderFill(params: {
@@ -1131,6 +1178,38 @@ export async function settleEvmOrderFill(params: {
   const account = getRelayerAccount();
   const wallet = createWalletClient({ account, chain: mainnet, transport: http(getEthRpcUrl(), { timeout: 8_000, retryCount: 0 }) });
   const txHash = await serializedSettlementSubmission(async () => {
+    // ER-04: never allocate a nonce over an unknown prior submission.
+    await assertRelayerNonceClear({
+      relayerAddress: account.address,
+      chainPendingNonce: () => client.getTransactionCount({ address: account.address, blockTag: "pending" }),
+      txKnownOnChain: async (hash) => {
+        try { await client.getTransaction({ hash: hash as Hex }); return true; }
+        catch { return false; }
+      },
+    });
+    // ER-02: bind policy context to actual on-chain makers/tokens/limits
+    // and exact gross before signing; caps priors re-read authoritatively.
+    const [buyOrder, sellOrder] = await Promise.all([
+      client.readContract({ address: config.address, abi: ORDERBOOK_ESCROW_ABI, functionName: "orders", args: [params.buyOrderKey] }),
+      client.readContract({ address: config.address, abi: ORDERBOOK_ESCROW_ABI, functionName: "orders", args: [params.sellOrderKey] }),
+    ]);
+    const toState = (o: readonly unknown[]) => ({
+      maker: String(o[0]), baseToken: String(o[1]), quoteToken: String(o[2]),
+      remainingBaseAmount: BigInt(o[4] as bigint), remainingEscrowAmount: BigInt(o[5] as bigint),
+      limitPriceX18: BigInt(o[6] as bigint), expiresAt: Number(o[7]),
+      side: Number(o[8]), active: Boolean(o[9]),
+    });
+    validateSettlementBinding({
+      symbol: params.context.symbol, base: params.base, quote: params.quote,
+      buyerAddress: params.context.buyerAddress, sellerAddress: params.context.sellerAddress,
+      buyOrderKey: params.buyOrderKey, sellOrderKey: params.sellOrderKey,
+      baseTokenAddress: baseAsset.address, quoteTokenAddress: quoteAsset.address,
+      baseAmountRaw: baseAmount, grossQuoteAmountRaw: grossQuoteAmount,
+      fillPriceRaw: toUnits(params.context.fillPrice, 18),
+      buyOrder: toState(buyOrder), sellOrder: toState(sellOrder),
+      nowSeconds: Math.floor(Date.now() / 1000),
+    });
+    await assertAuthoritativeAggregatePriors(params.context);
     const request = await wallet.prepareTransactionRequest({
       account, to: config.address,
       data: encodeFunctionData({
@@ -1141,12 +1220,32 @@ export async function settleEvmOrderFill(params: {
     assertSettlementPolicy(params); // before signing
     const signed = await wallet.signTransaction(request);
     const expectedHash = keccak256(signed);
-    // A DB failure here prevents broadcast. A failure after this point retains
-    // both claims, even when the RPC's send response is lost.
-    assertSettlementPolicy(params); // before broadcast preparation
-    await retainProof(expectedHash);
-    const actualHash = await wallet.sendRawTransaction({ serializedTransaction: signed });
-    if (actualHash.toLowerCase() !== expectedHash.toLowerCase()) throw new Error("Unexpected settlement transaction hash");
+    if (request.nonce == null) throw new Error("Settlement nonce unavailable; refusing broadcast");
+    // Durable journal before proof/broadcast: a lost send response leaves
+    // an unknown outcome that blocks later nonce allocation (ER-04).
+    await recordSignedSettlement({
+      settlementId: params.settlementId, txHash: expectedHash,
+      relayerAddress: account.address, nonce: request.nonce,
+    });
+    let sendInvoked = false;
+    try {
+      // ER-01: final policy/kill recheck AFTER proof persistence, with no
+      // await between that check and invoking sendRawTransaction.
+      const actualHash = await broadcastAfterProof({
+        retainProof: () => retainProof(expectedHash),
+        assertPolicy: () => assertSettlementPolicy(params),
+        send: () => { sendInvoked = true; return wallet.sendRawTransaction({ serializedTransaction: signed }); },
+      });
+      if (actualHash.toLowerCase() !== expectedHash.toLowerCase()) throw new Error("Unexpected settlement transaction hash");
+    } catch (error) {
+      // Proof/policy abort before send = deliberate withhold; its nonce is
+      // never silently reused. A send error stays signed_unknown.
+      if (!sendInvoked) {
+        await markSettlementSubmission(params.settlementId, "withheld").catch(() => undefined);
+      }
+      throw error;
+    }
+    await markSettlementSubmission(params.settlementId, "submitted").catch(() => undefined);
     return expectedHash;
   });
   const receipt = await client.waitForTransactionReceipt({
@@ -1154,6 +1253,9 @@ export async function settleEvmOrderFill(params: {
     confirmations: Number(MIN_CONFIRMATIONS),
     timeout: 180_000,
   });
+  await markSettlementSubmission(
+    params.settlementId, receipt.status === "success" ? "confirmed" : "reverted",
+  ).catch(() => undefined);
   if (receipt.status !== "success") throw new Error("Atomic order settlement transaction reverted");
   const finalized = await getConfirmedEvmOrderSettlement(params.settlementId);
   if (!finalized) throw new Error("Ethereum settlement receipt is confirmed; indexed settlement event is pending");

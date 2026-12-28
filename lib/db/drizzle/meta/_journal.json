@@ -42,6 +42,13 @@
             "tag": "0006_support_ticket_access_token",
             "version": "7",
             "when": 1798489800000
+        },
+        {
+            "breakpoints": true,
+            "idx": 6,
+            "tag": "0007_escrow_relayer_nonce_funding",
+            "version": "7",
+            "when": 1798491600000
         }
     ],
     "version": "7"
