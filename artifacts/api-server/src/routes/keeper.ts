@@ -37,18 +37,38 @@ import {
 } from "../lib/htlcWatcher.js";
 import { computeKeeperReputation } from "../lib/keeperReputation.js";
 import { requireAdminToken } from "../middleware/adminAuth.js";
+import { requireSocialMutationAuth } from "../lib/socialMutationAuth.js";
 
 const router = Router();
+interface KeeperProfileInput {
+  walletAddress: string;
+  uri: string;
+  displayName: string;
+  avatarUrl: string;
+}
 
-// Valid roles as defined by the architecture document
-const VALID_ROLES = ["Trader", "LiquidityKeeper", "Relayer", "OracleKeeper"] as const;
-type KeeperRole = typeof VALID_ROLES[number];
+function parseKeeperProfile(value: unknown): KeeperProfileInput {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid profile body");
+  const body = value as Record<string, unknown>;
+  if (typeof body.walletAddress !== "string" || !/^0x[0-9a-fA-F]{40}$/.test(body.walletAddress.trim())) {
+    throw new Error("Invalid EVM wallet");
+  }
+  const cleanField = (field: unknown, maxLength: number): string => {
+    if (field == null) return "";
+    if (typeof field !== "string") throw new Error("Invalid profile field");
+    const cleaned = field.trim();
+    if (cleaned.length > maxLength) throw new Error("Profile field too long");
+    return cleaned;
+  };
+  return {
+    walletAddress: body.walletAddress.trim(),
+    uri: cleanField(body.uri, 2048),
+    displayName: cleanField(body.displayName, 40),
+    avatarUrl: cleanField(body.avatarUrl, 2048),
+  };
+}
 
-// ── Tier config (mirrors v1.ts but role-aware) ────────────────────────────────
-// Registered role bonuses stack on top of volume-based tier:
-//   LiquidityKeeper registered → +1 tier (because they commit capital)
-//   Relayer registered         → access to bridge fee earning
-//   OracleKeeper               → +1 tier (Phase 4 reserved, no-op now)
+// ── Volume-only tier config (mirrors v1.ts) ──────────────────────────────────
 const TIER_CONFIG = [
   { tier: 3 as const, name: "Archon"   as const, feeBps: 15, discountPct: 50, threshold: 500 },
   { tier: 2 as const, name: "Elder"    as const, feeBps: 20, discountPct: 33, threshold: 50  },
@@ -58,7 +78,6 @@ const TIER_CONFIG = [
 
 async function computeKeeperTier(
   address: string,
-  roles: string[],
 ): Promise<{ tier: 0|1|2|3; tierName: string; feeBps: number; discountPct: number }> {
   // Volume from filled orders
   let volumeBsv = 0;
@@ -77,11 +96,6 @@ async function computeKeeperTier(
     if (volumeBsv >= cfg.threshold) { tier = cfg.tier; break; }
   }
 
-  // Role bonus: LiquidityKeeper or OracleKeeper registered → +1 tier (capped at 3)
-  if ((roles.includes("LiquidityKeeper") || roles.includes("OracleKeeper")) && tier < 3) {
-    tier = (tier + 1) as 0|1|2|3;
-  }
-
   const cfg = TIER_CONFIG.find(c => c.tier === tier) ?? TIER_CONFIG[3];
   return { tier, tierName: cfg.name, feeBps: cfg.feeBps, discountPct: cfg.discountPct };
 }
@@ -89,37 +103,39 @@ async function computeKeeperTier(
 // ── POST /api/keeper/register ─────────────────────────────────────────────────
 router.post("/keeper/register", async (req, res) => {
   try {
-    const {
-      walletAddress,
-      uri = "",
-      roles = ["Trader"],
-      displayName = "",
-      avatarUrl = "",
-    } = req.body as {
-      walletAddress?: string;
-      uri?: string;
-      roles?: string[];
-      displayName?: string;
-      avatarUrl?: string;
-    };
-
-    if (!walletAddress || typeof walletAddress !== "string" || walletAddress.trim().length < 10) {
-      res.status(400).json({ error: "Valid walletAddress is required" });
+    const body = req.body && typeof req.body === "object" ? req.body as Record<string, unknown> : {};
+    if (["roles", "tier", "feeBps", "discountPct", "active"].some((key) =>
+      Object.prototype.hasOwnProperty.call(body, key))) {
+      res.status(400).json({ error: "Keeper roles and fee tiers are assigned by OrahDEX." });
       return;
     }
 
-    const addr = walletAddress.trim().toLowerCase();
+    let profile: KeeperProfileInput;
+    try {
+      profile = parseKeeperProfile(body);
+    } catch {
+      res.status(400).json({ error: "Keeper profile fields are invalid or too long." });
+      return;
+    }
 
-    // Validate roles
-    const validatedRoles = roles.filter(r => VALID_ROLES.includes(r as KeeperRole));
-    if (validatedRoles.length === 0) validatedRoles.push("Trader");
+    const { walletAddress, uri, displayName, avatarUrl } = profile;
+    const addr = walletAddress.trim().toLowerCase();
+    const context = {
+      purpose: "keeper-register",
+      walletAddress: addr,
+      uri,
+      displayName,
+      avatarUrl,
+    };
+    requireSocialMutationAuth(req, res, addr, "post", context);
+    if (res.headersSent) return;
 
     const [keeper] = await db.insert(keepersTable).values({
       walletAddress: addr,
-      uri:           uri.trim(),
-      roles:         validatedRoles,
-      displayName:   displayName.trim(),
-      avatarUrl:     avatarUrl.trim(),
+      uri,
+      roles:         ["Trader"],
+      displayName,
+      avatarUrl,
       active:        true,
       registeredAt:  new Date(),
       updatedAt:     new Date(),
@@ -127,24 +143,23 @@ router.post("/keeper/register", async (req, res) => {
     .onConflictDoUpdate({
       target: keepersTable.walletAddress,
       set: {
-        uri:         uri.trim(),
-        roles:       validatedRoles,
-        displayName: displayName.trim(),
-        avatarUrl:   avatarUrl.trim(),
-        active:      true,
+        uri,
+        displayName,
+        avatarUrl,
         updatedAt:   new Date(),
       },
     })
     .returning();
 
-    const tierInfo = await computeKeeperTier(addr, validatedRoles);
+    const roles = Array.isArray(keeper?.roles) ? keeper.roles as string[] : [];
+    const tierInfo = await computeKeeperTier(addr);
 
-    logger.info({ addr, roles: validatedRoles, tier: tierInfo.tier }, "Keeper registered");
+    logger.info({ addr, tier: tierInfo.tier }, "Keeper profile updated");
 
     res.json({
       success:      true,
       walletAddress: addr,
-      roles:        validatedRoles,
+      roles,
       ...tierInfo,
       displayName:  keeper.displayName,
       avatarUrl:    keeper.avatarUrl,
@@ -212,8 +227,7 @@ router.get("/keeper/:address", async (req, res) => {
     const [keeper] = await db.select().from(keepersTable)
       .where(eq(keepersTable.walletAddress, addr));
 
-    const roles = (keeper?.active ? keeper.roles : []) as string[];
-    const tierInfo = await computeKeeperTier(addr, roles);
+    const tierInfo = await computeKeeperTier(addr);
 
     // LP position count
     let lpCount = 0;
@@ -290,7 +304,6 @@ router.get("/keepers", async (req, res) => {
       filtered.map(async k => {
         const tierInfo = await computeKeeperTier(
           k.walletAddress,
-          k.roles as string[],
         );
         return {
           walletAddress: k.walletAddress,

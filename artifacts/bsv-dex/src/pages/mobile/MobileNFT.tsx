@@ -2840,6 +2840,7 @@ function dmChannelFor(a: string, b: string): string {
 function DmSheet({ me, peer, peerName, peerAvatar, onClose }: {
   me: string; peer: string; peerName: string; peerAvatar?: string; onClose: () => void;
 }) {
+  const { provider } = useWalletStore();
   const channel = useMemo(() => dmChannelFor(me, peer), [me, peer]);
   const [messages, setMessages] = useState<ChatMsg[]>([]);
   const [decrypted, setDecrypted] = useState<Record<string, string>>({});
@@ -2892,16 +2893,31 @@ function DmSheet({ me, peer, peerName, peerAvatar, onClose }: {
     setSending(true);
     setError("");
     try {
-      const displayName = `${me.slice(0, 6)}…${me.slice(-4)}`;
       const encrypted = await encryptMessage(cryptoKeyRef.current, txt);
+      const context = {
+        purpose: "chat-message",
+        wallet: me.toLowerCase(),
+        channel,
+        text: encrypted,
+        replyTo: null,
+      };
+      const proof = await signSocialMutation({
+        apiBase: API,
+        sign: (signerAddress, message) => signWalletMessage(signerAddress, provider ?? undefined, message),
+      }, {
+        address: me,
+        action: "comment",
+        context,
+        actionLabel: "Sending a direct message",
+      });
       const res = await fetch(`${API}/chat/channels/${encodeURIComponent(channel)}/messages`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: encrypted, wallet: me, displayName, role: "trader" }),
+        body: JSON.stringify({ text: encrypted, wallet: me, ...proof }),
       });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) setError(d.error ?? "Failed to send");
-    } catch { setError("Network error"); }
+    } catch (err: any) { setError(err?.message ?? "Network error"); }
     finally { setSending(false); inputRef.current?.focus(); }
   }
 
@@ -3059,20 +3075,36 @@ function NftChatTab() {
   async function sendMsg() {
     const txt = input.trim();
     if (!txt || sending || !cryptoKeyRef.current) return;
+    if (!actor) { setError("Connect an EVM wallet to send a signed chat message."); return; }
     setInput("");
     setSending(true);
     setError("");
     try {
-      const displayName = actor ? `${actor.slice(0, 6)}…${actor.slice(-4)}` : "anon";
       const encrypted = await encryptMessage(cryptoKeyRef.current, txt);
+      const context = {
+        purpose: "chat-message",
+        wallet: actor.toLowerCase(),
+        channel: CHANNEL,
+        text: encrypted,
+        replyTo: null,
+      };
+      const proof = await signSocialMutation({
+        apiBase: API,
+        sign: (signerAddress, message) => signWalletMessage(signerAddress, provider ?? undefined, message),
+      }, {
+        address: actor,
+        action: "comment",
+        context,
+        actionLabel: "Sending an NFT chat message",
+      });
       const res = await fetch(`${API}/chat/channels/${CHANNEL}/messages`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: encrypted, wallet: actor ?? "anonymous", displayName, role: "trader" }),
+        body: JSON.stringify({ text: encrypted, wallet: actor, ...proof }),
       });
       const d = await res.json();
       if (!res.ok) setError(d.error ?? "Failed to send");
-    } catch { setError("Network error"); }
+    } catch (err: any) { setError(err?.message ?? "Network error"); }
     finally { setSending(false); inputRef.current?.focus(); }
   }
 

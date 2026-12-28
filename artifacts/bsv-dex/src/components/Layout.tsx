@@ -326,18 +326,8 @@ export function Layout({ children }: { children: ReactNode }) {
         title: "Wallet Connected",
         body: `${providerLabel} · ${shortAddr} · ready to trade`,
       });
-      /* Register wallet in the DB so it shows in the admin user list */
-      const { chainId: cid } = useWalletStore.getState();
-      fetch(`${BASE}/api/users/ping`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          address,
-          network: network ?? "evm",
-          provider: provider ?? "walletconnect",
-          chainId: cid ?? undefined,
-        }),
-      }).catch(() => {});
+      /* Wallet registration now requires an explicit signed challenge.
+       * Do not silently prompt for signatures during connect or page restore. */
     } else if (prev && !address) {
       toast({ title: "Wallet Disconnected", description: "Your wallet session has ended." });
       addNotification({
@@ -372,12 +362,7 @@ export function Layout({ children }: { children: ReactNode }) {
       chainId === 7777777 ? "Zora"       :
       `Chain ${chainId}`;
     toast({ title: `Switched to ${chainName}`, description: "Markets updated for your new network." });
-    /* Keep DB in sync with new chainId */
-    fetch(`${BASE}/api/users/ping`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ address, network: "evm", provider: provider ?? "walletconnect", chainId }),
-    }).catch(() => {});
+    /* Do not auto-write wallet metadata or trigger a signature on chain switch. */
   }, [chainId]);
 
   useEffect(() => {

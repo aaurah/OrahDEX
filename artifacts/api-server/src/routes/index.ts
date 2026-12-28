@@ -119,6 +119,7 @@ import leEstimateShimRouter from "./leEstimateShim";
 import tradingReadinessRouter from "./tradingReadiness.js";
 import universalLiquidityRouter from "./universalLiquidity.js";
 import pairRoutesRouter from "./pairRoutes.js";
+import { walletPingHandler } from "./walletPing.js";
 import { spotReadinessGate } from "../lib/spotTradingFlags.mjs";
 import { unverifiedMoneyPathGate } from "../lib/unverifiedMoneyPaths.mjs";
 
@@ -1116,58 +1117,13 @@ router.post("/webhook/email-inbound", inboundEmailLimiter, async (req, res) => {
   }
 });
 
-/* ── Wallet ping — register / refresh a connected wallet in the DB ───────────
+/* ── Wallet ping — register a wallet only after signed ownership proof ────────
  * POST /api/users/ping
  * Body: { address, network, provider, chainId? }
- * Called by the frontend every time a wallet connects.
- * Uses an upsert so repeated calls are idempotent.
+ * Callers must issue a purpose-bound social challenge and include its proof.
+ * The frontend does not send background pings or trigger signatures on load.
  */
-router.post("/users/ping", async (req, res) => {
-  try {
-    const { address, network, provider, chainId } = req.body as {
-      address?: string;
-      network?: string;
-      provider?: string;
-      chainId?: string | number;
-    };
-
-    if (!address || typeof address !== "string" || address.trim().length < 10) {
-      res.status(400).json({ error: "Valid address is required" });
-      return;
-    }
-
-    const addr = address.trim().toLowerCase();
-    const networkType = (network ?? (addr.startsWith("0x") ? "evm" : "bsv")).toLowerCase();
-
-    // Upsert wallet registration
-    const inserted = await db.insert(walletsTable)
-      .values({
-        address: addr,
-        networkType,
-        provider: provider ?? null,
-        chainId: chainId != null ? String(chainId) : null,
-        firstSeen: new Date(),
-        lastSeen: new Date(),
-      })
-      .onConflictDoUpdate({
-        target: walletsTable.address,
-        set: {
-          lastSeen: new Date(),
-          ...(provider && { provider }),
-          ...(chainId != null && { chainId: String(chainId) }),
-          ...(network && { networkType }),
-        },
-      })
-      .returning({ address: walletsTable.address });
-
-    const isNewEntry = inserted.length > 0;
-
-    res.json({ success: true, address: addr, isNew: isNewEntry });
-  } catch (err: any) {
-    logger.error({ err: err?.message }, "Failed to ping wallet");
-    res.status(500).json({ error: "Failed to register wallet" });
-  }
-});
+router.post("/users/ping", walletPingHandler);
 
 /**
  * GET /api/notifications?address=0x…&since=<timestamp>

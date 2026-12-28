@@ -6,9 +6,21 @@ import { supportChatConversationsTable, supportChatMessagesTable } from "@worksp
 import { desc, eq, sql } from "drizzle-orm";
 import { requireAdminToken } from "../middleware/adminAuth.js";
 import { logger } from "../lib/logger.js";
+import { requireSocialMutationAuth } from "../lib/socialMutationAuth.js";
 
 const router = Router();
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const SUPPORT_WALLET_RE = /^0x[0-9a-fA-F]{40}$/;
+interface SupportWalletSessionInput { wallet: string }
+
+function parseSupportWalletSession(value: unknown): SupportWalletSessionInput {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid session body");
+  const wallet = (value as Record<string, unknown>).wallet;
+  if (typeof wallet !== "string" || !SUPPORT_WALLET_RE.test(wallet.trim())) {
+    throw new Error("Invalid EVM wallet");
+  }
+  return { wallet: wallet.trim() };
+}
 const createChatLimiter = rateLimit({
   windowMs: 15 * 60_000,
   limit: 8,
@@ -55,6 +67,19 @@ function messagePreview(text: string): string {
   return preview.length > 140 ? `${preview.slice(0, 140)}…` : preview;
 }
 
+async function createConversation(wallet: string, displayName: string) {
+  const accessToken = `sc2_${randomBytes(32).toString("base64url")}`;
+  const [conversation] = await db.insert(supportChatConversationsTable).values({
+    accessTokenHash: tokenHash(accessToken),
+    displayName,
+    wallet,
+  }).returning({
+    id: supportChatConversationsTable.id,
+    displayName: supportChatConversationsTable.displayName,
+  });
+  return { conversation, accessToken };
+}
+
 async function getCustomerConversation(req: Request, res: Response) {
   const id = String(req.params.id ?? "");
   const token = getBearerToken(req);
@@ -75,25 +100,31 @@ async function getCustomerConversation(req: Request, res: Response) {
 
 router.post("/support/chats", createChatLimiter, async (req, res) => {
   try {
-    const displayName = typeof req.body?.displayName === "string"
-      ? req.body.displayName.trim().slice(0, 40) || "Guest"
-      : "Guest";
-    const wallet = typeof req.body?.wallet === "string" && req.body.wallet.length <= 120
-      ? req.body.wallet.trim() || "anonymous"
-      : "anonymous";
-    const accessToken = randomBytes(32).toString("base64url");
-    const [conversation] = await db.insert(supportChatConversationsTable).values({
-      accessTokenHash: tokenHash(accessToken),
-      displayName,
-      wallet,
-    }).returning({
-      id: supportChatConversationsTable.id,
-      displayName: supportChatConversationsTable.displayName,
-    });
-
-    res.status(201).json({ conversation, accessToken });
+    let sessionInput: SupportWalletSessionInput;
+    try {
+      sessionInput = parseSupportWalletSession(req.body);
+    } catch {
+      res.status(400).json({ error: "A valid EVM wallet and signed challenge are required." });
+      return;
+    }
+    const wallet = sessionInput.wallet.toLowerCase();
+    const context = { purpose: "support-chat-create", wallet };
+    requireSocialMutationAuth(req, res, wallet, "follow-official", context);
+    if (res.headersSent) return;
+    const session = await createConversation(wallet, `${wallet.slice(0, 6)}…${wallet.slice(-4)}`);
+    res.status(201).json(session);
   } catch (err: any) {
     logger.error({ err: err?.message }, "Failed to create private support conversation");
+    res.status(500).json({ error: "Could not start support chat" });
+  }
+});
+
+router.post("/support/chats/anonymous", createChatLimiter, async (_req, res) => {
+  try {
+    const session = await createConversation("anonymous", "Guest");
+    res.status(201).json(session);
+  } catch (err: any) {
+    logger.error({ err: err?.message }, "Failed to create anonymous support conversation");
     res.status(500).json({ error: "Could not start support chat" });
   }
 });
@@ -125,6 +156,14 @@ router.post("/support/chats/:id/messages", customerMessageLimiter, async (req, r
   try {
     const conversation = await getCustomerConversation(req, res);
     if (!conversation) return;
+    const accessToken = getBearerToken(req);
+    if (conversation.wallet !== "anonymous" && !accessToken?.startsWith("sc2_")) {
+      res.status(401).json({
+        error: "This older support session was not wallet-verified. Start a new signed support session.",
+        code: "SIGNED_SUPPORT_SESSION_REQUIRED",
+      });
+      return;
+    }
     const text = getMessageText(req.body?.text);
     if (!text) {
       res.status(400).json({ error: "Message must contain 1–2000 characters" });

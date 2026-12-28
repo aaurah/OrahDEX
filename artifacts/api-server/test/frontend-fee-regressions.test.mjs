@@ -176,6 +176,12 @@ test("chat server rejects system-channel posts, unsupported channels and unauthe
         res.status(401).json({ error: "Admin token required" });
       },
     },
+    "../lib/socialMutationAuth.js": {
+      requireSocialMutationAuth: (_req, res) => {
+        res.status(401).json({ error: "Signed challenge required" });
+        return false;
+      },
+    },
     "../lib/boundedMap.js": {
       BoundedMap: class extends Map {
         constructor(max) { super(); this.max = max; }
@@ -201,8 +207,9 @@ test("chat server rejects system-channel posts, unsupported channels and unauthe
   assert.equal(res.statusCode, 400);
 
   res = response();
-  postMessage({ params: { channel: "pair:BTC-USDT" }, body: { text: "send your seed phrase" } }, res);
-  assert.equal(res.statusCode, 400);
+  postMessage({ params: { channel: "pair:BTC-USDT" }, body: { text: "hello", wallet: EVM } }, res);
+  assert.equal(res.statusCode, 401);
+  assert.match(res.body.error, /signed challenge/i);
 
   // POST /system is wired behind the admin middleware.
   const systemHandlers = harness.routes.get("POST /system");

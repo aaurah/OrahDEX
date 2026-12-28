@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { signWalletMessage } from "@/lib/tradeAuth";
+import { isEvmAddress, signSocialMutation } from "@/lib/signedChallenge";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 const STORAGE_PREFIX = "orahdex_support_chat_v1:";
@@ -51,7 +53,7 @@ async function responseError(response: Response, fallback: string): Promise<Erro
 export function useSupportChat(
   open: boolean,
   wallet: string | null | undefined,
-  displayName: string,
+  provider: string | null | undefined,
 ) {
   const storageKey = useMemo(() => getStorageKey(wallet), [wallet]);
   const [sessionState, setSessionState] = useState<SessionState>(() => ({
@@ -132,10 +134,29 @@ export function useSupportChat(
     try {
       let activeSession = session;
       if (!activeSession) {
-        const createResponse = await fetch(`${BASE}/api/support/chats`, {
+        const walletAddress = isEvmAddress(wallet) ? wallet : null;
+        let createUrl = `${BASE}/api/support/chats/anonymous`;
+        let createBody: Record<string, unknown> = {};
+        if (walletAddress) {
+          const proof = await signSocialMutation({
+            apiBase: `${BASE}/api`,
+            sign: (address, message) => signWalletMessage(address, provider ?? undefined, message),
+          }, {
+            address: walletAddress,
+            action: "follow-official",
+            context: {
+              purpose: "support-chat-create",
+              wallet: walletAddress.toLowerCase(),
+            },
+            actionLabel: "Starting a signed support chat",
+          });
+          createUrl = `${BASE}/api/support/chats`;
+          createBody = { wallet: walletAddress, ...proof };
+        }
+        const createResponse = await fetch(createUrl, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ wallet: wallet || "anonymous", displayName }),
+          body: JSON.stringify(createBody),
         });
         if (!createResponse.ok) throw await responseError(createResponse, "Could not start a support chat.");
         const created = await createResponse.json();
@@ -153,7 +174,15 @@ export function useSupportChat(
         },
         body: JSON.stringify({ text }),
       });
-      if (!response.ok) throw await responseError(response, "Could not send support message.");
+      if (!response.ok) {
+        if (response.status === 401 && !activeSession.accessToken.startsWith("sc2_")) {
+          try { localStorage.removeItem(storageKey); } catch { /* local storage can be unavailable */ }
+          setSessionState({ key: storageKey, session: null });
+          setMessages([]);
+          throw new Error("This old support session used an unverified wallet label. It was cleared; send again to start a signed session.");
+        }
+        throw await responseError(response, "Could not send support message.");
+      }
       const data = await response.json();
       if (data.message) {
         setMessages(current => current.some(message => message.id === data.message.id)
@@ -168,7 +197,7 @@ export function useSupportChat(
     } finally {
       setSending(false);
     }
-  }, [displayName, saveSession, sending, session, setMessages, wallet]);
+  }, [provider, saveSession, sending, session, setMessages, storageKey, wallet]);
 
   const clearError = useCallback(() => setError(null), []);
   return { messages, loading, sending, error, sendMessage, clearError };

@@ -11,7 +11,7 @@
 
 import { Router } from "express";
 import { db } from "@workspace/db";
-import { marketsTable, htlcLocksTable, ordersTable, keepersTable } from "@workspace/db/schema";
+import { marketsTable, htlcLocksTable, ordersTable } from "@workspace/db/schema";
 import { eq, ilike, and, sum, sql as drizzleSql, or, ne } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
 import { FALLBACK_PRICES, COINGECKO_IDS } from "../lib/priceUpdater.js";
@@ -134,19 +134,6 @@ async function resolveKeeperTier(address: string | undefined): Promise<KeeperInf
     for (const cfg of TIER_CONFIG) {
       if (volumeBsv >= cfg.threshold) { tier = cfg.tier; break; }
     }
-
-    // Role bonus from Keeper Registry: LiquidityKeeper or OracleKeeper → +1 tier (capped at 3)
-    try {
-      const [keeper] = await db.select({ roles: keepersTable.roles, active: keepersTable.active })
-        .from(keepersTable)
-        .where(eq(keepersTable.walletAddress, addr));
-      if (keeper?.active) {
-        const roles = keeper.roles as string[];
-        if ((roles.includes("LiquidityKeeper") || roles.includes("OracleKeeper")) && tier < 3) {
-          tier = (tier + 1) as 0 | 1 | 2 | 3;
-        }
-      }
-    } catch { /* ignore registry lookup failures */ }
 
     const cfg = TIER_CONFIG.find(c => c.tier === tier) ?? TIER_CONFIG[3];
     return {

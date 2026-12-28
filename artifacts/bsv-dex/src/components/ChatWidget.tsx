@@ -8,6 +8,8 @@ import { cn } from "@/lib/utils";
 import { useWalletStore } from "@/store/useWalletStore";
 import { useLocation } from "wouter";
 import { useSupportChat } from "@/hooks/useSupportChat";
+import { signWalletMessage } from "@/lib/tradeAuth";
+import { signSocialMutation } from "@/lib/signedChallenge";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -159,7 +161,7 @@ function ContextBanner({ pair }: { pair: string | null }) {
 
 /* ── Main ChatWidget ─────────────────────────────────────────────────────── */
 export function ChatWidget({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { address } = useWalletStore();
+  const { address, provider } = useWalletStore();
   const [location] = useLocation();
 
   /* Detect current pair from URL */
@@ -225,7 +227,7 @@ export function ChatWidget({ open, onClose }: { open: boolean; onClose: () => vo
 
   /* Derived display name */
   const displayName = pseudonym || (address ? `${address.slice(0, 6)}…${address.slice(-4)}` : "anon");
-  const supportChat = useSupportChat(open && activeChannel.id === "support", address, displayName);
+  const supportChat = useSupportChat(open && activeChannel.id === "support", address, provider);
   const supportMessages: ChatMessage[] = supportChat.messages.map(message => ({
     id: message.id,
     channel: "support",
@@ -315,6 +317,10 @@ export function ChatWidget({ open, onClose }: { open: boolean; onClose: () => vo
   async function handleSend() {
     const text = input.trim();
     if (!text || sending) return;
+    if (!address) {
+      setError("Connect an EVM wallet to send a signed chat message.");
+      return;
+    }
     setInput("");
     setError(null);
 
@@ -348,14 +354,26 @@ export function ChatWidget({ open, onClose }: { open: boolean; onClose: () => vo
 
     setSending(true);
     try {
+      const context = {
+        purpose: "chat-message",
+        wallet: address.toLowerCase(),
+        channel: activeChannel.channelKey,
+        text,
+        replyTo: null,
+      };
+      const proof = await signSocialMutation({
+        apiBase: `${BASE}/api`,
+        sign: (signerAddress, message) => signWalletMessage(signerAddress, provider ?? undefined, message),
+      }, {
+        address, action: "comment", context, actionLabel: "Sending a chat message",
+      });
       const res = await fetch(`${BASE}/api/chat/channels/${encodeURIComponent(activeChannel.channelKey)}/messages`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           text,
-          wallet: address || "anonymous",
-          displayName,
-          role: "trader",
+          wallet: address,
+          ...proof,
         }),
       });
       if (!res.ok) {
@@ -367,8 +385,8 @@ export function ChatWidget({ open, onClose }: { open: boolean; onClose: () => vo
           [activeChannel.channelKey]: (prev[activeChannel.channelKey] ?? []).filter(m => m.id !== optimisticId),
         }));
       }
-    } catch {
-      setError("Connection error. Please try again.");
+    } catch (err: any) {
+      setError(err?.message ?? "Connection error. Please try again.");
       setMessagesByChannel(prev => ({
         ...prev,
         [activeChannel.channelKey]: (prev[activeChannel.channelKey] ?? []).filter(m => m.id !== optimisticId),
