@@ -199,14 +199,22 @@ export function applyServerQuote(value, quote, now = Date.now()) {
   if (!(estimatedOutput > 0) || !(minAmount > 0)) {
     return fail("PROVIDER_SWAP_QUOTE_INVALID", "Server quote is incomplete; no exchange created.");
   }
+  // PS-01: floating quotes cannot enforce minReceived at settlement.
+  // Execution requires a provider fixed-rate lock (rateId + expiry);
+  // floating venues/pairs stay quote-only rather than advertising a floor.
+  if (quote?.rateType !== "fixed" || !rateId) {
+    return fail("PROVIDER_SWAP_FIXED_RATE_UNAVAILABLE", "Fixed-rate provider quote unavailable; floating-rate execution cannot enforce minReceived.");
+  }
   const minReceived = value.clientMinReceived ?? estimatedOutput * 0.99;
   if (minReceived > estimatedOutput || minReceived < estimatedOutput * 0.9) {
     return fail("PROVIDER_SWAP_QUOTE_INVALID", "minReceived is outside the server quote tolerance.");
   }
   const expiresAt = Number(quote?.expiresAt);
-  const quoteExpiresAt = Number.isFinite(expiresAt) && expiresAt > now && expiresAt <= now + 5 * 60_000
-    ? expiresAt : now + 60_000;
-  const out = { ...value, estimatedOutput, minReceived, rateId, quoteExpiresAt };
+  if (!Number.isFinite(expiresAt) || expiresAt <= now || expiresAt > now + 5 * 60_000) {
+    return fail("PROVIDER_SWAP_QUOTE_INVALID", "Fixed-rate quote expiry is missing or stale; no exchange created.");
+  }
+  const quoteExpiresAt = expiresAt;
+  const out = { ...value, estimatedOutput, minReceived, rateId, rateType: "fixed", quoteExpiresAt };
   out.fingerprint = JSON.stringify([
     out.ownerWallet, out.venue, out.coinFrom, out.networkFrom, out.coinTo,
     out.networkTo, out.amount, out.recipient, out.refundAddress, out.minReceived,
@@ -236,6 +244,43 @@ export function validateProviderSwapEnvelope({ value, amountUsd, dailyUsdUsed = 
   return { ok: true, amountUsd: Number(amountUsd), maxOrderUsd: maxOrder, maxDailyUsd: maxDaily };
 }
 
+const IMMUTABLE_FIELDS = ["ownerWallet","venue","coinFrom","networkFrom","coinTo","networkTo","amount","recipient","refundAddress"];
+export function sameImmutableIntent(existing, value) {
+  if (!existing || !value) return false;
+  for (const f of IMMUTABLE_FIELDS) {
+    const a = existing[f], b = value[f];
+    if (f === "amount") { if (Number(a) !== Number(b)) return false; }
+    else if (String(a ?? "").toLowerCase() !== String(b ?? "").toLowerCase()) return false;
+  }
+  // A retry naming a higher floor than the journaled intent is a conflict;
+  // a lower/absent floor recovers the recorded intent (PS-03).
+  if (value.clientMinReceived != null && existing.minReceived != null
+      && Number(value.clientMinReceived) > Number(existing.minReceived)) return false;
+  return true;
+}
+export function providerSwapDuplicateResult(existing, value) {
+  if (!sameImmutableIntent(existing, value)) {
+    return { ok: false, status: 409, code: "PROVIDER_SWAP_IDEMPOTENCY_CONFLICT",
+      error: "Idempotency key was already used for a different swap.",
+      orderCreated: existing.state === "created", retrySafe: false, intent: existing, duplicate: true };
+  }
+  if (existing.state === "created") {
+    return { ok: true, status: 200, code: null, error: null, orderCreated: true, retrySafe: false, intent: existing, duplicate: true };
+  }
+  const definite = existing.state === "failed_definite";
+  return { ok: false, status: definite ? 422 : 502,
+    code: definite ? "PROVIDER_SWAP_REJECTED" : "PROVIDER_SWAP_UNKNOWN_SUBMISSION",
+    error: definite
+      ? "Provider definitively rejected this intent; use a new idempotency key for a new attempt."
+      : "Provider submission outcome is pending/unknown; do not retry with a new key.",
+    orderCreated: false, retrySafe: false, intent: existing, duplicate: true };
+}
+/** PS-03: recover a journaled intent without a fresh quote or cap capacity. */
+export async function recoverProviderSwapIntent({ store, value }) {
+  const existing = await store.get(value.journalKey);
+  return existing ? providerSwapDuplicateResult(existing, value) : null;
+}
+
 /**
  * Create at most one provider exchange per idempotency key.
  * store: { get(key), put(intent), update(key, patch) } — durable impl must
@@ -252,24 +297,7 @@ export async function createProviderSwap({ gate, store, provider, value, now = D
       orderCreated: false, retrySafe: true, intent: null };
   }
   const key = value.journalKey;
-  const duplicateResult = (existing) => {
-    if (existing.fingerprint !== value.fingerprint) {
-      return { ok: false, status: 409, code: "PROVIDER_SWAP_IDEMPOTENCY_CONFLICT",
-        error: "Idempotency key was already used for a different swap.",
-        orderCreated: existing.state === "created", retrySafe: false, intent: existing };
-    }
-    // F6 truthful duplicates: only a created intent is a success.
-    if (existing.state === "created") {
-      return { ok: true, status: 200, code: null, error: null, orderCreated: true, retrySafe: false, intent: existing, duplicate: true };
-    }
-    const definite = existing.state === "failed_definite";
-    return { ok: false, status: definite ? 422 : 502,
-      code: definite ? "PROVIDER_SWAP_REJECTED" : "PROVIDER_SWAP_UNKNOWN_SUBMISSION",
-      error: definite
-        ? "Provider definitively rejected this intent; use a new idempotency key for a new attempt."
-        : "Provider submission outcome is pending/unknown; do not retry with a new key.",
-      orderCreated: false, retrySafe: false, intent: existing, duplicate: true };
-  };
+  const duplicateResult = (existing) => providerSwapDuplicateResult(existing, value);
   const existing = await store.get(key);
   if (existing) return duplicateResult(existing);
 
@@ -285,7 +313,26 @@ export async function createProviderSwap({ gate, store, provider, value, now = D
     providerId: null, depositAddress: null, createdAt: now,
   };
   try {
-    await store.put(intent);
+    // PS-02: atomic daily-cap reservation + journal insert when the store
+    // supports it (production DB advisory lock); put() is test-only fallback.
+    if (typeof store.reserve === "function") {
+      const r = await store.reserve(intent, {
+        ownerWallet: value.ownerWallet, amountUsd: value.amountUsd ?? null,
+        maxDailyUsd: value.maxDailyUsd ?? null, now,
+      });
+      if (r && r.inserted === false && r.reason === "daily_cap") {
+        return { ok: false, status: 403, code: "PROVIDER_SWAP_DAILY_CAP_EXCEEDED",
+          error: "Amount exceeds the provider-swap daily cap.",
+          orderCreated: false, retrySafe: true, intent: null };
+      }
+      if (r && r.inserted === false) {
+        const winner = await store.get(key);
+        if (winner) return duplicateResult(winner);
+        throw new Error("provider swap reservation failed");
+      }
+    } else {
+      await store.put(intent);
+    }
   } catch (err) {
     const winner = await store.get(key);
     if (!winner) throw err;
@@ -310,8 +357,20 @@ export async function createProviderSwap({ gate, store, provider, value, now = D
   }
   // Validate provider return BEFORE showing deposit instructions (F3/F7).
   const est = created.estimatedAmount == null ? null : Number(created.estimatedAmount);
+  // PS-04 + PS-01: deposit instructions only when the provider response
+  // echoes the immutable intent (recipient/refund/pair/amount) and a
+  // fixed output at or above minReceived. Missing echo = unknown, withheld.
+  const b = created.binding ?? {};
+  const eq = (a, c) => a != null && String(a).toLowerCase() === String(c).toLowerCase();
+  const pairOk = (eq(b.from, value.coinFrom) || eq(b.from, venueTicker(value.venue, value.coinFrom, value.networkFrom)))
+    && (eq(b.to, value.coinTo) || eq(b.to, venueTicker(value.venue, value.coinTo, value.networkTo)));
+  const networkOk = (b.networkFrom == null || eq(b.networkFrom, value.networkFrom) || eq(b.networkFrom, venueNetwork(value.venue, value.coinFrom, value.networkFrom)))
+    && (b.networkTo == null || eq(b.networkTo, value.networkTo) || eq(b.networkTo, venueNetwork(value.venue, value.coinTo, value.networkTo)));
+  const bindingOk = eq(b.recipient, value.recipient) && eq(b.refundAddress, value.refundAddress)
+    && pairOk && networkOk
+    && b.amountFrom != null && Math.abs(Number(b.amountFrom) - Number(value.amount)) <= Math.max(1e-12, Number(value.amount) * 1e-9);
   if (!created.providerId || !validateProviderAddress(created.depositAddress, value.networkFrom)
-      || (est != null && !(est >= value.minReceived))) {
+      || !(est >= value.minReceived) || !bindingOk) {
     const patch = { state: "unknown_submission",
       providerId: created.providerId ? String(created.providerId) : null,
       providerError: "Provider return failed validation; deposit instructions withheld pending reconciliation." };
@@ -358,5 +417,19 @@ export function createMemoryProviderSwapStore() {
       rows.set(intent.idempotencyKey, { ...intent });
     },
     async update(key, patch) { rows.set(key, { ...rows.get(key), ...patch }); },
+    // Synchronous check+insert: atomic under JS run-to-completion (PS-02).
+    async reserve(intent, { ownerWallet, amountUsd, maxDailyUsd, now }) {
+      if (rows.has(intent.idempotencyKey)) return { inserted: false, reason: "duplicate" };
+      if (maxDailyUsd != null) {
+        let used = 0;
+        for (const r of rows.values()) {
+          if (r.ownerWallet === ownerWallet && r.state !== "failed_definite"
+              && r.createdAt >= now - 24 * 60 * 60 * 1000) used += Number(r.amountUsd ?? 0);
+        }
+        if (used + Number(amountUsd ?? 0) > Number(maxDailyUsd)) return { inserted: false, reason: "daily_cap" };
+      }
+      rows.set(intent.idempotencyKey, { ...intent });
+      return { inserted: true };
+    },
   };
 }

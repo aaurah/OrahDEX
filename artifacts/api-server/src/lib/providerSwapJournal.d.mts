@@ -51,8 +51,12 @@ export interface ProviderSwapJournalRow {
   updatedAt?: Date;
 }
 
+export interface ProviderSwapReserveCap {
+  ownerWallet: string; amountUsd: number | null; maxDailyUsd: number | null; now: number;
+}
 export interface ProviderSwapJournalExecutor {
   insert(row: ProviderSwapJournalRow): Promise<boolean>;
+  reserve?(row: ProviderSwapJournalRow, cap: ProviderSwapReserveCap): Promise<{ inserted: boolean; reason?: string }>;
   selectByKey(key: string): Promise<ProviderSwapJournalRow | null>;
   updateByKey(key: string, patch: Partial<ProviderSwapJournalRow>): Promise<void>;
 }
@@ -60,6 +64,7 @@ export interface ProviderSwapJournalExecutor {
 export interface ProviderSwapStore {
   get(key: string): Promise<ProviderSwapIntent | null>;
   put(intent: ProviderSwapIntent): Promise<void>;
+  reserve?(intent: ProviderSwapIntent, cap: ProviderSwapReserveCap): Promise<{ inserted: boolean; reason?: string }>;
   update(key: string, patch: Partial<ProviderSwapIntent>): Promise<void>;
 }
 
@@ -71,7 +76,7 @@ export interface ProviderSwapClientResult {
   ok: boolean;
   error?: string;
   status?: number;
-  exchange?: { id: string; depositAddress: string; depositExtraId?: string | null; estimatedAmount?: number | null };
+  exchange?: { id: string; depositAddress: string; depositExtraId?: string | null; estimatedAmount?: number | null; binding?: Record<string, unknown> | null };
 }
 export interface ProviderSwapClient {
   create(args: Record<string, unknown>): Promise<ProviderSwapClientResult>;
