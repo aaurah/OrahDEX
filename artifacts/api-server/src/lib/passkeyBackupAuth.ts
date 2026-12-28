@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { pool } from "@workspace/db";
 import {
   verifyPasskeyAssertionSignature,
@@ -8,6 +8,13 @@ import {
   type PasskeyBackupProof,
 } from "./passkeyAssertion.js";
 import { getAllowedOrigins } from "./corsOrigins.js";
+import {
+  assertPasskeyChallengeBinding,
+  assertPasskeySignCountAdvances,
+  passkeyChallengePayloadHash,
+  type PasskeyChallengePayload,
+  type PasskeyChallengePurpose,
+} from "./passkeyChallengeBinding.js";
 
 /**
  * N1: passkey origins come from server configuration (ALLOWED_ORIGINS /
@@ -37,13 +44,17 @@ const CHALLENGE_TTL_MS = 5 * 60_000;
  */
 export const MAX_OUTSTANDING_PASSKEY_CHALLENGES = 5_000;
 
-export async function issuePasskeyBackupChallenge(): Promise<{
+export async function issuePasskeyBackupChallenge(
+  purpose: PasskeyChallengePurpose,
+  payload: PasskeyChallengePayload,
+): Promise<{
   challengeId: string;
   challenge: string;
 }> {
   const challengeId = randomBytes(32).toString("base64url");
   const challenge = randomBytes(32).toString("base64url");
-  const value = JSON.stringify({ challenge, expiresAt: Date.now() + CHALLENGE_TTL_MS });
+  const payloadHash = passkeyChallengePayloadHash(purpose, payload);
+  const value = JSON.stringify({ challenge, expiresAt: Date.now() + CHALLENGE_TTL_MS, purpose, payloadHash });
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -74,7 +85,11 @@ export async function issuePasskeyBackupChallenge(): Promise<{
   return { challengeId, challenge };
 }
 
-async function consumePasskeyBackupChallenge(challengeId: string): Promise<string> {
+async function consumePasskeyBackupChallenge(
+  challengeId: string,
+  purpose: PasskeyChallengePurpose,
+  payload: PasskeyChallengePayload,
+): Promise<string> {
   if (!/^[A-Za-z0-9_-]{40,48}$/.test(challengeId)) {
     throw new Error("Passkey backup challenge expired. Retry the operation.");
   }
@@ -83,7 +98,12 @@ async function consumePasskeyBackupChallenge(challengeId: string): Promise<strin
     [`pk_ch:${challengeId}`],
   );
   if (!rows[0]) throw new Error("Passkey backup challenge expired or already used.");
-  const data = JSON.parse(rows[0].value) as { challenge?: string; expiresAt?: number };
+  const data = JSON.parse(rows[0].value) as {
+    challenge?: string;
+    expiresAt?: number;
+    purpose?: unknown;
+    payloadHash?: unknown;
+  };
   if (
     typeof data.challenge !== "string" ||
     typeof data.expiresAt !== "number" ||
@@ -91,15 +111,18 @@ async function consumePasskeyBackupChallenge(challengeId: string): Promise<strin
   ) {
     throw new Error("Passkey backup challenge expired. Retry the operation.");
   }
+  assertPasskeyChallengeBinding(data, purpose, payload);
   return data.challenge;
 }
 
 export async function verifyPasskeyBackupAssertion(
   proof: PasskeyBackupProof,
   requestOrigin: string | undefined,
+  purpose: PasskeyChallengePurpose,
+  payload: PasskeyChallengePayload,
   expectedPublicKey?: { spki: string; algorithm: number },
-): Promise<{ publicKeySpki: string; algorithm: number }> {
-  const challenge = await consumePasskeyBackupChallenge(proof.challengeId);
+): Promise<{ publicKeySpki: string; algorithm: number; signCount: number }> {
+  const challenge = await consumePasskeyBackupChallenge(proof.challengeId, purpose, payload);
   return verifyPasskeyAssertionSignature(proof, challenge, requestOrigin, expectedPublicKey, currentPasskeyAllowedOrigins());
 }
 
@@ -108,8 +131,10 @@ export async function verifyPasskeyBackupAssertionAgainstAny(
   proof: PasskeyBackupProof,
   requestOrigin: string | undefined,
   candidates: Array<{ spki: string; algorithm: number }>,
-): Promise<{ publicKeySpki: string; algorithm: number }> {
-  const challenge = await consumePasskeyBackupChallenge(proof.challengeId);
+  purpose: PasskeyChallengePurpose,
+  payload: PasskeyChallengePayload,
+): Promise<{ publicKeySpki: string; algorithm: number; signCount: number }> {
+  const challenge = await consumePasskeyBackupChallenge(proof.challengeId, purpose, payload);
   let lastError: unknown;
   for (const candidate of candidates) {
     try {
@@ -128,7 +153,54 @@ export async function verifyPasskeyRegistration(
   challengeId: string,
   attestation: PasskeyAttestation,
   requestOrigin: string | undefined,
-): Promise<{ publicKeySpki: string; algorithm: number }> {
-  const challenge = await consumePasskeyBackupChallenge(challengeId);
+): Promise<{ publicKeySpki: string; algorithm: number; signCount: number }> {
+  const challenge = await consumePasskeyBackupChallenge(challengeId, "registration", {});
   return verifyPasskeyAttestation(credentialId, attestation, challenge, requestOrigin, currentPasskeyAllowedOrigins());
+}
+
+export async function recordPasskeySignCount(
+  credentialId: string,
+  key: { publicKeySpki: string; algorithm: number },
+  signCount: number,
+): Promise<void> {
+  if (!Number.isSafeInteger(signCount) || signCount < 0 || signCount > 0xffff_ffff) {
+    throw new Error("Passkey authenticator sign count is invalid.");
+  }
+  if (!credentialId || credentialId.length > 512) {
+    throw new Error("Passkey credential ID is invalid.");
+  }
+  const fingerprint = createHash("sha256")
+    .update(`${key.algorithm}:${key.publicKeySpki}`, "utf8")
+    .digest("hex");
+  const settingKey = `pk_ctr:${credentialId}:${fingerprint}`;
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [settingKey]);
+    const { rows } = await client.query<{ value: string }>(
+      "SELECT value FROM platform_settings WHERE key = $1",
+      [settingKey],
+    );
+    const previous = rows[0] ? Number(rows[0].value) : 0;
+    assertPasskeySignCountAdvances(previous, signCount);
+    // Synced passkeys may report zero by design. Accept zero only while the
+    // credential has never reported a positive counter; once it has advanced,
+    // a reset to zero is a rollback and must fail closed.
+    if (signCount === 0 && previous === 0) {
+      await client.query("COMMIT");
+      return;
+    }
+    await client.query(
+      `INSERT INTO platform_settings (key, value, updated_at)
+       VALUES ($1, $2, NOW())
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+      [settingKey, String(signCount)],
+    );
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
 }

@@ -96,6 +96,13 @@ function parsePublicKey(spkiText: string, algorithm: number): KeyObject {
   if (algorithm === -7 && key.asymmetricKeyDetails?.namedCurve !== "prime256v1") {
     throw new Error("Passkey public key is not a P-256 key.");
   }
+  if (
+    algorithm === -257 &&
+    (!Number.isInteger(key.asymmetricKeyDetails?.modulusLength) ||
+      (key.asymmetricKeyDetails?.modulusLength ?? 0) < 2048)
+  ) {
+    throw new Error("RSA passkey keys must be at least 2048 bits.");
+  }
   return key;
 }
 
@@ -105,7 +112,7 @@ export function verifyPasskeyAssertionSignature(
   requestOrigin: string | undefined,
   expectedPublicKey?: { spki: string; algorithm: number },
   allowedOrigins: readonly (string | RegExp)[] = DEFAULT_PASSKEY_ALLOWED_ORIGINS,
-): { publicKeySpki: string; algorithm: number } {
+): { publicKeySpki: string; algorithm: number; signCount: number } {
   const assertion = proof.assertion;
   if (!assertion || assertion.id !== proof.credentialId) {
     throw new Error("Passkey credential did not match the requested wallet.");
@@ -142,6 +149,7 @@ export function verifyPasskeyAssertionSignature(
     throw new Error("Passkey relying-party ID is invalid.");
   }
   const flags = authenticatorData[32]!;
+  const signCount = authenticatorData.readUInt32BE(33);
   if ((flags & 0x01) === 0 || (flags & 0x04) === 0) {
     throw new Error("Passkey user verification is required.");
   }
@@ -168,7 +176,7 @@ export function verifyPasskeyAssertionSignature(
     throw new Error("Passkey signature verification failed.");
   }
 
-  return { publicKeySpki: keyMaterial.spki, algorithm: keyMaterial.algorithm };
+  return { publicKeySpki: keyMaterial.spki, algorithm: keyMaterial.algorithm, signCount };
 }
 
 export interface PasskeyAttestation {
@@ -260,7 +268,7 @@ function coseKeyToSpki(cose: Map<number | string, CborValue>): { publicKeySpki: 
   if (kty === 3 && alg === -257) {
     const n = cose.get(-1);
     const e = cose.get(-2);
-    if (!Buffer.isBuffer(n) || n.length < 128 || !Buffer.isBuffer(e) || e.length === 0 || e.length > 8) {
+    if (!Buffer.isBuffer(n) || n.length < 256 || !Buffer.isBuffer(e) || e.length === 0 || e.length > 8) {
       throw new Error("Invalid passkey public key.");
     }
     const key = createPublicKey({
@@ -298,7 +306,7 @@ export function verifyPasskeyAttestation(
   expectedChallenge: string,
   requestOrigin: string | undefined,
   allowedOrigins: readonly (string | RegExp)[] = DEFAULT_PASSKEY_ALLOWED_ORIGINS,
-): { publicKeySpki: string; algorithm: number } {
+): { publicKeySpki: string; algorithm: number; signCount: number } {
   if (!attestation || attestation.id !== credentialId) {
     throw new Error("Passkey credential did not match the registration.");
   }
@@ -360,5 +368,5 @@ export function verifyPasskeyAttestation(
   if ((flags & 0x80) === 0 && coseOffset.pos !== authData.length) {
     throw new Error("Passkey attestation data is invalid.");
   }
-  return coseKeyToSpki(cose);
+  return { ...coseKeyToSpki(cose), signCount: authData.readUInt32BE(33) };
 }

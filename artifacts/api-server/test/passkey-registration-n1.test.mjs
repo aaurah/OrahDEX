@@ -149,7 +149,7 @@ test("N1 allowlisted origins work; operator config and dev opt-in are honoured, 
     const fixture = registrationFixture({ origin });
     assert.deepEqual(
       verifyPasskeyAttestation(fixture.credentialId, fixture.attestation, CHALLENGE, origin, PROD),
-      { publicKeySpki: fixture.spki, algorithm: -7 },
+      { publicKeySpki: fixture.spki, algorithm: -7, signCount: 0 },
     );
   }
   // An operator-configured origin (ALLOWED_ORIGINS) becomes trusted...

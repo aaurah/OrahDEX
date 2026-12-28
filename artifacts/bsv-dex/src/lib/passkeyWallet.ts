@@ -201,7 +201,20 @@ async function pushBackupToServer(wallet: PasskeyWallet): Promise<boolean> {
   ) return false;
   let timeout: number | undefined;
   try {
-    const proof = await createBackupProof(wallet.credentialId, wallet.publicKeySpki, wallet.publicKeyAlgorithm);
+    const payload = {
+      credentialId: wallet.credentialId,
+      encryptedKey: wallet.encryptedKey,
+      iv: wallet.iv,
+      address: wallet.address,
+      label: (wallet.label ?? "Passkey Wallet").slice(0, 80),
+    };
+    const proof = await createBackupProof(
+      wallet.credentialId,
+      "backup",
+      payload,
+      wallet.publicKeySpki,
+      wallet.publicKeyAlgorithm,
+    );
     if (!proof) return false;
     const controller = new AbortController();
     timeout = window.setTimeout(() => controller.abort(), 10_000);
@@ -214,7 +227,7 @@ async function pushBackupToServer(wallet: PasskeyWallet): Promise<boolean> {
         encryptedKey: wallet.encryptedKey,
         iv:           wallet.iv,
         address:      wallet.address,
-        label:        wallet.label ?? "Passkey Wallet",
+        label:        payload.label,
         ...proof,
       }),
     });
@@ -244,11 +257,18 @@ interface BackupAssertionProof {
   };
 }
 
-async function requestBackupChallenge(): Promise<BackupChallenge | null> {
+type BackupOperation = "backup" | "restore" | "transfer";
+
+async function requestBackupChallenge(
+  purpose: BackupOperation,
+  payload: Record<string, string | number>,
+): Promise<BackupChallenge | null> {
   try {
     const response = await fetch(`${API_BASE}/passkey/backup/challenge`, {
       method: "POST",
       cache: "no-store",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ purpose, payload }),
     });
     if (!response.ok) return null;
     const data = await response.json() as { challengeId?: string; challenge?: string };
@@ -281,10 +301,15 @@ function serializeBackupAssertion(
 
 async function createBackupProof(
   credentialId: string,
+  purpose: BackupOperation,
+  payload: Record<string, string | number>,
   publicKeySpki?: string,
   algorithm?: number,
 ): Promise<BackupAssertionProof | null> {
-  const challenge = await requestBackupChallenge();
+  if (payload.credentialId !== credentialId) {
+    throw new Error("Passkey challenge credential does not match the requested wallet.");
+  }
+  const challenge = await requestBackupChallenge(purpose, payload);
   if (!challenge) return null;
   const assertion = await requestPasskeyAssertion({
     challenge: challenge.challenge,
@@ -302,7 +327,7 @@ async function tryRestoreFromServer(
   rawId: ArrayBuffer,
   prfSecret?: ArrayBuffer | null,
 ): Promise<PasskeyWallet | null> {
-  const proof = await createBackupProof(credentialId);
+  const proof = await createBackupProof(credentialId, "restore", { credentialId });
   if (!proof) return null;
   let res: Response;
   try {
@@ -741,7 +766,22 @@ export async function generateTransferCode(credentialId: string): Promise<string
   if (!wallet.publicKeySpki || !wallet.publicKeyAlgorithm || !isPrfProtectedPasskeyBackup(wallet.encryptedKey)) {
     throw new Error("This older wallet cannot create a secure transfer code. Unlock it here, save its recovery phrase, and create a new passkey wallet.");
   }
-  const proof = await createBackupProof(wallet.credentialId, wallet.publicKeySpki, wallet.publicKeyAlgorithm);
+  const payload = {
+    credentialId: wallet.credentialId,
+    encryptedKey: wallet.encryptedKey,
+    iv: wallet.iv,
+    address: wallet.address,
+    label: (wallet.label ?? "Passkey Wallet").slice(0, 80),
+    publicKeySpki: wallet.publicKeySpki,
+    algorithm: wallet.publicKeyAlgorithm,
+  };
+  const proof = await createBackupProof(
+    wallet.credentialId,
+    "transfer",
+    payload,
+    wallet.publicKeySpki,
+    wallet.publicKeyAlgorithm,
+  );
   if (!proof) throw new Error("Could not verify passkey ownership for transfer.");
 
   const res = await fetch(`${API_BASE}/passkey/transfer`, {
@@ -749,12 +789,12 @@ export async function generateTransferCode(credentialId: string): Promise<string
     headers: { "Content-Type": "application/json" },
     body:    JSON.stringify({
       credentialId: wallet.credentialId,
-      encryptedKey: wallet.encryptedKey,
-      iv:           wallet.iv,
-      address:      wallet.address,
-      label:        wallet.label ?? "Passkey Wallet",
-      publicKeySpki: wallet.publicKeySpki,
-      algorithm: wallet.publicKeyAlgorithm,
+      encryptedKey: payload.encryptedKey,
+      iv:           payload.iv,
+      address:      payload.address,
+      label:        payload.label,
+      publicKeySpki: payload.publicKeySpki,
+      algorithm: payload.algorithm,
       ...proof,
     }),
   });

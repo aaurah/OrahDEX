@@ -104,6 +104,9 @@ export function verifyEvmSignature(
 // ── Withdrawal nonce store ────────────────────────────────────────────────────
 
 interface WithdrawNonce {
+  wallet:    string;
+  bucket?:   string;
+  intent?:   string;
   nonce:     string;
   message:   string;
   expiresAt: number;
@@ -194,7 +197,10 @@ export function issueWithdrawChallenge(
   const normalized = normalizeWithdrawFields(fields);
   const message    = buildWithdrawChallengeMessage("withdrawal", walletAddress, normalized, nonce, ts);
 
-  withdrawNonces.set(walletAddress.toLowerCase(), {
+  const wallet = normalizeChallengeWalletAddress(walletAddress);
+  storeWalletChallenge(withdrawNonces, nonce, {
+    wallet,
+    bucket: `evm:${wallet}`,
     nonce,
     message,
     expiresAt: Date.now() + WITHDRAW_NONCE_TTL_MS,
@@ -214,26 +220,16 @@ export function verifyWithdrawSignature(
   signature:     string,
   fields:        WithdrawChallengeFields,
 ): void {
-  const addr   = walletAddress.toLowerCase();
-  const stored = withdrawNonces.get(addr);
-
-  if (!stored || stored.expiresAt < Date.now()) {
-    throw new Error(
-      "Withdrawal challenge expired or not found. " +
-      "Request a fresh challenge via POST /withdraw/challenge.",
-    );
-  }
-
-  if (!stored.fields) {
-    throw new Error("Withdrawal challenge is missing its signed request fields. Request a fresh challenge.");
-  }
-  assertWithdrawChallengeFields(stored.fields, fields);
-
-  // verifyEvmSignature throws on mismatch
-  verifyEvmSignature(walletAddress, stored.message, signature);
-
-  // Single-use: consume immediately after successful verification
-  withdrawNonces.delete(addr);
+  verifyMatchingWalletChallenge(withdrawNonces, walletAddress, (stored) => {
+    if (stored.bucket !== `evm:${normalizeChallengeWalletAddress(walletAddress)}`) {
+      throw new Error("Withdrawal challenge was issued for a different wallet type.");
+    }
+    if (!stored.fields) {
+      throw new Error("Withdrawal challenge is missing its signed request fields. Request a fresh challenge.");
+    }
+    assertWithdrawChallengeFields(stored.fields, fields);
+    verifyEvmSignature(walletAddress, stored.message, signature);
+  });
 }
 
 // ── BSV withdrawal nonce store ────────────────────────────────────────────────
@@ -253,7 +249,10 @@ export function issueBsvWithdrawChallenge(
   const normalized = normalizeWithdrawFields(fields);
   const message    = buildWithdrawChallengeMessage("BSV withdrawal", walletAddress, normalized, nonce, ts);
 
-  withdrawNonces.set(`bsv:${walletAddress}`, {
+  const wallet = normalizeChallengeWalletAddress(walletAddress);
+  storeWalletChallenge(withdrawNonces, nonce, {
+    wallet,
+    bucket: `bsv:${wallet}`,
     nonce,
     message,
     expiresAt: Date.now() + WITHDRAW_NONCE_TTL_MS,
@@ -275,23 +274,16 @@ export function verifyBsvWithdrawSignature(
   signatureBase64: string,
   fields: WithdrawChallengeFields,
 ): void {
-  const key    = `bsv:${walletAddress}`;
-  const stored = withdrawNonces.get(key);
-
-  if (!stored || stored.expiresAt < Date.now()) {
-    throw new Error(
-      "BSV withdrawal challenge expired or not found. " +
-      "Request a fresh challenge via POST /withdraw/challenge.",
-    );
-  }
-
-  if (!stored.fields) {
-    throw new Error("BSV withdrawal challenge is missing its signed request fields. Request a fresh challenge.");
-  }
-  assertWithdrawChallengeFields(stored.fields, fields);
-  verifyBsvMessageSignature(walletAddress, stored.message, signatureBase64);
-
-  withdrawNonces.delete(key);
+  verifyMatchingWalletChallenge(withdrawNonces, walletAddress, (stored) => {
+    if (stored.bucket !== `bsv:${normalizeChallengeWalletAddress(walletAddress)}`) {
+      throw new Error("BSV withdrawal challenge was issued for a different wallet type.");
+    }
+    if (!stored.fields) {
+      throw new Error("BSV withdrawal challenge is missing its signed request fields. Request a fresh challenge.");
+    }
+    assertWithdrawChallengeFields(stored.fields, fields);
+    verifyBsvMessageSignature(walletAddress, stored.message, signatureBase64);
+  });
 }
 
 export function issueBsvDepositChallenge(
@@ -310,7 +302,11 @@ export function issueBsvDepositChallenge(
     `Timestamp: ${new Date().toISOString()}\n\n` +
     `This signature only authorizes crediting this transaction. It does not send a blockchain transaction.`;
 
-  withdrawNonces.set(key, {
+  const wallet = normalizeChallengeWalletAddress(bsvSignerAddress);
+  storeWalletChallenge(withdrawNonces, nonce, {
+    wallet,
+    bucket: `bsv-deposit:${wallet}`,
+    intent: key,
     nonce,
     message,
     expiresAt: Date.now() + WITHDRAW_NONCE_TTL_MS,
@@ -326,12 +322,12 @@ export function verifyBsvDepositSignature(
   signatureBase64: string,
 ): void {
   const key = `bsv-deposit:${creditWalletAddress.toLowerCase()}:${txHash.toLowerCase()}`;
-  const stored = withdrawNonces.get(key);
-  if (!stored || stored.expiresAt < Date.now()) {
-    throw new Error("BSV deposit authorization expired or was not found. Request a fresh challenge.");
-  }
-  verifyBsvMessageSignature(bsvSignerAddress, stored.message, signatureBase64);
-  withdrawNonces.delete(key);
+  verifyMatchingWalletChallenge(withdrawNonces, bsvSignerAddress, (stored) => {
+    if (stored.intent !== key) {
+      throw new Error("BSV deposit challenge does not match the submitted wallet and transaction.");
+    }
+    verifyBsvMessageSignature(bsvSignerAddress, stored.message, signatureBase64);
+  });
 }
 
 /**
@@ -440,7 +436,10 @@ export function issueSolWithdrawChallenge(
   const normalized = normalizeWithdrawFields(fields);
   const message    = buildWithdrawChallengeMessage("Solana withdrawal", walletAddress, normalized, nonce, ts);
 
-  withdrawNonces.set(`sol:${walletAddress}`, {
+  const wallet = normalizeChallengeWalletAddress(walletAddress);
+  storeWalletChallenge(withdrawNonces, nonce, {
+    wallet,
+    bucket: `sol:${wallet}`,
     nonce,
     message,
     expiresAt: Date.now() + WITHDRAW_NONCE_TTL_MS,
@@ -462,23 +461,16 @@ export function verifySolWithdrawSignature(
   signatureHexOrBase64: string,
   fields: WithdrawChallengeFields,
 ): void {
-  const key    = `sol:${walletAddress}`;
-  const stored = withdrawNonces.get(key);
-
-  if (!stored || stored.expiresAt < Date.now()) {
-    throw new Error(
-      "Solana withdrawal challenge expired or not found. " +
-      "Request a fresh challenge via POST /withdraw/challenge.",
-    );
-  }
-
-  if (!stored.fields) {
-    throw new Error("Solana withdrawal challenge is missing its signed request fields. Request a fresh challenge.");
-  }
-  assertWithdrawChallengeFields(stored.fields, fields);
-  verifySolanaSignature(walletAddress, stored.message, signatureHexOrBase64);
-
-  withdrawNonces.delete(key);
+  verifyMatchingWalletChallenge(withdrawNonces, walletAddress, (stored) => {
+    if (stored.bucket !== `sol:${normalizeChallengeWalletAddress(walletAddress)}`) {
+      throw new Error("Solana withdrawal challenge was issued for a different wallet type.");
+    }
+    if (!stored.fields) {
+      throw new Error("Solana withdrawal challenge is missing its signed request fields. Request a fresh challenge.");
+    }
+    assertWithdrawChallengeFields(stored.fields, fields);
+    verifySolanaSignature(walletAddress, stored.message, signatureHexOrBase64);
+  });
 }
 
 /**
@@ -554,10 +546,11 @@ function base58Decode(str: string): Buffer {
 }
 
 // ── Exchange swap nonce store ─────────────────────────────────────────────────
-// Server-issued single-use nonces for POST /trade/exchange.
-// Key: walletAddress.toLowerCase()
+// Server-issued single-use nonces for POST /trade/exchange, keyed by nonce.
 
 interface ExchangeNonce {
+  wallet:    string;
+  bucket:    string;
   nonce:     string;
   message:   string;
   expiresAt: number;
@@ -595,7 +588,10 @@ export function issueExchangeChallenge(params: {
     nonce,
   });
 
-  exchangeNonces.set(params.walletAddress.toLowerCase(), {
+  const wallet = normalizeChallengeWalletAddress(params.walletAddress);
+  storeWalletChallenge(exchangeNonces, nonce, {
+    wallet,
+    bucket: `exchange:${wallet}`,
     nonce,
     message,
     expiresAt: Date.now() + EXCHANGE_NONCE_TTL_MS,
@@ -616,8 +612,7 @@ export function verifyExchangeSignature(
   signature:     string,
   intent:        { assetIn: string; assetOut: string; amountIn: string },
 ): void {
-  const addr   = walletAddress.toLowerCase();
-  const stored = exchangeNonces.get(addr);
+  const stored = takeWalletChallenge(exchangeNonces, nonce, walletAddress);
 
   if (!stored || stored.expiresAt < Date.now()) {
     throw new Error(
@@ -648,14 +643,15 @@ export function verifyExchangeSignature(
   verifyEvmSignature(walletAddress, stored.message, signature);
 
   // Single-use: consume immediately after successful verification
-  exchangeNonces.delete(addr);
+  exchangeNonces.delete(nonce);
 }
 
 // ── Liquidity nonce store ────────────────────────────────────────────────────
-// Single-use nonces for POST /liquidity and DELETE /liquidity/:id.
-// Key: walletAddress.toLowerCase()
+// Single-use nonces for POST /liquidity and DELETE /liquidity/:id, keyed by nonce.
 
 interface LiquidityNonce {
+  wallet:     string;
+  bucket:     string;
   nonce:     string;
   message:   string;
   action:    "add" | "remove";
@@ -718,7 +714,10 @@ export function issueLiquidityChallenge(params: {
     `Timestamp: ${ts}\n\n` +
     `This request will not trigger a blockchain transaction.`;
 
-  liquidityNonces.set(params.walletAddress.toLowerCase(), {
+  const wallet = normalizeChallengeWalletAddress(params.walletAddress);
+  storeWalletChallenge(liquidityNonces, nonce, {
+    wallet,
+    bucket: `liquidity:${wallet}`,
     nonce,
     message,
     action:    params.action,
@@ -752,8 +751,7 @@ export function verifyLiquiditySignature(params: {
   assetB?:       string;
   positionId?:   number;
 }): void {
-  const addr   = params.walletAddress.toLowerCase();
-  const stored = liquidityNonces.get(addr);
+  const stored = takeWalletChallenge(liquidityNonces, params.nonce, params.walletAddress);
 
   if (!stored || stored.expiresAt < Date.now()) {
     throw new Error(
@@ -790,7 +788,7 @@ export function verifyLiquiditySignature(params: {
   }
 
   verifyEvmSignature(params.walletAddress, stored.message, params.signature);
-  liquidityNonces.delete(addr);
+  liquidityNonces.delete(params.nonce);
 }
 
 /**
@@ -799,10 +797,11 @@ export function verifyLiquiditySignature(params: {
  * challenge against the position's resolved poolId without the client having
  * to round-trip it.
  */
-export function peekLiquidityChallengePoolId(walletAddress: string): string | null {
-  const stored = liquidityNonces.get(walletAddress.toLowerCase());
-  if (!stored || stored.expiresAt < Date.now()) return null;
-  return stored.poolId;
+export function peekLiquidityChallengePoolId(walletAddress: string, nonce?: string): string | null {
+  const candidates = nonce
+    ? [takeWalletChallenge(liquidityNonces, nonce, walletAddress)].filter((value): value is LiquidityNonce => value !== null)
+    : getWalletChallenges(liquidityNonces, walletAddress).map(([, challenge]) => challenge);
+  return candidates.length === 1 ? candidates[0].poolId : null;
 }
 
 // ── P2P intent nonce store ───────────────────────────────────────────────────
@@ -816,6 +815,8 @@ export function peekLiquidityChallengePoolId(walletAddress: string): string | nu
 //   action="cancel" → intentId
 
 interface P2PNonce {
+  wallet:    string;
+  bucket:    string;
   nonce:     string;
   message:   string;
   action:    "post" | "fill" | "cancel";
@@ -876,7 +877,10 @@ export function issueP2PChallenge(params: {
     `Timestamp: ${ts}\n\n` +
     `This request will not trigger a blockchain transaction.`;
 
-  p2pNonces.set(params.walletAddress.toLowerCase(), {
+  const wallet = normalizeChallengeWalletAddress(params.walletAddress);
+  storeWalletChallenge(p2pNonces, nonce, {
+    wallet,
+    bucket: `p2p:${wallet}`,
     nonce,
     message,
     action:    params.action,
@@ -894,8 +898,7 @@ export function verifyP2PSignature(params: {
   action:        "post" | "fill" | "cancel";
   target:        string;
 }): void {
-  const addr   = params.walletAddress.toLowerCase();
-  const stored = p2pNonces.get(addr);
+  const stored = takeWalletChallenge(p2pNonces, params.nonce, params.walletAddress);
 
   if (!stored || stored.expiresAt < Date.now()) {
     throw new Error(
@@ -918,22 +921,24 @@ export function verifyP2PSignature(params: {
   }
 
   verifyEvmSignature(params.walletAddress, stored.message, params.signature);
-  p2pNonces.delete(addr);
+  p2pNonces.delete(params.nonce);
 }
 
 // ── Creator-coin trade nonce store ───────────────────────────────────────────
 
-// ── Nonce-keyed challenge stores (re-audit 14 F-6) ─────────────────────────
-// Challenge stores used to key one outstanding challenge per address(+action),
-// so unauthenticated issuance for a victim overwrote their pending challenge
-// (griefing) and flooding evicted others. Stores are now keyed by the
-// unguessable nonce itself: many challenges may be outstanding, issuance for
-// an address never invalidates another challenge, and a per-actor cap evicts
-// only that actor's oldest challenges. Verification additionally binds the
-// stored actor/action, so a nonce cannot be spent by/for someone else.
+// ── Nonce-keyed challenge stores ──────────────────────────────────────────────
+// Challenge records are keyed by their random nonce, never by wallet address.
+// Issuing another challenge cannot replace an older pending challenge. At the
+// per-actor or store cap, issuance fails closed instead of evicting a live
+// challenge and allowing unauthenticated challenge requests to invalidate it.
 const MAX_OUTSTANDING_CHALLENGES_PER_ACTOR = 20;
+const MAX_OUTSTANDING_CHALLENGES_PER_STORE = 10_000;
 
-function storeChallenge<T extends { wallet: string; bucket?: string; expiresAt: number }>(
+export function normalizeChallengeWalletAddress(address: string): string {
+  return /^0x[0-9a-fA-F]{40}$/.test(address) ? address.toLowerCase() : address;
+}
+
+export function storeWalletChallenge<T extends { wallet: string; bucket?: string; expiresAt: number }>(
   store: BoundedMap<string, T>,
   nonce: string,
   entry: T,
@@ -945,21 +950,65 @@ function storeChallenge<T extends { wallet: string; bucket?: string; expiresAt: 
     if (v.expiresAt < now) store.delete(k);
     else if ((v.bucket ?? v.wallet) === bucket) mine.push(k);
   }
-  while (mine.length >= MAX_OUTSTANDING_CHALLENGES_PER_ACTOR) {
-    store.delete(mine.shift()!);
+  if (store.has(nonce)) throw new Error("Wallet challenge nonce already exists.");
+  if (mine.length >= MAX_OUTSTANDING_CHALLENGES_PER_ACTOR) {
+    throw new Error("Too many active wallet challenges. Use an existing challenge or wait for one to expire.");
+  }
+  if (store.size >= MAX_OUTSTANDING_CHALLENGES_PER_STORE) {
+    throw new Error("Wallet challenge capacity is full. Try again after active challenges expire.");
   }
   store.set(nonce, entry);
 }
 
-function takeChallenge<T extends { wallet: string; expiresAt: number }>(
+export function getWalletChallenges<T extends { wallet: string; expiresAt: number }>(
+  store: BoundedMap<string, T>,
+  walletAddress: string,
+): Array<[string, T]> {
+  const normalizedWallet = normalizeChallengeWalletAddress(walletAddress);
+  const now = Date.now();
+  const found: Array<[string, T]> = [];
+  for (const [nonce, entry] of store.entries()) {
+    if (entry.expiresAt < now) {
+      store.delete(nonce);
+    } else if (entry.wallet === normalizedWallet) {
+      found.push([nonce, entry]);
+    }
+  }
+  return found;
+}
+
+export function takeWalletChallenge<T extends { wallet: string; expiresAt: number }>(
   store: BoundedMap<string, T>,
   nonce: string,
   walletAddress: string,
 ): T | null {
   const stored = store.get(nonce);
   if (!stored || stored.expiresAt < Date.now()) return null;
-  if (stored.wallet !== walletAddress.toLowerCase()) return null;
+  if (stored.wallet !== normalizeChallengeWalletAddress(walletAddress)) return null;
   return stored;
+}
+
+export function verifyMatchingWalletChallenge<T extends { wallet: string; expiresAt: number }>(
+  store: BoundedMap<string, T>,
+  walletAddress: string,
+  verify: (challenge: T) => void,
+): T {
+  const candidates = getWalletChallenges(store, walletAddress);
+  if (candidates.length === 0) {
+    throw new Error("Wallet challenge expired or not found. Request a fresh challenge.");
+  }
+  let lastError: unknown;
+  for (const [nonce, challenge] of candidates) {
+    try {
+      verify(challenge);
+      store.delete(nonce);
+      return challenge;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  if (lastError instanceof Error) throw lastError;
+  throw new Error("Wallet challenge did not match the submitted signature.");
 }
 
 // Single-use, 5-minute nonces for POST /social/creators/:address/trade.
@@ -1006,7 +1055,7 @@ export function issueTradeChallenge(params: {
     `Timestamp: ${ts}\n\n` +
     `This request will not trigger a blockchain transaction.`;
 
-  storeChallenge(tradeNonces, nonce, {
+  storeWalletChallenge(tradeNonces, nonce, {
     wallet: params.walletAddress.toLowerCase(),
     nonce,
     message,
@@ -1029,7 +1078,7 @@ export function verifyTradeSignature(params: {
   amount:        string;
   asset:         string;
 }): void {
-  const stored = takeChallenge(tradeNonces, params.nonce, params.walletAddress);
+  const stored = takeWalletChallenge(tradeNonces, params.nonce, params.walletAddress);
   if (!stored) {
     throw new Error("Trade challenge expired or not found. Request a fresh challenge.");
   }
@@ -1081,7 +1130,7 @@ export function issueCreatorProfileChallenge(params: {
     `Nonce: ${nonce}\n` +
     `Timestamp: ${ts}\n\n` +
     `This request will not trigger a blockchain transaction.`;
-  storeChallenge(creatorProfileNonces, nonce, {
+  storeWalletChallenge(creatorProfileNonces, nonce, {
     wallet: params.walletAddress.toLowerCase(),
     nonce, message, action: params.action, contextHash,
     expiresAt: Date.now() + CREATOR_PROFILE_NONCE_TTL_MS,
@@ -1097,7 +1146,7 @@ export function verifyCreatorProfileSignature(params: {
   /** Recomputed server-side from the actual mutation fields (B4). */
   context: unknown;
 }): void {
-  const stored = takeChallenge(creatorProfileNonces, params.nonce, params.walletAddress);
+  const stored = takeWalletChallenge(creatorProfileNonces, params.nonce, params.walletAddress);
   if (!stored) {
     throw new Error("Creator profile challenge expired or not found. Request a fresh challenge.");
   }
@@ -1167,7 +1216,7 @@ export function issueSocialMutationChallenge(params: {
     `Nonce: ${nonce}\n` +
     `Timestamp: ${ts}\n\n` +
     `This request will not trigger a blockchain transaction.`;
-  storeChallenge(socialMutationNonces, nonce, {
+  storeWalletChallenge(socialMutationNonces, nonce, {
     wallet: params.walletAddress.toLowerCase(),
     bucket: `${params.walletAddress.toLowerCase()}:${params.action}`,
     nonce, message, action: params.action, contextHash,
@@ -1183,7 +1232,7 @@ export function verifySocialMutationSignature(params: {
   action: SocialMutationAction;
   context: unknown;
 }): void {
-  const stored = takeChallenge(socialMutationNonces, params.nonce, params.walletAddress);
+  const stored = takeWalletChallenge(socialMutationNonces, params.nonce, params.walletAddress);
   if (!stored || stored.action !== params.action) {
     throw new Error("Social challenge expired or not found. Request a fresh challenge.");
   }
@@ -1308,6 +1357,7 @@ export function buildOrderActionAuthMessage(params: {
 // withdrawal challenge from being replayed as an order signature.
 
 interface BsvOrderNonce {
+  wallet:   string;
   nonce:    string;
   message:  string;
   intent:   {
@@ -1361,9 +1411,9 @@ export function issueBsvOrderChallenge(params: {
     expiry:        params.expiry,
   });
 
-  // Normalise wallet address to lower-case to prevent duplicate challenges
-  // from different case representations of the same BSV address.
-  bsvOrderNonces.set(`bsv:${params.walletAddress.toLowerCase()}`, {
+  const wallet = normalizeChallengeWalletAddress(params.walletAddress);
+  storeWalletChallenge(bsvOrderNonces, nonce, {
+    wallet,
     nonce,
     message,
     intent: {
@@ -1391,29 +1441,20 @@ export function verifyBsvOrderSignature(
     stopPrice: string; chainId: string; timeInForce: string; expiry: string;
   },
 ): void {
-  const key    = `bsv:${walletAddress.toLowerCase()}`;
-  const stored = bsvOrderNonces.get(key);
-
-  if (!stored || stored.expiresAt < Date.now()) {
-    throw new Error(
-      "BSV order challenge expired or not found. " +
-      "Request a fresh challenge via POST /orders/bsv-challenge.",
-    );
-  }
-
-  for (const key of Object.keys(expectedParams) as Array<keyof typeof expectedParams>) {
-    if (stored.intent[key] !== expectedParams[key]) {
-      throw new Error(`BSV order challenge ${key} mismatch.`);
+  verifyMatchingWalletChallenge(bsvOrderNonces, walletAddress, (stored) => {
+    for (const key of Object.keys(expectedParams) as Array<keyof typeof expectedParams>) {
+      if (stored.intent[key] !== expectedParams[key]) {
+        throw new Error(`BSV order challenge ${key} mismatch.`);
+      }
     }
-  }
-
-  verifyBsvMessageSignature(walletAddress, stored.message, signatureBase64);
-  bsvOrderNonces.delete(key);
+    verifyBsvMessageSignature(walletAddress, stored.message, signatureBase64);
+  });
 }
 
 // ── Solana order challenge store ──────────────────────────────────────────────
 
 interface SolOrderNonce {
+  wallet:   string;
   nonce:     string;
   message:   string;
   intent:    {
@@ -1465,7 +1506,9 @@ export function issueSolOrderChallenge(params: {
     expiry:        params.expiry,
   });
 
-  solOrderNonces.set(`sol:${params.walletAddress.toLowerCase()}`, {
+  const wallet = normalizeChallengeWalletAddress(params.walletAddress);
+  storeWalletChallenge(solOrderNonces, nonce, {
+    wallet,
     nonce,
     message,
     intent: {
@@ -1492,24 +1535,14 @@ export function verifySolOrderSignature(
     stopPrice: string; chainId: string; timeInForce: string; expiry: string;
   },
 ): void {
-  const key    = `sol:${walletAddress.toLowerCase()}`;
-  const stored = solOrderNonces.get(key);
-
-  if (!stored || stored.expiresAt < Date.now()) {
-    throw new Error(
-      "Solana order challenge expired or not found. " +
-      "Request a fresh challenge via POST /orders/sol-challenge.",
-    );
-  }
-
-  for (const key of Object.keys(expectedParams) as Array<keyof typeof expectedParams>) {
-    if (stored.intent[key] !== expectedParams[key]) {
-      throw new Error(`Solana order challenge ${key} mismatch.`);
+  verifyMatchingWalletChallenge(solOrderNonces, walletAddress, (stored) => {
+    for (const key of Object.keys(expectedParams) as Array<keyof typeof expectedParams>) {
+      if (stored.intent[key] !== expectedParams[key]) {
+        throw new Error(`Solana order challenge ${key} mismatch.`);
+      }
     }
-  }
-
-  verifySolanaSignature(walletAddress, stored.message, signatureBase64);
-  solOrderNonces.delete(key);
+    verifySolanaSignature(walletAddress, stored.message, signatureBase64);
+  });
 }
 
 /**
@@ -1534,10 +1567,11 @@ export function buildExchangeAuthMessage(params: {
 }
 
 // ── Staking nonce store ──────────────────────────────────────────────────────
-// Single-use nonces for POST /staking/stake (EVM wallets only).
-// Key: walletAddress.toLowerCase()
+// Single-use nonces for POST /staking/stake (EVM wallets only), keyed by nonce.
 
 interface StakeNonce {
+  wallet:    string;
+  bucket:    string;
   nonce:     string;
   message:   string;
   coin:      string;
@@ -1583,7 +1617,10 @@ export function issueStakeChallenge(params: {
     `This request will not trigger a blockchain transaction.\n` +
     `Your funds will be locked for the specified period.`;
 
-  stakeNonces.set(params.walletAddress.toLowerCase(), {
+  const wallet = normalizeChallengeWalletAddress(params.walletAddress);
+  storeWalletChallenge(stakeNonces, nonce, {
+    wallet,
+    bucket: `stake:${wallet}`,
     nonce,
     message,
     coin:      params.coin,
@@ -1608,8 +1645,7 @@ export function verifyStakeSignature(params: {
   coin:          string;
   lockDays:      number;
 }): void {
-  const addr   = params.walletAddress.toLowerCase();
-  const stored = stakeNonces.get(addr);
+  const stored = takeWalletChallenge(stakeNonces, params.nonce, params.walletAddress);
 
   if (!stored || stored.expiresAt < Date.now()) {
     throw new Error(
@@ -1631,5 +1667,5 @@ export function verifyStakeSignature(params: {
   }
 
   verifyEvmSignature(params.walletAddress, stored.message, params.signature);
-  stakeNonces.delete(addr);
+  stakeNonces.delete(params.nonce);
 }

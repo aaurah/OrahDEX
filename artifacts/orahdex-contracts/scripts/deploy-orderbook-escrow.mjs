@@ -15,21 +15,37 @@ const precompiledPath = path.join(__dirname, "..", "deployments", "orderbook-esc
 // Pinned hash of the verified precompiled creation bytecode. The fallback
 // (Termux/aarch64, where Hardhat compile fails HH18) refuses any artifact
 // whose bytecode does not hash to this value.
-const PRECOMPILED_BYTECODE_SHA256 = "3bd7926b9542c2c7bbec3f61248bc0b31a9052f0a6958bc54602d7e0cfc15cd6";
-function loadArtifact() {
-  if (fs.existsSync(artifactPath)) return JSON.parse(fs.readFileSync(artifactPath, "utf8"));
-  if (!fs.existsSync(precompiledPath)) {
+const APPROVED_BYTECODE_SHA256 = "3bd7926b9542c2c7bbec3f61248bc0b31a9052f0a6958bc54602d7e0cfc15cd6";
+
+export function verifyPinnedArtifact(artifact) {
+  const bytecode = String(artifact?.bytecode ?? "");
+  if (!/^0x(?:[0-9a-fA-F]{2})+$/.test(bytecode)) {
+    throw new Error("Contract artifact bytecode is malformed; refusing deployment.");
+  }
+  const digest = crypto.createHash("sha256").update(Buffer.from(bytecode.slice(2), "hex")).digest("hex");
+  if (digest !== APPROVED_BYTECODE_SHA256 ||
+      (artifact.bytecodeSha256 !== undefined && artifact.bytecodeSha256 !== APPROVED_BYTECODE_SHA256)) {
+    throw new Error("Contract artifact bytecode hash mismatch; refusing deployment.");
+  }
+  return artifact;
+}
+
+export function loadArtifact(primaryPath = artifactPath, fallbackPath = precompiledPath) {
+  const selectedPath = fs.existsSync(primaryPath) ? primaryPath : fallbackPath;
+  if (!fs.existsSync(selectedPath)) {
     throw new Error("Contract artifact is missing; compile first or restore the precompiled artifact.");
   }
-  const artifact = JSON.parse(fs.readFileSync(precompiledPath, "utf8"));
-  const bytecode = String(artifact.bytecode ?? "");
-  if (!/^0x[0-9a-fA-F]+$/.test(bytecode)) throw new Error("Precompiled artifact bytecode is malformed; refusing deployment.");
-  const digest = crypto.createHash("sha256").update(Buffer.from(bytecode.slice(2), "hex")).digest("hex");
-  if (digest !== PRECOMPILED_BYTECODE_SHA256 || artifact.bytecodeSha256 !== PRECOMPILED_BYTECODE_SHA256) {
-    throw new Error("Precompiled artifact bytecode hash mismatch; refusing deployment.");
-  }
-  console.log("Using verified precompiled escrow artifact (bytecode hash pin matched).");
-  return artifact;
+  return verifyPinnedArtifact(JSON.parse(fs.readFileSync(selectedPath, "utf8")));
+}
+
+export function loadVerifiedDeploymentInputs({
+  artifactLoader = loadArtifact,
+  env = process.env,
+} = {}) {
+  const artifact = artifactLoader();
+  const privateKey = env.DEPLOYER_PRIVATE_KEY?.trim();
+  if (!privateKey) throw new Error("DEPLOYER_PRIVATE_KEY is required.");
+  return { artifact, privateKey };
 }
 const outputPath = path.join(__dirname, "..", "deployments", "orderbook-1.json");
 const supersededPath = path.join(__dirname, "..", "deployments", "orderbook-1.superseded-20261224.json");
@@ -69,12 +85,22 @@ async function waitForConfirmations(txHash, confirmations = 3) {
   throw new Error(`Deployment is not yet ${confirmations}-confirmed; transaction hash: ${txHash}`);
 }
 
+export function shouldBroadcastDeployment(env = process.env) {
+  return env.EVM_ORDERBOOK_DEPLOY_BROADCAST === "true";
+}
+
 async function main() {
+  const broadcastApproved = shouldBroadcastDeployment(process.env);
+  if (!broadcastApproved) {
+    loadArtifact();
+    console.log("Dry run (default): artifact pin verified; no deployer key or RPC access.");
+    return;
+  }
+
+  const { artifact, privateKey } = loadVerifiedDeploymentInputs();
   const chainId = Number(BigInt(await rpc("eth_chainId")));
   if (chainId !== CHAIN_ID) throw new Error(`Refusing deployment on chain ${chainId}; Ethereum mainnet (1) is required.`);
 
-  const privateKey = process.env.DEPLOYER_PRIVATE_KEY?.trim();
-  if (!privateKey) throw new Error("DEPLOYER_PRIVATE_KEY is required.");
   const feeRecipient = process.env.EVM_ORDERBOOK_FEE_RECIPIENT?.trim();
   if (!feeRecipient || !isAddress(feeRecipient) || feeRecipient.toLowerCase() === ZeroAddress) {
     throw new Error("EVM_ORDERBOOK_FEE_RECIPIENT must be a non-zero Ethereum address.");
@@ -114,7 +140,6 @@ async function main() {
   if (fs.existsSync(outputPath)) {
     throw new Error(`Deployment record already exists at ${outputPath}; refusing a second mainnet deployment.`);
   }
-  const artifact = loadArtifact();
   const wallet = new Wallet(privateKey);
   if (wallet.address.toLowerCase() !== REQUIRED_WALLET.toLowerCase()) {
     throw new Error("The deployment signer must be the configured wallet. A server or relayer key cannot deploy this escrow.");
@@ -151,15 +176,6 @@ async function main() {
     console.log(`Deployer address to fund: ${wallet.address}`);
     throw new Error("Deployer wallet does not have enough ETH to cover the estimated gas plus reserve.");
   }
-  if (process.env.EVM_ORDERBOOK_DEPLOY_DRY_RUN === "true") {
-    console.log("Dry run: gas estimate completed; no transaction was sent.");
-    return;
-  }
-  if (process.env.EVM_ORDERBOOK_DEPLOY_BROADCAST !== "true") {
-    console.log("Preparation only: no transaction was sent. Mainnet broadcast requires separate explicit approval.");
-    return;
-  }
-
   const signedTransaction = await wallet.signTransaction({
     chainId: CHAIN_ID,
     nonce,
@@ -220,7 +236,9 @@ async function main() {
   console.log(`Deployment record: ${outputPath}`);
 }
 
-main().catch((error) => {
-  console.error("Ethereum orderbook escrow deployment failed:", error?.shortMessage ?? error?.message ?? error);
-  process.exitCode = 1;
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    console.error("Ethereum orderbook escrow deployment failed:", error?.shortMessage ?? error?.message ?? error);
+    process.exitCode = 1;
+  });
+}

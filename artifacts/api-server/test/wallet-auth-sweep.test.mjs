@@ -37,6 +37,7 @@ function harness(source = authSource) {
   assert.ok(context.sweep);
   return {
     api: context.exports,
+    boundedMap: mapExports,
     // 1s still proves termination (the regression case loops forever) without
     // flaking on the 10k-entry sweep under parallel test-runner CPU load.
     sweep: () => vm.runInContext("sweep()", context, { timeout: 1000 }),
@@ -50,6 +51,65 @@ test("regression reproduction: updating a live LRU Map iterator freezes the old 
   const h = harness(original);
   h.api.recordConsumedOrderNonce("0xWallet", "funded-order", h.nowSeconds() + 7 * 86400);
   assert.throws(() => h.sweep(), /Script execution timed out/);
+});
+
+test("nonce-keyed wallet challenge storage preserves older entries and refuses at cap", () => {
+  const h = harness();
+  const store = new h.boundedMap.BoundedMap(10_000);
+  const wallet = "0x2222222222222222222222222222222222222222";
+  for (let i = 0; i < 20; i++) {
+    h.api.storeWalletChallenge(store, `challenge-${i}`, {
+      wallet,
+      nonce: `challenge-${i}`,
+      message: `signed-message-${i}`,
+      expiresAt: h.nowSeconds() * 1000 + 60_000,
+    });
+  }
+  assert.throws(
+    () => h.api.storeWalletChallenge(store, "challenge-21", {
+      wallet,
+      nonce: "challenge-21",
+      message: "another-message",
+      expiresAt: h.nowSeconds() * 1000 + 60_000,
+    }),
+    /Too many active wallet challenges/,
+  );
+  const challenges = h.api.getWalletChallenges(store, wallet);
+  assert.equal(challenges.length, 20);
+  assert.equal(challenges[0][0], "challenge-0");
+  assert.equal(challenges[19][0], "challenge-19");
+  assert.throws(
+    () => h.api.storeWalletChallenge(store, "challenge-0", {
+      wallet,
+      nonce: "challenge-0",
+      message: "replacement-message",
+      expiresAt: h.nowSeconds() * 1000 + 60_000,
+    }),
+    /nonce already exists/,
+  );
+  assert.equal(h.api.getWalletChallenges(store, wallet)[0][1].message, "signed-message-0");
+  assert.throws(
+    () => h.api.verifyMatchingWalletChallenge(store, wallet, challenge => {
+      throw new Error("signature does not match");
+    }),
+    /did not match the submitted signature/,
+  );
+  assert.equal(h.api.getWalletChallenges(store, wallet).length, 20);
+  h.api.verifyMatchingWalletChallenge(store, wallet, challenge => {
+    if (challenge.nonce !== "challenge-0") throw new Error("signature does not match");
+  });
+  assert.equal(h.api.getWalletChallenges(store, wallet).length, 19);
+});
+
+test("legacy wallet challenge stores now issue by random nonce instead of wallet key", () => {
+  const names = [
+    "withdrawNonces", "exchangeNonces", "liquidityNonces", "p2pNonces",
+    "bsvOrderNonces", "solOrderNonces", "stakeNonces",
+  ];
+  for (const name of names) {
+    assert.match(authSource, new RegExp(`storeWalletChallenge\\(${name},`), `${name} must use nonce-keyed storage`);
+    assert.doesNotMatch(authSource, new RegExp(`${name}\\.set\\([^\\n]*walletAddress`));
+  }
 });
 
 test("active funded-order nonces survive repeated cleanup without freezing API work", () => {

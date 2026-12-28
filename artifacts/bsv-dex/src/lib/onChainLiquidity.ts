@@ -24,6 +24,7 @@ import {
 } from "@wagmi/core";
 import { checkAllowance, pollTxReceipt, getWagmiConfig, CHAIN_RPC_URLS } from "./reown";
 import { getOrahAmm, hasOrahAmm, ORAH_ROUTER_ABI, ORAH_FACTORY_ABI } from "./orahAmmAddresses";
+import { encodeExactApprovalData } from "./evmTransactionSafety";
 
 // ─── EVM chains we recognise ──────────────────────────────────────────────────
 const EVM_CHAIN_IDS = new Set([
@@ -1006,7 +1007,7 @@ export async function addLiquidityOrahAmm(
 
     if (allowance < tokenAmount) {
       update({ step: "approving" });
-      const approveData = "0x095ea7b3" + padAddr(router) + "f".repeat(64);
+      const approveData = encodeExactApprovalData(router, tokenAmount);
       let approveHash: string;
       try {
         approveHash = await eth.request({
@@ -1082,7 +1083,7 @@ export async function addLiquidityOrahAmm(
 
   if (allowanceA < baseWei) {
     update({ step: "approving" });
-    const approveDataA = "0x095ea7b3" + padAddr(router) + "f".repeat(64);
+    const approveDataA = encodeExactApprovalData(router, baseWei);
     let approveHashA: string;
     try {
       approveHashA = await eth.request({
@@ -1105,7 +1106,7 @@ export async function addLiquidityOrahAmm(
 
   if (allowanceB < quoteWei) {
     update({ step: "approving" });
-    const approveDataB = "0x095ea7b3" + padAddr(router) + "f".repeat(64);
+    const approveDataB = encodeExactApprovalData(router, quoteWei);
     let approveHashB: string;
     try {
       approveHashB = await eth.request({
@@ -1254,7 +1255,7 @@ export async function removeLiquidityOrahAmm(
 
   if (lpAllowance < liquidity) {
     update({ step: "approving" });
-    const approveData = "0x095ea7b3" + padAddr(router) + "f".repeat(64);
+    const approveData = encodeExactApprovalData(router, liquidity);
     let approveHash: string;
     try {
       approveHash = await eth.request({
