@@ -127,6 +127,9 @@ export interface VaultWithdrawResult {
   amount:   string;
   to:       string;
   chainId:  number;
+  /** DW-R03: true only on a successful receipt at >= minConfirmations. */
+  confirmed: boolean;
+  confirmations: number;
 }
 
 /**
@@ -142,7 +145,14 @@ export async function vaultWithdraw(params: {
   amount:    string;   // exact human-readable units (e.g. "1.5" USDC)
   recipient: string;   // destination wallet address
   chainId?:  number;   // override — defaults to VAULT_CHAIN_ID env var
+  /** DW-R06: revalidated immediately before writeContract transmits. */
+  guard: () => Promise<void> | void;
+  /** DW-R03: confirmation floor for `confirmed` (default 6). */
+  minConfirmations?: number;
 }): Promise<VaultWithdrawResult> {
+  if (typeof params.guard !== "function") {
+    throw new Error("vaultWithdraw requires a transmission guard (DW-R06)");
+  }
   const vaultAddress = getVaultAddress();
   if (!vaultAddress) throw new Error("VAULT_CONTRACT_ADDRESS is not set");
 
@@ -200,6 +210,9 @@ export async function vaultWithdraw(params: {
     caller:  account.address,
   }, "vault.withdraw: submitting transaction");
 
+  // DW-R06: final halt/journal revalidation immediately before the
+  // signing/transmission boundary — entry-point checks can go stale.
+  await params.guard();
   const txHash = await walletClient.writeContract({
     address:      vaultAddress,
     abi:          VAULT_ABI,
@@ -207,14 +220,32 @@ export async function vaultWithdraw(params: {
     args:         [tokenInfo.address, params.recipient as Address, rawAmount],
   });
 
-  // Wait for confirmation (non-blocking on timeout)
-  await publicClient.waitForTransactionReceipt({ hash: txHash, timeout: 60_000 }).catch(() => {
-    logger.warn({ txHash }, "vault.withdraw: receipt polling timed out — tx is broadcast");
-  });
+  // DW-R03: a broadcast hash is not completion. Only a successful
+  // receipt at the confirmation floor is `confirmed`; a revert throws
+  // (funds not moved, txid in the message for reconciliation) and a
+  // timeout returns confirmed=false so the caller stays "processing".
+  const minConfirmations = Number.isSafeInteger(params.minConfirmations)
+    && (params.minConfirmations as number) > 0 ? params.minConfirmations as number : 6;
+  let confirmed = false;
+  let confirmations = 0;
+  try {
+    const receipt = await publicClient.waitForTransactionReceipt({
+      hash: txHash, timeout: 60_000, confirmations: minConfirmations,
+    });
+    if (receipt.status === "reverted") {
+      throw Object.assign(new Error(`Vault withdrawal transaction reverted on-chain — funds not moved. txHash: ${txHash}`), { txid: txHash });
+    }
+    const head = await publicClient.getBlockNumber();
+    confirmations = Number(head - receipt.blockNumber + 1n);
+    confirmed = confirmations >= minConfirmations;
+  } catch (receiptErr: any) {
+    const msg: string = receiptErr?.message ?? String(receiptErr);
+    if (msg.includes("reverted")) throw receiptErr;
+    logger.warn({ txHash }, "vault.withdraw: receipt not confirmed in time — tx is broadcast, not completed");
+  }
 
   const explorer = `${chainCfg.explorer}/tx/${txHash}`;
-
-  logger.info({ txHash, explorer, asset: assetUp, amount: params.amount, to: params.recipient, chainId }, "vault.withdraw: confirmed");
+  logger.info({ txHash, explorer, asset: assetUp, amount: params.amount, to: params.recipient, chainId, confirmed, confirmations }, "vault.withdraw: broadcast");
 
   return {
     txHash,
@@ -224,5 +255,7 @@ export async function vaultWithdraw(params: {
     amount:  params.amount,
     to:      params.recipient,
     chainId,
+    confirmed,
+    confirmations,
   };
 }

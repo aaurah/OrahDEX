@@ -1,6 +1,11 @@
 import { pool } from "@workspace/db";
 import { decodeEventLog, decodeFunctionData, type Hex } from "viem";
-import { ORDERBOOK_ESCROW_ABI, getDeployedOrderbookEscrowConfig, publicClient } from "./evmOrderbookEscrow.js";
+import {
+  ORDERBOOK_ESCROW_ABI, getDeployedOrderbookEscrowConfig, getDeploymentBlock, publicClient,
+} from "./evmOrderbookEscrow.js";
+import {
+  planRecoveredOrderUpdate, reconstructCumulativeExecutedNotional,
+} from "./escrowRelayerGuard.mjs";
 import { readRetryOrder, retryFunding, validateRetryOrder } from "./evmOrderRetry.js";
 import { formatUnits, parseUnits } from "./money.js";
 
@@ -54,6 +59,54 @@ export interface SettlementReconciliationOptions {
   orderId?: string;
   walletAddress?: string;
   onReconciled?: (symbol: string) => void;
+}
+
+
+/**
+ * ER-R01: reconstruct cumulative executed notional from ALL verified
+ * OrderSettled events for one escrow order key, deployment..confirmed.
+ * Bounded scan; any gap, RPC failure or base-sum mismatch returns null
+ * (unknown — cap admission fails closed), never a partial sum.
+ */
+async function reconstructOrderTotalRaw(
+  client: ReturnType<typeof publicClient>,
+  escrowAddress: Hex, orderKey: Hex, side: string,
+  cumulativeFilledRaw: bigint, confirmedBlock: bigint,
+): Promise<bigint | null> {
+  try {
+    const deployment = getDeploymentBlock();
+    if (deployment == null || confirmedBlock < deployment) return null;
+    if (confirmedBlock - deployment > 50_000n) return null;
+    const settledEvent = ORDERBOOK_ESCROW_ABI.find(
+      entry => entry.type === "event" && entry.name === "OrderSettled",
+    )!;
+    const events: Array<{ settlementId: string; baseAmountRaw: bigint; grossQuoteAmountRaw: bigint; verified: boolean }> = [];
+    for (let from = deployment; from <= confirmedBlock;) {
+      const to = from + 999n > confirmedBlock ? confirmedBlock : from + 999n;
+      const logs = await client.getLogs({
+        address: escrowAddress, event: settledEvent,
+        args: side === "buy" ? { buyOrderId: orderKey } : { sellOrderId: orderKey },
+        fromBlock: from, toBlock: to,
+      });
+      for (const log of logs) {
+        if (log.removed || log.address.toLowerCase() !== escrowAddress.toLowerCase() ||
+            !log.args.settlementId || log.args.baseAmount == null || log.args.grossQuoteAmount == null) {
+          return null;
+        }
+        events.push({
+          settlementId: log.args.settlementId,
+          baseAmountRaw: log.args.baseAmount,
+          grossQuoteAmountRaw: log.args.grossQuoteAmount,
+          verified: true,
+        });
+      }
+      from = to + 1n;
+    }
+    const result = reconstructCumulativeExecutedNotional({ cumulativeFilledRaw, events });
+    return result.known ? result.totalRaw : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function reconcileSettlementProof(
@@ -116,6 +169,9 @@ export async function reconcileSettlementProof(
         row.wallet_address.toLowerCase() === options.walletAddress?.toLowerCase())) {
       throw new Error("Settlement does not belong to this wallet's order.");
     }
+    if (rows.some(row => row.status === "recovery_quarantined")) {
+      throw new Error("Quarantined order requires signed activation, not settlement sync.");
+    }
     if (rows.some(row => !["processing", "settlement_pending", "open", "filled", "cancelled"].includes(row.status) ||
         (pendingStatuses.includes(row.status) && (row.txid?.toLowerCase() !== txHash.toLowerCase() ||
           row.matched_order_id !== rows.find(other => other.id !== row.id)!.id))) ||
@@ -164,25 +220,40 @@ export async function reconcileSettlementProof(
       const ownProof = row.txid?.toLowerCase() === txHash.toLowerCase();
       if (!ownProof && !options.discover) continue;
       const state = states[index]!;
-      // A cancelled order can have prior partial fills. Never infer or erase a
-      // cancellation from a settlement receipt; its refund needs separate proof.
-      if (row.status === "cancelled") continue;
-      const status = state.remaining === 0n ? "filled" : "open";
-      // The settled event proves this fill's gross quote value. If the order
-      // had earlier fills, the historical cumulative total cannot be rebuilt
-      // from a single receipt, so leave it unknown and make cap admission fail
-      // closed until an operator reconciles the full history.
       const previousFilledRaw = parseUnits(String(row.filled_quantity ?? "0"), 18);
-      const recoveredExecutedNotional = receipt.status !== "success"
-        ? row.total ?? null
-        : previousFilledRaw === 0n
-          ? formatUnits(event!.grossQuoteAmount, 18)
-          : null;
+      const previousTotalRaw = row.total == null
+        ? null : parseUnits(String(row.total), 18);
+      // ER-R02 shared plan: quarantine/in-flight/cancelled/inactive and
+      // replay preservation are decided identically for every caller.
+      const plan = planRecoveredOrderUpdate({
+        row: { status: row.status, txid: row.txid, matchedOrderId: row.matched_order_id },
+        txHash, counterOrderId: rows.find(other => other.id !== row.id)!.id,
+        originalRaw: state.original, remainingRaw: state.remaining, active: state.active,
+        previousFilledRaw, previousTotalRaw,
+        eventBaseRaw: event?.baseAmount ?? 0n,
+        eventGrossRaw: event?.grossQuoteAmount ?? 0n,
+        receiptSuccess: receipt.status === "success",
+      });
+      if (plan.action === "reject") {
+        throw new Error(plan.reason ?? "Settlement proof is not reconcilable.");
+      }
+      if (plan.action === "preserve") continue;
+      // ER-R01: exact total from the plan, else reconstruct from all
+      // verified events for this order key, else NULL (unknown).
+      let totalRaw = plan.totalRaw ?? null;
+      if (totalRaw === null && receipt.status === "success" && event) {
+        const key = row.side === "buy" ? event.buyOrderId : event.sellOrderId;
+        totalRaw = await reconstructOrderTotalRaw(
+          client, config.address, key, row.side,
+          state.original - state.remaining, confirmedBlock,
+        );
+      }
       await connection.query(
         `UPDATE orders SET quantity=$1,filled_quantity=$2,remaining_quantity=$3,status=$4,
            total=$7,txid=COALESCE(txid,$6),updated_at=NOW() WHERE id=$5`,
         [formatUnits(state.original, 18), formatUnits(state.original - state.remaining, 18),
-         formatUnits(state.remaining, 18), status, row.id, txHash, recoveredExecutedNotional],
+         formatUnits(state.remaining, 18), plan.status, row.id, txHash,
+         totalRaw === null ? null : formatUnits(totalRaw, 18)],
       );
     }
     if (receipt.status === "success") {

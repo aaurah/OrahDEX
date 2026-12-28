@@ -3,15 +3,17 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { claimLightningInvoice } from "../src/lib/lightningClaim.ts";
 import { spotGateDecision, classifySpotRoute } from "../src/lib/spotTradingFlags.mjs";
+import { depositEnvelopeDecision } from "../src/lib/dwPolicy.mjs";
 const wallet = "0x" + "a".repeat(40);
 const rHash = "b".repeat(64);
 const input = { wallet, rHash, amountSat: 12345 };
-function harness({ env = { DEPOSIT_CREDITING_ENABLED: "true", TRADING_KILL_SWITCH: "false" }, status = "pending", failCredit = false, failMark = false, killAfterCredit = false } = {}) {
+function harness({ env = { DEPOSIT_CREDITING_ENABLED: "true", TRADING_KILL_SWITCH: "false", DEPOSIT_CREDIT_MAX_PER_EVENT: "1" }, status = "pending", failCredit = false, failMark = false, killAfterCredit = false } = {}) {
   let committed = { status, credits: 0 }, draft, queue = Promise.resolve(), count = 0;
   return {
     state: () => committed, connections: () => count,
     deps: {
       gate: () => spotGateDecision("depositCrediting", env),
+      envelope: (walletAddress, amount) => depositEnvelopeDecision({ walletAddress, amount }, env),
       async connect() {
         count++;
         let release;

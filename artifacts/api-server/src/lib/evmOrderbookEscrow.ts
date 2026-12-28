@@ -30,6 +30,7 @@ import {
 } from "./evmSettlementSubmission.js";
 import {
   validateSettlementBinding, assertPriorsNotUndercounted, broadcastAfterProof,
+  classifySettlementEvidence,
 } from "./escrowRelayerGuard.mjs";
 import { pool } from "@workspace/db";
 import { hasOrderbookRelayerGasReserve, checkOrderbookRelayerGasReserve } from "./evmOrderbookDiagnostics.js";
@@ -1103,9 +1104,9 @@ async function assertAuthoritativeAggregatePriors(ctx: SettlementPolicyContext):
        COALESCE(SUM(COALESCE(total, filled_quantity * price)) FILTER (WHERE LOWER(wallet_address) = LOWER($1)), 0)::text AS buyer,
        COALESCE(SUM(COALESCE(total, filled_quantity * price)) FILTER (WHERE LOWER(wallet_address) = LOWER($2)), 0)::text AS seller,
        COALESCE(SUM(COALESCE(total, filled_quantity * price)), 0)::text AS system,
-       COUNT(*) FILTER (WHERE total IS NULL AND price IS NULL AND LOWER(wallet_address) = LOWER($1))::text AS buyer_unknown,
-       COUNT(*) FILTER (WHERE total IS NULL AND price IS NULL AND LOWER(wallet_address) = LOWER($2))::text AS seller_unknown,
-       COUNT(*) FILTER (WHERE total IS NULL AND price IS NULL)::text AS system_unknown
+               COUNT(*) FILTER (WHERE (total IS NULL AND ((filled_quantity > 0 AND (side = 'sell' OR price IS NULL)) OR status IN ('processing', 'settlement_pending')) AND (filled_quantity > 0 OR (status IN ('processing', 'settlement_pending') AND id <> $4 AND id <> $5))) AND LOWER(wallet_address) = LOWER($1))::text AS buyer_unknown,
+               COUNT(*) FILTER (WHERE (total IS NULL AND ((filled_quantity > 0 AND (side = 'sell' OR price IS NULL)) OR status IN ('processing', 'settlement_pending')) AND (filled_quantity > 0 OR (status IN ('processing', 'settlement_pending') AND id <> $4 AND id <> $5))) AND LOWER(wallet_address) = LOWER($2))::text AS seller_unknown,
+               COUNT(*) FILTER (WHERE (total IS NULL AND ((filled_quantity > 0 AND (side = 'sell' OR price IS NULL)) OR status IN ('processing', 'settlement_pending')) AND (filled_quantity > 0 OR (status IN ('processing', 'settlement_pending') AND id <> $4 AND id <> $5))))::text AS system_unknown
      FROM orders
      WHERE (filled_quantity > 0
             OR (status IN ('processing', 'settlement_pending') AND id <> $4 AND id <> $5))
@@ -1137,7 +1138,25 @@ export async function settleEvmOrderFill(params: {
   baseAmount: string | number;
   grossQuoteAmount: string | number;
   context: SettlementPolicyContext;
-}, retainProof: (txHash: Hex) => Promise<void>): Promise<{ txHash: Hex; alreadySettled: boolean; feeAmount: string }> {
+}, retainProof: (txHash: Hex) => Promise<void>): Promise<{
+  txHash: Hex; alreadySettled: boolean; feeAmount: string;
+  evidenceState: string; wasRealBroadcast: boolean;
+}> {
+  // ER-R04: every throw carries truthful broadcast evidence so callers
+  // never report a withheld/signed transaction as broadcast.
+  let evidenceStage = "not_signed";
+  let signedTxHash: Hex | undefined;
+  const fail = (error: unknown): never => {
+    const err = error instanceof Error ? error : new Error(String(error));
+    const evidence = classifySettlementEvidence(evidenceStage);
+    Object.assign(err, {
+      settlementEvidenceState: evidence.evidenceState,
+      wasRealBroadcast: evidence.wasRealBroadcast,
+      settlementTxHash: signedTxHash,
+    });
+    throw err;
+  };
+  try {
   assertSettlementPolicy(params);
   const config = await getEvmOrderbookEscrowConfig();
   if (!config.available) throw new Error("Ethereum order escrow is not available");
@@ -1172,8 +1191,10 @@ export async function settleEvmOrderFill(params: {
         existing.grossQuoteAmount !== formatUnits(grossQuoteAmount, 18)) {
       throw new Error("Settlement is awaiting Ethereum confirmations");
     }
+    evidenceStage = "confirmed"; signedTxHash = existing.txHash;
     await retainProof(existing.txHash);
-    return { txHash: existing.txHash, alreadySettled: true, feeAmount: existing.feeAmount };
+    return { txHash: existing.txHash, alreadySettled: true, feeAmount: existing.feeAmount,
+      evidenceState: "confirmed", wasRealBroadcast: true };
   }
   const account = getRelayerAccount();
   const wallet = createWalletClient({ account, chain: mainnet, transport: http(getEthRpcUrl(), { timeout: 8_000, retryCount: 0 }) });
@@ -1182,9 +1203,18 @@ export async function settleEvmOrderFill(params: {
     await assertRelayerNonceClear({
       relayerAddress: account.address,
       chainPendingNonce: () => client.getTransactionCount({ address: account.address, blockTag: "pending" }),
-      txKnownOnChain: async (hash) => {
-        try { await client.getTransaction({ hash: hash as Hex }); return true; }
-        catch { return false; }
+      // ER-R03: finality of the journalled hash itself — a mempool
+      // sighting or advanced pending nonce never clears a row.
+      txFinality: async (hash) => {
+        try {
+          const receipt = await client.getTransactionReceipt({ hash: hash as Hex });
+          const latest = await client.getBlockNumber();
+          if (latest < receipt.blockNumber + 2n) return "confirming" as const;
+          return receipt.status === "success" ? "confirmed" as const : "reverted" as const;
+        } catch {
+          try { await client.getTransaction({ hash: hash as Hex }); return "mempool" as const; }
+          catch { return "not_found" as const; }
+        }
       },
     });
     // ER-02: bind policy context to actual on-chain makers/tokens/limits
@@ -1219,7 +1249,9 @@ export async function settleEvmOrderFill(params: {
     });
     assertSettlementPolicy(params); // before signing
     const signed = await wallet.signTransaction(request);
+    evidenceStage = "signed";
     const expectedHash = keccak256(signed);
+    signedTxHash = expectedHash;
     if (request.nonce == null) throw new Error("Settlement nonce unavailable; refusing broadcast");
     // Durable journal before proof/broadcast: a lost send response leaves
     // an unknown outcome that blocks later nonce allocation (ER-04).
@@ -1238,13 +1270,18 @@ export async function settleEvmOrderFill(params: {
       });
       if (actualHash.toLowerCase() !== expectedHash.toLowerCase()) throw new Error("Unexpected settlement transaction hash");
     } catch (error) {
-      // Proof/policy abort before send = deliberate withhold; its nonce is
-      // never silently reused. A send error stays signed_unknown.
+      // Proof/policy abort before send = deliberate withhold (ER-R04:
+      // NOT a broadcast); its nonce is never silently reused. A send
+      // error is unknown — the transaction may or may not be live.
       if (!sendInvoked) {
+        evidenceStage = "withheld";
         await markSettlementSubmission(params.settlementId, "withheld").catch(() => undefined);
+      } else {
+        evidenceStage = "unknown";
       }
       throw error;
     }
+    evidenceStage = "submitted";
     await markSettlementSubmission(params.settlementId, "submitted").catch(() => undefined);
     return expectedHash;
   });
@@ -1256,6 +1293,7 @@ export async function settleEvmOrderFill(params: {
   await markSettlementSubmission(
     params.settlementId, receipt.status === "success" ? "confirmed" : "reverted",
   ).catch(() => undefined);
+  evidenceStage = receipt.status === "success" ? "confirmed" : "reverted";
   if (receipt.status !== "success") throw new Error("Atomic order settlement transaction reverted");
   const finalized = await getConfirmedEvmOrderSettlement(params.settlementId);
   if (!finalized) throw new Error("Ethereum settlement receipt is confirmed; indexed settlement event is pending");
@@ -1263,7 +1301,11 @@ export async function settleEvmOrderFill(params: {
     txHash: finalized.txHash,
     alreadySettled: finalized.txHash.toLowerCase() !== txHash.toLowerCase(),
     feeAmount: finalized.feeAmount,
+    evidenceState: "confirmed", wasRealBroadcast: true,
   };
+  } catch (error) {
+    return fail(error);
+  }
 }
 
 export async function getConfirmedEvmOrderSettlement(settlementId: Hex): Promise<{

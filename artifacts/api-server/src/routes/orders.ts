@@ -61,7 +61,7 @@ import orderRetryRouter from "./orderRetry.js";
 import { ownSettlementOrders, retainSettlementProof } from "../lib/evmSettlementRecovery.js";
 import { appendTradeExecutionEvent, orderStatusEvent } from "./tradeExecution.js";
 import { acquireOrderExposureLock } from "../lib/orderExposureLock.js";
-import { isFundingRefUniqueViolation } from "../lib/escrowRelayerGuard.mjs";
+import { isFundingRefUniqueViolation, classifySettlementEvidence } from "../lib/escrowRelayerGuard.mjs";
 import { requireAdminToken } from "../middleware/adminAuth.js";
 import {
   spotGateDecision,
@@ -1453,11 +1453,11 @@ router.post("/orders", async (req, res) => {
           // settlement_pending, excluding this pair) as well as recorded
           // fills, so a fill cannot hide from the aggregate while its
           // receipt is pending or after a cancel flip. A total=NULL
-          // partially-filled row is valued conservatively at
-          // filled_quantity x its limit price (never zero); only a row
-          // with neither total nor price is unknown, and that unknown is
-          // scoped to its own wallet — it quarantines that wallet's
-          // fills, never all matching.
+          // ER-R01: filled_quantity x limit price only bounds a BUY
+          // (fill <= limit); a sell fill executes at/above its limit,
+          // so a NULL-total sell (or in-flight) row is UNKNOWN and cap
+          // admission fails closed for its wallet/system scope, never
+          // valued at the undercounting lower bound.
           const { rows: aggRows } = await pool.query<{
             incoming: string; maker: string; system: string;
             incoming_unknown: string; maker_unknown: string; system_unknown: string;
@@ -1466,9 +1466,9 @@ router.post("/orders", async (req, res) => {
                COALESCE(SUM(COALESCE(total, filled_quantity * price)) FILTER (WHERE LOWER(wallet_address) = LOWER($1)), 0)::text AS incoming,
                COALESCE(SUM(COALESCE(total, filled_quantity * price)) FILTER (WHERE LOWER(wallet_address) = LOWER($2)), 0)::text AS maker,
                COALESCE(SUM(COALESCE(total, filled_quantity * price)), 0)::text AS system,
-               COUNT(*) FILTER (WHERE total IS NULL AND price IS NULL AND LOWER(wallet_address) = LOWER($1))::text AS incoming_unknown,
-               COUNT(*) FILTER (WHERE total IS NULL AND price IS NULL AND LOWER(wallet_address) = LOWER($2))::text AS maker_unknown,
-               COUNT(*) FILTER (WHERE total IS NULL AND price IS NULL)::text AS system_unknown
+               COUNT(*) FILTER (WHERE (total IS NULL AND ((filled_quantity > 0 AND (side = 'sell' OR price IS NULL)) OR status IN ('processing', 'settlement_pending')) AND (filled_quantity > 0 OR (status IN ('processing', 'settlement_pending') AND id <> $4 AND id <> $5))) AND LOWER(wallet_address) = LOWER($1))::text AS incoming_unknown,
+               COUNT(*) FILTER (WHERE (total IS NULL AND ((filled_quantity > 0 AND (side = 'sell' OR price IS NULL)) OR status IN ('processing', 'settlement_pending')) AND (filled_quantity > 0 OR (status IN ('processing', 'settlement_pending') AND id <> $4 AND id <> $5))) AND LOWER(wallet_address) = LOWER($2))::text AS maker_unknown,
+               COUNT(*) FILTER (WHERE (total IS NULL AND ((filled_quantity > 0 AND (side = 'sell' OR price IS NULL)) OR status IN ('processing', 'settlement_pending')) AND (filled_quantity > 0 OR (status IN ('processing', 'settlement_pending') AND id <> $4 AND id <> $5))))::text AS system_unknown
              FROM orders
              WHERE (filled_quantity > 0
                     OR (status IN ('processing', 'settlement_pending') AND id <> $4 AND id <> $5))
@@ -1822,7 +1822,9 @@ router.post("/orders", async (req, res) => {
             totalEvmOrderbookFeeRaw += historyFeeRaw;
             fillResult = {
               txid: settled.txHash,
-              wasRealBroadcast: true,
+              // ER-R04: evidence from the signer (confirmed receipt +
+              // event), not assumed from retaining a hash.
+              wasRealBroadcast: settled.wasRealBroadcast,
               settlementType: "evm_orderbook",
               isCrossChain: false,
             };
@@ -1863,17 +1865,33 @@ router.post("/orders", async (req, res) => {
           }
         } catch (fillErr: any) {
           if (retainedSettlementHash) {
-            req.log.warn({ orderId: id, matchId: match.id, txHash: retainedSettlementHash },
-              "Ethereum proof retained; receipt reconciliation will continue without resubmission");
+            // ER-R04: a retained hash is not a broadcast. Withheld /
+            // signed-only settlements were never sent; a lost send
+            // response is unknown. Only submitted/confirmed evidence
+            // may claim wasRealBroadcast.
+            const evidence = classifySettlementEvidence(
+              fillErr?.settlementEvidenceState ?? "unknown");
+            const withheld = evidence.evidenceState === "withheld" ||
+              evidence.evidenceState === "signed" ||
+              evidence.evidenceState === "not_signed";
+            req.log.warn({ orderId: id, matchId: match.id, txHash: retainedSettlementHash,
+              evidenceState: evidence.evidenceState },
+              "Ethereum settlement proof retained; reconciliation will continue without resubmission");
             invalidateMarketOrderCaches(symbol);
             const [waiting] = await db.select().from(ordersTable).where(eq(ordersTable.id, id));
-            res.status(202).json({
+            res.status(withheld ? 409 : 202).json({
               ...serializeOrder(waiting), matched: false, settlementTxid: retainedSettlementHash,
-              settlementPending: true,
-              explorerUrl: settlementExplorerUrl(retainedSettlementHash, 1),
-              settlement: { evidenceState: "pending_confirmation", wasRealBroadcast: true },
-              code: "SETTLEMENT_CONFIRMATION_PENDING",
-              message: "Settlement proof saved. Waiting for confirmed on-chain status; do not resend.",
+              settlementPending: !withheld,
+              explorerUrl: withheld ? null : settlementExplorerUrl(retainedSettlementHash, 1),
+              settlement: {
+                evidenceState: withheld ? evidence.evidenceState : "pending_confirmation",
+                submissionState: evidence.evidenceState,
+                wasRealBroadcast: evidence.wasRealBroadcast,
+              },
+              code: withheld ? "SETTLEMENT_WITHHELD" : "SETTLEMENT_CONFIRMATION_PENDING",
+              message: withheld
+                ? "Settlement was signed but deliberately not broadcast. It requires operator reconciliation; do not resend."
+                : "Settlement proof saved. Waiting for confirmed on-chain status; do not resend.",
             });
             return;
           }
@@ -1970,8 +1988,8 @@ router.post("/orders", async (req, res) => {
               res.status(202).json({ code: "SETTLEMENT_CONFIRMATION_PENDING", settlementTxid: broadcastTxid,
                 settlementPending: true,
                 explorerUrl: settlementExplorerUrl(broadcastTxid, 1),
-                settlement: { evidenceState: "pending_confirmation", wasRealBroadcast: true },
-                message: "Settlement proof retained. Refresh order status; do not resend." });
+                settlement: { evidenceState: "confirmed", submissionState: "confirmed", wasRealBroadcast: true },
+                message: "Settlement confirmed on-chain. Refresh order status; do not resend." });
               return;
             }
             req.log.error(
@@ -3343,14 +3361,18 @@ router.post("/orders/recover-evm", async (req, res) => {
       const remainingQuantity = formatUnits(remainingRaw, 18);
       const filledQuantity = formatUnits(originalRaw - remainingRaw, 18);
       const price = formatUnits(priceRaw, 18);
-      // R26-9: a partially-filled recovered order must not carry
-      // total=NULL — that poisoned aggregate admission for every fill.
-      // Record the conservative executed notional (filled x limit price,
-      // rounded up): it over-counts price improvement, never under-counts,
-      // and no escrow-backed amount is written off.
+      // R26-9/ER-R01: a partially-filled recovered BUY records filled x
+      // limit (rounded up — an upper bound). A partially-filled SELL
+      // has no such bound (fills execute at/above limit), so its total
+      // stays NULL/unknown and aggregate admission fails closed.
       const total = originalRaw === remainingRaw
         ? formatUnits(mulDiv(originalRaw, priceRaw, 1_000_000_000_000_000_000n, "floor"), 18)
-        : formatUnits(mulDiv(originalRaw - remainingRaw, priceRaw, 1_000_000_000_000_000_000n, "ceil"), 18);
+        : chainOrder.side === "sell"
+          // ER-R01: sell fills execute at/above the limit, so filled x
+          // limit undercounts executed notional. Unknown (NULL) fails
+          // cap admission closed until verified events reconstruct it.
+          ? null
+          : formatUnits(mulDiv(originalRaw - remainingRaw, priceRaw, 1_000_000_000_000_000_000n, "ceil"), 18);
       const partiallyFilled = originalRaw !== remainingRaw;
       const symbol = `${baseSymbol}/${quoteSymbol}`;
       const fundingRef = `evm-order:1:${chainOrder.escrowAddress}:${chainOrder.orderKey}:${chainOrder.lockTxHash}`;
@@ -3453,7 +3475,7 @@ router.post("/orders/recover-evm", async (req, res) => {
           res.json({
             count: 1, activated: true, status: "open", orderId: activated.id,
             ...(partiallyFilled ? {
-              warning: "This recovered order was already partially filled on-chain. Its prior executed notional is counted conservatively (filled quantity x limit price) toward the aggregate caps; cancel/refund of the remainder stays available.",
+              warning: "This recovered order was already partially filled on-chain. Its prior executed notional counts toward the aggregate caps (unknown for a partially-filled sell, which fails cap admission closed until reconstructed from verified settlement events); cancel/refund of the remainder stays available.",
               partiallyFilled: true,
               filledQuantity,
               priorExecutedNotional: total,

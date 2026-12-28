@@ -1,5 +1,5 @@
 import { spotPilotDecision, evaluateOrderLimits, planExecutionCappedFill } from "../src/lib/spotTradingFlags.mjs";
-import { validateSettlementBinding, assertPriorsNotUndercounted, broadcastAfterProof, decideNonceAllocation } from "../src/lib/escrowRelayerGuard.mjs";
+import { validateSettlementBinding, assertPriorsNotUndercounted, broadcastAfterProof, decideNonceAllocation, planRecoveredOrderUpdate, reconstructCumulativeExecutedNotional, classifySettlementEvidence } from "../src/lib/escrowRelayerGuard.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
@@ -153,7 +153,9 @@ function harness() {
     }) } },
     viem,
     "./evmOrderbookEscrow.js": { ORDERBOOK_ESCROW_ABI: abi, publicClient: () => client,
+      getDeploymentBlock: () => null,
       getDeployedOrderbookEscrowConfig: async () => ({ available: true, address: escrow }) },
+    "./escrowRelayerGuard.mjs": { planRecoveredOrderUpdate, reconstructCumulativeExecutedNotional },
     "./evmOrderRetry.js": {
       retryFunding: funding,
       readRetryOrder: async (_address, key) => {
@@ -188,7 +190,7 @@ function harness() {
     assertRelayerNonceClear: queue.assertRelayerNonceClear,
     recordSignedSettlement: queue.recordSignedSettlement,
     markSettlementSubmission: queue.markSettlementSubmission,
-    validateSettlementBinding, assertPriorsNotUndercounted, broadcastAfterProof,
+    validateSettlementBinding, assertPriorsNotUndercounted, broadcastAfterProof, classifySettlementEvidence,
     pool: { query: async () => ({ rows: [{ buyer: "0", seller: "0", system: "0",
       buyer_unknown: "0", seller_unknown: "0", system_unknown: "0" }] }) },
     createWalletClient: () => ({
@@ -451,7 +453,7 @@ test("matcher retains processing claims on uncertain outcomes and uses determini
   assert.match(route, /await retainSettlementProof\(id, match.id, txHash\)/);
   const catchBlock = route.slice(route.indexOf("} catch (fillErr"), route.indexOf("const broadcastTxid = fillResult"));
   assert.ok(catchBlock.indexOf("if (retainedSettlementHash)") < catchBlock.indexOf('status: "open"'));
-  assert.match(catchBlock, /res.status\(202\)/);
+  assert.match(catchBlock, /res.status\(withheld \? 409 : 202\)/); // ER-R04
   assert.match(route, /tradeId = `evm-settlement:/);
   assert.match(route, /finally \{\s*for \(const release of releaseSettlementOwners\) release\(\)/);
 });

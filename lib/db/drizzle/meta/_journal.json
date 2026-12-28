@@ -56,6 +56,13 @@
             "tag": "0008_provider_swap_accepted_output",
             "version": "7",
             "when": 1798510000000
+        },
+        {
+            "breakpoints": true,
+            "idx": 8,
+            "tag": "0009_dw_residual_journals",
+            "version": "7",
+            "when": 1798520000000
         }
     ],
     "version": "7"

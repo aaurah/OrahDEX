@@ -87,7 +87,7 @@ test("DW04 duplicate balance rows fail closed", () => {
 
 // DW-05 completion evidence
 const ROW = { txid: null, network: "eth", asset: "ETH", amount: "0.5", recipient: W };
-const EVIDENCE = { verified: true, txid: "0xabc", network: "eth", asset: "ETH",
+const EVIDENCE = { source: "server", verified: true, txid: "0xabc", network: "eth", asset: "ETH",
   amount: "0.5", recipient: W, confirmations: 12 };
 test("DW05 completion without txid denied", () => {
   assert.equal(completionEvidenceDecision({ row: ROW, evidence: EVIDENCE }).code, "DW_TXID_REQUIRED");
@@ -136,7 +136,8 @@ test("DW06 known txid blocks refund", () => {
 });
 test("DW06 verified reconciliation allows refund", () => {
   assert.equal(uncertainRefundDecision({ row: { status: "processing", txid: null },
-    reconciliation: { verifiedNoBroadcast: true, method: "nonce-check", checkedAt: "2026-12-29" } }).allowed, true);
+    reconciliation: { source: "server", verifiedNoBroadcast: true, journalVersion: 1,
+      attemptStates: ["no_broadcast"], method: "attempt journal", checkedAt: "2026-12-29" } }).allowed, true);
 });
 test("DW06 pending refund needs no reconciliation", () => {
   assert.equal(uncertainRefundDecision({ row: { status: "pending", txid: null } }).allowed, true);
@@ -236,5 +237,6 @@ test("DW04/DW05/DW06 withdrawals route wiring", () => {
   assert.ok(s.includes("completionEvidenceDecision"));
   assert.ok(s.includes("uncertainRefundDecision"));
   assert.ok(!s.includes("confirmNoBroadcast"));
-  assert.ok(s.includes("pg_advisory_xact_lock"));
+  assert.ok(s.includes("lockAndDailyWithdrawalUsage"));
+  assert.ok(src("lib/withdrawalAttempts.ts").includes("pg_advisory_xact_lock"));
 });
