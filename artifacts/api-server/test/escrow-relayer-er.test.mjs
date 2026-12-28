@@ -143,17 +143,21 @@ test("ER04 unknown submission at pending nonce blocks", () => {
   });
   assert.equal(d.allowed, false);
 });
-test("ER04 tx known on chain clears", () => {
-  const d = decideNonceAllocation({
+test("ER-R03 tx merely known (mempool) does not clear; finality does", () => {
+  assert.equal(decideNonceAllocation({
     rows: [{ nonce: 5, status: "submitted", txFound: true }], chainPendingNonce: 6,
+  }).allowed, false);
+  const d = decideNonceAllocation({
+    rows: [{ nonce: 5, status: "submitted", txState: "confirmed" }], chainPendingNonce: 6,
   });
   assert.deepEqual([d.allowed, d.clear], [true, [5]]);
 });
-test("ER04 nonce consumed by other tx supersedes", () => {
+test("ER-R03 advanced pending nonce without finality does not supersede", () => {
   const d = decideNonceAllocation({
     rows: [{ nonce: 5, status: "signed_unknown", txFound: false }], chainPendingNonce: 7,
   });
-  assert.deepEqual([d.allowed, d.clear], [true, [5]]);
+  assert.equal(d.allowed, false);
+  assert.deepEqual(d.clear, []);
 });
 test("ER04 withheld blocks even if chain nonce advanced", () => {
   const d = decideNonceAllocation({

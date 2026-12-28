@@ -196,12 +196,29 @@ export async function applyDeltaCredit(params: {
     // DW-07/DW-08/DW-11: verified event + fresh halt + envelope, in-tx,
     // immediately before the ledger mutation.
     const eventDecision = depositEventDecision({
-      event: params.depositEvent, ownerWallet, asset: "BSV", amount: deltaBsv });
+      event: params.depositEvent, ownerWallet, asset: "BSV", amount: deltaBsv,
+      depositAddress: boundWallet.bsv_address, minConfirmations: 1 });
     if (!eventDecision.allowed) throw new Error(`BSV deposit credit refused: ${eventDecision.code}.`);
     const freshGate = spotGateDecision("depositCrediting", process.env);
     if (!freshGate.allowed) throw new Error(`BSV deposit credit refused: ${freshGate.code}.`);
     const envelope = depositEnvelopeDecision({ walletAddress: ownerWallet, amount: deltaBsv }, process.env);
     if (!envelope.allowed) throw new Error(`BSV deposit credit refused: ${envelope.code}.`);
+    // DW-R07: consume the event identity in the SAME transaction as the
+    // credit; the journal PK makes replay/double-credit impossible.
+    const ev: any = params.depositEvent;
+    const consumed = await client.query(
+      `INSERT INTO deposit_events_consumed
+         (event_key, network, tx_id, output_id, owner_wallet, asset, amount, deposit_address, confirmations)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       ON CONFLICT (event_key) DO NOTHING
+       RETURNING event_key`,
+      [eventDecision.eventKey, String(ev.network ?? ev.chainId), String(ev.txId),
+       String(ev.outputId ?? ev.txId), ownerWallet, "BSV", deltaBsv,
+       boundWallet.bsv_address, ev.confirmations],
+    );
+    if (consumed.rows.length !== 1) {
+      throw new Error("BSV deposit credit refused: deposit event already consumed.");
+    }
 
     await client.query(
       `INSERT INTO bsv_deposits_credited (bsv_address, user_wallet, total_satoshis, last_seen_at)

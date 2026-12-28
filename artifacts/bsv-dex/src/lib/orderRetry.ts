@@ -21,9 +21,9 @@ export function pendingRetry(orderId: string, wallet: string): PendingRetry | nu
   }
   return record;
 }
-async function request(path: string, body: Record<string, unknown>) {
+async function request(path: string, body: Record<string, unknown>, authHeaders: Record<string, string> = {}) {
   const response = await fetch(`${BASE}/api/orders/${path}`, {
-    method: "POST", headers: { "Content-Type": "application/json" },
+    method: "POST", headers: { "Content-Type": "application/json", ...authHeaders },
     body: JSON.stringify(body), signal: AbortSignal.timeout(30_000),
   });
   const result = await response.json();
@@ -41,7 +41,7 @@ export async function prepareOrderRetry(orderId: string, walletAddress: string, 
   }
   return plan;
 }
-export async function syncOrderRetry(orderId: string, walletAddress: string, txHash: string) {
+export async function syncOrderRetry(orderId: string, walletAddress: string, txHash: string, authHeaders: Record<string, string> = {}) {
   if (!/^0x[a-f\d]{64}$/i.test(txHash)) throw new Error("Enter the public Ethereum settlement transaction hash.");
   const saved = pendingRetry(orderId, walletAddress);
   if (saved?.txHash && saved.txHash.toLowerCase() !== txHash.toLowerCase()) {
@@ -51,7 +51,7 @@ export async function syncOrderRetry(orderId: string, walletAddress: string, txH
   localStorage.setItem(key(orderId, walletAddress), JSON.stringify({
     settlementId: saved?.settlementId ?? `0x${"0".repeat(64)}`, txHash,
   }));
-  const result = await request(`${encodeURIComponent(orderId)}/retry-sync`, { walletAddress, txHash });
+  const result = await request(`${encodeURIComponent(orderId)}/retry-sync`, { walletAddress, txHash }, authHeaders);
   if (result.confirmed !== true) throw new Error("Settlement confirmation is still pending.");
   localStorage.removeItem(key(orderId, walletAddress));
   return result;
@@ -59,6 +59,7 @@ export async function syncOrderRetry(orderId: string, walletAddress: string, txH
 export async function confirmOrderRetry(params: {
   plan: RetryPlan; walletAddress: string; isOrahWallet: boolean;
   onSubmitted?: (hash: string) => void;
+  authHeaders?: Record<string, string>;
 }) {
   const { plan, walletAddress } = params;
   const storageKey = key(plan.orderId, walletAddress);
@@ -66,7 +67,7 @@ export async function confirmOrderRetry(params: {
   active.add(storageKey);
   try {
     const saved = pendingRetry(plan.orderId, walletAddress);
-    if (saved?.txHash) return await syncOrderRetry(plan.orderId, walletAddress, saved.txHash);
+    if (saved?.txHash) return await syncOrderRetry(plan.orderId, walletAddress, saved.txHash, params.authHeaders);
     if (saved) throw new Error("Check your wallet for the earlier request. Paste its transaction hash to sync; do not send another.");
     // Relayer-only settlement: never open the wallet or write a submission
     // marker for a settle the user cannot execute on-chain.

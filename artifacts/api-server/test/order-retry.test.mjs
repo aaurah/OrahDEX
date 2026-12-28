@@ -123,8 +123,26 @@ async function harness() {
     "drizzle-orm": Object.fromEntries(["and", "eq", "ne", "asc", "sql"].map(name => [name, (...args) => args])),
     viem, "../lib/evmOrderRetry.js": service,
     "../lib/orderExposureLock.js": { orderExposureLock: (_req, _res, next) => next() },
-    "../lib/evmOrderbookEscrow.js": { ORDERBOOK_ESCROW_ABI: abi, publicClient: () => client },
-    "../lib/money.js": money, "./markets.js": { invalidateMarketOrderCaches() {} },
+    "../lib/financialActionAuth.js": {
+      requireFinancialActionProof: async (_req, res, wallet, context) => {
+        setup.proof = { wallet, context };
+        if (setup.proofOk === false) { res.status(401).json({ error: "signature required" }); return false; }
+        return true;
+      },
+    },
+    "../lib/evmSettlementRecovery.js": {
+      // Counter/trade behaviour of the shared reconciler is covered
+      // behaviourally in evm-settlement-recovery.test.mjs; here we verify
+      // signed delegation and pending/failure mapping only.
+      reconcileSettlementProof: async (hash, options) => {
+        setup.reconcileCalls = [...(setup.reconcileCalls ?? []), [hash, options]];
+        if (setup.reconcileError) throw new Error(setup.reconcileError);
+        if (setup.reconcileResult === false) return false;
+        options.onReconciled("A8/ETH");
+        return true;
+      },
+    },
+    "./markets.js": { invalidateMarketOrderCaches() {} },
   });
   setup.prepare = () => service.prepareRetry(buy, sell, buyer);
   setup.service = service;
@@ -190,54 +208,37 @@ test("prepare rejects inactive, expired, spoofed or insufficient escrow", async 
   await assert.rejects(h.prepare, /No executable amount/);
 });
 
-test("confirmed retry repairs exact counters for both wallets and records one trade, idempotently", async () => {
-  const h = await harness(); h.confirmChain();
+test("ER-R02 signed retry-sync delegates to shared reconciliation, idempotently", async () => {
+  const h = await harness();
   const result = await h.sync();
   assert.equal(result.code, 200);
-  assert.equal(h.rows[0].quantity, "374.08");
-  assert.equal(h.rows[0].status, "filled");
-  assert.equal(h.rows[0].filled_quantity, "374.08");
-  assert.equal(h.rows[1].status, "open");
-  assert.equal(h.rows[1].remaining_quantity, "0.00020941");
-  assert.equal(h.trades.size, 1);
+  assert.equal(result.payload.confirmed, true);
+  assert.equal(h.proof.context.action, "orders.retry-sync");
+  assert.equal(h.proof.context.orderId, "buy-id");
+  assert.equal(h.proof.context.txHash, txHash);
+  assert.equal(h.reconcileCalls.length, 1);
+  assert.equal(h.reconcileCalls[0][1].discover, true);
+  assert.equal(h.reconcileCalls[0][1].walletAddress, buyer);
   assert.equal((await h.sync()).code, 200);
-  assert.equal(h.trades.size, 1);
+  assert.equal(h.reconcileCalls.length, 2);
 });
 
-test("E05: settlement from a since-revoked relayer still syncs (historical proof)", async () => {
-  const h = await harness(); h.confirmChain(); h.sender = relayer;
-  const result = await h.sync();
-  assert.equal(result.code, 200);
-  assert.equal(h.rows[0].status, "filled");
-  assert.equal(h.trades.size, 1);
+test("ER-R02 unsigned retry-sync is rejected before reconciliation", async () => {
+  const h = await harness(); h.proofOk = false;
+  assert.equal((await h.sync()).code, 401);
+  assert.equal(h.reconcileCalls, undefined);
 });
 
-test("unconfirmed, reverted, foreign-wallet and ambiguous receipts never update orders", async () => {
-  for (const variant of ["confirmations", "receiptStatus", "eventOwner", "extraLogs"]) {
-    const h = await harness(); h.confirmChain();
-    h[variant] = { confirmations: 1n, receiptStatus: "reverted", sender: addr("8"), eventOwner: addr("8"), extraLogs: true }[variant];
-    const result = await h.sync();
-    assert.equal(result.code, 409, variant);
-    assert.equal(h.rows[0].status, "open", variant);
-    assert.equal(h.trades.size, 0, variant);
-  }
-});
-
-test("wrong order ids, matcher claims and stale chain state roll back all updates", async () => {
-  for (const scenario of ["wrong-id", "claim", "stale-chain", "wrong-counter-owner", "lagging-state"]) {
-    const h = await harness(); h.confirmChain();
-    if (scenario === "claim") h.rows[1].status = "pending";
-    if (scenario === "stale-chain") {
-      h.rows[0].filled_quantity = "375";
-    }
-    if (scenario === "wrong-counter-owner") h.rows[1].wallet_address = addr("9");
-    if (scenario === "lagging-state") h.states.get(buyKey)[4] = quantity;
-    const before = structuredClone(h.rows);
-    assert.equal((await h.sync({}, scenario === "wrong-id" ? "other-id" : "buy-id")).code, 409, scenario);
-    assert.deepEqual(h.rows, before, scenario);
-    assert.equal(h.trades.size, 0, scenario);
-    assert.ok(h.calls.includes("ROLLBACK"), scenario);
-  }
+test("ER-R02 pending or rejected reconciliation maps to 409, never a fill", async () => {
+  const pending = await harness(); pending.reconcileResult = false;
+  const pendingResult = await pending.sync();
+  assert.equal(pendingResult.code, 409);
+  assert.equal(pendingResult.payload.code, "SETTLEMENT_SYNC_PENDING");
+  const rejected = await harness();
+  rejected.reconcileError = "Quarantined order requires signed activation, not settlement sync.";
+  const rejectedResult = await rejected.sync();
+  assert.equal(rejectedResult.code, 409);
+  assert.match(rejectedResult.payload.error, /Quarantined/);
 });
 
 async function browserHarness() {

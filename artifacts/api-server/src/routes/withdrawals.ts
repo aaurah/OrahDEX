@@ -12,8 +12,18 @@ import {
   normalizeWithdrawalAmount,
   normalizeWithdrawalNetwork,
   processWithdrawal,
+  verifyWithdrawalTxEvidence,
+  dwMinConfirmations,
   EVM_USE_TESTNET,
 } from "../lib/withdrawalProcessor.js";
+import {
+  lockAndDailyWithdrawalUsage,
+  reserveWithdrawalAttempt,
+  makeBroadcastGuard,
+  markAttemptState,
+  serverReconciliation,
+  applyProcessResult,
+} from "../lib/withdrawalAttempts.js";
 import { formatUnits, parseUnits } from "../lib/money.js";
 import { getEvmHotWalletAddress } from "../lib/exchangeHotWallet.js";
 import { getOrCreateWallet, fetchWalletBalance, isBsvAddress } from "../lib/bsvWallet.js";
@@ -37,23 +47,6 @@ import {
   uncertainRefundDecision,
 } from "../lib/dwPolicy.mjs";
 
-// DW-11: atomic daily-cap reservation. Advisory locks serialize concurrent
-// reservations per wallet+asset and system+asset inside the caller's tx;
-// usage counts pending/processing/completed rows created today (UTC).
-async function dailyWithdrawalUsage(client: any, walletAddress: string, asset: string) {
-  await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`dw-wallet:${walletAddress.toLowerCase()}:${asset}`]);
-  await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`dw-system:${asset}`]);
-  const { rows } = await client.query(
-    `SELECT
-       COALESCE(SUM(amount) FILTER (WHERE LOWER(wallet_address) = LOWER($1)), 0)::text AS wallet_used,
-       COALESCE(SUM(amount), 0)::text AS system_used
-     FROM withdrawal_requests
-     WHERE asset = $2 AND status IN ('pending','processing','completed')
-       AND created_at >= date_trunc('day', now() AT TIME ZONE 'UTC')`,
-    [walletAddress, asset],
-  );
-  return { walletDailyUsed: rows[0]?.wallet_used ?? "0", systemDailyUsed: rows[0]?.system_used ?? "0" };
-}
 import { requirePrivilegedLedgerPolicy } from "../lib/privilegedLedgerPolicy.mjs";
 import {
   applyPrivilegedLedgerMutation,
@@ -294,7 +287,7 @@ router.post("/withdrawals", async (req, res) => {
     await client.query("BEGIN");
 
     // DW-11: caps/allowlist envelope with atomic daily reservation.
-    const usage = await dailyWithdrawalUsage(client, String(walletAddress), String(asset));
+    const usage = await lockAndDailyWithdrawalUsage(client, String(walletAddress), String(asset));
     const envelope = withdrawalEnvelopeDecision(
       { walletAddress: String(walletAddress), amount: normalizedAmount.amount, ...usage },
       process.env,
@@ -346,10 +339,16 @@ router.post("/withdrawals", async (req, res) => {
     // Record the withdrawal request (using same client so it's in the same transaction)
     await client.query(
       `INSERT INTO withdrawal_requests
-         (id, wallet_address, asset, amount, network, network_label, recipient, fee, status, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'processing', now())`,
+         (id, wallet_address, asset, amount, network, network_label, recipient, fee, status, created_at, attempt_journal_version)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'processing', now(), 1)`,
         [id, walletAddress, asset, normalizedAmount.amount, processorNetwork, networkLabel ?? network, recipient, "0"],
     );
+    // DW-R02/R04: journal + daily reservation in the claim transaction,
+    // before any signing.
+    const attemptId = await reserveWithdrawalAttempt(client, {
+      withdrawalId: id, walletAddress: String(walletAddress),
+      asset: String(asset), amount: normalizedAmount.amount,
+    });
 
     await client.query("COMMIT");
 
@@ -360,14 +359,20 @@ router.post("/withdrawals", async (req, res) => {
     // race the first broadcast. Ambiguous failures stay processing for chain
     // reconciliation; never refund when a send may already have reached a node.
     setImmediate(async () => {
-      let result: Awaited<ReturnType<typeof processWithdrawal>>;
       try {
-        result = await processWithdrawal({
+        const result = await processWithdrawal({
           asset,
           amount: normalizedAmount.amount,
           network: processorNetwork,
           recipient,
+          guard: makeBroadcastGuard(pool as any, attemptId),
         });
+        const applied = await applyProcessResult(pool as any, {
+          id, attemptId,
+          row: { network: processorNetwork, asset: String(asset), amount: normalizedAmount.amount, recipient: String(recipient) },
+          result, minConfirmations: dwMinConfirmations(processorNetwork),
+        });
+        req.log.info({ id, status: applied.status, txid: result.txid }, "withdrawals: auto-process attempt applied");
       } catch (autoErr: any) {
         const note = `Auto-process outcome is uncertain; verify the chain before retrying or refunding. ${(autoErr?.message ?? "unknown").slice(0, 200)}`;
         await pool.query(
@@ -377,47 +382,8 @@ router.post("/withdrawals", async (req, res) => {
         ).catch((persistErr: any) => {
           req.log.error({ persistErr, autoErr, id }, "withdrawals: failed to persist uncertain send state");
         });
+        await markAttemptState(pool as any, attemptId, "broadcasting").catch(() => {});
         req.log.error({ autoErr, id }, "withdrawals: automatic send outcome uncertain; balance remains reserved");
-        return;
-      }
-
-      if (result.status === "completed" && result.txid) {
-        try {
-          await pool.query(
-            `UPDATE withdrawal_requests
-             SET status = 'completed', txid = $1, note = $2, processed_at = now(),
-                 arc_txid = $3, arc_status = $4
-              WHERE id = $5 AND status = 'processing'`,
-            [result.txid, result.explorer ?? null, result.arcTxid ?? null, result.arcStatus ?? null, id],
-          );
-          req.log.info({ id, txid: result.txid, arcStatus: result.arcStatus }, "withdrawals: auto-processed on-chain");
-        } catch (persistErr: any) {
-          await pool.query(
-            `UPDATE withdrawal_requests
-             SET status = 'processing', txid = $1, note = $2
-             WHERE id = $3 AND status = 'processing'`,
-            [result.txid, "On-chain send returned a transaction ID, but status persistence failed. Reconcile this transaction before retrying.", id],
-          ).catch(() => {});
-          req.log.error({ persistErr, id, txid: result.txid }, "withdrawals: broadcast succeeded but completion could not be persisted");
-        }
-        return;
-      }
-
-      const outcomeUncertain =
-        result.status === "completed" || Boolean(result.txid) ||
-        Boolean(result.note?.startsWith("Auto-processing failed:"));
-      const nextStatus = outcomeUncertain ? "processing" : "pending";
-      const note = result.note ?? "Withdrawal queued; no transaction ID was returned.";
-      await pool.query(
-        `UPDATE withdrawal_requests
-         SET status = $1, txid = COALESCE($2, txid), note = $3
-         WHERE id = $4 AND status = 'processing'`,
-        [nextStatus, result.txid ?? null, note, id],
-      ).catch((persistErr: any) => {
-        req.log.error({ persistErr, id }, "withdrawals: failed to persist processor result");
-      });
-      if (outcomeUncertain) {
-        req.log.error({ id, txid: result.txid }, "withdrawals: send outcome needs on-chain reconciliation");
       }
     });
 
@@ -555,21 +521,23 @@ router.post("/admin/withdrawals/:id/retry", requireAdminToken, async (req, res) 
       return;
     }
 
+    // DW-R04: EVERY attempt (pending/failed/cancelled alike) reserves
+    // against the CURRENT day's envelope atomically under the advisory
+    // locks — a row created on an earlier day no longer escapes today's
+    // caps, and allowlist/cap changes apply to retries too.
+    const usage = await lockAndDailyWithdrawalUsage(client, wr.wallet_address, wr.asset);
+    const envelope = withdrawalEnvelopeDecision(
+      { walletAddress: wr.wallet_address, amount: normalizedAmount.amount, ...usage },
+      process.env,
+    );
+    if (!envelope.allowed) {
+      await client.query("ROLLBACK");
+      res.status(403).json({ error: envelope.error, code: envelope.code });
+      return;
+    }
     // If the row was cancelled, the user's balance was refunded earlier — we
     // need to re-debit before re-trying so we don't pay them twice.
     if (wr.status === "cancelled") {
-      // DW-04/DW-11: same canonical lookup, duplicate rejection, seeded
-      // exclusion and caps envelope as normal creation.
-      const usage = await dailyWithdrawalUsage(client, wr.wallet_address, wr.asset);
-      const envelope = withdrawalEnvelopeDecision(
-        { walletAddress: wr.wallet_address, amount: normalizedAmount.amount, ...usage },
-        process.env,
-      );
-      if (!envelope.allowed) {
-        await client.query("ROLLBACK");
-        res.status(403).json({ error: envelope.error, code: envelope.code });
-        return;
-      }
       const { rows: balRows } = await client.query<{ available: string; seeded: string; wallet_address: string }>(
         `SELECT available, seeded, wallet_address FROM user_balances
           WHERE LOWER(wallet_address) = LOWER($1) AND asset_symbol = $2 FOR UPDATE`,
@@ -590,9 +558,16 @@ router.post("/admin/withdrawals/:id/retry", requireAdminToken, async (req, res) 
     }
 
     await client.query(
-      `UPDATE withdrawal_requests SET status = 'processing', note = 'Manual retry by admin' WHERE id = $1`,
+      `UPDATE withdrawal_requests
+          SET status = 'processing', note = 'Manual retry by admin',
+              attempt_journal_version = 1
+        WHERE id = $1`,
       [id],
     );
+    const attemptId = await reserveWithdrawalAttempt(client, {
+      withdrawalId: id, walletAddress: wr.wallet_address,
+      asset: wr.asset, amount: normalizedAmount.amount,
+    });
     // Audit authorisation in the same transaction as the claim, before
     // any broadcast: if this insert fails the retry rolls back.
     const treasuryAuditId = await insertPrivilegedTreasuryAudit(client as any, {
@@ -605,69 +580,32 @@ router.post("/admin/withdrawals/:id/retry", requireAdminToken, async (req, res) 
 
     // Fire the on-chain attempt asynchronously and respond fast.
     setImmediate(async () => {
-      let result: Awaited<ReturnType<typeof processWithdrawal>>;
       try {
-        result = await processWithdrawal({
-          asset:     wr.asset,
-          amount:    normalizedAmount.amount,
-          network:   wr.network,
-          recipient: wr.recipient,
+        const result = await processWithdrawal({
+          asset: wr.asset, amount: normalizedAmount.amount,
+          network: wr.network, recipient: wr.recipient,
+          guard: makeBroadcastGuard(pool as any, attemptId),
         });
+        const applied = await applyProcessResult(pool as any, {
+          id, attemptId,
+          row: { network: wr.network, asset: wr.asset, amount: normalizedAmount.amount, recipient: wr.recipient },
+          result, minConfirmations: dwMinConfirmations(wr.network),
+          completedNote: result.explorer ?? "Manual retry completed with confirmed evidence",
+        });
+        await updatePrivilegedTreasuryAudit(pool as any, treasuryAuditId, {
+          status: applied.status === "completed" ? "completed"
+            : applied.status === "processing" ? "uncertain" : "failed",
+          txid: result.txid ?? null, detail: `single retry ${applied.status}`,
+        }).catch(() => {});
       } catch (err: any) {
         await pool.query(
           `UPDATE withdrawal_requests SET status = 'processing', note = $1
            WHERE id = $2 AND status = 'processing'`,
           [`Retry outcome is uncertain; verify the chain before retrying or refunding. ${(err?.message ?? err).toString().slice(0, 200)}`, id],
         ).catch(() => {});
+        await markAttemptState(pool as any, attemptId, "broadcasting").catch(() => {});
         await updatePrivilegedTreasuryAudit(pool as any, treasuryAuditId, { status: "uncertain", detail: "single retry outcome uncertain" }).catch(() => {});
         req.log.error({ err, id }, "withdrawals: retry outcome uncertain; balance remains reserved");
-        return;
-      }
-
-      if (result.status === "completed" && result.txid) {
-        try {
-          await pool.query(
-            `UPDATE withdrawal_requests
-                SET status = 'completed', txid = $1, note = $2, processed_at = now(),
-                    arc_txid = $3, arc_status = $4
-              WHERE id = $5 AND status = 'processing'`,
-            [result.txid, result.explorer ?? null, result.arcTxid ?? null, result.arcStatus ?? null, id],
-          );
-        } catch (persistErr: any) {
-          await pool.query(
-            `UPDATE withdrawal_requests SET status = 'processing', txid = $1, note = $2
-             WHERE id = $3 AND status = 'processing'`,
-            [result.txid, "Retry broadcast returned a transaction ID, but status persistence failed. Reconcile before retrying.", id],
-          ).catch(() => {});
-          req.log.error({ persistErr, id, txid: result.txid }, "withdrawals: retry broadcast succeeded but completion could not be persisted");
-        }
-        await updatePrivilegedTreasuryAudit(pool as any, treasuryAuditId, { status: "completed", txid: result.txid }).catch(() => {});
-        return;
-      }
-
-      const outcomeUncertain =
-        result.status === "completed" || Boolean(result.txid) ||
-        Boolean(result.note?.startsWith("Auto-processing failed:"));
-      await pool.query(
-        `UPDATE withdrawal_requests
-         SET status = $1, txid = COALESCE($2, txid), note = $3
-         WHERE id = $4 AND status = 'processing'`,
-        [
-          outcomeUncertain ? "processing" : "pending",
-          result.txid ?? null,
-          result.note ?? "Retry queued; no transaction ID was returned.",
-          id,
-        ],
-      ).catch((persistErr: any) => {
-        req.log.error({ persistErr, id }, "withdrawals: failed to persist retry result");
-      });
-      await updatePrivilegedTreasuryAudit(pool as any, treasuryAuditId, {
-        status: outcomeUncertain ? "uncertain" : "failed",
-        txid: result.txid ?? null,
-        detail: outcomeUncertain ? "single retry needs reconciliation" : "single retry returned no transaction",
-      }).catch(() => {});
-      if (outcomeUncertain) {
-        req.log.error({ id, txid: result.txid }, "withdrawals: retry outcome needs on-chain reconciliation");
       }
     });
 
@@ -735,17 +673,19 @@ router.get("/admin/hot-wallet-status", requireAdminToken, async (req, res) => {
 });
 
 // ── PATCH /withdrawals/:id  (alias: /admin/withdrawals/:id/status) ───────────
-// Admin action: update status to 'cancelled' (refunds balance), 'processing',
-// or 'completed' (with optional txid). The /admin/.../status alias is what the
-// admin LedgerManager UI calls — keep both in sync.
+// Admin action: 'cancelled' (refunds), 'processing', or 'completed'.
+// DW-R01/R02: caller-supplied `evidence`/`reconciliation` are IGNORED.
+// Completion requires evidence the SERVER fetches and verifies itself
+// (verifyWithdrawalTxEvidence) plus the txid unique index; refunding a
+// processing row requires server reconciliation against the attempt
+// journal. The /admin/.../status alias is what the admin LedgerManager
+// UI calls — keep both in sync.
 router.patch(["/withdrawals/:id", "/admin/withdrawals/:id/status"], requireAdminToken, async (req, res) => {
   const { id } = req.params;
-  const { status, txid, note, evidence, reconciliation } = req.body as {
+  const { status, txid, note } = req.body as {
     status: string;
     txid?: string;
     note?: string;
-    evidence?: Record<string, unknown> | null;
-    reconciliation?: Record<string, unknown> | null;
   };
 
   if (status === "processing" || status === "completed") {
@@ -758,99 +698,154 @@ router.patch(["/withdrawals/:id", "/admin/withdrawals/:id/status"], requireAdmin
     return;
   }
 
+  type Row = {
+    id: string; wallet_address: string; asset: string; amount: string;
+    network: string; recipient: string;
+    status: string; txid: string | null; note: string | null;
+    attempt_journal_version: number;
+  };
+  const SELECT_ROW =
+    `SELECT id, wallet_address, asset, amount, network, recipient, status, txid, note,
+            attempt_journal_version
+       FROM withdrawal_requests WHERE id = $1`;
+
+  // DW-R01: verify on-chain BEFORE taking the row lock (no RPC under lock).
+  let serverEvidence: Awaited<ReturnType<typeof verifyWithdrawalTxEvidence>>["evidence"] = null;
+  let finalTxid = "";
+  if (status === "completed") {
+    const { rows: preRows } = await pool.query<Row>(SELECT_ROW, [id]);
+    const pre = preRows[0];
+    if (!pre) { res.status(404).json({ error: "Withdrawal request not found" }); return; }
+    if (pre.status === "completed" || pre.status === "cancelled") {
+      res.status(400).json({ error: `Cannot change a ${pre.status} request` }); return;
+    }
+    finalTxid = String(txid ?? pre.txid ?? "").trim();
+    if (!finalTxid) {
+      res.status(409).json({ error: "A transaction ID is required before marking a withdrawal completed.", code: "DW_TXID_REQUIRED" });
+      return;
+    }
+    if (pre.txid && pre.txid.toLowerCase() !== finalTxid.toLowerCase()) {
+      res.status(409).json({
+        error: "Supplied txid does not match the txid already recorded for this withdrawal; reconcile the recorded transaction instead.",
+        code: "DW_TXID_MISMATCH", txid: pre.txid,
+      });
+      return;
+    }
+    const verified = await verifyWithdrawalTxEvidence({
+      asset: pre.asset, amount: String(pre.amount), network: pre.network,
+      recipient: pre.recipient, txid: finalTxid,
+    });
+    if (!verified.evidence) {
+      res.status(409).json({
+        error: `Server could not verify this transaction as the confirmed payout for this withdrawal: ${verified.reason}.`,
+        code: "DW_EVIDENCE_REQUIRED",
+      });
+      return;
+    }
+    serverEvidence = verified.evidence;
+  }
+
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-
-    // Fetch the current withdrawal request (lock for update)
-    const { rows } = await client.query<{
-      id: string; wallet_address: string; asset: string; amount: string;
-      network: string; recipient: string;
-      status: string; txid: string | null; note: string | null;
-    }>(
-      `SELECT id, wallet_address, asset, amount, network, recipient, status, txid, note
-       FROM withdrawal_requests WHERE id = $1 FOR UPDATE`,
-      [id],
-    );
-
+    const { rows } = await client.query<Row>(`${SELECT_ROW} FOR UPDATE`, [id]);
     if (!rows.length) {
       await client.query("ROLLBACK");
       res.status(404).json({ error: "Withdrawal request not found" });
       return;
     }
-
     const wr = rows[0];
-
-    if (status === "completed") {
-      // DW-05: verified evidence bound to this row; txid cannot be reused.
-      const finalTxid = String(txid ?? wr.txid ?? "").trim();
-      let txidAlreadyUsed = false;
-      if (finalTxid) {
-        const { rows: usedRows } = await client.query(
-          `SELECT 1 FROM withdrawal_requests
-            WHERE txid = $1 AND id <> $2 AND status = 'completed' LIMIT 1`,
-          [finalTxid, id],
-        );
-        txidAlreadyUsed = usedRows.length > 0;
-      }
-      const decision = completionEvidenceDecision({
-        row: wr, txid: finalTxid, evidence, txidAlreadyUsed });
-      if (!decision.allowed) {
-        await client.query("ROLLBACK");
-        res.status(409).json({ error: decision.error, code: decision.code });
-        return;
-      }
-    }
-    if (status === "cancelled") {
-      // DW-06: processing refunds need verified reconciliation evidence,
-      // never an operator boolean/free-text note alone.
-      const decision = uncertainRefundDecision({ row: wr, reconciliation });
-      if (!decision.allowed) {
-        await client.query("ROLLBACK");
-        res.status(409).json({ error: decision.error, code: decision.code, txid: wr.txid });
-        return;
-      }
-      if (
-        wr.status === "processing" &&
-        !/(uncertain|outcome|failed)/i.test(wr.note ?? "")
-      ) {
-        await client.query("ROLLBACK");
-        res.status(409).json({
-          error: "The withdrawal is still being processed. Wait for the send attempt to finish before considering a refund.",
-        });
-        return;
-      }
-    }
 
     if (wr.status === status) {
       await client.query("ROLLBACK");
       res.status(400).json({ error: `Request is already ${status}` });
       return;
     }
-
     if (wr.status === "completed" || wr.status === "cancelled") {
       await client.query("ROLLBACK");
       res.status(400).json({ error: `Cannot change a ${wr.status} request` });
       return;
     }
 
-    // If cancelling — refund the deducted balance back to the user
+    if (status === "completed") {
+      // Row may have changed while evidence was fetched; re-bind under lock.
+      if (wr.txid && wr.txid.toLowerCase() !== finalTxid.toLowerCase()) {
+        await client.query("ROLLBACK");
+        res.status(409).json({ error: "Recorded txid changed during verification; retry completion.", code: "DW_TXID_MISMATCH", txid: wr.txid });
+        return;
+      }
+      const { rows: usedRows } = await client.query(
+        `SELECT 1 FROM withdrawal_requests
+          WHERE lower(txid) = lower($1) AND id <> $2 LIMIT 1`,
+        [finalTxid, id],
+      );
+      const decision = completionEvidenceDecision({
+        row: wr, txid: finalTxid, evidence: serverEvidence,
+        txidAlreadyUsed: usedRows.length > 0,
+        minConfirmations: dwMinConfirmations(wr.network),
+      });
+      if (!decision.allowed) {
+        await client.query("ROLLBACK");
+        res.status(409).json({ error: decision.error, code: decision.code });
+        return;
+      }
+    }
+
+    if (status === "cancelled") {
+      // DW-R02: server reconciliation from the attempt journal only.
+      const reconciliation = await serverReconciliation(client, wr);
+      const states = reconciliation.attemptStates as string[];
+      if (states.some((st) => st === "broadcasting" || st === "broadcast" || st === "confirmed")) {
+        await client.query("ROLLBACK");
+        res.status(409).json({
+          error: "An attempt for this withdrawal reached transmission. Verify its on-chain result before refunding.",
+          code: "DW_TXID_PRESENT", txid: wr.txid,
+        });
+        return;
+      }
+      const decision = uncertainRefundDecision({ row: wr, reconciliation });
+      if (!decision.allowed) {
+        await client.query("ROLLBACK");
+        res.status(409).json({ error: decision.error, code: decision.code, txid: wr.txid });
+        return;
+      }
+      if (wr.status === "processing" && states.includes("reserved")) {
+        await client.query("ROLLBACK");
+        res.status(409).json({
+          error: "The withdrawal attempt is still reserved/in flight. Wait for it to finish before considering a refund.",
+          code: "DW_RECONCILIATION_REQUIRED",
+        });
+        return;
+      }
+    }
+
     if (status === "cancelled") {
       await creditBalanceCanonical(client, wr.wallet_address, wr.asset, String(wr.amount));
     }
 
-    await client.query(
-      `UPDATE withdrawal_requests
-       SET status = $1::varchar,
-           txid = COALESCE($2::varchar, txid),
-           note = COALESCE($3::text, note),
-           processed_at = CASE WHEN $1::varchar IN ('completed','cancelled') THEN now() ELSE processed_at END
-       WHERE id = $4::varchar`,
-      [status, txid ?? null, note ?? null, id],
-    );
+    try {
+      await client.query(
+        `UPDATE withdrawal_requests
+         SET status = $1::varchar,
+             txid = CASE WHEN $1::varchar = 'completed' THEN $2::varchar ELSE txid END,
+             note = COALESCE($3::text, note),
+             processed_at = CASE WHEN $1::varchar IN ('completed','cancelled') THEN now() ELSE processed_at END
+         WHERE id = $4::varchar`,
+        [status, finalTxid || null, note ?? null, id],
+      );
+    } catch (updateErr: any) {
+      await client.query("ROLLBACK").catch(() => {});
+      if (updateErr?.code === "23505") {
+        res.status(409).json({
+          error: "This transaction already belongs to another withdrawal.",
+          code: "DW_TXID_REUSED",
+        });
+        return;
+      }
+      throw updateErr;
+    }
 
     await client.query("COMMIT");
-
     req.log.info({ id, status, walletAddress: wr.wallet_address, asset: wr.asset }, "withdrawals: status updated");
 
     // ── Sync status back to bot_withdrawal_history if this was a platform bot withdrawal ──
@@ -863,7 +858,7 @@ router.patch(["/withdrawals/:id", "/admin/withdrawals/:id/status"], requireAdmin
         const idx = history.findIndex((h: any) => h.id === id);
         if (idx !== -1) {
           history[idx].status = status === "completed" ? "completed" : "cancelled";
-          if (txid && status === "completed") history[idx].txid = txid;
+          if (finalTxid && status === "completed") history[idx].txid = finalTxid;
           await db.insert(platformSettingsTable)
             .values({ key: "bot_withdrawal_history", value: JSON.stringify(history) })
             .onConflictDoUpdate({ target: platformSettingsTable.key, set: { value: JSON.stringify(history), updatedAt: new Date() } });
@@ -873,7 +868,7 @@ router.patch(["/withdrawals/:id", "/admin/withdrawals/:id/status"], requireAdmin
       }
     }
 
-    res.json({ id, status, txid: txid ?? null, message: `Withdrawal ${status}` });
+    res.json({ id, status, txid: status === "completed" ? finalTxid : (wr.txid ?? null), message: `Withdrawal ${status}` });
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
     req.log.error({ err }, "withdrawals: failed to update status");

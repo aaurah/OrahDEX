@@ -25,8 +25,8 @@ import {
 import { privateKeyToAccount } from "viem/accounts";
 import { formatUnits, parseUnits, pow10 } from "./money.js";
 import { getOrCreateWallet, fetchWalletBalance, buildAndBroadcastBsvTx, isBsvAddress } from "./bsvWallet.js";
-import { getOrCreateEvmHotWallet } from "./exchangeHotWallet.js";
-import { isVaultConfigured, vaultWithdraw } from "./orahVault.js";
+import { getOrCreateEvmHotWallet, getEvmHotWalletAddress } from "./exchangeHotWallet.js";
+import { getVaultAddress, isVaultConfigured, resolveTokenInfo, vaultWithdraw } from "./orahVault.js";
 import { logger } from "./logger.js";
 import { BSV_NET } from "./bsvNetworkConfig.js";
 import { spotGateDecision } from "./spotTradingFlags.mjs";
@@ -37,12 +37,47 @@ function assertWithdrawalsAllowed(): void {
   const gate = spotGateDecision("withdrawals", process.env);
   if (!gate.allowed) throw new Error(`Withdrawal broadcast refused: ${gate.code}.`);
 }
+
+/** DW-R06: invoked immediately before transmission (after signing where
+ *  the signed txid is known first, e.g. BSV). Throwing prevents sending. */
+export type BroadcastGuard = (info?: { txid?: string }) => Promise<void> | void;
+
+/**
+ * DW-R03 confirmation floor. DW_MIN_CONFIRMATIONS overrides every
+ * network when set to a positive integer; a malformed value fails
+ * closed (nothing can ever confirm) rather than silently weakening.
+ */
+export function dwMinConfirmations(network: string): number {
+  const raw = process.env.DW_MIN_CONFIRMATIONS;
+  if (raw !== undefined && raw.trim() !== "") {
+    const n = Number(raw);
+    return Number.isSafeInteger(n) && n > 0 ? n : Number.MAX_SAFE_INTEGER;
+  }
+  const net = normalizeWithdrawalNetwork(network);
+  if (net === "bsv" || net === "bsv-test" || net === "sol") return 1;
+  return 6;
+}
+
+/** Server-fetched chain evidence; `source: "server"` is set only here. */
+export interface WithdrawalEvidence {
+  source: "server";
+  verified: true;
+  txid: string;
+  network: string;
+  asset: string;
+  amount: string;
+  recipient: string;
+  sender: string;
+  confirmations: number;
+}
 import {
   getSolHotWallet,
   getSolBalance,
   getSolRecentBlockhash,
   buildAndSignSolTransfer,
   broadcastSolTx,
+  getSolFinalizedSlot,
+  getSolFinalizedTx,
   solKeypairAddress,
 } from "./solanaWallet.js";
 
@@ -310,14 +345,180 @@ export function normalizeWithdrawalAmount(
   }
 }
 
+
+// ── DW-R01/R03 server-side evidence verification ─────────────────────────────
+//
+// The ONLY source of completion evidence. Fetches the transaction itself
+// and binds txid + network + asset + exact amount + recipient + platform
+// sender + confirmations. Caller-supplied evidence is never accepted
+// anywhere; manual completion and automatic completion both end here.
+
+const ERC20_TRANSFER_TOPIC =
+  "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+
+function resolveEvmChain(asset: string, net: string): EvmChain | null {
+  try {
+    const baseChainId = net === "evm"
+      ? assetToChainId(asset)
+      : EVM_REGISTRY[BRIDGE_CHAIN_TO_REGISTRY[net] ?? ""]?.id;
+    if (!baseChainId) return null;
+    const chainId = EVM_USE_TESTNET && TESTNET_REMAP[baseChainId]
+      ? TESTNET_REMAP[baseChainId] : baseChainId;
+    return chainById(chainId) ?? null;
+  } catch { return null; }
+}
+
+async function platformEvmSenders(): Promise<string[]> {
+  const senders: string[] = [];
+  try {
+    const hot = await getEvmHotWalletAddress();
+    if (hot) senders.push(hot.toLowerCase());
+  } catch { /* unconfigured hot wallet: no sender can be proven */ }
+  const vault = getVaultAddress();
+  if (vault) senders.push(String(vault).toLowerCase());
+  return senders;
+}
+
+export async function verifyWithdrawalTxEvidence(params: {
+  asset: string; amount: string; network: string; recipient: string; txid: string;
+}): Promise<{ evidence: WithdrawalEvidence | null; reason: string }> {
+  const net = normalizeWithdrawalNetwork(params.network);
+  const asset = String(params.asset).toUpperCase();
+  const txid = String(params.txid ?? "").trim();
+  const deny = (reason: string) => ({ evidence: null, reason });
+  if (!txid) return deny("txid required");
+  if (!isSupportedWithdrawalAssetNetwork(asset, net)) {
+    return deny(`unsupported asset/network ${asset}/${net}`);
+  }
+  const normalized = normalizeWithdrawalAmount(asset, net, params.amount);
+  if (!normalized) return deny("amount invalid for asset precision");
+  const floor = dwMinConfirmations(net);
+  const base = {
+    source: "server" as const, verified: true as const, txid,
+    network: net, asset, amount: normalized.amount, recipient: params.recipient,
+  };
+
+  try {
+    if (net === "bsv" || net === "bsv-test") {
+      if (!/^[0-9a-fA-F]{64}$/.test(txid)) return deny("BSV txid malformed");
+      const res = await fetch(`${BSV_NET.wocBase}/tx/hash/${txid}`, {
+        signal: AbortSignal.timeout(8_000),
+        headers: { "User-Agent": "OrahDEX/1.0" },
+      });
+      if (!res.ok) return deny(`BSV tx lookup failed (${res.status})`);
+      const tx: any = await res.json();
+      if (String(tx?.txid ?? "").toLowerCase() !== txid.toLowerCase()) {
+        return deny("BSV txid mismatch");
+      }
+      const blockheight = Number(tx?.blockheight ?? 0);
+      let confirmations = Number(tx?.confirmations ?? 0);
+      if (!Number.isSafeInteger(confirmations) || confirmations < 1) {
+        if (blockheight > 0) {
+          const infoRes = await fetch(`${BSV_NET.wocBase}/chain/info`, {
+            signal: AbortSignal.timeout(8_000), headers: { "User-Agent": "OrahDEX/1.0" },
+          });
+          const info: any = infoRes.ok ? await infoRes.json() : null;
+          const tip = Number(info?.blocks ?? 0);
+          confirmations = tip >= blockheight ? tip - blockheight + 1 : 0;
+        } else confirmations = 0;
+      }
+      if (confirmations < floor) return deny(`BSV confirmations ${confirmations} < ${floor}`);
+      const satoshis = parseUnits(normalized.amount, 8);
+      let paid = 0n;
+      for (const out of Array.isArray(tx?.vout) ? tx.vout : []) {
+        const addrs: string[] = out?.scriptPubKey?.addresses ?? [];
+        if (addrs.includes(params.recipient)) {
+          const v = out?.value;
+          paid += typeof v === "number"
+            ? parseUnits(v.toFixed(8), 8) : parseUnits(String(v ?? "0"), 8);
+        }
+      }
+      if (paid !== satoshis) return deny("BSV recipient amount mismatch");
+      const hot = await getOrCreateWallet();
+      const inputAddrs: string[] = (Array.isArray(tx?.vin) ? tx.vin : [])
+        .map((v: any) => v?.addr).filter((a: unknown) => typeof a === "string");
+      if (!inputAddrs.includes(hot.address)) {
+        return deny("BSV sender is not the platform hot wallet (or input addresses unavailable)");
+      }
+      return { evidence: { ...base, sender: hot.address, confirmations }, reason: "ok" };
+    }
+
+    if (net === "sol") {
+      const tx = await getSolFinalizedTx(txid);
+      if (!tx) return deny("SOL tx not finalized or not found");
+      if (tx.err) return deny("SOL tx failed on-chain");
+      const lamports = parseUnits(normalized.amount, 9);
+      const recipientIdx = tx.accountKeys.indexOf(params.recipient);
+      if (recipientIdx < 0) return deny("SOL recipient not in tx accounts");
+      const delta = BigInt(tx.postBalances[recipientIdx] ?? 0)
+        - BigInt(tx.preBalances[recipientIdx] ?? 0);
+      if (delta !== lamports) return deny("SOL recipient amount mismatch");
+      const hotAddr = solKeypairAddress(await getSolHotWallet());
+      if (tx.accountKeys[0] !== hotAddr) return deny("SOL sender is not the platform hot wallet");
+      const confirmations = Math.max(1, (await getSolFinalizedSlot()) - tx.slot + 1);
+      if (confirmations < floor) return deny(`SOL confirmations ${confirmations} < ${floor}`);
+      return { evidence: { ...base, sender: hotAddr, confirmations }, reason: "ok" };
+    }
+
+    // EVM networks.
+    if (!/^0x[0-9a-fA-F]{64}$/.test(txid)) return deny("EVM txid malformed");
+    const chain = resolveEvmChain(asset, net);
+    if (!chain) return deny("EVM chain unresolved");
+    const senders = await platformEvmSenders();
+    if (senders.length === 0) return deny("no platform payout wallet configured to bind sender");
+    const client = createPublicClient({ transport: http(chain.rpcUrl) });
+    const hash = txid as `0x${string}`;
+    const [tx, receipt, head] = await Promise.all([
+      client.getTransaction({ hash }).catch(() => null),
+      client.getTransactionReceipt({ hash }).catch(() => null),
+      client.getBlockNumber(),
+    ]);
+    if (!tx || !receipt) return deny("EVM tx or receipt not found (unconfirmed?)");
+    if (receipt.status !== "success") return deny("EVM tx reverted");
+    const confirmations = Number(head - receipt.blockNumber + 1n);
+    if (confirmations < floor) return deny(`EVM confirmations ${confirmations} < ${floor}`);
+    const recipient = params.recipient.toLowerCase();
+    if (chain.nativeToken === asset) {
+      if ((tx.to ?? "").toLowerCase() !== recipient) return deny("EVM recipient mismatch");
+      if (tx.value !== parseUnits(normalized.amount, 18)) return deny("EVM amount mismatch");
+      const sender = tx.from.toLowerCase();
+      if (!senders.includes(sender)) return deny("EVM sender is not a platform payout wallet");
+      return { evidence: { ...base, sender, confirmations }, reason: "ok" };
+    }
+    const token = ERC20_TOKENS[asset]?.[chain.id] ?? resolveTokenInfo(asset, chain.id);
+    if (!token) return deny("ERC-20 contract unknown for asset/chain");
+    const wantRaw = parseUnits(normalized.amount, token.decimals);
+    for (const log of receipt.logs) {
+      if (log.address.toLowerCase() !== token.address.toLowerCase()) continue;
+      if (log.topics[0]?.toLowerCase() !== ERC20_TRANSFER_TOPIC) continue;
+      const from = `0x${(log.topics[1] ?? "").slice(-40)}`.toLowerCase();
+      const to = `0x${(log.topics[2] ?? "").slice(-40)}`.toLowerCase();
+      if (to !== recipient || !senders.includes(from)) continue;
+      if (BigInt(log.data) !== wantRaw) continue;
+      return { evidence: { ...base, sender: from, confirmations }, reason: "ok" };
+    }
+    return deny("no matching ERC-20 Transfer from a platform wallet to recipient for exact amount");
+  } catch (err: any) {
+    return deny(`evidence verification failed: ${(err?.message ?? err).toString().slice(0, 160)}`);
+  }
+}
+
 // ── EVM withdrawal ─────────────────────────────────────────────────────────────
+
+interface BroadcastOutcome {
+  txid: string; explorer: string;
+  evidence: WithdrawalEvidence | null;
+  arcTxid?: string | null; arcStatus?: string | null;
+}
 
 async function processEvmWithdrawal(params: {
   asset:      string;
   amount:     string;
   recipient:  string;
+  network:    string;
   chainIdOverride?: number;
-}): Promise<{ txid: string; explorer: string }> {
+  guard?: BroadcastGuard;
+}): Promise<BroadcastOutcome> {
   // Validate chainIdOverride when provided — guards against silent bugs where
   // a caller passes a floating-point, negative, or absurdly large chain ID.
   if (params.chainIdOverride !== undefined) {
@@ -341,16 +542,22 @@ async function processEvmWithdrawal(params: {
 
   // ── Vault path: ERC-20 tokens when VAULT_CONTRACT_ADDRESS is set ───────────
   if (!isNative && isVaultConfigured()) {
-    assertWithdrawalsAllowed();
     try {
       const result = await vaultWithdraw({
         asset:     assetUp,
         amount:    params.amount,
         recipient: params.recipient,
         chainId,
+        minConfirmations: dwMinConfirmations(params.network),
+        // DW-R06: guard runs inside vaultWithdraw immediately before
+        // writeContract transmits.
+        guard: async () => { assertWithdrawalsAllowed(); await params.guard?.(); },
       });
-      logger.info({ txHash: result.txHash, vault: result.vault, asset: assetUp, chainId }, "EVM withdrawal via vault");
-      return { txid: result.txHash, explorer: result.explorer };
+      logger.info({ txHash: result.txHash, vault: result.vault, asset: assetUp, chainId, confirmed: result.confirmed }, "EVM withdrawal via vault");
+      const evidence = result.confirmed
+        ? (await verifyWithdrawalTxEvidence({ ...params, txid: result.txHash })).evidence
+        : null;
+      return { txid: result.txHash, explorer: result.explorer, evidence };
     } catch (vaultErr: any) {
       // A provider error can happen after a broadcast. Never send the same
       // withdrawal from the hot wallet unless the vault result is proven not
@@ -359,10 +566,10 @@ async function processEvmWithdrawal(params: {
         { err: vaultErr?.message, asset: assetUp, chainId },
         "vault withdrawal failed or is uncertain; refusing hot-wallet fallback",
       );
-      throw new Error(
+      throw Object.assign(new Error(
         "Vault withdrawal failed or has an uncertain outcome. Reconcile on-chain before retrying.",
         { cause: vaultErr },
-      );
+      ), { txid: vaultErr?.txid });
     }
   }
 
@@ -388,6 +595,7 @@ async function processEvmWithdrawal(params: {
     // large balances (> ~9007 ETH would overflow Number.MAX_SAFE_INTEGER).
     const weiAmount = parseUnits(params.amount, 18);
     assertWithdrawalsAllowed();
+    await params.guard?.();
     txHash = await walletClient.sendTransaction({
       to:    params.recipient as Address,
       value: weiAmount,
@@ -400,6 +608,7 @@ async function processEvmWithdrawal(params: {
     // Use parseUnits to avoid precision loss for tokens with up to 18 decimals.
     const tokenAmount = parseUnits(params.amount, tokenInfo.decimals);
     assertWithdrawalsAllowed();
+    await params.guard?.();
     txHash = await walletClient.writeContract({
       address:      tokenInfo.address,
       abi:          ERC20_ABI,
@@ -408,34 +617,30 @@ async function processEvmWithdrawal(params: {
     });
   }
 
-  // Wait for confirmation and reject reverts — same pattern as escrow.ts.
-  // viem's waitForTransactionReceipt resolves for BOTH success and revert without
-  // throwing, so callers must check receipt.status or a reverted withdrawal tx
-  // would be marked "completed" even though funds were never moved.
+  // DW-R03: wait for the confirmation floor and reject reverts. A
+  // receipt timeout is NOT success: the hash is returned unconfirmed
+  // and the caller stays "processing" until server evidence verifies.
+  const floor = dwMinConfirmations(params.network);
+  let evidence: WithdrawalEvidence | null = null;
   try {
-    const receipt = await publicClient.waitForTransactionReceipt({ hash: txHash, timeout: 60_000 });
+    const receipt = await publicClient.waitForTransactionReceipt({
+      hash: txHash, timeout: 60_000, confirmations: floor,
+    });
     if (receipt.status === "reverted") {
-      throw new Error(
-        `EVM withdrawal transaction reverted on-chain — funds not moved. ` +
-        `The hot wallet may have insufficient balance or gas. txHash: ${txHash}`,
-      );
+      throw Object.assign(new Error(
+        `EVM withdrawal transaction reverted on-chain — funds not moved. txHash: ${txHash}`,
+      ), { txid: txHash });
     }
+    evidence = (await verifyWithdrawalTxEvidence({ ...params, txid: txHash })).evidence;
   } catch (receiptErr: any) {
     const msg: string = receiptErr?.message ?? String(receiptErr);
-    if (msg.includes("timed out") || receiptErr?.name === "WaitForTransactionReceiptTimeoutError") {
-      // Timeout only: tx is broadcast and will likely confirm. Log and continue so
-      // the withdrawal is still marked "completed" with the known txHash.
-      logger.warn({ txHash }, "withdrawal: receipt polling timed out (tx broadcast, awaiting confirmation)");
-    } else {
-      // Revert or other error: re-throw so processWithdrawal catches it and keeps the
-      // request in "pending" for admin review rather than falsely marking it "completed".
-      throw receiptErr;
-    }
+    if (msg.includes("reverted")) throw receiptErr;
+    logger.warn({ txHash }, "withdrawal: receipt not confirmed in time (tx broadcast, awaiting confirmation)");
   }
 
   const explorer = `${chain.explorer}/tx/${txHash}`;
-  logger.info({ txHash, asset: params.asset, amount: params.amount, recipient: params.recipient, chainId }, "EVM withdrawal broadcast");
-  return { txid: txHash, explorer };
+  logger.info({ txHash, asset: params.asset, amount: params.amount, recipient: params.recipient, chainId, confirmed: Boolean(evidence) }, "EVM withdrawal broadcast");
+  return { txid: txHash, explorer, evidence };
 }
 
 // ── BSV/BCH withdrawal ─────────────────────────────────────────────────────────
@@ -444,7 +649,9 @@ async function processBsvWithdrawal(params: {
   asset:     string;
   amount:    string;
   recipient: string;
-}): Promise<{ txid: string; explorer: string; arcTxid: string | null; arcStatus: string | null }> {
+  network:   string;
+  guard?: BroadcastGuard;
+}): Promise<BroadcastOutcome> {
   const wallet = await getOrCreateWallet();
   const balance = await fetchWalletBalance(wallet.address);
 
@@ -463,19 +670,26 @@ async function processBsvWithdrawal(params: {
     );
   }
 
-  assertWithdrawalsAllowed();
   const result = await buildAndBroadcastBsvTx(
     params.recipient,
     satoshis,
     wallet,
     balance.utxos,
     FEE,
+    {
+      // DW-R06: after signing (signed txid known), immediately before
+      // ARC/WoC transmission.
+      guard: async (info) => { assertWithdrawalsAllowed(); await params.guard?.(info); },
+    },
   );
 
   const explorer = `${BSV_NET.explorer}/tx/${result.txid}`;
-
-  logger.info({ txid: result.txid, arcStatus: result.arcStatus, asset: params.asset, amount: params.amount, recipient: params.recipient }, "BSV withdrawal broadcast");
-  return { txid: result.txid, explorer, arcTxid: result.arcTxid, arcStatus: result.arcStatus };
+  // DW-R03: broadcast/ARC acceptance is not finality. Evidence only
+  // verifies once the tx is confirmed on-chain; until then the caller
+  // stays "processing" with this txid.
+  const evidence = (await verifyWithdrawalTxEvidence({ ...params, txid: result.txid })).evidence;
+  logger.info({ txid: result.txid, arcStatus: result.arcStatus, asset: params.asset, amount: params.amount, recipient: params.recipient, confirmed: Boolean(evidence) }, "BSV withdrawal broadcast");
+  return { txid: result.txid, explorer, evidence, arcTxid: result.arcTxid, arcStatus: result.arcStatus };
 }
 
 // ── SOL withdrawal ─────────────────────────────────────────────────────────────
@@ -484,7 +698,9 @@ async function processSolWithdrawal(params: {
   asset:     string;
   amount:    string;
   recipient: string;
-}): Promise<{ txid: string; explorer: string }> {
+  network:   string;
+  guard?: BroadcastGuard;
+}): Promise<BroadcastOutcome> {
   const wallet    = await getSolHotWallet();
   const hotAddr   = solKeypairAddress(wallet);
   const lamports  = parseUnits(params.amount, 9);
@@ -508,128 +724,156 @@ async function processSolWithdrawal(params: {
     recentBlockhash,
   });
 
-  assertWithdrawalsAllowed();
-  const txid    = await broadcastSolTx(signedTx);
+  const txid = await broadcastSolTx(signedTx, async () => {
+    assertWithdrawalsAllowed();
+    await params.guard?.();
+  });
   const explorer = `https://solscan.io/tx/${txid}`;
 
+  // DW-R03: poll for finalized evidence; a submitted signature alone
+  // never completes the withdrawal.
+  let evidence: WithdrawalEvidence | null = null;
+  for (let attempt = 0; attempt < 10 && !evidence; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, 2_000));
+    evidence = (await verifyWithdrawalTxEvidence({ ...params, txid })).evidence;
+  }
   logger.info(
-    { txid, asset: params.asset, amount: params.amount, recipient: params.recipient },
+    { txid, asset: params.asset, amount: params.amount, recipient: params.recipient, confirmed: Boolean(evidence) },
     "SOL withdrawal broadcast",
   );
-  return { txid, explorer };
+  return { txid, explorer, evidence };
 }
 
 // ── Public entry point ─────────────────────────────────────────────────────────
 
 export interface ProcessResult {
-  status:    "completed" | "pending";
+  /**
+   * DW-R03: "completed" ONLY with server-verified confirmed evidence.
+   * "processing" = broadcast (or possibly broadcast) without finality —
+   * reconcile, never refund/retry. "pending" = definitively nothing
+   * was transmitted.
+   */
+  status:    "completed" | "processing" | "pending";
+  broadcastState: "none" | "broadcast" | "uncertain";
   txid?:     string;
   explorer?: string;
   note?:     string;
+  evidence?: WithdrawalEvidence | null;
   arcTxid?:  string | null;
   arcStatus?: string | null;
 }
 
-/**
- * Attempts to process a withdrawal on-chain immediately.
- * Returns { status: "completed", txid } on success, or { status: "pending", note }
- * if the hot wallet is not configured or an error occurs.
- */
 const EVM_ADDRESS_RE  = /^0x[0-9a-fA-F]{40}$/;
 const BSV_ADDRESS_RE  = /^[13][a-km-zA-HJ-NP-Z1-9]{25,34}$|^q[a-z0-9]{41,}$/;
 const SOL_ADDRESS_RE  = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
+function outcomeResult(outcome: BroadcastOutcome): ProcessResult {
+  if (outcome.evidence) {
+    return {
+      status: "completed", broadcastState: "broadcast",
+      txid: outcome.txid, explorer: outcome.explorer, evidence: outcome.evidence,
+      arcTxid: outcome.arcTxid ?? null, arcStatus: outcome.arcStatus ?? null,
+    };
+  }
+  return {
+    status: "processing", broadcastState: "broadcast",
+    txid: outcome.txid, explorer: outcome.explorer, evidence: null,
+    arcTxid: outcome.arcTxid ?? null, arcStatus: outcome.arcStatus ?? null,
+    note: "Broadcast submitted; awaiting confirmed on-chain evidence before completion. Do not retry or refund.",
+  };
+}
+
 export async function processWithdrawal(params: {
   asset:     string;
   amount:    string;
-  network:   string;    // "evm" | "bsv" | "bch" | "btc" | ...
+  network:   string;
   recipient: string;
+  /** DW-R06 transmission guard (halt revalidation + journal flip). */
+  guard?: BroadcastGuard;
 }): Promise<ProcessResult> {
   const net = normalizeWithdrawalNetwork(params.network);
+  const noBroadcast = (note: string): ProcessResult =>
+    ({ status: "pending", broadcastState: "none", note });
 
   if (!isSupportedWithdrawalAssetNetwork(params.asset, net)) {
-    return {
-      status: "pending",
-      note: `Unsupported asset/network combination (${String(params.asset).toUpperCase()} on ${String(params.network).toUpperCase()}); no broadcast attempted.`,
-    };
+    return noBroadcast(
+      `Unsupported asset/network combination (${String(params.asset).toUpperCase()} on ${String(params.network).toUpperCase()}); no broadcast attempted.`);
   }
-
   const normalizedAmount = normalizeWithdrawalAmount(params.asset, net, params.amount);
   if (!normalizedAmount) {
-    return {
-      status: "pending",
-      note: `Invalid amount for ${String(params.asset).toUpperCase()} precision; no broadcast attempted.`,
-    };
+    return noBroadcast(
+      `Invalid amount for ${String(params.asset).toUpperCase()} precision; no broadcast attempted.`);
   }
-  const exactParams = { ...params, amount: normalizedAmount.amount };
   const gate = spotGateDecision("withdrawals", process.env);
   if (!gate.allowed) {
-    return { status: "pending", note: `Withdrawal processing halted (${gate.code}); no broadcast attempted.` };
+    return noBroadcast(`Withdrawal processing halted (${gate.code}); no broadcast attempted.`);
   }
 
+  // Track whether the transmission guard fired: failures before it are
+  // definitively no-broadcast; failures after it are uncertain.
+  let guardFired = false;
+  const guard: BroadcastGuard = async (info) => {
+    await params.guard?.(info);
+    guardFired = true;
+  };
+  const exactParams = {
+    asset: params.asset, amount: normalizedAmount.amount,
+    recipient: params.recipient, network: net, guard,
+  };
+
   try {
-    // ── Legacy "evm" key — asset determines the chain ─────────────────────────
     if (net === "evm") {
       if (!EVM_ADDRESS_RE.test(params.recipient)) {
-        throw new Error(`Invalid EVM recipient address: ${params.recipient}`);
+        return noBroadcast(`Invalid EVM recipient address: ${params.recipient}; no broadcast attempted.`);
       }
-      const { txid, explorer } = await processEvmWithdrawal(exactParams);
-      return { status: "completed", txid, explorer };
+      return outcomeResult(await processEvmWithdrawal(exactParams));
     }
-
-    // ── Bridge-specific chain keys (base, arb, op, zksync, …) ────────────────
     const registryKey = BRIDGE_CHAIN_TO_REGISTRY[net];
     if (registryKey) {
       if (!EVM_ADDRESS_RE.test(params.recipient)) {
-        throw new Error(`Invalid EVM recipient address for ${net}: ${params.recipient}`);
+        return noBroadcast(`Invalid EVM recipient address for ${net}: ${params.recipient}; no broadcast attempted.`);
       }
       const chainCfg = EVM_REGISTRY[registryKey];
-      if (!chainCfg) throw new Error(`No EVM registry config for key ${registryKey}`);
-      const { txid, explorer } = await processEvmWithdrawal({ ...exactParams, chainIdOverride: chainCfg.id });
-      return { status: "completed", txid, explorer };
+      if (!chainCfg) return noBroadcast(`No EVM registry config for key ${registryKey}; no broadcast attempted.`);
+      return outcomeResult(await processEvmWithdrawal({ ...exactParams, chainIdOverride: chainCfg.id }));
     }
-
     if (net === "bsv-test") {
       if (!BSV_NET.isTestnet) {
-        throw new Error("Refusing BSV testnet withdrawal while the server is configured for mainnet.");
+        return noBroadcast("Refusing BSV testnet withdrawal while the server is configured for mainnet; no broadcast attempted.");
       }
       if (!isBsvAddress(params.recipient, "test")) {
-        throw new Error("Invalid BSV testnet recipient address.");
+        return noBroadcast("Invalid BSV testnet recipient address; no broadcast attempted.");
       }
-      const result = await processBsvWithdrawal(exactParams);
-      return { status: "completed", txid: result.txid, explorer: result.explorer, arcTxid: result.arcTxid, arcStatus: result.arcStatus };
+      return outcomeResult(await processBsvWithdrawal(exactParams));
     }
-
     if (net === "bsv" || net === "bch") {
       if (net === "bsv" && BSV_NET.isTestnet) {
-        throw new Error("Refusing BSV mainnet withdrawal while the server is configured for testnet.");
+        return noBroadcast("Refusing BSV mainnet withdrawal while the server is configured for testnet; no broadcast attempted.");
       }
       if (!BSV_ADDRESS_RE.test(params.recipient)) {
-        throw new Error(`Invalid BSV/BCH recipient address: ${params.recipient}`);
+        return noBroadcast(`Invalid BSV/BCH recipient address: ${params.recipient}; no broadcast attempted.`);
       }
-      const result = await processBsvWithdrawal(exactParams);
-      return { status: "completed", txid: result.txid, explorer: result.explorer, arcTxid: result.arcTxid, arcStatus: result.arcStatus };
+      return outcomeResult(await processBsvWithdrawal(exactParams));
     }
-
-    if (net === "sol" || net === "solana") {
+    if (net === "sol") {
       if (!SOL_ADDRESS_RE.test(params.recipient)) {
-        throw new Error(`Invalid SOL recipient address: ${params.recipient}`);
+        return noBroadcast(`Invalid SOL recipient address: ${params.recipient}; no broadcast attempted.`);
       }
-      const { txid, explorer } = await processSolWithdrawal(exactParams);
-      return { status: "completed", txid, explorer };
+      return outcomeResult(await processSolWithdrawal(exactParams));
     }
-
-    // Unsupported network — leave pending for manual processing
-    return {
-      status: "pending",
-      note:   `Auto-processing not yet available for ${params.network.toUpperCase()} network. Request queued for manual processing.`,
-    };
+    return noBroadcast(
+      `Auto-processing not yet available for ${params.network.toUpperCase()} network; no broadcast attempted.`);
   } catch (err: any) {
     const msg = err?.message ?? String(err);
-    logger.warn({ err: msg, asset: params.asset, network: params.network }, "withdrawal: auto-processing failed — staying pending");
+    logger.warn({ err: msg, asset: params.asset, network: params.network, guardFired }, "withdrawal: auto-processing failed");
+    if (!guardFired && !err?.txid) {
+      return noBroadcast(`No broadcast attempted: ${msg}. Request queued for manual processing.`);
+    }
     return {
-      status: "pending",
-      note:   `Auto-processing failed: ${msg}. Request queued for manual processing.`,
+      status: "processing",
+      broadcastState: err?.txid ? "broadcast" : "uncertain",
+      txid: err?.txid,
+      note: `Auto-processing outcome uncertain after transmission guard: ${msg}. Reconcile on-chain before retrying or refunding.`,
     };
   }
 }

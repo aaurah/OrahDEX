@@ -20,13 +20,15 @@ test("pilot admission requires distinct counterparties and serialized aggregate 
   assert.match(orders, /acquireOrderExposureLock\(\)/);
   assert.ok(!orders.includes('router.post("/orders", orderExposureLock'));
   assert.match(orders, /UPPER\(split_part\(symbol, '\/', 2\)\) = UPPER\(\$3\)/);
-  assert.match(orders, /COUNT\(\*\) FILTER \(WHERE total IS NULL AND price IS NULL/);
+  assert.match(orders, /COUNT\(\*\) FILTER \(WHERE \(total IS NULL/);
   assert.match(lock, /createAdvisoryLockMiddleware/);
   assert.match(lockMiddleware, /pg_try_advisory_lock/);
   assert.match(lockMiddleware, /pg_advisory_unlock/);
   assert.match(retry, /orderExposureLock/);
-  assert.match(retry, /const recoveredTotal =[\s\S]*?parseUnits\(String\(row\.filled_quantity \?\? "0"\), 18\) === 0n/);
-  assert.match(retry, /formatUnits\(event\.grossQuoteAmount, 18\)[\s\S]*?: null/);
+  // ER-R02: retry-sync is signed and delegates to shared reconciliation.
+  assert.match(retry, /requireFinancialActionProof/);
+  assert.match(retry, /reconcileSettlementProof\(txHash as Hex, \{\s*discover: true, orderId, walletAddress,/);
+  assert.match(recovery, /planRecoveredOrderUpdate/);
   assert.match(recovery, /total=\$7/);
   assert.match(readiness, /aggregateHeadroom/);
   // Audit-gap fix: readiness mirrors admission — recovered rows valued

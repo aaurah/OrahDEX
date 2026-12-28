@@ -139,17 +139,25 @@ export function withdrawableDecision({ rows, amount } = {}) {
 }
 
 /**
- * DW-05: completing a withdrawal requires verified chain evidence bound to
- * the exact row (txid, network, asset, amount, recipient, confirmations)
- * and the txid must not already complete another withdrawal.
+ * DW-05/DW-R01/DW-R03: completing a withdrawal requires SERVER-verified
+ * chain evidence bound to the exact row (txid, network, asset, amount,
+ * recipient, sender, confirmations). Caller-supplied evidence is never
+ * trusted: `evidence.source` must be "server", which only the server-side
+ * chain verifier (withdrawalProcessor.verifyWithdrawalTxEvidence) sets
+ * after fetching the transaction itself. The confirmation floor is a
+ * server parameter, never read from the evidence object. The txid must
+ * not already complete another withdrawal (also enforced atomically by
+ * the unique index in migration 0009).
  */
-export function completionEvidenceDecision({ row, txid, evidence, txidAlreadyUsed = false } = {}) {
+export function completionEvidenceDecision(
+  { row, txid, evidence, txidAlreadyUsed = false, minConfirmations } = {},
+) {
   const finalTxid = String(txid ?? row?.txid ?? "").trim();
   if (!finalTxid) return deny("DW_TXID_REQUIRED", "A transaction ID is required before marking a withdrawal completed.");
   if (txidAlreadyUsed) return deny("DW_TXID_REUSED", "This transaction already completes another withdrawal.");
-  if (!evidence || evidence.verified !== true) {
+  if (!evidence || evidence.verified !== true || evidence.source !== "server") {
     return deny("DW_EVIDENCE_REQUIRED",
-      "Verified on-chain evidence (network, asset, amount, recipient, confirmations) is required to complete a withdrawal.");
+      "Server-verified on-chain evidence (network, asset, amount, recipient, confirmations) is required to complete a withdrawal; caller-supplied evidence is not accepted.");
   }
   const norm = (v) => String(v ?? "").trim().toLowerCase();
   if (norm(evidence.txid) !== norm(finalTxid)) return deny("DW_EVIDENCE_TXID_MISMATCH", "Evidence txid does not match.");
@@ -161,40 +169,84 @@ export function completionEvidenceDecision({ row, txid, evidence, txidAlreadyUse
   if (evidenceAmount === null || rowAmount === null || evidenceAmount !== rowAmount) {
     return deny("DW_EVIDENCE_AMOUNT_MISMATCH", "Evidence amount does not match the withdrawal.");
   }
+  if (Array.isArray(row?.senders) && row.senders.length > 0) {
+    const senders = row.senders.map(norm).filter(Boolean);
+    if (!norm(evidence.sender) || !senders.includes(norm(evidence.sender))) {
+      return deny("DW_EVIDENCE_SENDER_MISMATCH",
+        "Evidence sender is not a platform payout wallet; a third-party payment cannot complete this withdrawal.");
+    }
+  }
   const confirmations = evidence.confirmations;
-  const minConfirmations = Number.isSafeInteger(evidence.minConfirmations) && evidence.minConfirmations > 0
-    ? evidence.minConfirmations : 1;
-  if (!Number.isSafeInteger(confirmations) || confirmations < minConfirmations) {
+  const floor = Number.isSafeInteger(minConfirmations) && minConfirmations > 0
+    ? minConfirmations : 1;
+  if (!Number.isSafeInteger(confirmations) || confirmations < floor) {
     return deny("DW_EVIDENCE_CONFIRMATIONS", "Evidence does not show sufficient confirmations.");
   }
   return { allowed: true, code: null, error: null, txid: finalTxid };
 }
 
 /**
- * DW-06: an uncertain (processing, possibly broadcast) withdrawal may only
- * be refunded with verified no-broadcast reconciliation evidence — never an
- * operator boolean / free-text note alone. Known txid always blocks refund.
+ * DW-R03: the ONLY transition into "completed" for an automatic attempt.
+ * A broadcast hash alone (or a receipt timeout, or an unconfirmed
+ * BSV/SOL send) stays "processing" with its txid recorded for
+ * reconciliation; completion requires the same server-verified,
+ * sufficiently-confirmed evidence as manual completion.
+ */
+export function autoCompletionDecision({ row, result, minConfirmations } = {}) {
+  if (!result || result.status !== "completed" || !result.txid) {
+    return deny("DW_NOT_CONFIRMED",
+      "Attempt has no confirmed completion; it must not transition to completed.");
+  }
+  return completionEvidenceDecision({
+    row, txid: result.txid, evidence: result.evidence, minConfirmations,
+  });
+}
+
+/**
+ * DW-06/DW-R02: an uncertain (processing, possibly broadcast) withdrawal
+ * may only be refunded on SERVER reconciliation against the durable
+ * attempt journal (migration 0009) — never a caller assertion, operator
+ * boolean or free-text note. The server builds `reconciliation` itself
+ * from withdrawal_attempts rows: refund is allowed only when the row is
+ * journal-versioned, at least one attempt exists, and EVERY attempt is
+ * terminally "no_broadcast" (the journal row is written in the claim
+ * transaction before any signing, and flipped to "broadcasting" by the
+ * transmission guard before bytes leave the process, so a
+ * "no_broadcast" journal proves nothing was sent). Legacy rows without
+ * the journal, missing attempts, or any reserved/broadcasting/broadcast
+ * attempt fail closed. Known txid always blocks refund.
  */
 export function uncertainRefundDecision({ row, reconciliation } = {}) {
   if (row?.txid) {
     return deny("DW_TXID_PRESENT", "This withdrawal has a transaction ID. Verify its on-chain result before changing its status.");
   }
   if (row?.status !== "processing") return { allowed: true, code: null, error: null };
-  if (!reconciliation || reconciliation.verifiedNoBroadcast !== true
+  const states = reconciliation?.attemptStates;
+  if (!reconciliation || reconciliation.source !== "server"
+      || reconciliation.verifiedNoBroadcast !== true
+      || reconciliation.journalVersion !== 1
+      || !Array.isArray(states) || states.length === 0
+      || !states.every((s) => s === "no_broadcast")
       || typeof reconciliation.method !== "string" || !reconciliation.method.trim()
       || typeof reconciliation.checkedAt !== "string" || !reconciliation.checkedAt.trim()) {
     return deny("DW_RECONCILIATION_REQUIRED",
-      "Verified no-broadcast reconciliation evidence (method + checkedAt) is required before refunding a processing withdrawal.");
+      "Server reconciliation against the withdrawal attempt journal (every attempt terminally no-broadcast) is required before refunding a processing withdrawal; caller assertions are not accepted.");
   }
   return { allowed: true, code: null, error: null };
 }
 
 /**
- * DW-07: watcher credits require a verified transaction-level deposit event
- * (unique tx/output identity, chain, owner, asset, amount, confirmations).
- * A balance-watermark delta alone is never sufficient.
+ * DW-07/DW-R07: watcher credits require a verified transaction-level
+ * deposit event (unique tx/output identity, chain, owner, deposit
+ * address, asset, exact amount, confirmations). A balance-watermark
+ * delta alone is never sufficient. The returned eventKey MUST be
+ * consumed in deposit_events_consumed (unique PK, migration 0009) in
+ * the same transaction as the credit, so one event can never credit
+ * twice — including as partial remainders, hence exact-amount binding.
  */
-export function depositEventDecision({ event, ownerWallet, asset, amount } = {}) {
+export function depositEventDecision(
+  { event, ownerWallet, asset, amount, depositAddress, minConfirmations } = {},
+) {
   if (!event || event.verified !== true) {
     return deny("DW_DEPOSIT_EVENT_REQUIRED",
       "A verified transaction-level deposit event is required; balance-watermark deltas cannot credit.");
@@ -210,14 +262,23 @@ export function depositEventDecision({ event, ownerWallet, asset, amount } = {})
     return deny("DW_DEPOSIT_EVENT_OWNER", "Deposit event owner does not match the credited wallet.");
   }
   if (norm(event.asset) !== norm(asset)) return deny("DW_DEPOSIT_EVENT_ASSET", "Deposit event asset does not match.");
+  if (depositAddress !== undefined && depositAddress !== null) {
+    if (!norm(event.recipient) || norm(event.recipient) !== norm(depositAddress)) {
+      return deny("DW_DEPOSIT_EVENT_RECIPIENT",
+        "Deposit event recipient does not match the watched deposit address.");
+    }
+  }
   const eventAmount = parseDecimalRaw(String(event.amount ?? ""));
   const creditAmount = parseDecimalRaw(String(amount ?? ""));
-  // Credit may be a partial remainder of the verified event, never more.
-  if (eventAmount === null || creditAmount === null || creditAmount > eventAmount) {
-    return deny("DW_DEPOSIT_EVENT_AMOUNT", "Deposit credit exceeds the verified event amount.");
+  // Exact binding: a consumed event can never fund a second (partial)
+  // credit, so the credit must equal the verified event amount.
+  if (eventAmount === null || creditAmount === null || creditAmount !== eventAmount) {
+    return deny("DW_DEPOSIT_EVENT_AMOUNT", "Deposit credit does not exactly match the verified event amount.");
   }
-  if (!Number.isSafeInteger(event.confirmations) || event.confirmations < 1) {
-    return deny("DW_DEPOSIT_EVENT_CONFIRMATIONS", "Deposit event is not confirmed.");
+  const floor = Number.isSafeInteger(minConfirmations) && minConfirmations > 0
+    ? minConfirmations : 1;
+  if (!Number.isSafeInteger(event.confirmations) || event.confirmations < floor) {
+    return deny("DW_DEPOSIT_EVENT_CONFIRMATIONS", "Deposit event is not sufficiently confirmed.");
   }
   return {
     allowed: true, code: null, error: null,

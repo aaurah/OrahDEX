@@ -87,37 +87,48 @@ export async function markSettlementSubmission(
   );
 }
 
-/** Fail closed before allocating a nonce while an earlier outcome is unknown. */
+export type SettlementTxFinality =
+  "confirmed" | "reverted" | "confirming" | "mempool" | "not_found" | "unknown";
+
+/**
+ * Fail closed before allocating a nonce while an earlier outcome is
+ * unknown. ER-R03: EVERY unresolved row is examined (no LIMIT — a
+ * withheld row beyond the first page must still block), and a row is
+ * cleared only on terminal finality of its own hash (receipt at
+ * depth), never because the hash is merely known in the mempool or
+ * the pending nonce advanced past it.
+ */
 export async function assertRelayerNonceClear(p: {
   relayerAddress: string;
   chainPendingNonce: () => Promise<number>;
-  txKnownOnChain: (txHash: string) => Promise<boolean>;
+  txFinality: (txHash: string) => Promise<SettlementTxFinality>;
 }): Promise<void> {
   await ensureSettlementSubmissionJournal();
   const { rows } = await pool.query(
     `SELECT nonce, status, tx_hash FROM evm_settlement_submissions
      WHERE lower(relayer_address)=lower($1)
        AND status IN ('signed_unknown','submitted','withheld')
-     ORDER BY nonce ASC LIMIT 20`,
+     ORDER BY nonce ASC`,
     [p.relayerAddress],
   );
   if (rows.length === 0) return;
-  const checked = [];
-  for (const row of rows) {
-    checked.push({
+  const checked: Array<{ nonce: number; status: string; txState: SettlementTxFinality }> = [];
+  // Bounded parallelism; decision itself is strictly nonce-ordered.
+  for (let i = 0; i < rows.length; i += 10) {
+    checked.push(...await Promise.all(rows.slice(i, i + 10).map(async row => ({
       nonce: Number(row.nonce), status: String(row.status),
-      txFound: row.status === "withheld" ? false : await p.txKnownOnChain(String(row.tx_hash)),
-    });
+      txState: await p.txFinality(String(row.tx_hash)).catch((): SettlementTxFinality => "unknown"),
+    }))));
   }
   const decision = decideNonceAllocation({
     rows: checked, chainPendingNonce: await p.chainPendingNonce(),
   });
   for (const nonce of decision.clear) {
     await pool.query(
-      `UPDATE evm_settlement_submissions SET status='superseded', updated_at=now()
+      `UPDATE evm_settlement_submissions SET status=$3, updated_at=now()
        WHERE lower(relayer_address)=lower($1) AND nonce=$2
-         AND status IN ('signed_unknown','submitted')`,
-      [p.relayerAddress, nonce],
+         AND status IN ('signed_unknown','submitted','withheld')`,
+      [p.relayerAddress, nonce, decision.clearStates[nonce] ?? "confirmed"],
     );
   }
   if (!decision.allowed) throw new Error(decision.reason ?? "Relayer nonce outcome unknown.");

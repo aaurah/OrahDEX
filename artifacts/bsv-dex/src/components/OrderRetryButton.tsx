@@ -2,6 +2,7 @@ import { useState } from "react";
 import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { useWalletStore } from "@/store/useWalletStore";
+import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
 import {
   clearUnsentRetry, confirmOrderRetry, pendingRetry, prepareOrderRetry, syncOrderRetry, type RetryPlan,
 } from "@/lib/orderRetry";
@@ -44,12 +45,19 @@ export function OrderRetryButton({ order }: { order: Order }) {
     setBusy(true); setError("");
     try {
       if (hash) {
-        setStage("Verifying the existing transaction. No new transaction will be sent.");
-        await syncOrderRetry(id, wallet, hash);
+        setStage("Sign to prove wallet ownership, then verifying the existing transaction. No new transaction will be sent.");
+        const proof = await walletRequestAuthHeaders({ address: wallet, network: "evm", provider: provider ?? undefined,
+          resource: "financial-action", method: "POST",
+          context: { action: "orders.retry-sync", orderId: id, txHash: hash.toLowerCase() } });
+        await syncOrderRetry(id, wallet, hash, proof);
       } else if (plan) {
         setStage("Checking settlement status…");
+        const savedHash = pendingRetry(id, wallet)?.txHash;
+        const proof = savedHash ? await walletRequestAuthHeaders({ address: wallet, network: "evm", provider: provider ?? undefined,
+          resource: "financial-action", method: "POST",
+          context: { action: "orders.retry-sync", orderId: id, txHash: savedHash.toLowerCase() } }) : undefined;
         await confirmOrderRetry({
-          plan, walletAddress: wallet, isOrahWallet: provider === "orah-wallet",
+          plan, walletAddress: wallet, isOrahWallet: provider === "orah-wallet", authHeaders: proof,
           onSubmitted: txHash => {
             setHash(txHash); setHasRequest(true);
             setStage("Transaction submitted. Waiting for three Ethereum confirmations…");
