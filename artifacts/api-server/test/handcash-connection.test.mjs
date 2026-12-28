@@ -11,12 +11,15 @@ const { code } = await transform(source.replaceAll('import("@handcash/sdk")', "P
 const diagnosticSource = await readFile(new URL("../src/lib/handcashConnectionError.ts", import.meta.url), "utf8");
 const diagnosticCode = await transform(diagnosticSource, { loader: "ts", format: "esm" });
 const diagnostic = await import(`data:text/javascript;base64,${Buffer.from(diagnosticCode.code).toString("base64")}`);
+const pairingSource = await readFile(new URL("../src/lib/handcashCredentialPairing.ts", import.meta.url), "utf8");
+const pairingCode = await transform(pairingSource, { loader: "ts", format: "esm" });
+const pairing = await import(`data:text/javascript;base64,${Buffer.from(pairingCode.code).toString("base64")}`);
 
 function harness() {
   const handlers = new Map();
   const state = { configured: true, profile: { data: { publicProfile: { handle: "test-user", paymail: "custom@example.com" } } },
     balances: { data: { items: [{ currencyCode: "BSV", spendableBalance: 0.125 }] } }, calls: [],
-    upstreamStatus: undefined, responseInterceptor: undefined };
+    upstreamStatus: undefined, responseInterceptor: undefined, permissions: null };
   const router = {
     get: (path, fn) => handlers.set(path, fn),
     post: (path, fn) => handlers.set(path, fn),
@@ -30,6 +33,11 @@ function harness() {
       return state.profile;
     },
     getSpendableBalances: async opts => { state.calls.push(opts); return state.balances; },
+    getPermissions: async opts => {
+      state.calls.push(opts);
+      if (!state.permissions) throw { secret: "do-not-log-provider-body" };
+      return state.permissions;
+    },
   };
   vm.runInNewContext(code, {
     module: { exports: {} }, exports: {}, Promise,
@@ -177,4 +185,46 @@ test("actual installed HandCash SDK signs synthetic tokens and exposes safe resp
   assert.equal(signed, true);
   assert.equal(observedStatus, 403);
   assert.equal(diagnostic.handCashConnectionError(observedStatus).code, "HANDCASH_ACCESS_REJECTED");
+});
+
+test("credential pairing is atomic: mixed env/admin pair is never used", () => {
+  const mixed = pairing.resolveHandCashCredentialPair(
+    { appId: "env-id", appSecret: "" }, { appId: "", appSecret: "panel-secret" });
+  assert.equal(mixed.appId, "");
+  assert.equal(mixed.appSecret, "");
+  assert.equal(mixed.diagnostic.configured, false);
+  assert.equal(mixed.diagnostic.mixedPairPrevented, true);
+  assert.doesNotMatch(JSON.stringify(mixed.diagnostic), /panel-secret|env-id/);
+});
+
+test("complete env pair wins; complete admin pair is the fallback", () => {
+  const env = pairing.resolveHandCashCredentialPair(
+    { appId: "env-id", appSecret: "env-secret" }, { appId: "panel-id", appSecret: "panel-secret" });
+  assert.equal(env.appId, "env-id");
+  assert.equal(env.diagnostic.source, "env");
+  assert.match(env.diagnostic.appIdFingerprint, /^[0-9a-f]{12}$/);
+  assert.doesNotMatch(JSON.stringify(env.diagnostic), /env-secret|panel-secret/);
+  const admin = pairing.resolveHandCashCredentialPair(
+    { appId: "env-id", appSecret: "" }, { appId: "panel-id", appSecret: "panel-secret" });
+  assert.equal(admin.appId, "panel-id");
+  assert.equal(admin.diagnostic.source, "admin");
+  assert.equal(admin.diagnostic.mixedPairPrevented, true);
+});
+
+test("profile 403 with getPermissions lacking USER_PUBLIC_PROFILE is permission-missing", async () => {
+  const h = harness();
+  h.state.upstreamStatus = 403;
+  h.state.permissions = { data: { items: ["PAY"], appId: "test-id" } };
+  const res = await h.call("/handcash/profile");
+  assert.equal(res.statusCode, 403);
+  assert.equal(res.body.code, "HANDCASH_PERMISSION_MISSING");
+  assert.doesNotMatch(JSON.stringify(res.body), /do-not-log|test-secret/);
+});
+
+test("profile 403 with permission granted stays credential/auth rejected", async () => {
+  const h = harness();
+  h.state.upstreamStatus = 403;
+  h.state.permissions = { data: { items: ["USER_PUBLIC_PROFILE"], appId: "test-id" } };
+  const res = await h.call("/handcash/profile");
+  assert.equal(res.body.code, "HANDCASH_ACCESS_REJECTED");
 });

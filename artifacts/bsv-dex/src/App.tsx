@@ -502,7 +502,8 @@ function Router() {
           const knownCodes = [
             "HANDCASH_ACCESS_REJECTED", "HANDCASH_RATE_LIMITED",
             "HANDCASH_PROVIDER_UNAVAILABLE", "HANDCASH_PROFILE_INVALID",
-            "HANDCASH_CONNECTION_FAILED",
+            "HANDCASH_CONNECTION_FAILED", "HANDCASH_PERMISSION_MISSING",
+            "HANDCASH_CREDENTIAL_PAIR_INCOMPLETE",
           ];
           throw new Error(
             knownCodes.includes(failure?.code) && typeof failure?.error === "string"
