@@ -4,7 +4,7 @@ const defaults: Record<string, string> = {
   swap: "/swap", trade: "/trade/BSV-USDT", futures: "/futures/BSV-USDT-PERP",
   markets: "/markets", explorer: "/explorer", dex: "/dex", wallet: "/wallet",
   portfolio: "/portfolio", settings: "/settings", staking: "/staking",
-  liquidity: "/liquidity", genesis: "/genesis", nft: "/nft", p2p: "/p2p",
+  liquidity: "/liquidity", genesis: "/genesis", p2p: "/p2p",
   copy: "/copy", prediction: "/prediction", keeper: "/keeper", fees: "/fees",
   sovereign: "/sovereign", tutorials: "/tutorials",
 };

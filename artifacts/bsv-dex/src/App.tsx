@@ -90,9 +90,7 @@ const MobileGenesis    = lazy(() => import("@/pages/mobile/MobileGenesis"));
 const KeeperProfile    = lazy(() => import("@/pages/KeeperProfile").then(m => ({ default: m.KeeperProfile })));
 const MobileHandCashBridge = lazy(() => import("@/pages/mobile/MobileHandCashBridge").then(m => ({ default: m.MobileHandCashBridge })));
 const MobileQRScanner  = lazy(() => import("@/pages/mobile/MobileQRScanner").then(m => ({ default: m.MobileQRScanner })));
-const MobileNFT        = lazy(() => import("@/pages/mobile/MobileNFT").then(m => ({ default: m.MobileNFT })));
 const MobileStaking    = lazy(() => import("@/pages/mobile/MobileStaking").then(m => ({ default: m.MobileStaking })));
-const NFTPage          = lazy(() => import("@/pages/NFT").then(m => ({ default: m.NFTPage })));
 const PredictionTrading = lazy(() => import("@/pages/Prediction").then(m => ({ default: m.PredictionTrading })));
 
 /* Admin — single chunk group for the whole admin section */
@@ -624,6 +622,7 @@ function Router() {
       </Route>
 
       {/* ── Redirects ── */}
+      <Route path="/nft"><RedirectTo href="/markets" /></Route>
       <Route path="/spot"><RedirectTo href={getLastTradeRoute()} /></Route>
       <Route path="/trade"><RedirectTo href={getLastTradeRoute()} /></Route>
       <Route path="/futures"><RedirectTo href={getNavigationDestination("/futures")} /></Route>
@@ -700,7 +699,6 @@ function Router() {
                     {(params) => <MobileCoinWallet coin={params.coin ?? "BTC"} />}
                   </Route>
                   <Route path="/staking"        component={MobileStaking} />
-                  <Route path="/nft"            component={NFTPage} />
                   <Route path="/prediction"     component={PredictionTrading} />
                   <Route path="/sovereign"      component={SovereignOverviewPage} />
                   <Route path="/settings"           component={WebSettings} />

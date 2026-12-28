@@ -22,7 +22,6 @@ const MobileFuturesReference = lazy(() => import("@/pages/mobile/MobileFuturesRe
 const MobileWalletPortfolio = lazy(() => import("@/pages/mobile/MobileWalletPortfolio").then(m => ({ default: m.MobileWalletPortfolio })));
 const MobileSettings        = lazy(() => import("@/pages/mobile/MobileSettings").then(m => ({ default: m.MobileSettings })));
 const MobileStaking         = lazy(() => import("@/pages/mobile/MobileStaking").then(m => ({ default: m.MobileStaking })));
-const MobileNFT             = lazy(() => import("@/pages/mobile/MobileNFT").then(m => ({ default: m.MobileNFT })));
 const MobileLiquidity       = lazy(() => import("@/pages/mobile/MobileLiquidity").then(m => ({ default: m.MobileLiquidity })));
 const MobileGenesis         = lazy(() => import("@/pages/mobile/MobileGenesis"));
 const MobileQRScanner       = lazy(() => import("@/pages/mobile/MobileQRScanner").then(m => ({ default: m.MobileQRScanner })));
@@ -41,7 +40,7 @@ const SovereignOverviewPage = lazy(() => import("@/pages/SovereignOverview").the
 /* ── Tab key type ────────────────────────────────────────────────────────── */
 type TabKey =
   | "markets" | "swap" | "trade" | "futures" | "wallet"
-  | "settings" | "staking" | "nft" | "liquidity" | "genesis"
+  | "settings" | "staking" | "liquidity" | "genesis"
   | "dex" | "p2p" | "copy" | "fees" | "keeper"
   | "prediction" | "sovereign";
 
@@ -66,7 +65,6 @@ function getTabKey(location: string): TabKey | null {
   if (location === "/wallet" || location === "/portfolio")   return "wallet";
   if (location.startsWith("/settings"))                      return "settings";
   if (location.startsWith("/staking"))                       return "staking";
-  if (location.startsWith("/nft"))                           return "nft";
   if (location.startsWith("/liquidity"))                     return "liquidity";
   if (location.startsWith("/genesis"))                       return "genesis";
   if (location.startsWith("/dex"))                           return "dex";
@@ -192,7 +190,6 @@ export function MobileTabKeeper() {
       {vis("wallet")     && <Tab active={act("wallet")}>     <Suspense fallback={<Skeleton />}><MobileWalletPortfolio defaultTab={location === "/wallet" ? "wallet" : location === "/portfolio" ? "portfolio" : undefined} /></Suspense></Tab>}
       {vis("settings")   && <Tab active={act("settings")}>   <Suspense fallback={<Skeleton />}><MobileSettings /></Suspense></Tab>}
       {vis("staking")    && <Tab active={act("staking")}>    <Suspense fallback={<Skeleton />}><MobileStaking /></Suspense></Tab>}
-      {vis("nft")        && <Tab active={act("nft")}>        <Suspense fallback={<Skeleton />}><MobileNFT /></Suspense></Tab>}
       {vis("liquidity")  && <Tab active={act("liquidity")}>  <Suspense fallback={<Skeleton />}><MobileLiquidity /></Suspense></Tab>}
       {vis("genesis")    && <Tab active={act("genesis")}>    <Suspense fallback={<Skeleton />}><MobileGenesis /></Suspense></Tab>}
       {vis("dex")        && <Tab active={act("dex")}>        <Suspense fallback={<Skeleton />}><DexHub /></Suspense></Tab>}

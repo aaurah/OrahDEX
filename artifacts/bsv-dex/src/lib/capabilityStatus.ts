@@ -38,7 +38,7 @@ export const CAPABILITY_STATUS = [
   },
   {
     id: "other-features",
-    area: "Futures, prediction, copy, and NFTs",
+    area: "Futures, prediction, and copy",
     status: "Feature-specific",
     summary:
       "Availability and execution vary. A page or API endpoint alone does not establish on-chain settlement, guaranteed liquidity, or yield.",
