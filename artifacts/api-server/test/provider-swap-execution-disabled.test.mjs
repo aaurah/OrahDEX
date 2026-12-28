@@ -55,8 +55,9 @@ test("frontend provider execution is disabled while quotes/status remain", async
   assert.match(swap, /Provider execution disabled — quotes only/);
   assert.match(swap, /const providerExecutionDisabled = true as boolean/);
   assert.match(swap, /const canBuy\s+= !providerExecutionDisabled/);
-  assert.match(panel, /Provider execution disabled — estimates only/);
-  assert.match(panel, /existing-order status remain available/);
+  assert.match(panel, /Provider swap execution is gated OFF — quote comparison only; no signature and no deposit address while disabled/);
+  assert.match(panel, /A8 is not provider-listed, so ETH ⇄ A8 has no provider liquidity here/);
+  assert.match(panel, /Existing-order status remains available via sign-to-refresh/);
   assert.match(external, /PROVIDER_SWAP_EXECUTION_DISABLED/);
   assert.match(swap, /custodial third-party exchanges/);
   assert.match(swap, /A8 is not provider-supported/);

@@ -835,16 +835,20 @@ export async function discoverNewTokens(
 
     const tryGetLogs = async (blockRange: number) => {
       const fromBlock = "0x" + Math.max(0, currentBlock - blockRange).toString(16);
+      // Pin both ends numerically: a numeric->"latest" range is an
+      // unbounded scan and the RPC proxy refuses it (RPC-07).
+      const toBlock = "0x" + currentBlock.toString(16);
       return rpcCall("eth_getLogs", [{
         fromBlock,
-        toBlock: "latest",
+        toBlock,
         topics: [TRANSFER_TOPIC, null, padTopic(walletAddress)],
       }], chainId);
     };
 
-    // Try progressively smaller ranges until the RPC accepts the request
+    // Try progressively smaller ranges (within the proxy's 1,000-block
+    // bound) until the RPC accepts the request
     let logs: any[] = [];
-    for (const range of [50_000, 10_000, 2_000]) {
+    for (const range of [1_000, 500, 100]) {
       try { logs = await tryGetLogs(range); break; }
       catch { /* try smaller range */ }
     }

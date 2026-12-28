@@ -49,7 +49,12 @@ import * as secp from "@noble/secp256k1";
 import { keccak_256 } from "@noble/hashes/sha3.js";
 import { sendMail, testSmtpConnection, getSmtpStatus, autoSetupTestEmail } from "../lib/mailer.js";
 import { updateMarketPrices, syncAllLEPairs } from "../lib/priceUpdater.js";
-import { processWithdrawal } from "../lib/withdrawalProcessor.js";
+import { processWithdrawal, normalizeWithdrawalAmount, dwMinConfirmations } from "../lib/withdrawalProcessor.js";
+import { withdrawalEnvelopeDecision } from "../lib/dwPolicy.mjs";
+import {
+  lockAndDailyWithdrawalUsage, reserveWithdrawalAttempt,
+  makeBroadcastGuard, markAttemptState, applyProcessResult,
+} from "../lib/withdrawalAttempts.js";
 import { normalizeLedgerAddress, normalizeLedgerAmount } from "../lib/ledger.js";
 import { requirePrivilegedLedgerPolicy } from "../lib/privilegedLedgerPolicy.mjs";
 import {
@@ -2440,7 +2445,12 @@ router.post("/bot-profit/withdraw", requireAdminToken, async (req, res) => {
         reason: policy.reason!, reference: policy.reference,
         principal: req.adminSession!.principal,
       });
-      const { txid } = await buildAndBroadcastBsvTx(address, satoshis, wallet, balance.utxos);
+      const { txid } = await buildAndBroadcastBsvTx(address, satoshis, wallet, balance.utxos, 500, {
+        guard: () => {
+          const g = spotGateDecision("withdrawals", process.env);
+          if (!g.allowed) throw new Error(`BSV broadcast refused: ${g.code}.`);
+        },
+      });
       await updatePrivilegedTreasuryAudit(pool as any, treasuryAuditId, { status: "completed", txid }).catch(() => {});
 
       const newWithdrawn = withdrawn + amount;
@@ -2793,7 +2803,12 @@ router.post("/bsv-wallet/send", requireAdminToken, async (req, res) => {
       reason: policy.reason!, reference: policy.reference,
       principal: req.adminSession!.principal,
     });
-    const { txid } = await buildAndBroadcastBsvTx(toAddress, satoshis, wallet, balance.utxos);
+    const { txid } = await buildAndBroadcastBsvTx(toAddress, satoshis, wallet, balance.utxos, 500, {
+      guard: () => {
+        const g = spotGateDecision("withdrawals", process.env);
+        if (!g.allowed) throw new Error(`BSV broadcast refused: ${g.code}.`);
+      },
+    });
     await updatePrivilegedTreasuryAudit(pool as any, treasuryAuditId, { status: "completed", txid }).catch(() => {});
     res.json({ success: true, txid, satoshis, toAddress });
   } catch (err: any) {
@@ -4119,64 +4134,85 @@ router.post("/retry-pending-withdrawals", requireAdminToken, async (req, res) =>
         results.push({ id: row.id, status: "pending", error: `Halted (${itemGate.code}); not claimed.` });
         continue;
       }
-      let knownTxid: string | null = null;
+      const normalizedAmount = normalizeWithdrawalAmount(row.asset, row.network, String(row.amount));
+      if (!normalizedAmount) {
+        failed++;
+        results.push({ id: row.id, status: "pending", error: "Amount invalid for asset/network precision; not claimed." });
+        continue;
+      }
+      // DW-R04: per-item atomic claim — row lock, current-day envelope
+      // under advisory locks, journal reservation — in one transaction.
+      // An item that no longer fits today's caps stays pending.
+      let attemptId: string | null = null;
+      const claimClient = await pool.connect();
       try {
-        const claimed = await pool.query(
-          `UPDATE withdrawal_requests SET status = 'processing', note = 'Bulk retry claimed'
-           WHERE id = $1 AND status = 'pending' AND txid IS NULL
-           RETURNING id`,
+        await claimClient.query("BEGIN");
+        const { rows: locked } = await claimClient.query(
+          `SELECT status, txid FROM withdrawal_requests WHERE id = $1 FOR UPDATE`, [row.id],
+        );
+        if (!locked.length || locked[0].status !== "pending" || locked[0].txid) {
+          await claimClient.query("ROLLBACK");
+          continue;
+        }
+        const usage = await lockAndDailyWithdrawalUsage(claimClient, row.wallet_address, row.asset);
+        const envelope = withdrawalEnvelopeDecision(
+          { walletAddress: row.wallet_address, amount: normalizedAmount.amount, ...usage },
+          process.env,
+        );
+        if (!envelope.allowed) {
+          await claimClient.query("ROLLBACK");
+          failed++;
+          results.push({ id: row.id, status: "pending", error: `Envelope refused (${envelope.code}); not claimed.` });
+          continue;
+        }
+        await claimClient.query(
+          `UPDATE withdrawal_requests
+              SET status = 'processing', note = 'Bulk retry claimed',
+                  attempt_journal_version = 1
+            WHERE id = $1 AND status = 'pending' AND txid IS NULL`,
           [row.id],
         );
-        if (!claimed.rowCount) continue;
-
-        const result = await processWithdrawal({
-          asset:     row.asset,
-          amount:    String(row.amount),
-          network:   row.network,
-          recipient: row.recipient,
+        attemptId = await reserveWithdrawalAttempt(claimClient, {
+          withdrawalId: row.id, walletAddress: row.wallet_address,
+          asset: row.asset, amount: normalizedAmount.amount,
         });
-        knownTxid = result.txid ?? null;
+        await claimClient.query("COMMIT");
+      } catch (claimErr: any) {
+        await claimClient.query("ROLLBACK").catch(() => {});
+        failed++;
+        results.push({ id: row.id, status: "pending", error: `Claim failed; not broadcast. ${(claimErr?.message ?? "").slice(0, 120)}` });
+        continue;
+      } finally {
+        claimClient.release();
+      }
 
-        if (result.status === "completed" && result.txid) {
-          await pool.query(
-            `UPDATE withdrawal_requests
-             SET status = 'completed', txid = $1, processed_at = now(), note = 'Auto-retried by admin',
-                 arc_txid = $3, arc_status = $4
-             WHERE id = $2 AND status = 'processing'`,
-            [result.txid, row.id, result.arcTxid ?? null, result.arcStatus ?? null],
-          );
+      try {
+        const result = await processWithdrawal({
+          asset: row.asset, amount: normalizedAmount.amount,
+          network: row.network, recipient: row.recipient,
+          guard: makeBroadcastGuard(pool as any, attemptId!),
+        });
+        // DW-R03: completed only on confirmed server evidence.
+        const applied = await applyProcessResult(pool as any, {
+          id: row.id, attemptId: attemptId!,
+          row: { network: row.network, asset: row.asset, amount: normalizedAmount.amount, recipient: row.recipient },
+          result, minConfirmations: dwMinConfirmations(row.network),
+          completedNote: "Auto-retried by admin; confirmed evidence verified",
+        });
+        if (applied.status === "completed") {
           succeeded++;
           results.push({ id: row.id, status: "completed", txid: result.txid });
         } else {
-          const uncertain =
-            result.status === "completed" || Boolean(result.txid) ||
-            Boolean(result.note?.startsWith("Auto-processing failed:"));
-          const nextStatus = uncertain ? "processing" : "pending";
-          await pool.query(
-            `UPDATE withdrawal_requests
-             SET status = $1, txid = COALESCE($2, txid), note = $3
-             WHERE id = $4 AND status = 'processing'`,
-            [nextStatus, result.txid ?? null, result.note ?? "Retry returned no transaction ID.", row.id],
-          );
-          if (uncertain) {
-            failed++;
-            results.push({ id: row.id, status: "processing", error: "On-chain reconciliation required before retry." });
-          } else {
-            failed++;
-            results.push({ id: row.id, status: "pending", error: result.note });
-          }
+          failed++;
+          results.push({ id: row.id, status: applied.status, txid: result.txid, error: applied.note });
         }
       } catch (err: any) {
         await pool.query(
-          `UPDATE withdrawal_requests
-           SET status = 'processing', txid = COALESCE($3, txid), note = $1
+          `UPDATE withdrawal_requests SET status = 'processing', note = $1
            WHERE id = $2 AND status = 'processing'`,
-          [
-            `Retry outcome is uncertain; verify the chain before retrying or refunding. ${(err?.message ?? "Retry failed").toString().slice(0, 200)}`,
-            row.id,
-            knownTxid,
-          ],
+          [`Retry outcome is uncertain; verify the chain before retrying or refunding. ${(err?.message ?? "Retry failed").toString().slice(0, 200)}`, row.id],
         ).catch(() => {});
+        await markAttemptState(pool as any, attemptId!, "broadcasting").catch(() => {});
         failed++;
         results.push({ id: row.id, status: "processing", error: "On-chain reconciliation required before retry." });
       }

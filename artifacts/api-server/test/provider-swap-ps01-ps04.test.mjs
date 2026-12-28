@@ -18,7 +18,7 @@ const fixedQuote = async () => ({
   estimatedOutput: 30, minAmount: 0.001, maxAmount: 1,
   rateId: "rate-1", rateType: "fixed", expiresAt: NOW + 60_000,
 });
-const envelope = { amountUsd: 25, env: {
+const envelope = { valuation: { assetIdentity: "simpleswap|ETH|ETH|1|-|18|eth|-", priceId: "ethereum", priceUsd: 2500, observedAt: NOW, source: "coingecko:ethereum", nominal: false }, env: {
   PROVIDER_SWAP_WALLET_ALLOWLIST: EVM, PROVIDER_SWAP_ROUTE_ALLOWLIST: "simpleswap:ETH/ETH>USDT/ERC20",
   PROVIDER_SWAP_MAX_ORDER_USD: "25", PROVIDER_SWAP_MAX_DAILY_USD: "50",
 } };
@@ -90,7 +90,7 @@ test("PS-03 recovery ignores fresh quote failure and exhausted cap", async () =>
   assert.equal(first.status, 201);
   const recovered = await run({ store, adapters,
     quoteProvider: async () => { throw new Error("provider down"); },
-    envelope: { amountUsd: 25, dailyUsdUsed: 50, env: envelope.env } });
+    envelope: { valuation: { assetIdentity: "simpleswap|ETH|ETH|1|-|18|eth|-", priceId: "ethereum", priceUsd: 2500, observedAt: NOW, source: "coingecko:ethereum", nominal: false }, dailyUsdUsed: 50, env: envelope.env } });
   assert.equal(recovered.status, 200);
   assert.equal(recovered.duplicate, true);
   assert.equal(recovered.intent.depositAddress, EVM2);

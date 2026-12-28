@@ -5,6 +5,7 @@ import { NATIVE_SYMBOLS, TOKEN_REGISTRY } from "./tokenRegistry.js";
 import {
   supportsEthereumOrderbookPair,
   verifyEthereumOrderbookAsset,
+  type EvmReadClient,
 } from "./evmOrderbookEscrow.js";
 import { WALLET_ESCROW_BRIDGE_PAIR_ALLOWLIST } from "./spotTradingFlags.mjs";
 
@@ -30,7 +31,7 @@ const ethereumPairSymbols = ethereumAssets.flatMap(base =>
 let pairCache: { expiresAt: number; pairs: string[] } | null = null;
 let pairLoad: Promise<string[]> | null = null;
 
-async function loadActiveEthereumOrderbookPairs(): Promise<string[]> {
+async function loadActiveEthereumOrderbookPairs(client?: EvmReadClient): Promise<string[]> {
   const rows = await db
     .select({
       symbol: marketsTable.symbol,
@@ -59,7 +60,7 @@ async function loadActiveEthereumOrderbookPairs(): Promise<string[]> {
     const chunk = assets.slice(offset, offset + 6);
     const results = await Promise.all(chunk.map(async asset => ({
       asset,
-      verified: await verifyEthereumOrderbookAsset(asset),
+      verified: await verifyEthereumOrderbookAsset(asset, client),
     })));
     for (const result of results) {
       if (result.verified) verifiedAssets.add(result.asset.toUpperCase());
@@ -76,7 +77,11 @@ async function loadActiveEthereumOrderbookPairs(): Promise<string[]> {
 }
 
 /** Active, priced spot pairs backed by registered 18-decimal Ethereum assets. */
-export async function getActiveEthereumOrderbookPairs(): Promise<string[]> {
+export async function getActiveEthereumOrderbookPairs(client?: EvmReadClient): Promise<string[]> {
+  // Public-pool discovery (RPC-09) neither reads nor populates the
+  // settlement pair cache: its asset verification ran on public
+  // infrastructure, not the settlement endpoint.
+  if (client) return loadActiveEthereumOrderbookPairs(client);
   if (pairCache && pairCache.expiresAt > Date.now()) return pairCache.pairs;
   if (pairLoad) return pairLoad;
 

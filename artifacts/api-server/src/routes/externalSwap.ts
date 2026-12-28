@@ -40,9 +40,11 @@ router.get("/external-swap/quote", async (req, res) => {
   try {
     const market = await withTimeout(fetchMarketUsdPrices(), 4_000, "USD reference fetch")
       .catch(() => ({} as Record<string, { usd: number }>));
-    const asOf = Date.now();
-    const inUsd  = pickUsdPrice(from, [{ source: "gate/coingecko", prices: market, asOf }])?.price ?? 0;
-    const outUsd = pickUsdPrice(to, [{ source: "gate/coingecko", prices: market, asOf }])?.price ?? 0;
+    // CT-11: preserve cached entries' observedAt/source; do not re-date.
+    const inRef  = pickUsdPrice(from, [{ source: "gate/coingecko", prices: market }]);
+    const outRef = pickUsdPrice(to, [{ source: "gate/coingecko", prices: market }]);
+    const inUsd  = inRef?.price ?? 0;
+    const outUsd = outRef?.price ?? 0;
     if (!(inUsd > 0) || !(outUsd > 0)) {
       res.status(503).json({ error: "Verified USD reference prices are unavailable." });
       return;
@@ -66,6 +68,7 @@ router.get("/external-swap/quote", async (req, res) => {
         executionStatus: "quote_only",
         networkFrom,
         networkTo,
+        usdReference: { from: inRef, to: outRef },
       });
       return;
     }

@@ -14,6 +14,118 @@ export const CATALOG_QUOTE_ASSETS = [
   "SCR", "LINEA",
 ];
 
+/** PostgreSQL extended-protocol bind-parameter ceiling (uint16). */
+export const PG_MAX_BIND_PARAMS = 65535;
+/** Rows per bulk statement; array/UNNEST binds use one param per column. */
+export const CATALOG_INSERT_CHUNK_ROWS = 5000;
+
+/**
+ * Chunk size that can never exceed the bind-parameter ceiling.
+ * CT-08: 25,000 rows x 4 params = 100,000 > 65,535 broke pair inserts.
+ * Array bulk (UNNEST) passes paramsPerRow = column count, not row width
+ * multiplied by rows, so chunking there bounds statement size only.
+ */
+export function catalogInsertChunkSize(paramsPerRow, maxRows = CATALOG_INSERT_CHUNK_ROWS) {
+  const per = Math.max(1, Math.floor(Number(paramsPerRow) || 1));
+  const cap = Math.max(1, Math.floor(Number(maxRows) || 1));
+  return Math.max(1, Math.min(cap, Math.floor(PG_MAX_BIND_PARAMS / per)));
+}
+
+/** Deterministic VALUES-list insert plan (see planValuesInsertChunks). */
+export function planCatalogInsertChunks(totalRows, paramsPerRow, maxRows = CATALOG_INSERT_CHUNK_ROWS) {
+  return planValuesInsertChunks(totalRows, paramsPerRow, maxRows);
+}
+
+/** VALUES-list plan: params = rows * paramsPerRow, always <= 65,535. */
+export function planValuesInsertChunks(totalRows, paramsPerRow, maxRows = CATALOG_INSERT_CHUNK_ROWS) {
+  const total = Math.max(0, Math.floor(Number(totalRows) || 0));
+  const per = Math.max(1, Math.floor(Number(paramsPerRow) || 1));
+  const size = catalogInsertChunkSize(per, maxRows);
+  const chunks = [];
+  for (let start = 0; start < total; start += size) {
+    const rows = Math.min(size, total - start);
+    chunks.push({ start, end: start + rows, rows, params: rows * per });
+  }
+  return chunks;
+}
+
+/** UNNEST/array plan: one bind param per column regardless of row count. */
+export function planArrayInsertChunks(totalRows, columnCount, maxRows = CATALOG_INSERT_CHUNK_ROWS) {
+  const total = Math.max(0, Math.floor(Number(totalRows) || 0));
+  const cols = Math.max(1, Math.floor(Number(columnCount) || 1));
+  const size = Math.max(1, Math.floor(Number(maxRows) || 1));
+  const chunks = [];
+  for (let start = 0; start < total; start += size) {
+    const rows = Math.min(size, total - start);
+    chunks.push({ start, end: start + rows, rows, params: cols });
+  }
+  return chunks;
+}
+
+const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
+
+/**
+ * Chain-specific address canonicalization (CT-09).
+ * EVM 0x addresses are case-insensitive (EIP-55 checksum is display only),
+ * so lowercase is canonical. Solana/base58 (and other non-EVM) addresses
+ * are case-sensitive: preserve byte-for-byte, never lowercase.
+ */
+export function canonicalContractAddress(network, address) {
+  if (typeof address !== "string" || !address.trim()) return null;
+  const addr = address.trim();
+  if (EVM_ADDRESS_RE.test(addr)) return addr.toLowerCase();
+  return addr;
+}
+
+export function isEvmAddress(address) {
+  return typeof address === "string" && EVM_ADDRESS_RE.test(address.trim());
+}
+
+/** Canonical catalog assetId: source + chain/network + ticker + contract. */
+export function canonicalCatalogAssetId({ source = CATALOG_SOURCE, network, providerTicker, contractAddress } = {}) {
+  const net = String(network ?? "").trim().toLowerCase() || "unknown";
+  const ticker = String(providerTicker ?? "").trim().toLowerCase();
+  const contract = canonicalContractAddress(network, contractAddress);
+  return `${source}:${net}:${ticker}${contract ? `:${contract}` : ""}`;
+}
+
+/** Canonical token assetId from chainId + contract (tokens.ts, CT-10). */
+export function tokenAssetId(chainId, address) {
+  const contract = canonicalContractAddress(null, address);
+  if (!contract) return null;
+  return `${isEvmAddress(contract) ? "evm" : "chain"}:${chainId}:${contract}`;
+}
+
+/**
+ * Identity key for a catalog coin/pair leg. Same symbol on distinct
+ * chains/contracts/provider tickers must never collapse (CT-10).
+ */
+export function catalogCoinIdentityKey(coin) {
+  if (coin?.assetId) return String(coin.assetId);
+  if (coin?.baseAssetId) return String(coin.baseAssetId);
+  const contract = canonicalContractAddress(coin?.network, coin?.contractAddress ?? coin?.address);
+  const chain = coin?.chainId ?? coin?.network ?? "";
+  const ticker = coin?.providerTicker ?? coin?.symbol ?? coin?.baseAsset ?? "";
+  return `legacy:${String(chain).toLowerCase()}:${String(ticker).toLowerCase()}${contract ? `:${contract}` : ""}`;
+}
+
+export function catalogPairIdentityKey(pair) {
+  const base = catalogCoinIdentityKey(pair);
+  const quote = pair?.quoteAssetId ?? pair?.quoteAsset ?? pair?.quote ?? "";
+  return `${base}->${String(quote).toLowerCase()}`;
+}
+
+/** Keep first of each identity; distinct identities sharing a symbol stay. */
+export function dedupeByCatalogIdentity(items, keyFn = catalogCoinIdentityKey) {
+  const seen = new Set(); const out = [];
+  for (const item of items ?? []) {
+    const key = keyFn(item);
+    if (seen.has(key)) continue;
+    seen.add(key); out.push(item);
+  }
+  return out;
+}
+
 // SimpleSwap network-specific tickers -> canonical symbol + network label.
 const SS_TICKER_MAP = {
   usdterc20: ["USDT", "ERC20"], usdttrc20: ["USDT", "TRC20"],
@@ -68,11 +180,12 @@ export function normalizeSimpleSwapCurrency(c) {
   }
   if (c?.network) network = String(c.network).trim().toUpperCase() || network;
   const contractRaw = c?.contractAddress ?? c?.contract_address ?? c?.tokenAddress ?? c?.token_address ?? c?.address;
-  const contractAddress = typeof contractRaw === "string" && contractRaw.trim() ? contractRaw.trim() : null;
+  // CT-09: EVM checksum/lowercase are one identity; Solana case is identity.
+  const contractAddress = canonicalContractAddress(network, typeof contractRaw === "string" ? contractRaw : null);
   // Canonical catalog identity is provider ticker + network (+ contract when
   // supplied), never the display symbol alone: same-symbol contracts and
   // wrapped/bridged variants remain distinct, unverified discovery records.
-  const assetId = `${CATALOG_SOURCE}:${network.toLowerCase()}:${ticker}${contractAddress ? `:${contractAddress.toLowerCase()}` : ""}`;
+  const assetId = canonicalCatalogAssetId({ network, providerTicker: ticker, contractAddress });
   return {
     assetId,
     providerTicker: ticker,
@@ -97,15 +210,26 @@ export function normalizeSimpleSwapCurrency(c) {
  */
 export function dedupeCatalogCoins(coins) {
   const byId = new Map(); const quarantined = [];
+  // CT-09: once an assetId has conflicting records it is rejected for the
+  // whole run. A/B/A must not re-admit A after B quarantined the first A.
+  const rejected = new Set();
   for (const coin of coins ?? []) {
     if (!coin?.assetId) { quarantined.push(coin); continue; }
+    if (rejected.has(coin.assetId)) { quarantined.push(coin); continue; }
     const prev = byId.get(coin.assetId);
     if (!prev) { byId.set(coin.assetId, coin); continue; }
     const conflict = prev.symbol !== coin.symbol || prev.network !== coin.network
-      || (prev.contractAddress ?? null) !== (coin.contractAddress ?? null);
-    if (conflict) { byId.delete(coin.assetId); quarantined.push(prev, coin); }
+      || (prev.providerTicker ?? null) !== (coin.providerTicker ?? null)
+      || canonicalContractAddress(prev.network, prev.contractAddress)
+        !== canonicalContractAddress(coin.network, coin.contractAddress);
+    if (conflict) {
+      byId.delete(coin.assetId);
+      rejected.add(coin.assetId);
+      quarantined.push(prev, coin);
+    }
+    // Exact duplicates (incl. EVM checksum-case variants) collapse to one.
   }
-  return { coins: [...byId.values()], quarantined };
+  return { coins: [...byId.values()], quarantined, rejectedAssetIds: [...rejected] };
 }
 
 /** Generated discovery candidates only — never executable/verified pairs. */
@@ -162,21 +286,36 @@ export function stableUsdPrice(symbol) {
  */
 export function pickUsdPrice(symbol, sources, { now = Date.now(), allowStale = false, allowNominal = true } = {}) {
   const sym = String(symbol ?? "").toUpperCase();
-  let staleHit = null;
+  let staleHit = null; let nominalHit = null;
   for (const s of sources ?? []) {
     const raw = s?.prices?.[sym];
-    const price = Number(typeof raw === "object" && raw !== null ? raw.usd : raw);
+    const isObj = typeof raw === "object" && raw !== null;
+    const price = Number(isObj ? raw.usd : raw);
     if (!Number.isFinite(price) || price <= 0) continue;
-    const ageMs = s.asOf ? Math.max(0, now - Number(s.asOf)) : null;
-    const stale = ageMs === null || ageMs > USD_REFERENCE_STALE_MS;
-    const hit = { price, source: String(s.source ?? "unknown"), stale, ageMs, nominal: false, observed: true };
+    // CT-11: a cached entry keeps its own observation time/source. A fresh
+    // caller/source timestamp must never re-date an old cached price.
+    const entryObservedAt = isObj ? (raw.observedAt ?? raw.asOf ?? null) : null;
+    const observedAt = entryObservedAt != null && Number.isFinite(Number(entryObservedAt))
+      ? Number(entryObservedAt)
+      : (s.asOf != null && Number.isFinite(Number(s.asOf)) ? Number(s.asOf) : null);
+    const nominal = isObj && raw.nominal === true;
+    const ageMs = observedAt === null ? null : Math.max(0, now - observedAt);
+    const stale = nominal || ageMs === null || ageMs > USD_REFERENCE_STALE_MS;
+    const hit = {
+      price,
+      source: String((isObj && raw.source) || s.source || "unknown"),
+      stale, ageMs, nominal, observed: !nominal,
+      observedAt: nominal ? null : observedAt,
+    };
+    if (nominal) { nominalHit ??= hit; continue; }
     if (!stale) return hit;
     staleHit ??= hit;
   }
   if (allowStale && staleHit) return staleHit;
+  if (allowNominal && nominalHit) return nominalHit;
   const stable = stableUsdPrice(sym);
   if (stable && allowNominal) {
-    return { price: stable, source: "stablecoin-nominal", stale: true, ageMs: null, nominal: true, observed: false };
+    return { price: stable, source: "stablecoin-nominal", stale: true, ageMs: null, nominal: true, observed: false, observedAt: null };
   }
   return null;
 }

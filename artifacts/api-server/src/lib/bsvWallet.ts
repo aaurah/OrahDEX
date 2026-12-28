@@ -439,6 +439,11 @@ export async function buildAndBroadcastBsvTx(
   wallet: WalletInfo,
   utxos: Utxo[],
   feeSats: number | bigint | string = 500,
+  options?: {
+    /** DW-R06: revalidated after signing, immediately before broadcast,
+     *  with the signed txid so callers can journal it durably first. */
+    guard?: (info: { txid: string }) => Promise<void> | void;
+  },
 ): Promise<BroadcastResult> {
   const satoshisRaw = toSatoshiBigInt(satoshis);
   const feeRaw = toSatoshiBigInt(feeSats);
@@ -502,6 +507,11 @@ export async function buildAndBroadcastBsvTx(
     varint(outputsRaw.length),   ...outputsRaw,
     u32LE(0),
   ]).toString("hex");
+
+  // DW-R06: signed txid is known before transmission; the guard
+  // revalidates the halt and journals it durably before any broadcast.
+  const signedTxid = Buffer.from(dsha256(Buffer.from(txHex, "hex"))).reverse().toString("hex");
+  if (options?.guard) await options.guard({ txid: signedTxid });
 
   // Broadcast via ARC (with automatic WoC fallback)
   const arcResult = await arcBroadcast(txHex);

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { simpleSwapTicker, venueTicker, venueNetwork, PROVIDER_SWAP_VENUES, PROVIDER_SWAP_QUOTE_ONLY, VERIFIED_EVM_TOKENS, PROVIDER_SWAP_BATCH1_PAIRS, validateProviderSwapEnvelope, validateProviderSwapRequest } from "../src/lib/providerSwapExecution.mjs";
+import { simpleSwapTicker, venueTicker, venueNetwork, PROVIDER_SWAP_VENUES, PROVIDER_SWAP_QUOTE_ONLY, VERIFIED_EVM_TOKENS, PROVIDER_SWAP_BATCH1_PAIRS, validateProviderSwapEnvelope, validateProviderSwapRequest, providerAssetIdentity, providerAssetIdentityString } from "../src/lib/providerSwapExecution.mjs";
 
 const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
 
@@ -49,13 +49,17 @@ test("EVM batch1: verified registry, explicit route allowlist, A8 orderbook only
   const mk = (coinFrom, networkFrom, coinTo, networkTo) => validateProviderSwapRequest({
     venue: "simpleswap", coinFrom, networkFrom, coinTo, networkTo, amount: 0.01,
     recipient: owner, refundAddress: owner, ownerWallet: owner,
-    idempotencyKey: "batch1-key-1234567890",
+    idempotencyKey: "batch1-key-1234567890", minReceived: 1,
   }).value;
   const env = { PROVIDER_SWAP_WALLET_ALLOWLIST: owner, PROVIDER_SWAP_ROUTE_ALLOWLIST: "simpleswap:ETH/ETH>DAI/ERC20,simpleswap:WBTC/ERC20>ETH/ETH" };
+  const NOW = 1_800_000_000_000;
+  const val = (a, na) => ({ assetIdentity: providerAssetIdentityString("simpleswap", a, na),
+    priceId: providerAssetIdentity("simpleswap", a, na).priceId, priceUsd: 2000,
+    observedAt: NOW, source: "coingecko:test", nominal: false });
   for (const [a, na, b, nb] of [["ETH","ETH","DAI","ERC20"],["WBTC","ERC20","ETH","ETH"]]) {
-    assert.equal(validateProviderSwapEnvelope({ value: mk(a, na, b, nb), amountUsd: 20, env }).ok, true, `${a}/${b}`);
+    assert.equal(validateProviderSwapEnvelope({ value: mk(a, na, b, nb), valuation: val(a, na), env, now: NOW }).ok, true, `${a}/${b}`);
   }
   assert.equal(validateProviderSwapEnvelope(
-    { value: mk("ETH", "ETH", "LINK", "ERC20"), amountUsd: 20, env }).code,
+    { value: mk("ETH", "ETH", "LINK", "ERC20"), valuation: val("ETH", "ETH"), env, now: NOW }).code,
     "PROVIDER_SWAP_PAIR_NOT_ALLOWLISTED");
 });

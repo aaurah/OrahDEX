@@ -28,6 +28,7 @@ const FINANCIAL_ACTIONS = new Set([
   "lightning.withdraw",
   "lightning.claim",
   "orders.recover-evm",
+  "orders.retry-sync",
   "orders.activate-recovered-evm",
   "provider-swap.create",
   "provider-swap.status",

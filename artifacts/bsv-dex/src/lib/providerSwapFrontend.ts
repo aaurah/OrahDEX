@@ -23,8 +23,11 @@ export interface ProviderSwapCreateInput {
   refundAddress: string;
   /** Executing venue, lowercase (e.g. "simpleswap"). Bound in the proof. */
   venue: string;
-  /** Canonical min-received string; "" when the estimate carries none. */
+  /** Explicit user-entered min-received floor (PS-R10); never derived. */
   minReceived: string;
+  /** Exact signed asset identities (PS-R07). */
+  assetFrom: string;
+  assetTo: string;
   idempotencyKey: string;
 }
 
@@ -100,6 +103,116 @@ export function providerSwapMemoRequired(coin: any): boolean {
   );
 }
 
+// ─── Exact asset identity (PS-R07) ───────────────────────────────────────────
+// Mirror of the server registry: chain + contract + decimals + venue
+// provider asset. A fake/custom/Reown token sharing a symbol can never
+// produce a matching identity, and funding uses only this registry.
+export interface ProviderSwapAssetIdentity {
+  venue: string; coin: string; network: string;
+  chainId: number | null; contractAddress: string | null;
+  decimals: number; providerAsset: string; providerNetwork: string | null;
+}
+const ASSET_BASE: Record<string, { chainId: number | null; contractAddress: string | null; decimals: number }> = {
+  "BTC:BTC": { chainId: null, contractAddress: null, decimals: 8 },
+  "ETH:ETH": { chainId: 1, contractAddress: null, decimals: 18 },
+  "BSV:BSV": { chainId: null, contractAddress: null, decimals: 8 },
+  "BNB:BEP20": { chainId: 56, contractAddress: null, decimals: 18 },
+  "SOL:SOL": { chainId: null, contractAddress: null, decimals: 9 },
+  "ADA:ADA": { chainId: null, contractAddress: null, decimals: 6 },
+  "DOGE:DOGE": { chainId: null, contractAddress: null, decimals: 8 },
+  "AVAX:AVAX": { chainId: 43114, contractAddress: null, decimals: 18 },
+  "MATIC:POL": { chainId: 137, contractAddress: null, decimals: 18 },
+  "POL:POL": { chainId: 137, contractAddress: null, decimals: 18 },
+  "USDT:ERC20": { chainId: 1, contractAddress: "0xdac17f958d2ee523a2206206994597c13d831ec7", decimals: 6 },
+  "USDC:ERC20": { chainId: 1, contractAddress: "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", decimals: 6 },
+  "LINK:ERC20": { chainId: 1, contractAddress: "0x514910771af9ca656af840dff83e8264ecf986ca", decimals: 18 },
+  "UNI:ERC20": { chainId: 1, contractAddress: "0x1f9840a85d5af5bf1d1762f925bdaddc4201f984", decimals: 18 },
+  "DAI:ERC20": { chainId: 1, contractAddress: "0x6b175474e89094c44da98b954eedeac495271d0f", decimals: 18 },
+  "WBTC:ERC20": { chainId: 1, contractAddress: "0x2260fac5e5542a773aa44fbcdf7c193bc2c599", decimals: 8 },
+};
+const VENUE_ASSETS: Record<string, Record<string, string>> = {
+  simpleswap: {
+    "BTC:BTC": "btc", "ETH:ETH": "eth", "BSV:BSV": "bsv", "BNB:BEP20": "bnb-bsc",
+    "SOL:SOL": "sol", "ADA:ADA": "ada", "DOGE:DOGE": "doge", "AVAX:AVAX": "avaxc",
+    "MATIC:POL": "pol", "POL:POL": "pol", "USDT:ERC20": "usdterc20",
+    "USDC:ERC20": "usdc", "LINK:ERC20": "link", "UNI:ERC20": "uni",
+    "DAI:ERC20": "dai", "WBTC:ERC20": "wbtc",
+  },
+  changelly: {
+    "ETH:ETH": "eth", "USDT:ERC20": "usdt20", "USDC:ERC20": "usdc",
+    "LINK:ERC20": "link", "UNI:ERC20": "uni", "BTC:BTC": "btc",
+    "SOL:SOL": "sol", "DOGE:DOGE": "doge", "ADA:ADA": "ada",
+    "DAI:ERC20": "dai", "WBTC:ERC20": "wbtc",
+  },
+  changenow: {
+    "ETH:ETH": "eth", "USDT:ERC20": "usdt", "USDC:ERC20": "usdc",
+    "LINK:ERC20": "link", "UNI:ERC20": "uni", "BTC:BTC": "btc",
+    "SOL:SOL": "sol", "DOGE:DOGE": "doge", "ADA:ADA": "ada",
+    "DAI:ERC20": "dai", "WBTC:ERC20": "wbtc",
+  },
+};
+const CHANGENOW_NETWORKS: Record<string, string> = {
+  "ETH:ETH": "eth", "USDT:ERC20": "eth", "USDC:ERC20": "eth",
+  "LINK:ERC20": "eth", "UNI:ERC20": "eth", "BTC:BTC": "btc",
+  "SOL:SOL": "sol", "DOGE:DOGE": "doge", "ADA:ADA": "ada",
+  "DAI:ERC20": "eth", "WBTC:ERC20": "eth",
+};
+export function providerSwapAssetIdentity(
+  venue: string, coin: string, network?: string | null,
+): ProviderSwapAssetIdentity | null {
+  const v = String(venue ?? "").toLowerCase();
+  const c = String(coin ?? "").toUpperCase();
+  const n = String(network ?? "").toUpperCase();
+  const base = ASSET_BASE[`${c}:${n}`];
+  const providerAsset = VENUE_ASSETS[v]?.[`${c}:${n}`];
+  if (!base || !providerAsset) return null;
+  return { venue: v, coin: c, network: n, ...base, providerAsset,
+    providerNetwork: v === "changenow" ? (CHANGENOW_NETWORKS[`${c}:${n}`] ?? null) : null };
+}
+export function providerSwapAssetIdentityString(
+  venue: string, coin: string, network?: string | null,
+): string | null {
+  const id = providerSwapAssetIdentity(venue, coin, network);
+  if (!id) return null;
+  return [id.venue, id.coin, id.network, id.chainId ?? "-",
+    id.contractAddress ?? "-", id.decimals, id.providerAsset,
+    id.providerNetwork ?? "-"].join("|");
+}
+/**
+ * Identity for a selected catalog/Reown coin. Any contract/chain/decimals
+ * the coin carries must match the verified registry exactly; a mismatch
+ * (fake/custom substitution) returns null and creation fails closed.
+ */
+export function providerSwapCoinAssetIdentity(venue: string, coin: any): string | null {
+  if (!coin || typeof coin !== "object") return null;
+  const id = providerSwapAssetIdentity(venue, coin.symbol, coin.network);
+  if (!id) return null;
+  const rawAddress = String(coin.tokenAddress ?? coin.contractAddress ?? "").trim();
+  const caip = rawAddress.match(/^eip155:(\d+):(0x[0-9a-fA-F]{40})$/);
+  const coinContract = caip ? caip[2] : rawAddress;
+  const coinChain = caip ? Number(caip[1])
+    : (coin.chainId != null ? Number(coin.chainId) : null);
+  const coinDecimals = coin.tokenDecimals ?? coin.decimals;
+  if (coinContract) {
+    if (!id.contractAddress
+        || coinContract.toLowerCase() !== id.contractAddress.toLowerCase()) return null;
+  }
+  if (coinChain != null && coinChain !== id.chainId) return null;
+  if (coinDecimals != null && Number(coinDecimals) !== id.decimals) return null;
+  // Unverified-source coins must carry the exact contract to be trusted.
+  if (coin.tokenSource === "reown" && id.contractAddress && !coinContract) return null;
+  return providerSwapAssetIdentityString(venue, coin.symbol, coin.network);
+}
+/** Wallet funding token: verified registry only, never custom/Reown lists. */
+export function providerSwapFundingToken(
+  venue: string, coin: string, network?: string | null,
+): { chainId: number; contractAddress: string | null; decimals: number; native: boolean } | null {
+  const id = providerSwapAssetIdentity(venue, coin, network);
+  if (!id || id.chainId == null) return null;
+  return { chainId: id.chainId, contractAddress: id.contractAddress,
+    decimals: id.decimals, native: id.contractAddress == null };
+}
+
 export function providerSwapFingerprint(input: Omit<ProviderSwapCreateInput, "idempotencyKey">): string {
   return [
     input.ownerWallet.toLowerCase(),
@@ -112,6 +225,8 @@ export function providerSwapFingerprint(input: Omit<ProviderSwapCreateInput, "id
     input.refundAddress,
     input.venue.toLowerCase(),
     input.minReceived,
+    input.assetFrom,
+    input.assetTo,
   ].join("|");
 }
 
@@ -127,9 +242,10 @@ export function buildProviderSwapCreateBody(input: ProviderSwapCreateInput): Rec
     withdrawal: input.recipient,
     return: input.refundAddress,
     venue: input.venue.toLowerCase(),
-    // null (not "") when absent: the server treats "" as a supplied
-    // non-positive floor, while the proof context binds "" either way.
-    min_received: input.minReceived ? input.minReceived : null,
+    // PS-R10: explicit user floor, always sent and proof-bound.
+    min_received: input.minReceived,
+    asset_from: input.assetFrom,
+    asset_to: input.assetTo,
     owner_wallet: input.ownerWallet.toLowerCase(),
     idempotency_key: input.idempotencyKey,
   };
@@ -153,6 +269,8 @@ export function providerSwapCreateProofContext(input: ProviderSwapCreateInput): 
     networkTo: input.networkTo ?? "",
     refundAddress: input.refundAddress,
     minReceived: input.minReceived,
+    assetFrom: input.assetFrom,
+    assetTo: input.assetTo,
   };
 }
 
@@ -249,22 +367,41 @@ function validRecord(r: any): r is ProviderSwapIdempotencyRecord {
     ["pending", "submitted-unknown", "resolved"].includes(r.state));
 }
 
-/** FE-R01: owner-scoped collection; unresolved records are never overwritten. */
+export class ProviderSwapStorageError extends Error {
+  constructor(message = "Provider swap recovery storage is unavailable or corrupted. Nothing was signed or submitted.") {
+    super(message);
+    this.name = "ProviderSwapStorageError";
+  }
+}
+
+/**
+ * FE-R01/FE-R06: owner-scoped collection; unresolved records are never
+ * overwritten. Storage read/parse failure fails closed (throws) — it
+ * never reads as "no records", which would mint a duplicate key.
+ */
 export function loadProviderSwapIdempotencyRecords(
   storage: ProviderSwapStorage,
 ): ProviderSwapIdempotencyRecord[] {
+  let raw: string | null;
+  let legacy: string | null;
   try {
-    const raw = storage.getItem(PROVIDER_SWAP_IDEMPOTENCY_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed.filter(validRecord);
+    raw = storage.getItem(PROVIDER_SWAP_IDEMPOTENCY_STORAGE_KEY);
+    legacy = raw ? null : storage.getItem(LEGACY_STORAGE_KEY);
+  } catch { throw new ProviderSwapStorageError(); }
+  if (raw) {
+    let parsed: any;
+    try { parsed = JSON.parse(raw); } catch { throw new ProviderSwapStorageError(); }
+    if (!Array.isArray(parsed) || !parsed.every(validRecord)) {
+      throw new ProviderSwapStorageError();
     }
-    const legacy = storage.getItem(LEGACY_STORAGE_KEY);
-    if (legacy) {
-      const parsed = JSON.parse(legacy);
-      if (validRecord(parsed)) return [parsed];
-    }
-  } catch { /* corrupted storage reads as no records */ }
+    return parsed;
+  }
+  if (legacy) {
+    let parsed: any;
+    try { parsed = JSON.parse(legacy); } catch { throw new ProviderSwapStorageError(); }
+    if (!validRecord(parsed)) throw new ProviderSwapStorageError();
+    return [parsed];
+  }
   return [];
 }
 
@@ -272,9 +409,18 @@ function saveRecords(storage: ProviderSwapStorage, records: ProviderSwapIdempote
   // Prune resolved only; unresolved recovery records are kept indefinitely.
   const unresolved = records.filter((r) => r.state !== "resolved");
   const resolved = records.filter((r) => r.state === "resolved").slice(-20);
+  const serialized = JSON.stringify([...unresolved, ...resolved]);
   try {
-    storage.setItem(PROVIDER_SWAP_IDEMPOTENCY_STORAGE_KEY, JSON.stringify([...unresolved, ...resolved]));
-  } catch { /* storage unavailable: in-memory ref still guards this session */ }
+    storage.setItem(PROVIDER_SWAP_IDEMPOTENCY_STORAGE_KEY, serialized);
+    // FE-R06: verify the write landed; a silent no-op storage fails closed
+    // before any signature/submission can rely on the persisted key.
+    if (storage.getItem(PROVIDER_SWAP_IDEMPOTENCY_STORAGE_KEY) !== serialized) {
+      throw new ProviderSwapStorageError();
+    }
+  } catch (err) {
+    if (err instanceof ProviderSwapStorageError) throw err;
+    throw new ProviderSwapStorageError();
+  }
 }
 
 /** Most relevant record: latest unresolved, else latest overall. */
@@ -350,25 +496,35 @@ export function clearProviderSwapIdempotency(
   const records = loadProviderSwapIdempotencyRecords(storage)
     .filter((r) => !(r.fingerprint === fingerprint && r.key === key));
   if (records.length) saveRecords(storage, records);
-  else try { storage.removeItem(PROVIDER_SWAP_IDEMPOTENCY_STORAGE_KEY); } catch { /* noop */ }
+  else {
+    try {
+      storage.removeItem(PROVIDER_SWAP_IDEMPOTENCY_STORAGE_KEY);
+      if (storage.getItem(PROVIDER_SWAP_IDEMPOTENCY_STORAGE_KEY) != null) {
+        throw new ProviderSwapStorageError();
+      }
+    } catch (err) {
+      if (err instanceof ProviderSwapStorageError) throw err;
+      throw new ProviderSwapStorageError();
+    }
+  }
 }
 
 /**
- * Definite rejection = journal-confirmed failed_definite or explicit
- * orderCreated:false + retrySafe:true. Everything else after submit —
- * 5xx, non-JSON, timeout — is unknown: preserve the key, never mint a
- * new one for the same intent (FE-05).
+ * FE-R06: a submitted idempotency key is cleared ONLY on a journal
+ * definite terminal state. orderCreated/retrySafe claims, gate/validation
+ * errors, 5xx, non-JSON and timeouts never prove the journal state, so
+ * the key is preserved and the same intent reuses it (FE-05).
  */
+export const PROVIDER_SWAP_DEFINITE_TERMINAL_STATES = [
+  "failed_definite", "terminal_settled", "terminal_failed",
+] as const;
 export function classifyProviderSwapCreateOutcome(
-  status: number,
+  _status: number,
   data: any,
 ): "definite-rejection" | "unknown" {
-  // FE-R02: auth/conflict/throttle never prove non-creation — preserve key.
-  if ([401, 403, 409, 429].includes(status)) return "unknown";
-  // Journal-confirmed definite state, or explicit server guarantee that
-  // no order was created and retry is safe (pre-journal validation/gate).
-  if (data?.intent_state === "failed_definite") return "definite-rejection";
-  if (data?.orderCreated === false && data?.retrySafe === true) return "definite-rejection";
+  if (PROVIDER_SWAP_DEFINITE_TERMINAL_STATES.includes(data?.intent_state)) {
+    return "definite-rejection";
+  }
   return "unknown";
 }
 
@@ -440,14 +596,106 @@ export function validateProviderSwapCreatedResponse(
   }
   if (!addressesMatch(input.refundAddress, data.refund_address)) return fail("refund address mismatch");
   if (String(data.idempotency_key ?? "") !== input.idempotencyKey) return fail("idempotency key mismatch");
+  // PS-R07: exact signed asset identities must echo back.
+  if (String(data.asset_from ?? "") !== input.assetFrom) return fail("source asset identity mismatch");
+  if (String(data.asset_to ?? "") !== input.assetTo) return fail("destination asset identity mismatch");
+  if (data.owner_wallet
+      && String(data.owner_wallet).toLowerCase() !== input.ownerWallet.toLowerCase()) {
+    return fail("owner mismatch");
+  }
+  // PS-R10/FE-R07: provider-confirmed expiry must be present and future.
+  const expiresAt = Number(data.quote_expires_at);
+  if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+    return fail("funding expiry missing or expired");
+  }
   const accepted = Number(data.accepted_output ?? data.withdrawal_amount);
   if (!(accepted > 0)) return fail("accepted output missing");
-  const floor = Number(input.minReceived || data.min_received);
-  if (floor > 0 && accepted < floor) return fail("accepted output below min-received");
-  if (input.minReceived && !amountsMatch(input.minReceived, data.min_received)) {
+  const floor = Number(input.minReceived);
+  if (!(floor > 0)) return fail("explicit min-received missing");
+  if (accepted < floor) return fail("accepted output below min-received");
+  if (!amountsMatch(input.minReceived, data.min_received)) {
     return fail("min-received mismatch");
   }
   return { ok: true };
+}
+
+// ─── Historical deposit instructions (FE-R07) ───────────────────────────────
+
+export const PROVIDER_SWAP_FUNDABLE_STATUSES = [
+  "wait", "waiting", "pending", "new", "awaiting_deposit", "awaiting-deposit",
+] as const;
+/** Fresh status evidence is only usable briefly after it was checked. */
+export const PROVIDER_SWAP_FRESH_STATUS_MAX_AGE_MS = 60_000;
+
+export interface HistoricalDepositDecision {
+  allowed: boolean;
+  reason: string;
+  deposit: string | null;
+  depositExtraId: string | null;
+  expiresAt: number | null;
+}
+
+/**
+ * FE-R07: historical (localStorage) deposit instructions may be copied or
+ * funded only after a fresh owner-bound status check confirms: connected
+ * wallet == entry owner == fresh owner, intent created, provider status
+ * fundable, funding expiry in the future, and the fresh deposit/amount/
+ * asset match the historical entry. A wallet switch invalidates the
+ * decision immediately because connectedOwner no longer matches.
+ */
+export function evaluateHistoricalProviderSwapDeposit(
+  entry: any,
+  fresh: any,
+  connectedOwner: string | null | undefined,
+  now = Date.now(),
+): HistoricalDepositDecision {
+  const deny = (reason: string): HistoricalDepositDecision =>
+    ({ allowed: false, reason, deposit: null, depositExtraId: null, expiresAt: null });
+  if (!entry?.transaction_id || !entry?.idempotency_key || !entry?.owner_wallet) {
+    return deny("This entry has no owner-bound swap key. Do not send funds.");
+  }
+  const connected = String(connectedOwner ?? "").trim().toLowerCase();
+  if (!connected || connected !== String(entry.owner_wallet).toLowerCase()) {
+    return deny("Connect the wallet that created this swap, then refresh status (sign once) before copying or funding. Do not send funds.");
+  }
+  if (!fresh || typeof fresh !== "object") {
+    return deny("Refresh status (sign once) to verify this deposit before copying or funding. Do not send funds yet.");
+  }
+  const checkedAt = Number(fresh.checked_at);
+  if (!Number.isFinite(checkedAt) || now - checkedAt > PROVIDER_SWAP_FRESH_STATUS_MAX_AGE_MS
+      || checkedAt > now + 60_000) {
+    return deny("Status evidence is stale. Refresh status (sign once) again before copying or funding.");
+  }
+  if (String(fresh.transaction_id ?? "") !== String(entry.transaction_id)
+      || String(fresh.idempotency_key ?? "") !== String(entry.idempotency_key)
+      || String(fresh.owner_wallet ?? "").toLowerCase() !== connected) {
+    return deny("Fresh status does not match this entry and wallet. Do not send funds.");
+  }
+  if (String(fresh.intent_state ?? "").toLowerCase() !== "created"
+      || fresh.funding_allowed !== true
+      || !PROVIDER_SWAP_FUNDABLE_STATUSES.includes(
+        String(fresh.status ?? "").trim().toLowerCase() as never)) {
+    return deny("This swap is not in a fundable state. Do not send funds.");
+  }
+  const expiresAt = Number(fresh.funding_expires_at ?? fresh.quote_expires_at);
+  if (!Number.isFinite(expiresAt) || expiresAt <= now) {
+    return deny("This swap's funding window has expired. Do not send funds.");
+  }
+  const deposit = String(fresh.deposit ?? "").trim();
+  if (!deposit || (entry.deposit && deposit !== String(entry.deposit).trim())) {
+    return deny("Fresh deposit address does not match this entry. Do not send funds.");
+  }
+  if (entry.deposit_amount != null && !amountsMatch(String(entry.deposit_amount), fresh.deposit_amount)) {
+    return deny("Fresh deposit amount does not match this entry. Do not send funds.");
+  }
+  if (entry.asset_from && String(fresh.asset_from ?? "") !== String(entry.asset_from)) {
+    return deny("Fresh asset identity does not match this entry. Do not send funds.");
+  }
+  if (entry.asset_to && String(fresh.asset_to ?? "") !== String(entry.asset_to)) {
+    return deny("Fresh asset identity does not match this entry. Do not send funds.");
+  }
+  return { allowed: true, reason: "", deposit,
+    depositExtraId: fresh.deposit_extra_id ?? null, expiresAt };
 }
 
 /** Truthful foreground message for gated / cap / allowlist / quote errors. */

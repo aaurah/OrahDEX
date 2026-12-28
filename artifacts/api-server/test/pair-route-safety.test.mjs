@@ -158,11 +158,15 @@ test("MOCK HTTP: route discovery preserves exact identities and never executes o
     "../lib/evmOrderbookEscrow.js": {
       getDeployedOrderbookEscrowConfig: async () => ({ available: true, feeBps: 10 }),
       getEvmOrderbookEscrowConfig: async () => ({ available: ready }),
-      publicClient: () => ({}),
       verifyEthereumMainnetRpc: async () => true,
       getVerifiedEthereumOrderbookAsset: async symbol => ({
         symbol, address: symbol === "ETH" ? null : token, decimals: 18,
       }),
+    },
+    "../lib/publicRpc.js": {
+      // RPC-09: discovery reads use the public-pool client, never the
+      // settlement client; the stub proves the route constructs it.
+      createPublicEvmReadClient: () => ({ publicPool: true }),
     },
     "../lib/ethereumOrderbookMarkets.js": { getActiveEthereumOrderbookPairs: async () => {
       if (orderbookUnavailable) throw Error("MOCK orderbook DB unavailable");

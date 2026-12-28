@@ -256,24 +256,23 @@ router.get(["/trading/readiness", "/order-engine/status"], async (req, res) => {
       const walletAggregateCap = aggregateCaps.error ? null : aggregateCaps.maxWalletAggregateNotional;
       const systemAggregateCap = aggregateCaps.error ? null : aggregateCaps.maxSystemAggregateNotional;
       try {
-        // Mirror order admission exactly (orders.ts R26-9): fills plus
-        // in-flight settlements, COALESCE(total, filled*price) so legacy
-        // recovered rows are valued conservatively, unknown only when a
-        // row has neither total nor price. Readiness must not classify
-        // exposure differently from the money path.
+        // Mirror order admission exactly (orders.ts R26-9/ER-R01):
+        // fills plus in-flight settlements; filled*price only bounds a
+        // buy, so a NULL-total sell/in-flight row is unknown. Readiness
+        // must not classify exposure differently from the money path.
         const { rows } = await pool.query<{
           system_used: string; system_unknown: number;
           wallet_used: string; wallet_unknown: number;
         }>(
           `SELECT
              COALESCE(SUM(COALESCE(total::numeric, filled_quantity::numeric * price::numeric)), 0)::text AS system_used,
-             COUNT(*) FILTER (WHERE total IS NULL AND price IS NULL)::int AS system_unknown,
+             COUNT(*) FILTER (WHERE total IS NULL AND ((filled_quantity::numeric > 0 AND (side = 'sell' OR price IS NULL)) OR status IN ('processing', 'settlement_pending')))::int AS system_unknown,
              COALESCE(SUM(COALESCE(total::numeric, filled_quantity::numeric * price::numeric)) FILTER (
                WHERE $2::text IS NOT NULL AND lower(wallet_address) = lower($2)
              ), 0)::text AS wallet_used,
              COUNT(*) FILTER (
                WHERE $2::text IS NOT NULL AND lower(wallet_address) = lower($2)
-                 AND total IS NULL AND price IS NULL
+                 AND total IS NULL AND ((filled_quantity::numeric > 0 AND (side = 'sell' OR price IS NULL)) OR status IN ('processing', 'settlement_pending'))
              )::int AS wallet_unknown
            FROM orders
            WHERE (filled_quantity::numeric > 0

@@ -33,7 +33,7 @@ import { ChainSwitcherDropdown } from "@/components/ChainSwitcherDropdown";
 import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
 import {
   providerSwapIntentStatusUrl, providerSwapStatusProofContext,
-  PROVIDER_SWAP_STATUS_UNAVAILABLE,
+  PROVIDER_SWAP_STATUS_UNAVAILABLE, evaluateHistoricalProviderSwapDeposit,
 } from "@/lib/providerSwapFrontend";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
@@ -275,6 +275,14 @@ export function MobilePortfolio({ visibleTabs, hidePreContent }: { visibleTabs?:
     try { return JSON.parse(localStorage.getItem("orah_swap_history") ?? "[]"); } catch { return []; }
   });
   const [liveLeStatuses, setLiveLeStatuses] = useState<Record<string, any>>({});
+  const prevBridgeOwnerRef = useRef(address?.toLowerCase() ?? "");
+  useEffect(() => {
+    const current = address?.toLowerCase() ?? "";
+    if (prevBridgeOwnerRef.current && prevBridgeOwnerRef.current !== current) {
+      setLiveLeStatuses({});
+    }
+    prevBridgeOwnerRef.current = current;
+  }, [address]);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const removeBridgeEntry = useCallback((id: string) => {
@@ -305,7 +313,8 @@ export function MobilePortfolio({ visibleTabs, hidePreContent }: { visibleTabs?:
     bridgeRefreshInFlightRef.current.add(entry.transaction_id);
     setRefreshingBridgeId(entry.transaction_id);
     try {
-      const owner = (address && /^0x[0-9a-fA-F]{40}$/.test(address)) ? address : entry.owner_wallet;
+      const owner = (address && /^0x[0-9a-fA-F]{40}$/.test(address)) ? address : null;
+      if (!owner || owner.toLowerCase() !== String(entry.owner_wallet).toLowerCase()) return null;
       const authHeaders = await walletRequestAuthHeaders({
         address: owner,
         network: network ?? "evm",
@@ -1813,7 +1822,6 @@ export function MobilePortfolio({ visibleTabs, hidePreContent }: { visibleTabs?:
                         : status;
                       const hashIn  = live?.hash_in  ?? null;
                       const hashOut = live?.hash_out ?? null;
-                      const depositAddr = e.deposit ?? null;
                       const withdrawalAmt = e.withdrawal_amount && Number(e.withdrawal_amount) > 0
                         ? fmtAmt(e.withdrawal_amount)
                         : null;
@@ -1861,24 +1869,29 @@ export function MobilePortfolio({ visibleTabs, hidePreContent }: { visibleTabs?:
                             )}
                           </div>
 
-                          {/* Deposit address — shown for pending swaps */}
-                          {isPending && depositAddr && (
-                            <div className="mx-4 mb-2.5 rounded-xl border border-yellow-500/25 bg-yellow-500/8 px-3 py-2">
-                              <p className="text-[10px] text-yellow-400/80 font-semibold mb-0.5">Send {fmtAmt(e.deposit_amount)} {e.coin_from} to:</p>
-                              <div className="flex items-center gap-2">
-                                <p className="text-[11px] font-mono text-foreground/80 truncate flex-1">{depositAddr}</p>
-                                <button
-                                  onClick={() => copyText(depositAddr)}
-                                  className="shrink-0 text-yellow-400/70 hover:text-yellow-400 active:opacity-60 transition-colors"
-                                >
-                                  <Copy size={12} />
-                                </button>
+                          {/* Deposit address — FE-R07 fresh owner/status/expiry only */}
+                          {isPending && (() => {
+                            const decision = evaluateHistoricalProviderSwapDeposit(e, live, address);
+                            return decision.allowed ? (
+                              <div className="mx-4 mb-2.5 rounded-xl border border-yellow-500/25 bg-yellow-500/8 px-3 py-2">
+                                <p className="text-[10px] text-yellow-400/80 font-semibold mb-0.5">Send {fmtAmt(e.deposit_amount)} {e.coin_from} to:</p>
+                                <div className="flex items-center gap-2">
+                                  <p className="text-[11px] font-mono text-foreground/80 truncate flex-1">{decision.deposit}</p>
+                                  <button
+                                    onClick={() => copyText(decision.deposit!)}
+                                    className="shrink-0 text-yellow-400/70 hover:text-yellow-400 active:opacity-60 transition-colors"
+                                  >
+                                    <Copy size={12} />
+                                  </button>
+                                </div>
+                                {decision.depositExtraId && (
+                                  <p className="text-[10px] text-muted-foreground/60 mt-0.5">Memo: <span className="font-mono">{decision.depositExtraId}</span></p>
+                                )}
                               </div>
-                              {e.deposit_extra_id && (
-                                <p className="text-[10px] text-muted-foreground/60 mt-0.5">Memo: <span className="font-mono">{e.deposit_extra_id}</span></p>
-                              )}
-                            </div>
-                          )}
+                            ) : (
+                              <p className="mx-4 mb-2.5 text-[11px] text-yellow-200">{decision.reason}</p>
+                            );
+                          })()}
 
                           {/* TX hashes */}
                           {(hashIn || hashOut) && (

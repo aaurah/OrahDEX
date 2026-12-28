@@ -14,12 +14,15 @@ async function loadLib() {
   vm.runInNewContext(js, { exports, URLSearchParams });
   return exports;
 }
+const ASSET_FROM = "simpleswap|ETH|ETH|1|-|18|eth|-";
+const ASSET_TO = "simpleswap|USDT|ERC20|1|0xdac17f958d2ee523a2206206994597c13d831ec7|6|usdterc20|-";
 const input = {
   ownerWallet: "0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-  coinFrom: "eth", coinTo: "usdt", networkFrom: "ETH", networkTo: "ETH",
+  coinFrom: "eth", coinTo: "usdt", networkFrom: "ETH", networkTo: "ERC20",
   amount: "0.01", recipient: "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
   refundAddress: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-  venue: "simpleswap", minReceived: "",
+  venue: "simpleswap", minReceived: "24.5",
+  assetFrom: ASSET_FROM, assetTo: ASSET_TO,
   idempotencyKey: "pswap-test-1",
 };
 const created = {
@@ -27,10 +30,13 @@ const created = {
   deposit: "0xcccccccccccccccccccccccccccccccccccccccc",
   deposit_amount: "0.01", withdrawal: input.recipient,
   coin_from: "ETH", coin_to: "USDT",
-  coin_from_network: "ethereum", coin_to_network: "ETH",
+  coin_from_network: "ethereum", coin_to_network: "ERC20",
   best_venue: "simpleswap",
   refund_address: input.refundAddress, idempotency_key: input.idempotencyKey,
-  accepted_output: "24.5", withdrawal_amount: "24.5", min_received: null,
+  accepted_output: "24.5", withdrawal_amount: "24.5", min_received: "24.5",
+  asset_from: ASSET_FROM, asset_to: ASSET_TO,
+  owner_wallet: input.ownerWallet.toLowerCase(),
+  quote_expires_at: Date.now() + 60_000,
 };
 function memoryStorage() {
   const map = new Map();
@@ -51,19 +57,23 @@ test("create body + proof context bind venue/networks/refund/minReceived", async
   assert.equal(body.deposit_amount, "0.01");
   assert.equal(body.return, input.refundAddress);
   assert.equal(body.venue, "simpleswap");
-  assert.equal(body.min_received, null); // "" floor is proof-bound, sent as null
-  assert.equal(lib.buildProviderSwapCreateBody({ ...input, minReceived: "24.5" }).min_received, "24.5");
+  assert.equal(body.min_received, "24.5"); // explicit user floor, proof-bound
+  assert.equal(body.asset_from, ASSET_FROM);
+  assert.equal(body.asset_to, ASSET_TO);
   assert.deepEqual({ ...lib.providerSwapCreateProofContext(input) }, {
     action: "provider-swap.create", idempotencyKey: "pswap-test-1",
     pair: "ETH/USDT", amount: "0.01", recipient: input.recipient,
-    venue: "simpleswap", networkFrom: "ETH", networkTo: "ETH",
-    refundAddress: input.refundAddress, minReceived: "",
+    venue: "simpleswap", networkFrom: "ETH", networkTo: "ERC20",
+    refundAddress: input.refundAddress, minReceived: "24.5",
+    assetFrom: ASSET_FROM, assetTo: ASSET_TO,
   });
   // Every bound field changes the context and the fingerprint.
   for (const patch of [
     { venue: "changenow" }, { networkFrom: "BSC" }, { networkTo: "BSC" },
     { refundAddress: "0xdddddddddddddddddddddddddddddddddddddddd" },
-    { minReceived: "24.5" }, { amount: "0.02" },
+    { minReceived: "24" }, { amount: "0.02" },
+    { assetFrom: "simpleswap|ETH|ETH|1|-|18|eth|eth" },
+    { assetTo: ASSET_TO.replace("usdterc20", "usdt") },
     { recipient: "0xdddddddddddddddddddddddddddddddddddddddd" },
   ]) {
     assert.notDeepEqual(
@@ -90,6 +100,8 @@ test("backend proof context matches frontend fields exactly (source)", async () 
     'networkTo: String(body.network_to ?? "")',
     "refundAddress: String(body.return ?? body.refund_address ?? \"\")",
     'minReceived: body.min_received == null ? "" : String(body.min_received)',
+    'assetFrom: String(body.asset_from ?? "")',
+    'assetTo: String(body.asset_to ?? "")',
   ]) assert.ok(handler.includes(field), field);
 });
 
@@ -252,16 +264,20 @@ test("definite rejection clears, validated creation resolves to fresh key", asyn
   lib.markProviderSwapIdempotency(storage, "fp", b.key, "resolved");
   const c = lib.resolveProviderSwapIdempotency(storage, "fp", make);
   assert.notEqual(c.key, b.key);
-  // Corrupted storage reads as no record.
+  // FE-R06: corrupted storage fails closed, never reads as no record.
   storage.setItem(lib.PROVIDER_SWAP_IDEMPOTENCY_STORAGE_KEY, "{nope");
-  assert.equal(lib.loadProviderSwapIdempotency(storage), null);
+  assert.throws(() => lib.loadProviderSwapIdempotency(storage), /storage/i);
+  assert.throws(() => lib.resolveProviderSwapIdempotency(storage, "fp", make), /storage/i);
 });
 
 test("outcome classification: journal-confirmed definite only (FE-R02)", async () => {
   const lib = await loadLib();
-  assert.equal(lib.classifyProviderSwapCreateOutcome(503, { orderCreated: false, retrySafe: true }), "definite-rejection");
+  // FE-R06: only journal definite terminal clears a submitted key.
+  assert.equal(lib.classifyProviderSwapCreateOutcome(503, { orderCreated: false, retrySafe: true }), "unknown");
   assert.equal(lib.classifyProviderSwapCreateOutcome(422, { intent_state: "failed_definite" }), "definite-rejection");
-  assert.equal(lib.classifyProviderSwapCreateOutcome(400, { orderCreated: false, retrySafe: true }), "definite-rejection");
+  assert.equal(lib.classifyProviderSwapCreateOutcome(200, { intent_state: "terminal_settled" }), "definite-rejection");
+  assert.equal(lib.classifyProviderSwapCreateOutcome(422, { intent_state: "terminal_failed" }), "definite-rejection");
+  assert.equal(lib.classifyProviderSwapCreateOutcome(400, { orderCreated: false, retrySafe: true }), "unknown");
   for (const status of [400, 401, 403, 409, 410, 422, 429]) {
     assert.equal(lib.classifyProviderSwapCreateOutcome(status, {}), "unknown", `${status}`);
   }
@@ -278,9 +294,10 @@ test("created response validation accepts exact match (network aliases ok)", asy
   assert.equal(lib.validateProviderSwapCreatedResponse(input,
     { ...created, intent_state: "wait", deposit_amount: 0.01, withdrawal: input.recipient.toUpperCase().replace("0X", "0x") }).ok, true);
   // Non-EVM source: bounded non-empty deposit address.
-  const btc = { ...input, coinFrom: "BTC", networkFrom: "BTC" };
+  const btcAsset = "simpleswap|BTC|BTC|-|-|8|btc|-";
+  const btc = { ...input, coinFrom: "BTC", networkFrom: "BTC", assetFrom: btcAsset };
   assert.equal(lib.validateProviderSwapCreatedResponse(btc, {
-    ...created, coin_from: "BTC", coin_from_network: "BTC",
+    ...created, coin_from: "BTC", coin_from_network: "BTC", asset_from: btcAsset,
     deposit: "bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh",
   }).ok, true);
 });
@@ -474,4 +491,89 @@ test("FE-R05 quote-only venue cannot substitute; panel has no fallback", async (
   const panel = await read("../src/components/LetsExchangePanel.tsx");
   assert.match(panel, /providerSwapExecutableVenue\(estimate\?\.best_venue\)/);
   assert.doesNotMatch(panel, /estimateVenue[\s\S]{0,120}: "simpleswap"/);
+});
+
+test("PS-R07 fake/custom/Reown substitution rejected; funding registry only", async () => {
+  const lib = await loadLib();
+  const usdt = { symbol: "USDT", network: "ERC20" };
+  assert.equal(lib.providerSwapCoinAssetIdentity("simpleswap", usdt), ASSET_TO);
+  for (const coin of [
+    { ...usdt, tokenAddress: "0x000000000000000000000000000000000000dead", tokenDecimals: 6, chainId: 1 },
+    { ...usdt, tokenAddress: "0xdAC17F958D2ee523a2206206994597C13D831ec7", tokenDecimals: 18, chainId: 1 },
+    { ...usdt, tokenAddress: "0xdAC17F958D2ee523a2206206994597C13D831ec7", tokenDecimals: 6, chainId: 56 },
+    { ...usdt, tokenSource: "reown" },
+    { symbol: "USDT", network: "TRC20" },
+  ]) assert.equal(lib.providerSwapCoinAssetIdentity("simpleswap", coin), null, JSON.stringify(coin));
+  assert.deepEqual({ ...lib.providerSwapFundingToken("simpleswap", "USDT", "ERC20") }, {
+    chainId: 1, contractAddress: "0xdac17f958d2ee523a2206206994597c13d831ec7",
+    decimals: 6, native: false,
+  });
+  const panel = await read("../src/components/LetsExchangePanel.tsx");
+  assert.doesNotMatch(panel, /matchingCustomTokens|selectedReownErc20|useCustomTokenStore/);
+  assert.match(panel, /providerSwapFundingToken\(venue, fromCoin\.symbol, fromCoin\.network\)/);
+  assert.match(panel, /providerSwapCoinAssetIdentity\(venue, fromCoin\)/);
+});
+
+test("FE-R06 storage failure fails closed before sign/submit", async () => {
+  const lib = await loadLib();
+  const throwing = {
+    getItem: () => { throw new Error("denied"); },
+    setItem: () => { throw new Error("denied"); },
+    removeItem: () => { throw new Error("denied"); },
+  };
+  assert.throws(() => lib.resolveProviderSwapIdempotency(throwing, "fp", () => "k"), /storage/i);
+  const silentNoop = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+  assert.throws(() => lib.resolveProviderSwapIdempotency(silentNoop, "fp", () => "k"), /storage/i);
+  const quota = memoryStorage();
+  const a = lib.resolveProviderSwapIdempotency(quota, "fp", () => "pswap-1");
+  lib.resolveProviderSwapIdempotency(quota, "fp-other", () => "pswap-2");
+  quota.setItem = () => { throw new Error("quota"); };
+  assert.throws(() => lib.markProviderSwapIdempotency(quota, "fp", a.key, "submitted-unknown"), /storage/i);
+  assert.throws(() => lib.clearProviderSwapIdempotency(quota, "fp", a.key), /storage/i);
+});
+
+test("FE-R07 historical deposit needs fresh owner/status/expiry; switch invalidates", async () => {
+  const lib = await loadLib();
+  const NOW = Date.now();
+  const owner = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const entry = {
+    transaction_id: "tx-1", idempotency_key: "key-1", owner_wallet: owner,
+    deposit: "0xcccccccccccccccccccccccccccccccccccccccc",
+    deposit_amount: "0.01", asset_from: ASSET_FROM, asset_to: ASSET_TO,
+  };
+  const fresh = {
+    transaction_id: "tx-1", idempotency_key: "key-1", owner_wallet: owner,
+    intent_state: "created", status: "waiting", funding_allowed: true,
+    funding_expires_at: NOW + 60_000, checked_at: NOW,
+    deposit: entry.deposit, deposit_amount: "0.01",
+    asset_from: ASSET_FROM, asset_to: ASSET_TO,
+  };
+  assert.equal(lib.evaluateHistoricalProviderSwapDeposit(entry, fresh, owner, NOW).allowed, true);
+  for (const [label, e, f, connected] of [
+    ["no fresh", entry, null, owner],
+    ["wallet switch", entry, fresh, "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],
+    ["disconnected", entry, fresh, null],
+    ["stale check", entry, { ...fresh, checked_at: NOW - 61_000 }, owner],
+    ["expired", entry, { ...fresh, funding_expires_at: NOW - 1 }, owner],
+    ["terminal", entry, { ...fresh, status: "finished", funding_allowed: false }, owner],
+    ["unknown status", entry, { ...fresh, status: "unknown" }, owner],
+    ["deposit mismatch", entry, { ...fresh, deposit: "0xdddddddddddddddddddddddddddddddddddddddd" }, owner],
+    ["amount mismatch", entry, { ...fresh, deposit_amount: "0.02" }, owner],
+    ["asset mismatch", entry, { ...fresh, asset_from: ASSET_TO }, owner],
+    ["owner mismatch", entry, { ...fresh, owner_wallet: "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }, owner],
+    ["legacy entry", { ...entry, idempotency_key: undefined }, fresh, owner],
+  ]) {
+    const d = lib.evaluateHistoricalProviderSwapDeposit(e, f, connected, NOW);
+    assert.equal(d.allowed, false, label);
+    assert.equal(d.deposit, null, label);
+  }
+  for (const path of [
+    "../src/components/LetsExchangePanel.tsx",
+    "../src/components/BridgeHistory.tsx",
+    "../src/pages/mobile/MobilePortfolio.tsx",
+  ]) {
+    const source = await read(path);
+    assert.match(source, /evaluateHistoricalProviderSwapDeposit/, path);
+    assert.doesNotMatch(source, /entry\.deposit!|copyText\(depositAddr\)|\{entry\.deposit\}/, path);
+  }
 });

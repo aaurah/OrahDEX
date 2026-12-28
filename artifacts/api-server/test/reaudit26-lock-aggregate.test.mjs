@@ -68,8 +68,11 @@ test("R26-2 exposure lock is taken after auth/funding, not as route middleware",
 test("R26-9 aggregate SQL counts in-flight rows and scopes unknown per wallet", () => {
   assert.ok(ordersSource.includes("status IN ('processing', 'settlement_pending') AND id <> $4 AND id <> $5"));
   assert.ok(ordersSource.includes("COALESCE(total, filled_quantity * price)"));
-  assert.ok(ordersSource.includes("total IS NULL AND price IS NULL AND LOWER(wallet_address) = LOWER($1)"));
-  assert.ok(ordersSource.includes("total IS NULL AND price IS NULL AND LOWER(wallet_address) = LOWER($2)"));
+  // ER-R01: NULL-total sell/in-flight rows are unknown, scoped per wallet.
+  assert.ok(ordersSource.includes("side = 'sell'"));
+  assert.ok(ordersSource.includes("LOWER(wallet_address) = LOWER($1)"));
+  assert.ok(ordersSource.includes("LOWER(wallet_address) = LOWER($2)"));
+  assert.ok(!ordersSource.includes("total IS NULL AND price IS NULL"));
   // No global unknown poison remains.
   assert.ok(!ordersSource.includes('COUNT(*) FILTER (WHERE total IS NULL)::text AS unknown'));
 });

@@ -113,8 +113,8 @@ test("order exposure checks are serialized and quote-asset scoped", async () => 
   assert.match(lock, /createAdvisoryLockMiddleware/);
   assert.match(lockMiddleware, /pg_try_advisory_lock/);
   assert.match(orders, /UPPER\(split_part\(symbol, '\/', 2\)\) = UPPER\(\$3\)/);
-  assert.match(orders, /COUNT\(\*\) FILTER \(WHERE total IS NULL AND price IS NULL/);
-  assert.match(retry, /const recoveredTotal =[\s\S]*?:\s*null/);
+  assert.match(orders, /COUNT\(\*\) FILTER \(WHERE \(total IS NULL/);
+  assert.match(retry, /reconcileSettlementProof/);
 });
 
 test("direct on-chain DEX execution refuses before any wallet signing path", async () => {

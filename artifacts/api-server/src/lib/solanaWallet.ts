@@ -161,7 +161,12 @@ export async function getSolBalance(address: string): Promise<bigint> {
  * Broadcast a signed transaction (base64-encoded) to Solana mainnet.
  * Returns the transaction signature (txid) as a base58 string.
  */
-export async function broadcastSolTx(signedTxBase64: string): Promise<string> {
+export async function broadcastSolTx(
+  signedTxBase64: string,
+  guard?: () => Promise<void> | void,
+): Promise<string> {
+  // DW-R06: final revalidation immediately before transmission.
+  if (guard) await guard();
   const result = await rpcCall("sendTransaction", [
     signedTxBase64,
     {
@@ -170,6 +175,32 @@ export async function broadcastSolTx(signedTxBase64: string): Promise<string> {
     },
   ]);
   return result as string;
+}
+
+/** DW-R03: finalized signature status, or null when not finalized. */
+export async function getSolFinalizedTx(signature: string): Promise<{
+  slot: number; err: unknown;
+  accountKeys: string[]; preBalances: number[]; postBalances: number[];
+} | null> {
+  const result = await rpcCall("getTransaction", [
+    signature,
+    { encoding: "jsonParsed", commitment: "finalized", maxSupportedTransactionVersion: 0 },
+  ]) as any;
+  if (!result || typeof result.slot !== "number" || !result.meta
+      || !Array.isArray(result.transaction?.message?.accountKeys)) return null;
+  return {
+    slot: result.slot,
+    err: result.meta.err ?? null,
+    accountKeys: result.transaction.message.accountKeys.map(
+      (k: any) => (typeof k === "string" ? k : k?.pubkey)),
+    preBalances: result.meta.preBalances ?? [],
+    postBalances: result.meta.postBalances ?? [],
+  };
+}
+
+export async function getSolFinalizedSlot(): Promise<number> {
+  const result = await rpcCall("getSlot", [{ commitment: "finalized" }]);
+  return Number(result);
 }
 
 /**

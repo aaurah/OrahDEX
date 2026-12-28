@@ -22,6 +22,13 @@ let API_KEY        = (process.env.LETSEXCHANGE_API_KEY ?? "").trim();
 const LE_PRICES_TTL = 10 * 60 * 1000; // 10 minutes
 
 export interface NormalisedCoin {
+  // CT-10 canonical identity: chain/network + provider ticker + contract.
+  // Symbol alone is display metadata; same-symbol assets stay distinct.
+  assetId?:         string;
+  providerTicker?:  string;
+  contractAddress?: string | null;
+  identityStatus?:  string;
+  settlementVerified?: boolean;
   symbol:      string;
   name:        string;
   network:     string | null;

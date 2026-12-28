@@ -401,8 +401,11 @@ function StatusTracker({ txId, idempotencyKey, ownerWallet, onDone }: {
     setRefreshing(true);
     setRefreshError(null);
     try {
-      const owner = (storeAddress && /^0x[0-9a-fA-F]{40}$/.test(storeAddress))
-        ? storeAddress : ownerWallet;
+      const owner = (storeAddress && /^0x[0-9a-fA-F]{40}$/.test(storeAddress)) ? storeAddress : null;
+      if (!owner || owner.toLowerCase() !== ownerWallet.toLowerCase()) {
+        setRefreshError("Connect the wallet that created this swap to refresh its status.");
+        return;
+      }
       const authHeaders = await walletRequestAuthHeaders({
         address: owner,
         network: storeNetwork ?? "evm",

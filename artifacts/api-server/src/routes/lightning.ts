@@ -21,7 +21,7 @@ import {
 import { debitAvailableCanonical } from "../lib/privilegedLedgerMutation.js";
 import { creditBalanceCanonical } from "../lib/canonicalCredit.js";
 import { spotGateDecision } from "../lib/spotTradingFlags.mjs";
-import { bolt11PaymentHash, withdrawalEnvelopeDecision } from "../lib/dwPolicy.mjs";
+import { bolt11PaymentHash, withdrawalEnvelopeDecision, depositEnvelopeDecision } from "../lib/dwPolicy.mjs";
 import { claimLightningInvoice, type LightningClaimResult } from "../lib/lightningClaim.js";
 import crypto from "node:crypto";
 import { requireFinancialActionProof } from "../lib/financialActionAuth.js";
@@ -219,6 +219,8 @@ router.post("/lightning/invoice/:rHash/claim", async (req, res) => {
     const result: LightningClaimResult = await claimLightningInvoice({
       connect: () => pool.connect(),
       gate: () => spotGateDecision("depositCrediting", process.env),
+      envelope: (walletAddress, amountBtc) =>
+        depositEnvelopeDecision({ walletAddress, amount: amountBtc }, process.env),
       credit: (client, address, amount) => creditBalanceCanonical(client, address, "BTC", amount),
     }, { rHash, wallet, amountSat: evidence.amountSat });
     if (!result.ok) { res.status(result.status).json({ error: result.error, code: result.code }); return; }

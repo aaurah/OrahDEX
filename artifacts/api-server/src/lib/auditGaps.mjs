@@ -69,8 +69,8 @@ function formatRaw(raw) {
 /**
  * Aggregate executed-notional headroom mirroring order admission:
  * rows with fills or in-flight settlement count; value is
- * COALESCE(total, filled_quantity * price) (conservative for legacy
- * recovered rows); a row with neither total nor price is UNKNOWN and
+ * COALESCE(total, filled_quantity * price) for buys (an upper bound);
+ * a NULL-total sell/in-flight row is UNKNOWN (ER-R01) and
  * makes its scope unreliable (fail-closed), never zero.
  */
 export function evaluateAggregateHeadroom(rows, { quoteAsset, systemCap, walletCap, walletAddress } = {}) {
@@ -85,7 +85,12 @@ export function evaluateAggregateHeadroom(rows, { quoteAsset, systemCap, walletC
     if (!((filled !== null && filled > 0n) || inFlight)) continue;
     const total = parseDecimalRaw(row?.total);
     const price = parseDecimalRaw(row?.price);
-    const value = total ?? (filled !== null && price !== null ? (filled * price) / 10n ** 18n : null);
+    // ER-R01: filled x limit bounds a buy only; a NULL-total sell fill
+    // (executes at/above limit) or in-flight row is unknown.
+    const unknownTotal = total === null &&
+      ((filled !== null && filled > 0n && String(row?.side ?? "").toLowerCase() === "sell") || inFlight);
+    const value = unknownTotal ? null
+      : total ?? (filled !== null && price !== null ? (filled * price + 10n ** 18n - 1n) / 10n ** 18n : null);
     const isWallet = wallet !== null &&
       String(row?.walletAddress ?? row?.wallet_address ?? "").toLowerCase() === wallet;
     if (value === null) {

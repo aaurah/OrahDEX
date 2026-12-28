@@ -283,12 +283,29 @@ export async function applyEvmDeltaCredit(
     // immediately before baseline update and ledger mutation.
     const deltaText = weiToDecimalString(deltaWei);
     const eventDecision = depositEventDecision({
-      event: params.depositEvent, ownerWallet, asset: params.asset, amount: deltaText });
+      event: params.depositEvent, ownerWallet, asset: params.asset, amount: deltaText,
+      depositAddress: params.address, minConfirmations: CONFIRMATIONS });
     if (!eventDecision.allowed) throw new Error(`EVM deposit credit refused: ${eventDecision.code}.`);
     const freshGate = spotGateDecision("depositCrediting", process.env);
     if (!freshGate.allowed) throw new Error(`EVM deposit credit refused: ${freshGate.code}.`);
     const envelope = depositEnvelopeDecision({ walletAddress: ownerWallet, amount: deltaText }, process.env);
     if (!envelope.allowed) throw new Error(`EVM deposit credit refused: ${envelope.code}.`);
+    // DW-R07: consume the event identity in the SAME transaction as the
+    // credit; the journal PK makes replay/double-credit impossible.
+    const ev: any = params.depositEvent;
+    const consumed = await client.query(
+      `INSERT INTO deposit_events_consumed
+         (event_key, network, tx_id, output_id, owner_wallet, asset, amount, deposit_address, confirmations)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       ON CONFLICT (event_key) DO NOTHING
+       RETURNING event_key`,
+      [eventDecision.eventKey, String(ev.network ?? ev.chainId), String(ev.txId),
+       String(ev.outputId ?? ev.txId), ownerWallet, params.asset, deltaText,
+       params.address.toLowerCase(), ev.confirmations],
+    );
+    if (consumed.rows.length !== 1) {
+      throw new Error("EVM deposit credit refused: deposit event already consumed.");
+    }
     await client.query(
       `UPDATE evm_deposits_verified
          SET amount = $3, verified_at = now()

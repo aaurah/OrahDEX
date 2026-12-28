@@ -28,10 +28,13 @@ import { API_BASE } from "@/lib/api";
 import { useAccount } from "wagmi";
 import { formatUnits } from "viem";
 import { useWalletStore } from "@/store/useWalletStore";
-import { useCustomTokenStore } from "@/store/useCustomTokenStore";
-import { useEvmBalances, ERC20_TOKENS } from "@/hooks/useEvmBalances";
+import { useEvmBalances } from "@/hooks/useEvmBalances";
 import { fetchErc20BalanceRaw, sendEvmTransfer, sendErc20Transfer, switchEvmNetwork, waitForEvmTransaction } from "@/lib/reown";
 import { fetchReownSwapCoins, type ReownSwapCoin } from "@/lib/reown-appkit";
+import {
+  mergeReownSwapCoins, coinSearchMatches, isSameCoinIdentity,
+  hasSymbolCollision, swapQuoteEligibility, REOWN_TOKEN_WARNING, ZERO_ADDRESS,
+} from "@/lib/reownSwapPairs.mjs";
 import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
 import {
   buildProviderSwapCreateBody, providerSwapCreateProofContext,
@@ -42,6 +45,8 @@ import {
   loadProviderSwapIdempotency, classifyProviderSwapCreateOutcome,
   validateProviderSwapCreatedResponse, validateProviderSwapAddress,
   providerSwapPrefillAddress, providerSwapMemoRequired,
+  providerSwapCoinAssetIdentity, providerSwapFundingToken,
+  evaluateHistoricalProviderSwapDeposit,
   PROVIDER_SWAP_UNKNOWN_OUTCOME_MESSAGE,
 } from "@/lib/providerSwapFrontend";
 
@@ -86,12 +91,17 @@ function decimalToTokenUnits(value: string, decimals: number): bigint {
 // ─── Types ───────────────────────────────────────────────────────────────────
 
 interface LeCoin {
+  assetId?: string;
+  contractAddress?: string | null;
+  identityStatus?: string;
+  settlementVerified?: boolean;
   symbol: string; name: string; network: string|null; networkName: string|null;
   image: string|null; hasExtraId: boolean; minAmount: string|null; maxAmount: string|null;
   provider?: "letsexchange" | "simpleswap";
   providerTicker?: string;
   tokenAddress?: string;
   tokenDecimals?: number;
+  chainId?: number;
   tokenSource?: "reown";
 }
 
@@ -140,6 +150,12 @@ interface OrderResult {
   best_venue?: string;          // venue that filled this exchange
   idempotency_key?: string;
   owner_wallet?: string;
+  asset_from?: string | null;
+  asset_to?: string | null;
+  quote_expires_at?: number | null;
+  checked_at?: number;
+  refund_address?: string;
+  min_received?: string | null;
   disclosure?: string;
 }
 
@@ -172,6 +188,9 @@ interface HistoryEntry {
   venue?:          string;
   idempotency_key?: string;
   owner_wallet?:   string;
+  asset_from?:     string | null;
+  asset_to?:       string | null;
+  quote_expires_at?: number | null;
   createdAt:       number;
 }
 
@@ -187,20 +206,6 @@ const LS_KEY = "le_swap_history";
 
 const COINS_CLIENT_TTL = 5 * 60 * 1000;
 
-function canonicalNetworkKey(network?: string | null, providerTicker?: string): string {
-  const raw = String(network || providerTicker || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-  if (!raw) return "";
-  if (raw === "eth" || raw.includes("ethereum") || raw.includes("erc20")) return "ethereum";
-  if (raw === "trx" || raw.includes("tron") || raw.includes("trc20")) return "tron";
-  if (raw === "bsc" || raw.includes("binancesmartchain") || raw.includes("bep20")) return "bsc";
-  if (raw === "matic" || raw === "pol" || raw.includes("polygon")) return "polygon";
-  if (raw === "arb" || raw.includes("arbitrum")) return "arbitrum";
-  if (raw === "op" || raw.includes("optimism")) return "optimism";
-  if (raw === "avaxc" || raw.includes("avalanchec")) return "avalanche-c";
-  if (raw.includes("solana") || raw === "sol") return "solana";
-  if (raw.includes("bitcoin") || raw === "btc") return "bitcoin";
-  return raw.replace(/network$/, "");
-}
 let _coinsCache: LeCoin[] | null = null;
 let _coinsCacheTs = 0;
 let _coinsInflight: Promise<LeCoin[]> | null = null;
@@ -209,25 +214,19 @@ const isLiveCatalog = (items: LeCoin[]) => items.some(coin => !!coin.network);
 async function fetchCoins(): Promise<LeCoin[]> {
   if (_coinsCache && isLiveCatalog(_coinsCache) && Date.now() - _coinsCacheTs < COINS_CLIENT_TTL) return _coinsCache;
   if (_coinsInflight) return _coinsInflight;
-  _coinsInflight = Promise.all([
-    fetch(`${API}/letsexchange/currencies`),
-    fetch(`${API}/simpleswap/currencies`),
-  ])
-    .then(async ([leResponse, ssResponse]) => {
-      if (!leResponse.ok) throw new Error("LetsExchange currencies failed");
-      const leData = (await leResponse.json() as LeCoin[]).map(coin => ({
-        ...coin,
-        provider: "letsexchange" as const,
-      }));
-      const ssData = ssResponse.ok ? await ssResponse.json() as LeCoin[] : [];
+  // FE-R08: canonical catalog only. The retired LetsExchange currencies
+  // endpoint returns 410; depending on it (Promise.all + throw) broke the
+  // whole picker even when SimpleSwap was healthy.
+  _coinsInflight = fetch(`${API}/simpleswap/currencies`)
+    .then(async (ssResponse) => {
+      if (!ssResponse.ok) throw new Error("Canonical catalog currencies failed");
+      const ssData = await ssResponse.json() as LeCoin[];
       const merged = new Map<string, LeCoin>();
-      // LetsExchange wins exact symbol/network duplicates; SimpleSwap adds its
-      // provider-only symbols and network variants with native ticker metadata.
-      for (const coin of leData) {
-        merged.set(`${coin.symbol}::${canonicalNetworkKey(coin.network, coin.providerTicker) || coin.symbol}`, coin);
-      }
-      for (const coin of ssData) {
-        const key = `${coin.symbol}::${canonicalNetworkKey(coin.network, coin.providerTicker) || coin.symbol}`;
+      for (const coin of Array.isArray(ssData) ? ssData : []) {
+        // CT-10 identity: assetId (ticker+network+contract), never
+        // symbol::network — same-symbol distinct contracts stay separate.
+        const key = coin.assetId
+          ?? `simpleswap:${(coin.network ?? "").toLowerCase()}:${(coin.providerTicker ?? coin.symbol).toLowerCase()}${coin.contractAddress ? `:${coin.contractAddress}` : ""}`;
         if (!merged.has(key)) merged.set(key, { ...coin, provider: "simpleswap" });
       }
       return [...merged.values()];
@@ -245,35 +244,9 @@ async function fetchCoins(): Promise<LeCoin[]> {
 }
 
 function mergeReownCoins(base: LeCoin[], reownCoins: ReownSwapCoin[]): LeCoin[] {
-  const merged = [...base];
-  const names = new Set(base.map(coin =>
-    `${coin.symbol.toUpperCase()}::${canonicalNetworkKey(coin.network, coin.providerTicker)}::${coin.name.trim().toLowerCase()}`,
-  ));
-  const addresses = new Set(base.map(coin => coin.tokenAddress?.toLowerCase()).filter(Boolean));
-
-  for (const token of reownCoins) {
-    const nameKey = `${token.symbol.toUpperCase()}::${canonicalNetworkKey(token.network)}::${token.name.trim().toLowerCase()}`;
-    const addressKey = token.address.toLowerCase();
-    if (names.has(nameKey) || addresses.has(addressKey)) continue;
-    names.add(nameKey);
-    addresses.add(addressKey);
-    merged.push({
-      symbol: token.symbol,
-      name: token.name,
-      network: token.network,
-      networkName: token.networkName,
-      provider: undefined,
-      providerTicker: undefined,
-      image: token.logoUri,
-      hasExtraId: false,
-      minAmount: null,
-      maxAmount: null,
-      tokenAddress: token.address,
-      tokenDecimals: token.decimals,
-      tokenSource: "reown",
-    });
-  }
-  return merged;
+  // Identity is chain + contract: distinct contracts sharing a symbol
+  // stay separate warned entries, never collapsed by name/symbol.
+  return mergeReownSwapCoins(base as never[], reownCoins as never[]) as LeCoin[];
 }
 
 function loadHistory(): HistoryEntry[] {
@@ -307,6 +280,9 @@ function addHistoryEntry(order: OrderResult) {
     venue:            order.best_venue ?? "simpleswap",
     idempotency_key:  order.idempotency_key,
     owner_wallet:     order.owner_wallet,
+    asset_from:       order.asset_from ?? null,
+    asset_to:         order.asset_to ?? null,
+    quote_expires_at: order.quote_expires_at ?? null,
     createdAt:        Date.now(),
   };
   // deduplicate by transaction_id
@@ -384,7 +360,7 @@ const DONE_STATUSES = new Set(["finished", "success", "done", "failed", "error",
 // ─── CoinPicker ───────────────────────────────────────────────────────────────
 
 function CoinPicker({ coins, selected, onChange, exclude, compact, onOpen, supplementalLoading }: {
-  coins: LeCoin[]; selected: LeCoin|null; onChange: (c: LeCoin) => void; exclude?: string|null; compact?: boolean;
+  coins: LeCoin[]; selected: LeCoin|null; onChange: (c: LeCoin) => void; exclude?: LeCoin|null; compact?: boolean;
   onOpen?: () => void;
   supplementalLoading?: boolean;
 }) {
@@ -403,11 +379,10 @@ function CoinPicker({ coins, selected, onChange, exclude, compact, onOpen, suppl
 
   const filtered = useMemo(() => {
     const qq = q.toLowerCase().trim();
-    const list = exclude ? coins.filter(c => c.symbol !== exclude) : coins;
-    const matches = !qq ? list : list.filter(c =>
-      c.symbol.toLowerCase().includes(qq) || c.name.toLowerCase().includes(qq) ||
-      (c.networkName ?? "").toLowerCase().includes(qq)
-    );
+    // Exclude only the identical chain+contract asset; the same symbol
+    // on another chain/contract is a legitimate pair leg.
+    const list = exclude ? coins.filter(c => !isSameCoinIdentity(c, exclude)) : coins;
+    const matches = !qq ? list : list.filter(c => coinSearchMatches(c, qq));
     // Put a native-network entry (BTC on btc, ETH on eth) before a
     // networkless catalog fallback for the same symbol.
     return qq ? matches.sort((a, b) => {
@@ -474,7 +449,7 @@ function CoinPicker({ coins, selected, onChange, exclude, compact, onOpen, suppl
         <div className={cn("absolute z-50 top-full mt-1 w-72 bg-card border border-border/50 rounded-2xl shadow-2xl overflow-hidden flex flex-col", compact ? "right-0" : "left-0")} style={{ maxHeight: 340 }}>
           <div className="p-2.5 border-b border-border/40 flex items-center gap-2">
             <Search className="w-3.5 h-3.5 text-muted-foreground/60 shrink-0" />
-            <input ref={inputRef} placeholder={`Search ${coins.length.toLocaleString()} coins…`} value={q}
+            <input ref={inputRef} placeholder={`Search ${coins.length.toLocaleString()} coins, chain or contract…`} value={q}
               onChange={e => setQ(e.target.value)}
               className="flex-1 bg-transparent text-xs outline-none placeholder:text-muted-foreground/40 text-foreground" />
             {q && <button type="button" onClick={() => setQ("")}><X className="w-3.5 h-3.5 text-muted-foreground/60 hover:text-foreground" /></button>}
@@ -483,7 +458,7 @@ function CoinPicker({ coins, selected, onChange, exclude, compact, onOpen, suppl
           <div className="overflow-y-auto flex-1 py-1">
             {filtered.length === 0 ? <p className="text-xs text-muted-foreground/60 text-center py-6">No coins found</p> : (
               visibleCoins.map(c => (
-                <button type="button" key={`${c.provider ?? c.tokenSource ?? "letsexchange"}::${c.providerTicker ?? c.symbol}::${c.network ?? ""}::${c.tokenAddress ?? ""}`}
+                <button type="button" key={c.assetId ?? `${c.provider ?? c.tokenSource ?? "simpleswap"}::${c.providerTicker ?? c.symbol}::${c.network ?? ""}::${c.contractAddress ?? c.tokenAddress ?? ""}`}
                   onClick={() => { onChange(c); setOpen(false); }}
                   className={cn("w-full flex items-center gap-3 px-3 py-2.5 hover:bg-muted/30 transition-colors text-left",
                     isSelectedCoin(c) && "bg-muted/30")}>
@@ -492,6 +467,12 @@ function CoinPicker({ coins, selected, onChange, exclude, compact, onOpen, suppl
                     <p className="text-sm font-semibold leading-tight text-foreground">{c.symbol}</p>
                     <p className="text-[10px] text-muted-foreground leading-tight truncate">
                       {c.name}{c.networkName ? ` · ${c.networkName}` : ""}
+                      {c.tokenAddress ? ` · ${shortAddr(c.tokenAddress)}` : ""}
+                    </p>
+                    <p className="text-[9px] leading-tight">
+                      {c.tokenSource === "reown"
+                        ? <span className="text-amber-400">Reown list · unverified{hasSymbolCollision(c, coins) ? " · same symbol as another token — check contract" : ""}</span>
+                        : <span className="text-muted-foreground/70">Provider catalog · quote comparison, execution gated</span>}
                     </p>
                     {c.tokenSource === "reown" && (
                       <p className="text-[10px] text-amber-400/80 leading-tight truncate">
@@ -593,9 +574,35 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
   // EVM chains, so the active wallet network should not hide its source-chain balance.
   const { balances: evmBalances, loading: evmBalancesLoading } = useEvmBalances(effectiveAddress, sourceChainId);
 
+  // Reown-listed token balance is read by exact chain + contract, never
+  // by symbol (a fake token must not inherit the real token's balance).
+  const [reownTokenBal, setReownTokenBal] = useState<number|null>(null);
+  const [reownTokenBalLoading, setReownTokenBalLoading] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    setReownTokenBal(null);
+    if (!fromCoin || fromCoin.tokenSource !== "reown" || !effectiveAddress ||
+        sourceChainId === null || !fromCoin.tokenAddress ||
+        fromCoin.tokenAddress.toLowerCase() === ZERO_ADDRESS ||
+        !Number.isInteger(fromCoin.tokenDecimals)) {
+      setReownTokenBalLoading(false);
+      return;
+    }
+    setReownTokenBalLoading(true);
+    fetchErc20BalanceRaw(effectiveAddress, fromCoin.tokenAddress, sourceChainId)
+      .then(raw => { if (!cancelled) setReownTokenBal(Number(formatUnits(raw, fromCoin.tokenDecimals!))); })
+      .catch(() => { if (!cancelled) setReownTokenBal(null); })
+      .finally(() => { if (!cancelled) setReownTokenBalLoading(false); });
+    return () => { cancelled = true; };
+  }, [fromCoin, effectiveAddress, sourceChainId]);
+
   // Resolve the available balance: native token (e.g. ETH) or ERC-20 token
   const availBal = useMemo(() => {
     if (!fromCoin || !effectiveAddress || sourceChainId === null) return null;
+    if (fromCoin.tokenSource === "reown" &&
+        fromCoin.tokenAddress?.toLowerCase() !== ZERO_ADDRESS) {
+      return reownTokenBal;
+    }
     const sym = fromCoin.symbol.toUpperCase();
     // Native + ERC-20 balances from the on-chain hook
     if (evmBalances.length > 0) {
@@ -611,7 +618,7 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
       }
     }
     return null;
-  }, [fromCoin, effectiveAddress, evmBalances, nativeBal, sourceChainId, activeWalletMatchesSource]);
+  }, [fromCoin, effectiveAddress, evmBalances, nativeBal, sourceChainId, activeWalletMatchesSource, reownTokenBal]);
 
   // Pre-select coins — use initialFrom/initialTo when provided, else BTC → BSV
   useEffect(() => {
@@ -661,11 +668,13 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
       setEstLoading(false);
       return;
     }
-    if (fromCoin.symbol === "A8" || toCoin.symbol === "A8") {
-      // A8 has no provider listing/liquidity; never fabricate a quote.
+    const eligibility = swapQuoteEligibility(fromCoin, toCoin);
+    if (!eligibility.quotable) {
+      // A8 has no provider listing; Reown-listed contracts have no
+      // verified provider route. Never price either by symbol.
       setEstimate(null);
       setEstLoading(false);
-      setEstError("No provider liquidity for A8 — use Trade tab A8/ETH");
+      setEstError(eligibility.reason);
       return;
     }
     const controller = new AbortController();
@@ -913,7 +922,7 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
           <input type="number" min="0" placeholder="0.0" value={amount}
             onChange={e => setAmount(e.target.value)}
             className="flex-1 bg-transparent text-[2.2rem] font-semibold text-foreground outline-none placeholder:text-muted-foreground/30 min-w-0 leading-none py-1" />
-          <CoinPicker compact coins={coins} selected={fromCoin} onChange={c => { setFromCoin(c); setEstimate(null); }} exclude={toCoin?.symbol} onOpen={onLoadReownCoins} supplementalLoading={reownCoinsLoading} />
+          <CoinPicker compact coins={coins} selected={fromCoin} onChange={c => { setFromCoin(c); setEstimate(null); }} exclude={toCoin} onOpen={onLoadReownCoins} supplementalLoading={reownCoinsLoading} />
         </div>
         {/* Wallet balance and spend limits */}
         {fromCoin && (
@@ -923,7 +932,7 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
               <span className={cn("text-right", availBal !== null ? "text-foreground" : "text-muted-foreground/70")}>
                 {!effectiveAddress ? "Connect wallet to view" :
                  sourceChainId === null ? `Connect a ${fromCoin.networkName ?? fromCoin.network ?? fromCoin.symbol} wallet` :
-                 evmBalancesLoading && availBal === null ? "Loading on-chain balance…" :
+                 (evmBalancesLoading || reownTokenBalLoading) && availBal === null ? "Loading on-chain balance…" :
                  availBal !== null ? `${fmtNum(availBal, 8)} ${fromCoin.symbol} · ${activeWalletMatchesSource ? "on-chain" : `switch to ${fromCoin.networkName ?? fromCoin.network ?? fromCoin.symbol} to send`}` :
                  "Balance unavailable"}
               </span>
@@ -964,6 +973,12 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
               <p className="text-[10px] text-muted-foreground/60">Leave enough {fromCoin.symbol} for the network fee when sending.</p>
             )}
           </div>
+        )}
+        {fromCoin?.tokenSource === "reown" && (
+          <p className="mt-2 text-[10px] leading-relaxed text-amber-400">
+            {REOWN_TOKEN_WARNING} Contract: <span className="font-mono">{fromCoin.tokenAddress}</span>
+            {fromCoin.chainId ? ` · chain ${fromCoin.chainId}` : ""}
+          </p>
         )}
         {/* Min/max hints */}
         {(belowMin || aboveMax) && fromCoin && (
@@ -1025,8 +1040,14 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
               <span className="text-muted-foreground/20">0.0</span>
             )}
           </div>
-          <CoinPicker compact coins={coins} selected={toCoin} onChange={c => { setToCoin(c); setEstimate(null); }} exclude={fromCoin?.symbol} onOpen={onLoadReownCoins} supplementalLoading={reownCoinsLoading} />
+          <CoinPicker compact coins={coins} selected={toCoin} onChange={c => { setToCoin(c); setEstimate(null); }} exclude={fromCoin} onOpen={onLoadReownCoins} supplementalLoading={reownCoinsLoading} />
         </div>
+        {toCoin?.tokenSource === "reown" && (
+          <p className="mt-2 text-[10px] leading-relaxed text-amber-400">
+            {REOWN_TOKEN_WARNING} Contract: <span className="font-mono">{toCoin.tokenAddress}</span>
+            {toCoin.chainId ? ` · chain ${toCoin.chainId}` : ""}
+          </p>
+        )}
         {/* Venue comparison — tap to lock a route */}
         {estimate?.venue_quotes && estimate.venue_quotes.length > 1 && fromCoin && toCoin && (() => {
           const qs = estimate.venue_quotes!;
@@ -1211,7 +1232,7 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
 function StepAddress({ fromCoin, toCoin, amount, estimate, onBack, onContinue, walletAddress, creating }: {
   fromCoin: LeCoin; toCoin: LeCoin; amount: string; estimate: Estimate|null;
   onBack: () => void;
-  onContinue: (address: string, extraId: string, refund?: string) => void;
+  onContinue: (address: string, extraId: string, refund?: string, minReceived?: string) => void;
   walletAddress?: string | null;
   creating?: boolean;
 }) {
@@ -1227,6 +1248,8 @@ function StepAddress({ fromCoin, toCoin, amount, estimate, onBack, onContinue, w
   const [refund,     setRefund]     = useState(
     () => providerSwapPrefillAddress(walletAddress, fromCoin.network ?? fromCoin.symbol),
   );
+  // PS-R10: explicit user-entered floor; never prefilled/derived.
+  const [minReceived, setMinReceived] = useState("");
 
   // FE-09: memo/tag destinations are unsupported — reject before any
   // readiness check or signature, not after collecting a memo.
@@ -1234,6 +1257,7 @@ function StepAddress({ fromCoin, toCoin, amount, estimate, onBack, onContinue, w
   const addrOk = validateProviderSwapAddress(address, toCoin.network ?? toCoin.symbol).ok;
   const refundOk = validateProviderSwapAddress(refund, fromCoin.network ?? fromCoin.symbol).ok;
   const extraOk = !memoRequired && !extraId.trim();
+  const minReceivedOk = Number(minReceived) > 0 && Number.isFinite(Number(minReceived));
 
   // Only offer "Use connected wallet" when the receiving coin is on an EVM-compatible network.
   // EVM addresses (0x…) are invalid for BTC, BSV, XMR, SOL, etc.
@@ -1337,9 +1361,21 @@ function StepAddress({ fromCoin, toCoin, amount, estimate, onBack, onContinue, w
       {!refundOk && refund.trim() && (
         <p className="text-[11px] text-red-400">Refund address must be valid for the {fromCoin.networkName ?? fromCoin.network ?? fromCoin.symbol} network.</p>
       )}
+      <div className="space-y-2">
+        <label className="text-sm font-semibold text-foreground">
+          Minimum {toCoin.symbol} you will accept (required)
+        </label>
+        <input value={minReceived} onChange={e => setMinReceived(e.target.value)}
+          inputMode="decimal" placeholder={estimate ? `Estimate ≈ ${fmtNum(estimate.amount, 8)} ${toCoin.symbol}` : `Minimum ${toCoin.symbol}`}
+          className="w-full bg-muted/40 border border-border/40 rounded-xl px-4 py-3 text-sm text-foreground outline-none placeholder:text-muted-foreground/40 focus:border-primary/40 transition-colors" />
+        <p className="text-[11px] text-muted-foreground">
+          You sign this exact floor. It is never derived for you; if the fixed-rate
+          provider output would be below it, no exchange is created.
+        </p>
+      </div>
       <p className="text-[11px] text-muted-foreground">{PROVIDER_SWAP_DISCLOSURE}</p>
-      <button type="button" disabled={!addrOk || !extraOk || !refundOk || creating}
-        onClick={() => onContinue(address.trim(), extraId.trim(), refund.trim())}
+      <button type="button" disabled={!addrOk || !extraOk || !refundOk || !minReceivedOk || creating}
+        onClick={() => onContinue(address.trim(), extraId.trim(), refund.trim(), minReceived.trim())}
         className="w-full py-4 rounded-xl font-bold text-base transition-all bg-primary text-primary-foreground disabled:bg-muted/60 disabled:text-muted-foreground/60 disabled:cursor-not-allowed">
         {creating ? "Creating provider swap…" : "Create provider swap"}
       </button>
@@ -1371,42 +1407,55 @@ function StepDeposit({ order, fromCoin, toCoin, onBack, onReset }: {
   const tokenBalanceRequestRef = useRef(0);
 
   const { address: evmAddress, chainId: evmChainId } = useAccount();
-  const customTokens = useCustomTokenStore(state => state.tokens);
+  const { address: storeAddress, network: storeNetwork, provider: storeProvider } = useWalletStore();
+  const [freshStatus, setFreshStatus] = useState<any | null>(null);
 
-  // Resolve chain info for the from-coin so we can offer wallet-send
-  const network    = (fromCoin.network ?? fromCoin.symbol ?? "").toUpperCase();
-  const chainId    = LE_NETWORK_CHAIN[network] ?? null;
-  const isNative   = chainId !== null && CHAIN_NATIVE[chainId] === fromCoin.symbol.toUpperCase();
-  const builtInErc20 = chainId !== null && !isNative
-    ? (ERC20_TOKENS[chainId] ?? []).find(t => t.symbol.toUpperCase() === fromCoin.symbol.toUpperCase()) ?? null
+  // PS-R07: wallet funding binds the exact verified asset identity from
+  // the created order. Custom/Reown/built-in symbol matches are never
+  // trusted: only the registry chain+contract+decimals can fund.
+  const venue = order.best_venue ?? "simpleswap";
+  const identityMatches = !!order.asset_from
+    && providerSwapCoinAssetIdentity(venue, fromCoin) === order.asset_from;
+  const fundingToken = identityMatches
+    ? providerSwapFundingToken(venue, fromCoin.symbol, fromCoin.network) : null;
+  const chainId = fundingToken?.chainId ?? null;
+  const isNative = fundingToken?.native ?? false;
+  const erc20Entry = fundingToken && !fundingToken.native && fundingToken.contractAddress
+    ? { symbol: fromCoin.symbol, name: fromCoin.name,
+        address: fundingToken.contractAddress, decimals: fundingToken.decimals }
     : null;
-  const reownAddressParts = fromCoin.tokenSource === "reown"
-    ? fromCoin.tokenAddress?.match(/^eip155:(\d+):(0x[0-9a-fA-F]{40})$/)
-    : null;
-  const selectedReownAddress = chainId !== null && reownAddressParts && Number(reownAddressParts[1]) === chainId
-    ? reownAddressParts[2]
-    : chainId !== null && fromCoin.tokenSource === "reown" && /^0x[0-9a-fA-F]{40}$/.test(fromCoin.tokenAddress ?? "")
-      ? fromCoin.tokenAddress!
-      : null;
-  const selectedReownErc20 = selectedReownAddress && Number.isInteger(fromCoin.tokenDecimals)
-    ? {
-        symbol: fromCoin.symbol,
-        name: fromCoin.name,
-        address: selectedReownAddress,
-        decimals: fromCoin.tokenDecimals!,
-      }
-    : null;
-  const matchingCustomTokens = chainId !== null && !isNative
-    ? customTokens.filter(t =>
-        t.chainId === chainId && t.symbol.toUpperCase() === fromCoin.symbol.toUpperCase(),
-      )
-    : [];
-  // A symbol can be reused by unrelated tokens, so only trust a custom token
-  // when the wallet has exactly one matching chain-specific contract.
-  const erc20Entry = selectedReownErc20 ?? builtInErc20 ?? (matchingCustomTokens.length === 1 ? matchingCustomTokens[0] : null);
   const isEvmDeposit = typeof order.deposit === "string" && /^0x[0-9a-fA-F]{40}$/.test(order.deposit);
-  const canSendFromWallet = !!evmAddress && isEvmDeposit && chainId !== null && (isNative || erc20Entry !== null);
-  const walletSendTokenMissing = !!evmAddress && isEvmDeposit && chainId !== null && !isNative && !erc20Entry;
+  // FE-R07: copy/fund only on fresh owner/status/expiry evidence. The
+  // validated created response is the initial evidence; a wallet switch
+  // or expiry invalidates it until a signed status refresh re-verifies.
+  const connectedOwner = storeAddress ?? evmAddress ?? null;
+  const initialFresh = {
+    transaction_id: order.transaction_id,
+    idempotency_key: order.idempotency_key,
+    owner_wallet: order.owner_wallet,
+    intent_state: "created",
+    status: order.status ?? "wait",
+    funding_allowed: true,
+    funding_expires_at: order.quote_expires_at ?? null,
+    quote_expires_at: order.quote_expires_at ?? null,
+    deposit: order.deposit,
+    deposit_extra_id: order.deposit_extra_id,
+    deposit_amount: order.deposit_amount,
+    asset_from: order.asset_from ?? null,
+    asset_to: order.asset_to ?? null,
+    checked_at: order.checked_at ?? 0,
+  };
+  const fundingDecision = evaluateHistoricalProviderSwapDeposit(
+    { transaction_id: order.transaction_id, idempotency_key: order.idempotency_key,
+      owner_wallet: order.owner_wallet, deposit: order.deposit,
+      deposit_amount: order.deposit_amount,
+      asset_from: order.asset_from ?? null, asset_to: order.asset_to ?? null },
+    freshStatus ?? initialFresh, connectedOwner);
+  const fundingAllowed = fundingDecision.allowed;
+  const canSendFromWallet = fundingAllowed && !!evmAddress && isEvmDeposit
+    && chainId !== null && (isNative || erc20Entry !== null);
+  const walletSendTokenMissing = fundingAllowed && !!evmAddress && isEvmDeposit
+    && !fundingToken;
 
   const refreshWalletTokenBalance = useCallback(async () => {
     if (!evmAddress || chainId === null || !erc20Entry || isNative) return;
@@ -1481,7 +1530,7 @@ function StepDeposit({ order, fromCoin, toCoin, onBack, onReset }: {
   }
 
   async function handleSendFromWallet() {
-    if (!evmAddress || !chainId) return;
+    if (!evmAddress || !chainId || !fundingAllowed) return;
     setSendState("checking"); setSendError(null); setSendDiagnostic(null); setSendInsufficientToken(false); setTxHash(null);
     setWalletPromptDelayed(false);
     let walletPromptTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1494,7 +1543,7 @@ function StepDeposit({ order, fromCoin, toCoin, onBack, onReset }: {
     try {
       if (isNative) {
         // Native coin (ETH, BNB, AVAX…) — convert the exact provider amount to wei.
-        const weiAmt = decimalToTokenUnits(order.deposit_amount, 18);
+        const weiAmt = decimalToTokenUnits(order.deposit_amount, fundingToken?.decimals ?? 18);
         hash = await sendEvmTransfer({
           from: evmAddress,
           to: order.deposit,
@@ -1578,12 +1627,15 @@ function StepDeposit({ order, fromCoin, toCoin, onBack, onReset }: {
     }
   }
 
-  const { address: storeAddress, network: storeNetwork, provider: storeProvider } = useWalletStore();
   // Owner-proof status is single-use signed: refresh is manual only,
   // never auto-polled and never signed on load/refresh.
   const fetchStatus = useCallback(async () => {
     if (!order.idempotency_key || !order.owner_wallet) { setStatusError(true); return; }
-    const owner = (storeAddress && /^0x[0-9a-fA-F]{40}$/.test(storeAddress)) ? storeAddress : order.owner_wallet;
+    // FE-R07: only the connected owner wallet may refresh/fund.
+    const owner = (storeAddress && /^0x[0-9a-fA-F]{40}$/.test(storeAddress)) ? storeAddress : null;
+    if (!owner || owner.toLowerCase() !== order.owner_wallet.toLowerCase()) {
+      setFreshStatus(null); setStatusError(true); return;
+    }
     try {
       const authHeaders = await walletRequestAuthHeaders({
         address: owner,
@@ -1599,6 +1651,7 @@ function StepDeposit({ order, fromCoin, toCoin, onBack, onReset }: {
       );
       const d = await r.json().catch(() => ({}));
       if (r.ok && d.transaction_id) {
+        setFreshStatus(d);
         setStatus({ transaction_id: d.transaction_id, status: d.status ?? d.intent_state ?? "wait" });
         setStatusError(false);
       } else {
@@ -1607,11 +1660,18 @@ function StepDeposit({ order, fromCoin, toCoin, onBack, onReset }: {
     } catch { setStatusError(true); }
   }, [order.idempotency_key, order.owner_wallet, order.transaction_id, storeAddress, storeNetwork, storeProvider]);
 
+  const prevConnectedOwnerRef = useRef(connectedOwner?.toLowerCase() ?? "");
+  useEffect(() => {
+    const current = connectedOwner?.toLowerCase() ?? "";
+    if (prevConnectedOwnerRef.current && prevConnectedOwnerRef.current !== current) {
+      setFreshStatus(null);
+      setStatus(null);
+    }
+    prevConnectedOwnerRef.current = current;
+  }, [connectedOwner]);
+
   const currentStatus = status?.status ?? order.status ?? "wait";
   const isDone = DONE_STATUSES.has(currentStatus);
-
-  // Construct QR value — use address:amount format for wallets that support it
-  const qrValue = order.deposit;
 
   return (
     <div className="flex flex-col gap-4">
@@ -1693,11 +1753,13 @@ function StepDeposit({ order, fromCoin, toCoin, onBack, onReset }: {
               <span className="text-muted-foreground w-20 shrink-0">Amount</span>
               <span className="text-foreground">{order.deposit_amount} {order.coin_from}</span>
             </div>
-            <div className="flex items-center gap-2">
-              <span className="text-muted-foreground w-20 shrink-0">Deposit to</span>
-              <span className="text-foreground break-all">{order.deposit}</span>
-              <CopyButton text={order.deposit} />
-            </div>
+            {fundingAllowed && (
+              <div className="flex items-center gap-2">
+                <span className="text-muted-foreground w-20 shrink-0">Deposit to</span>
+                <span className="text-foreground break-all">{fundingDecision.deposit}</span>
+                <CopyButton text={fundingDecision.deposit!} />
+              </div>
+            )}
           </div>
           <div className="flex flex-wrap gap-2 pt-1">
             <a href="mailto:support@orahdex.com"
@@ -1708,31 +1770,37 @@ function StepDeposit({ order, fromCoin, toCoin, onBack, onReset }: {
         </div>
       )}
 
-      {/* Deposit address */}
-      <div className="space-y-2">
-        <p className="text-sm font-semibold text-foreground">Deposit address for {fromCoin.symbol}</p>
-        <div className="rounded-xl bg-muted/40 border border-border/40 px-4 py-3 flex items-center gap-2">
-          <CoinLogo symbol={fromCoin.symbol} size={20} />
-          <p className="flex-1 min-w-0 text-sm text-foreground/80 font-mono break-all">{order.deposit}</p>
-          <CopyButton text={order.deposit} />
-        </div>
-        {order.deposit_extra_id && (
-          <div className="rounded-xl bg-yellow-500/10 border border-yellow-500/30 px-4 py-3 flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-yellow-400 shrink-0" />
-            <div className="flex-1 min-w-0">
-              <p className="text-xs text-yellow-300 font-semibold">Memo / Tag required</p>
-              <p className="text-sm font-mono text-yellow-200">{order.deposit_extra_id}</p>
+      {/* Deposit address — FE-R07: only on fresh owner/status/expiry evidence */}
+      {fundingAllowed ? (
+        <>
+          <div className="space-y-2">
+            <p className="text-sm font-semibold text-foreground">Deposit address for {fromCoin.symbol}</p>
+            <div className="rounded-xl bg-muted/40 border border-border/40 px-4 py-3 flex items-center gap-2">
+              <CoinLogo symbol={fromCoin.symbol} size={20} />
+              <p className="flex-1 min-w-0 text-sm text-foreground/80 font-mono break-all">{fundingDecision.deposit}</p>
+              <CopyButton text={fundingDecision.deposit!} />
             </div>
-            <CopyButton text={order.deposit_extra_id} />
+            {fundingDecision.depositExtraId && (
+              <div className="rounded-xl bg-yellow-500/10 border border-yellow-500/30 px-4 py-3 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-yellow-400 shrink-0" />
+                <div className="flex-1 min-w-0">
+                  <p className="text-xs text-yellow-300 font-semibold">Memo / Tag required</p>
+                  <p className="text-sm font-mono text-yellow-200">{fundingDecision.depositExtraId}</p>
+                </div>
+                <CopyButton text={fundingDecision.depositExtraId} />
+              </div>
+            )}
           </div>
-        )}
-      </div>
-
-      {/* QR code */}
-      <div className="rounded-2xl bg-white p-4 flex flex-col items-center gap-2">
-        <QRCodeSVG value={qrValue} size={188} bgColor="#ffffff" fgColor="#000000" />
-        <p className="text-[10px] text-black/40 font-mono truncate max-w-full">{shortAddr(order.deposit)}</p>
-      </div>
+          <div className="rounded-2xl bg-white p-4 flex flex-col items-center gap-2">
+            <QRCodeSVG value={fundingDecision.deposit!} size={188} bgColor="#ffffff" fgColor="#000000" />
+            <p className="text-[10px] text-black/40 font-mono truncate max-w-full">{shortAddr(fundingDecision.deposit!)}</p>
+          </div>
+        </>
+      ) : (
+        <div className="rounded-xl border border-yellow-500/30 bg-yellow-500/5 p-3">
+          <p className="text-xs text-yellow-200">{fundingDecision.reason}</p>
+        </div>
+      )}
 
       {/* Send from Wallet — only shown when wallet is connected + EVM chain detected */}
       {canSendFromWallet && !isDone && (
@@ -1957,7 +2025,7 @@ function StepDeposit({ order, fromCoin, toCoin, onBack, onReset }: {
       {walletSendTokenMissing && !isDone && (
         <div className="rounded-xl border border-yellow-500/30 bg-yellow-500/5 p-3">
           <p className="text-xs text-yellow-200">
-            Direct wallet send is unavailable because {fromCoin.symbol} on {fromCoin.networkName ?? fromCoin.network} has no unique contract and decimals in your wallet token list. Import the correct token first, or send manually to the deposit address above. Keep enough native coin for network fees.
+            Direct wallet send is unavailable because {fromCoin.symbol} on {fromCoin.networkName ?? fromCoin.network} has no verified chain/contract/decimals identity for provider funding. Custom or imported tokens are never substituted.
           </p>
         </div>
       )}
@@ -2037,7 +2105,7 @@ function isPending(status: string) {
 function HistoryView({ onClose }: { onClose: () => void }) {
   const [entries,      setEntries]      = useState<HistoryEntry[]>(() => loadHistory());
   const [expanded,     setExpanded]     = useState<string | null>(null);
-  const [liveStatus,   setLiveStatus]   = useState<Record<string, StatusResult>>({});
+  const [liveStatus,   setLiveStatus]   = useState<Record<string, any>>({});
   const [fetching,     setFetching]     = useState<Set<string>>(new Set());
   const [refreshedAt,  setRefreshedAt]  = useState<Record<string, number>>({});
   const [confirmClear, setConfirmClear] = useState(false);
@@ -2050,6 +2118,15 @@ function HistoryView({ onClose }: { onClose: () => void }) {
   liveStatusRef.current = liveStatus;
 
   const { address: storeAddress, network: storeNetwork, provider: storeProvider } = useWalletStore();
+  // FE-R07: wallet switch invalidates all fresh deposit evidence.
+  const prevHistoryOwnerRef = useRef(storeAddress?.toLowerCase() ?? "");
+  useEffect(() => {
+    const current = storeAddress?.toLowerCase() ?? "";
+    if (prevHistoryOwnerRef.current && prevHistoryOwnerRef.current !== current) {
+      setLiveStatus({});
+    }
+    prevHistoryOwnerRef.current = current;
+  }, [storeAddress]);
   // Manual sign-to-refresh only: status proof is single-use, so history
   // never auto-polls (that would prompt a signature every poll) and
   // legacy entries without idempotency/owner cannot be refreshed.
@@ -2060,7 +2137,8 @@ function HistoryView({ onClose }: { onClose: () => void }) {
     inFlightRef.current.add(id);
     setFetching(prev => new Set(prev).add(id));
     try {
-      const owner = (storeAddress && /^0x[0-9a-fA-F]{40}$/.test(storeAddress)) ? storeAddress : entry.owner_wallet;
+      const owner = (storeAddress && /^0x[0-9a-fA-F]{40}$/.test(storeAddress)) ? storeAddress : null;
+      if (!owner || owner.toLowerCase() !== entry.owner_wallet.toLowerCase()) throw new Error("owner mismatch");
       const authHeaders = await walletRequestAuthHeaders({
         address: owner,
         network: storeNetwork ?? "evm",
@@ -2076,7 +2154,7 @@ function HistoryView({ onClose }: { onClose: () => void }) {
       const d = await r.json().catch(() => ({}));
       if (r.ok && d.transaction_id) {
         const status = d.status ?? d.intent_state ?? entry.status;
-        setLiveStatus(prev => ({ ...prev, [id]: { transaction_id: id, status } }));
+        setLiveStatus(prev => ({ ...prev, [id]: { ...d, status } }));
         setRefreshedAt(prev => ({ ...prev, [id]: Date.now() }));
         setEntries(prev => {
           const updated = prev.map(e => e.transaction_id === id ? { ...e, status } : e);
@@ -2211,25 +2289,33 @@ function HistoryView({ onClose }: { onClose: () => void }) {
                     : "Status not refreshed this session — shown status may be stale. Refresh is manual sign-to-refresh only; no live polling."}
                 </p>
 
-                {/* Deposit address */}
-                <div className="space-y-1">
-                  <p className="text-xs text-muted-foreground">Deposit address ({entry.coin_from})</p>
-                  <div className="rounded-xl bg-background border border-border/40 px-3 py-2.5 flex items-center gap-2">
-                    <CoinLogo symbol={entry.coin_from} size={16} />
-                    <p className="flex-1 min-w-0 text-xs text-foreground/80 font-mono break-all">{entry.deposit}</p>
-                    <CopyButton text={entry.deposit} />
-                  </div>
-                  {entry.deposit_extra_id && (
-                    <div className="rounded-xl bg-yellow-500/10 border border-yellow-500/20 px-3 py-2 flex items-center gap-2">
-                      <AlertTriangle className="w-3.5 h-3.5 text-yellow-400 shrink-0" />
-                      <div className="flex-1 min-w-0">
-                        <p className="text-[10px] text-yellow-300 font-semibold">Memo / Tag</p>
-                        <p className="text-xs font-mono text-yellow-200">{entry.deposit_extra_id}</p>
+
+                {/* Deposit address — FE-R07 fresh owner/status/expiry only */}
+                {(() => {
+                  const decision = evaluateHistoricalProviderSwapDeposit(entry, live, storeAddress);
+                  return decision.allowed ? (
+                    <div className="space-y-1">
+                      <p className="text-xs text-muted-foreground">Deposit address ({entry.coin_from})</p>
+                      <div className="rounded-xl bg-background border border-border/40 px-3 py-2.5 flex items-center gap-2">
+                        <CoinLogo symbol={entry.coin_from} size={16} />
+                        <p className="flex-1 min-w-0 text-xs text-foreground/80 font-mono break-all">{decision.deposit}</p>
+                        <CopyButton text={decision.deposit!} />
                       </div>
-                      <CopyButton text={entry.deposit_extra_id} />
+                      {decision.depositExtraId && (
+                        <div className="rounded-xl bg-yellow-500/10 border border-yellow-500/20 px-3 py-2 flex items-center gap-2">
+                          <AlertTriangle className="w-3.5 h-3.5 text-yellow-400 shrink-0" />
+                          <div className="flex-1 min-w-0">
+                            <p className="text-[10px] text-yellow-300 font-semibold">Memo / Tag</p>
+                            <p className="text-xs font-mono text-yellow-200">{decision.depositExtraId}</p>
+                          </div>
+                          <CopyButton text={decision.depositExtraId} />
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
+                  ) : (
+                    <p className="text-[11px] text-yellow-200">{decision.reason}</p>
+                  );
+                })()}
 
                 {/* TX hashes */}
                 {live?.hash_in && (
@@ -2408,7 +2494,10 @@ export function LetsExchangePanel({
       if (restored?.state === "submitted-unknown") {
         setCreateError(PROVIDER_SWAP_UNKNOWN_OUTCOME_MESSAGE);
       }
-    } catch { /* storage unavailable */ }
+    } catch {
+      // FE-R06: corrupted/unavailable recovery storage fails closed.
+      setCreateError("Provider swap recovery storage is unavailable or corrupted. Nothing was signed or submitted.");
+    }
   }, []);
 
   // FE-08: a wallet switch invalidates in-memory confirmation state.
@@ -2425,7 +2514,7 @@ export function LetsExchangePanel({
     prevOwnerRef.current = ownerIdentity;
   }, [ownerIdentity]);
 
-  const handleAddressContinue = async (address: string, extraId: string, refund?: string) => {
+  const handleAddressContinue = async (address: string, extraId: string, refund?: string, minReceivedInput?: string) => {
     if (createInFlightRef.current) return;
     createInFlightRef.current = true;
     let submitted = false;
@@ -2433,6 +2522,10 @@ export function LetsExchangePanel({
     let idempotencyKey = "";
     try {
       if (!fromCoin || !toCoin) return;
+      if (!swapQuoteEligibility(fromCoin, toCoin).quotable) {
+        setCreateError("This pair has no verified provider route. No order was created.");
+        return;
+      }
       const ownerWallet = (storeAddress && /^0x[0-9a-fA-F]{40}$/.test(storeAddress))
         ? storeAddress
         : (walletAddress && /^0x[0-9a-fA-F]{40}$/.test(walletAddress) ? walletAddress : null);
@@ -2458,17 +2551,27 @@ export function LetsExchangePanel({
       }
       setCreating(true); setCreateError(null);
 
-      // FE-04: venue from the estimate's best/executable venue when it
-      // is an executable provider venue, else the simpleswap default.
-      // minReceived only from an explicit estimate floor — estimate
-      // min_amount is the deposit minimum, not a receive floor.
       // FE-R05: quote-only venue never silently substitutes another venue.
       const venue = providerSwapExecutableVenue(estimate?.best_venue);
       if (!venue) {
         setCreateError("Selected venue is quote-only and cannot execute this swap. Choose an executable venue quote and review it before continuing. No order was created.");
         return;
       }
-      const minReceived = String(estimate?.min_received ?? estimate?.minReceived ?? "");
+      // PS-R10: explicit user-entered floor only; estimate floors and
+      // server-derived defaults are never substituted.
+      const minReceived = String(minReceivedInput ?? "").trim();
+      if (!(Number(minReceived) > 0) || !Number.isFinite(Number(minReceived))) {
+        setCreateError("Enter the minimum amount you will accept. No order was created.");
+        return;
+      }
+      // PS-R07: exact verified asset identities; fake/custom/Reown
+      // contract, chain or decimals substitution fails closed pre-sign.
+      const assetFrom = providerSwapCoinAssetIdentity(venue, fromCoin);
+      const assetTo = providerSwapCoinAssetIdentity(venue, toCoin);
+      if (!assetFrom || !assetTo) {
+        setCreateError("This coin's chain/contract/decimals do not match a verified provider asset. No order was created.");
+        return;
+      }
       const inputBase = {
         ownerWallet,
         coinFrom: fromCoin.symbol,
@@ -2480,6 +2583,8 @@ export function LetsExchangePanel({
         refundAddress: refund.trim(),
         venue,
         minReceived,
+        assetFrom,
+        assetTo,
       };
 
       // FE-07: readiness before signing. Fail closed: zero signature,
@@ -2520,12 +2625,17 @@ export function LetsExchangePanel({
       const d = await r.json().catch(() => ({}));
       if (!r.ok) {
         if (classifyProviderSwapCreateOutcome(r.status, d) === "definite-rejection") {
-          // Provably no order: clear so a corrected retry mints fresh.
-          clearProviderSwapIdempotency(localStorage, fingerprint, idempotencyKey);
-          idempotencyRef.current = null;
-          setCreateError(providerSwapErrorMessage(r.status, d));
+          // FE-R06: clear only on journal definite terminal state. A
+          // storage failure keeps the key (unknown), never mints fresh.
+          try {
+            clearProviderSwapIdempotency(localStorage, fingerprint, idempotencyKey);
+            idempotencyRef.current = null;
+            setCreateError(providerSwapErrorMessage(r.status, d));
+          } catch {
+            setCreateError(PROVIDER_SWAP_UNKNOWN_OUTCOME_MESSAGE);
+          }
         } else {
-          markProviderSwapIdempotency(localStorage, fingerprint, idempotencyKey, "submitted-unknown");
+          try { markProviderSwapIdempotency(localStorage, fingerprint, idempotencyKey, "submitted-unknown"); } catch { /* key kept in memory; outcome still unknown */ }
           setCreateError(PROVIDER_SWAP_UNKNOWN_OUTCOME_MESSAGE);
         }
         return;
@@ -2534,15 +2644,16 @@ export function LetsExchangePanel({
       // deposit address/QR. Invalid: preserve the key for recovery.
       const validation = validateProviderSwapCreatedResponse(input, d);
       if (!validation.ok) {
-        markProviderSwapIdempotency(localStorage, fingerprint, idempotencyKey, "submitted-unknown");
+        try { markProviderSwapIdempotency(localStorage, fingerprint, idempotencyKey, "submitted-unknown"); } catch { /* preserve in memory */ }
         setCreateError(validation.error);
         return;
       }
-      markProviderSwapIdempotency(localStorage, fingerprint, idempotencyKey, "resolved");
+      try { markProviderSwapIdempotency(localStorage, fingerprint, idempotencyKey, "resolved"); } catch { /* created order still shown; key retained */ }
       const newOrder = {
         ...(d as OrderResult),
         idempotency_key: input.idempotencyKey,
         owner_wallet: ownerWallet.toLowerCase(),
+        checked_at: Date.now(),
       };
       addHistoryEntry(newOrder);
       setOrder(newOrder);
@@ -2557,7 +2668,7 @@ export function LetsExchangePanel({
     } catch (err: any) {
       if (submitted && fingerprint && idempotencyKey) {
         // Network error/timeout after submit: outcome unknown, key kept.
-        markProviderSwapIdempotency(localStorage, fingerprint, idempotencyKey, "submitted-unknown");
+        try { markProviderSwapIdempotency(localStorage, fingerprint, idempotencyKey, "submitted-unknown"); } catch { /* preserve in memory */ }
         setCreateError(PROVIDER_SWAP_UNKNOWN_OUTCOME_MESSAGE);
       } else {
         setCreateError(err?.message ?? "Could not create the swap. No order was created.");
@@ -2628,7 +2739,7 @@ export function LetsExchangePanel({
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{executionReady
                 ? "Provider swap execution is enabled for allowlisted routes only; readiness is rechecked before any signature. "
-                : "Provider swap execution is gated OFF — quote comparison only; no signature and no deposit address while disabled. "} A8 is not provider-listed, so ETH ⇄ A8 has no provider liquidity here — use the Trade tab A8/ETH orderbook (pilot restrictions apply). LetsExchange ceased operations on 1 Oct 2026 and is closed — not a live venue. Existing-order status remains available via sign-to-refresh. {PROVIDER_SWAP_DISCLOSURE}</span>
+                : "Provider swap execution is gated OFF — quote comparison only; no signature and no deposit address while disabled. "} Reown swap token pairs are listed here by chain + contract for search and balance checks; Reown-listed tokens are unverified and get no quote until a verified provider route binds that exact contract. A8 is not provider-listed, so ETH ⇄ A8 has no provider liquidity here — use the Trade tab A8/ETH orderbook (pilot restrictions apply). LetsExchange ceased operations on 1 Oct 2026 and is closed — not a live venue. Existing-order status remains available via sign-to-refresh. {PROVIDER_SWAP_DISCLOSURE}</span>
             </div>
             {createError && (
               <div className="mb-4 rounded-xl bg-red-500/10 border border-red-500/30 p-3 text-xs text-red-400 flex items-start gap-2">

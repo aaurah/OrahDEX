@@ -1,14 +1,21 @@
 /**
- * useLetsExchangeCoins — singleton hook that loads the LetsExchange coin list once.
- *
- * Returns the full list of supported coins and a helper to look up a coin by symbol,
- * finding the best/primary network for it (used for rate lookups).
+ * useLetsExchangeCoins — singleton hook that loads the canonical catalog
+ * once (FE-R08: LetsExchange closed and its currencies endpoint returns
+ * 410, so the frontend must not depend on it; SimpleSwap catalog carries
+ * canonical assetId = provider ticker + network + contract).
+ * Export name kept for call-site compatibility.
  */
 
 import { useState, useEffect, useCallback } from "react";
 import { API_BASE } from "@/lib/api";
 
 export interface LeCoin {
+  assetId?: string;
+  providerTicker?: string;
+  contractAddress?: string | null;
+  identityStatus?: string;
+  settlementVerified?: boolean;
+  provider?: string;
   symbol: string;
   name: string;
   network: string | null;
@@ -45,7 +52,7 @@ function bestNetwork(symbol: string, candidates: LeCoin[]): LeCoin | null {
 }
 
 async function fetchCoins(): Promise<LeCoin[]> {
-  const r = await fetch(`${API_BASE}/letsexchange/currencies`);
+  const r = await fetch(`${API_BASE}/simpleswap/currencies`);
   if (!r.ok) return [];
   const d = await r.json();
   return Array.isArray(d) ? d : [];
@@ -95,13 +102,18 @@ export function useLetsExchangeCoins() {
     return bestNetwork(symbol.toUpperCase(), candidates);
   }, [coins]);
 
-  /** Check if a symbol is supported by LetsExchange. */
+  /** Exact canonical-asset lookup; same-symbol assets stay distinct. */
+  const getCoinByAssetId = useCallback((assetId: string): LeCoin | null => {
+    return coins.find(c => c.assetId === assetId) ?? null;
+  }, [coins]);
+
+  /** Check if a symbol is present in the canonical catalog. */
   const isLECoin = useCallback((symbol: string): boolean => {
     return coins.some(c => c.symbol === symbol.toUpperCase());
   }, [coins]);
 
-  /** Unique symbols supported by LE (one entry per base asset). */
   const uniqueSymbols: string[] = [...new Set(coins.map(c => c.symbol))];
+  const uniqueAssetIds: string[] = [...new Set(coins.map(c => c.assetId).filter(Boolean) as string[])];
 
-  return { coins, loading, getCoin, isLECoin, uniqueSymbols };
+  return { coins, loading, getCoin, getCoinByAssetId, isLECoin, uniqueSymbols, uniqueAssetIds };
 }

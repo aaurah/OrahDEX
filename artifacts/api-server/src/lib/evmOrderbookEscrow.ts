@@ -30,9 +30,20 @@ import {
 } from "./evmSettlementSubmission.js";
 import {
   validateSettlementBinding, assertPriorsNotUndercounted, broadcastAfterProof,
+  classifySettlementEvidence,
 } from "./escrowRelayerGuard.mjs";
 import { pool } from "@workspace/db";
 import { hasOrderbookRelayerGasReserve, checkOrderbookRelayerGasReserve } from "./evmOrderbookDiagnostics.js";
+import type { EvmReadClient } from "./publicRpc.js";
+
+/**
+ * Read-client injection (RPC-09): internal settlement callers use the
+ * settlement endpoint client (default); public-traffic discovery must
+ * pass the public-pool client so it cannot burn settlement quota.
+ * Public-pool results never populate the settlement identity/asset
+ * caches below.
+ */
+export type { EvmReadClient };
 
 const CHAIN_ID = 1;
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000" as Address;
@@ -143,7 +154,10 @@ export function publicClient() {
   });
 }
 
-export async function verifyEthereumMainnetRpc(): Promise<boolean> {
+export async function verifyEthereumMainnetRpc(client?: EvmReadClient): Promise<boolean> {
+  if (client) {
+    try { return await client.getChainId() === CHAIN_ID; } catch { return false; }
+  }
   if (mainnetRpcIdentityCache && mainnetRpcIdentityCache.expiresAt > Date.now()) {
     return mainnetRpcIdentityCache.result;
   }
@@ -215,15 +229,15 @@ export function supportsEthereumOrderbookPair(base: string, quote: string): bool
 
 const ERC20_DECIMALS_ABI = parseAbi(["function decimals() view returns (uint8)"]);
 
-export async function verifyEthereumOrderbookAsset(symbol: string): Promise<boolean> {
+export async function verifyEthereumOrderbookAsset(symbol: string, client?: EvmReadClient): Promise<boolean> {
   const normalized = symbol.trim().toUpperCase();
-  const cached = assetVerificationCache.get(normalized);
+  const cached = client ? undefined : assetVerificationCache.get(normalized);
   if (cached && cached.expiresAt > Date.now()) return cached.result;
 
   let result = false;
   try {
-    const client = publicClient();
-    if (!await verifyEthereumMainnetRpc()) {
+    const readClient: EvmReadClient = client ?? (publicClient() as unknown as EvmReadClient);
+    if (!await verifyEthereumMainnetRpc(client)) {
       result = false;
     } else if (isNativeAsset(CHAIN_ID, normalized)) {
       result = normalized === "ETH";
@@ -232,8 +246,8 @@ export async function verifyEthereumOrderbookAsset(symbol: string): Promise<bool
       if (token && token.decimals === 18) {
         const address = token.address as Address;
         const [bytecode, decimals] = await Promise.all([
-          client.getBytecode({ address }),
-          client.readContract({
+          readClient.getBytecode({ address }),
+          readClient.readContract({
             address,
             abi: ERC20_DECIMALS_ABI,
             functionName: "decimals",
@@ -246,7 +260,7 @@ export async function verifyEthereumOrderbookAsset(symbol: string): Promise<bool
     result = false;
   }
 
-  assetVerificationCache.set(normalized, {
+  if (!client) assetVerificationCache.set(normalized, {
     expiresAt: Date.now() + ASSET_VERIFICATION_TTL_MS,
     result,
   });
@@ -261,13 +275,13 @@ export async function verifyEthereumOrderbookAsset(symbol: string): Promise<bool
   return result;
 }
 
-export async function getVerifiedEthereumOrderbookAsset(symbol: string): Promise<{
+export async function getVerifiedEthereumOrderbookAsset(symbol: string, client?: EvmReadClient): Promise<{
   symbol: string;
   address: string | null;
   decimals: number;
 } | null> {
   const normalized = symbol.trim().toUpperCase();
-  if (!await verifyEthereumOrderbookAsset(normalized)) return null;
+  if (!await verifyEthereumOrderbookAsset(normalized, client)) return null;
   if (isNativeAsset(CHAIN_ID, normalized)) {
     return { symbol: normalized, address: null, decimals: 18 };
   }
@@ -303,7 +317,7 @@ function orderTerms(params: Pick<OnchainOrderLockParams, "side" | "base" | "quot
   };
 }
 
-export async function getDeployedOrderbookEscrowConfig() {
+export async function getDeployedOrderbookEscrowConfig(client?: EvmReadClient) {
   if (process.env.EVM_ORDERBOOK_ESCROW_ENABLED !== "true") {
     return { chainId: CHAIN_ID, available: false as const };
   }
@@ -312,11 +326,11 @@ export async function getDeployedOrderbookEscrowConfig() {
     return { chainId: CHAIN_ID, available: false as const };
   }
   try {
-    const client = publicClient();
+    const readClient: EvmReadClient = client ?? (publicClient() as unknown as EvmReadClient);
     const [rpcChainVerified, bytecode, feeBps] = await Promise.all([
-      verifyEthereumMainnetRpc(),
-      client.getBytecode({ address }),
-      client.readContract({
+      verifyEthereumMainnetRpc(client),
+      readClient.getBytecode({ address }),
+      readClient.readContract({
         address,
         abi: ORDERBOOK_ESCROW_ABI,
         functionName: "feeBps",
@@ -332,24 +346,24 @@ export async function getDeployedOrderbookEscrowConfig() {
     // state interface used for reconciliation. A generic escrow with feeBps()
     // alone must never appear as an orderbook settlement route.
     const [, , paused, owner] = await Promise.all([
-      client.readContract({
+      readClient.readContract({
         address,
         abi: ORDERBOOK_ESCROW_ABI,
         functionName: "orders",
         args: [ZERO_BYTES32],
       }),
-      client.readContract({
+      readClient.readContract({
         address,
         abi: ORDERBOOK_ESCROW_ABI,
         functionName: "settledFills",
         args: [ZERO_BYTES32],
       }),
-      client.readContract({
+      readClient.readContract({
         address,
         abi: ORDERBOOK_ESCROW_ABI,
         functionName: "paused",
       }),
-      client.readContract({
+      readClient.readContract({
         address,
         abi: ORDERBOOK_ESCROW_ABI,
         functionName: "owner",
@@ -361,7 +375,7 @@ export async function getDeployedOrderbookEscrowConfig() {
     if (pinnedHash && keccak256(bytecode).toLowerCase() !== pinnedHash) {
       return { chainId: CHAIN_ID, available: false as const };
     }
-    const feeRecipient = await client.readContract({
+    const feeRecipient = await readClient.readContract({
       address, abi: ORDERBOOK_ESCROW_ABI, functionName: "feeRecipient",
     }).catch(() => ZERO_ADDRESS);
     const expectedRecipient = process.env.EVM_ORDERBOOK_FEE_RECIPIENT?.trim();
@@ -383,11 +397,11 @@ export async function getDeployedOrderbookEscrowConfig() {
   }
 }
 
-export async function getEvmOrderbookEscrowConfig() {
+export async function getEvmOrderbookEscrowConfig(client?: EvmReadClient) {
   if (process.env.EVM_ORDERBOOK_MATCHING_ENABLED !== "true") {
     return { chainId: CHAIN_ID, available: false as const, relayerStatus: "not_checked" as const, reason: "matching_disabled" as const };
   }
-  const deployed = await getDeployedOrderbookEscrowConfig();
+  const deployed = await getDeployedOrderbookEscrowConfig(client);
   if (!deployed.available) {
     return { chainId: CHAIN_ID, available: false as const, relayerStatus: "not_checked" as const, reason: "escrow_not_verified" as const };
   }
@@ -423,8 +437,8 @@ export async function getEvmOrderbookEscrowConfig() {
     };
   }
   try {
-    const client = publicClient();
-    const authorised = await client.readContract({
+    const readClient: EvmReadClient = client ?? (publicClient() as unknown as EvmReadClient);
+    const authorised = await readClient.readContract({
       address: deployed.address,
       abi: ORDERBOOK_ESCROW_ABI,
       functionName: "isRelayer",
@@ -434,8 +448,8 @@ export async function getEvmOrderbookEscrowConfig() {
       return { chainId: CHAIN_ID, available: false as const, relayerStatus: "relayer_unavailable" as const, reason: "relayer_not_authorised" as const };
     }
     const relayerStatus = await checkOrderbookRelayerGasReserve(
-      () => client.getBalance({ address: account.address }),
-      () => client.getGasPrice(),
+      () => readClient.getBalance({ address: account.address }),
+      () => readClient.getGasPrice(),
     );
     if (relayerStatus === "insufficient_gas") {
       return { chainId: CHAIN_ID, available: false as const, relayerStatus, reason: "relayer_gas_low" as const };
@@ -1103,9 +1117,9 @@ async function assertAuthoritativeAggregatePriors(ctx: SettlementPolicyContext):
        COALESCE(SUM(COALESCE(total, filled_quantity * price)) FILTER (WHERE LOWER(wallet_address) = LOWER($1)), 0)::text AS buyer,
        COALESCE(SUM(COALESCE(total, filled_quantity * price)) FILTER (WHERE LOWER(wallet_address) = LOWER($2)), 0)::text AS seller,
        COALESCE(SUM(COALESCE(total, filled_quantity * price)), 0)::text AS system,
-       COUNT(*) FILTER (WHERE total IS NULL AND price IS NULL AND LOWER(wallet_address) = LOWER($1))::text AS buyer_unknown,
-       COUNT(*) FILTER (WHERE total IS NULL AND price IS NULL AND LOWER(wallet_address) = LOWER($2))::text AS seller_unknown,
-       COUNT(*) FILTER (WHERE total IS NULL AND price IS NULL)::text AS system_unknown
+               COUNT(*) FILTER (WHERE (total IS NULL AND ((filled_quantity > 0 AND (side = 'sell' OR price IS NULL)) OR status IN ('processing', 'settlement_pending')) AND (filled_quantity > 0 OR (status IN ('processing', 'settlement_pending') AND id <> $4 AND id <> $5))) AND LOWER(wallet_address) = LOWER($1))::text AS buyer_unknown,
+               COUNT(*) FILTER (WHERE (total IS NULL AND ((filled_quantity > 0 AND (side = 'sell' OR price IS NULL)) OR status IN ('processing', 'settlement_pending')) AND (filled_quantity > 0 OR (status IN ('processing', 'settlement_pending') AND id <> $4 AND id <> $5))) AND LOWER(wallet_address) = LOWER($2))::text AS seller_unknown,
+               COUNT(*) FILTER (WHERE (total IS NULL AND ((filled_quantity > 0 AND (side = 'sell' OR price IS NULL)) OR status IN ('processing', 'settlement_pending')) AND (filled_quantity > 0 OR (status IN ('processing', 'settlement_pending') AND id <> $4 AND id <> $5))))::text AS system_unknown
      FROM orders
      WHERE (filled_quantity > 0
             OR (status IN ('processing', 'settlement_pending') AND id <> $4 AND id <> $5))
@@ -1137,7 +1151,25 @@ export async function settleEvmOrderFill(params: {
   baseAmount: string | number;
   grossQuoteAmount: string | number;
   context: SettlementPolicyContext;
-}, retainProof: (txHash: Hex) => Promise<void>): Promise<{ txHash: Hex; alreadySettled: boolean; feeAmount: string }> {
+}, retainProof: (txHash: Hex) => Promise<void>): Promise<{
+  txHash: Hex; alreadySettled: boolean; feeAmount: string;
+  evidenceState: string; wasRealBroadcast: boolean;
+}> {
+  // ER-R04: every throw carries truthful broadcast evidence so callers
+  // never report a withheld/signed transaction as broadcast.
+  let evidenceStage = "not_signed";
+  let signedTxHash: Hex | undefined;
+  const fail = (error: unknown): never => {
+    const err = error instanceof Error ? error : new Error(String(error));
+    const evidence = classifySettlementEvidence(evidenceStage);
+    Object.assign(err, {
+      settlementEvidenceState: evidence.evidenceState,
+      wasRealBroadcast: evidence.wasRealBroadcast,
+      settlementTxHash: signedTxHash,
+    });
+    throw err;
+  };
+  try {
   assertSettlementPolicy(params);
   const config = await getEvmOrderbookEscrowConfig();
   if (!config.available) throw new Error("Ethereum order escrow is not available");
@@ -1172,8 +1204,10 @@ export async function settleEvmOrderFill(params: {
         existing.grossQuoteAmount !== formatUnits(grossQuoteAmount, 18)) {
       throw new Error("Settlement is awaiting Ethereum confirmations");
     }
+    evidenceStage = "confirmed"; signedTxHash = existing.txHash;
     await retainProof(existing.txHash);
-    return { txHash: existing.txHash, alreadySettled: true, feeAmount: existing.feeAmount };
+    return { txHash: existing.txHash, alreadySettled: true, feeAmount: existing.feeAmount,
+      evidenceState: "confirmed", wasRealBroadcast: true };
   }
   const account = getRelayerAccount();
   const wallet = createWalletClient({ account, chain: mainnet, transport: http(getEthRpcUrl(), { timeout: 8_000, retryCount: 0 }) });
@@ -1182,9 +1216,18 @@ export async function settleEvmOrderFill(params: {
     await assertRelayerNonceClear({
       relayerAddress: account.address,
       chainPendingNonce: () => client.getTransactionCount({ address: account.address, blockTag: "pending" }),
-      txKnownOnChain: async (hash) => {
-        try { await client.getTransaction({ hash: hash as Hex }); return true; }
-        catch { return false; }
+      // ER-R03: finality of the journalled hash itself — a mempool
+      // sighting or advanced pending nonce never clears a row.
+      txFinality: async (hash) => {
+        try {
+          const receipt = await client.getTransactionReceipt({ hash: hash as Hex });
+          const latest = await client.getBlockNumber();
+          if (latest < receipt.blockNumber + 2n) return "confirming" as const;
+          return receipt.status === "success" ? "confirmed" as const : "reverted" as const;
+        } catch {
+          try { await client.getTransaction({ hash: hash as Hex }); return "mempool" as const; }
+          catch { return "not_found" as const; }
+        }
       },
     });
     // ER-02: bind policy context to actual on-chain makers/tokens/limits
@@ -1219,7 +1262,9 @@ export async function settleEvmOrderFill(params: {
     });
     assertSettlementPolicy(params); // before signing
     const signed = await wallet.signTransaction(request);
+    evidenceStage = "signed";
     const expectedHash = keccak256(signed);
+    signedTxHash = expectedHash;
     if (request.nonce == null) throw new Error("Settlement nonce unavailable; refusing broadcast");
     // Durable journal before proof/broadcast: a lost send response leaves
     // an unknown outcome that blocks later nonce allocation (ER-04).
@@ -1238,13 +1283,18 @@ export async function settleEvmOrderFill(params: {
       });
       if (actualHash.toLowerCase() !== expectedHash.toLowerCase()) throw new Error("Unexpected settlement transaction hash");
     } catch (error) {
-      // Proof/policy abort before send = deliberate withhold; its nonce is
-      // never silently reused. A send error stays signed_unknown.
+      // Proof/policy abort before send = deliberate withhold (ER-R04:
+      // NOT a broadcast); its nonce is never silently reused. A send
+      // error is unknown — the transaction may or may not be live.
       if (!sendInvoked) {
+        evidenceStage = "withheld";
         await markSettlementSubmission(params.settlementId, "withheld").catch(() => undefined);
+      } else {
+        evidenceStage = "unknown";
       }
       throw error;
     }
+    evidenceStage = "submitted";
     await markSettlementSubmission(params.settlementId, "submitted").catch(() => undefined);
     return expectedHash;
   });
@@ -1256,6 +1306,7 @@ export async function settleEvmOrderFill(params: {
   await markSettlementSubmission(
     params.settlementId, receipt.status === "success" ? "confirmed" : "reverted",
   ).catch(() => undefined);
+  evidenceStage = receipt.status === "success" ? "confirmed" : "reverted";
   if (receipt.status !== "success") throw new Error("Atomic order settlement transaction reverted");
   const finalized = await getConfirmedEvmOrderSettlement(params.settlementId);
   if (!finalized) throw new Error("Ethereum settlement receipt is confirmed; indexed settlement event is pending");
@@ -1263,7 +1314,11 @@ export async function settleEvmOrderFill(params: {
     txHash: finalized.txHash,
     alreadySettled: finalized.txHash.toLowerCase() !== txHash.toLowerCase(),
     feeAmount: finalized.feeAmount,
+    evidenceState: "confirmed", wasRealBroadcast: true,
   };
+  } catch (error) {
+    return fail(error);
+  }
 }
 
 export async function getConfirmedEvmOrderSettlement(settlementId: Hex): Promise<{

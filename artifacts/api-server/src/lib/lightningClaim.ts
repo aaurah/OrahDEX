@@ -6,6 +6,9 @@ type Gate = { allowed: boolean; code: string | null; error: string | null };
 type Dependencies = {
   connect(): Promise<Client>;
   gate(): Gate;
+  /** DW-R05: deposit envelope (cap + allowlist), evaluated INSIDE the
+   *  claim transaction after the invoice row lock, before crediting. */
+  envelope(wallet: string, amountBtc: string): Gate;
   credit(client: Client, address: string, amount: string): Promise<void>;
 };
 export type LightningClaimResult =
@@ -49,6 +52,14 @@ export async function claimLightningInvoice(deps: Dependencies, input: {
     }
     const sat = BigInt(input.amountSat);
     const amount = `${sat / 100000000n}.${String(sat % 100000000n).padStart(8, "0")}`;
+    // DW-R05: envelope inside the atomic claim — a cap/allowlist change
+    // after invoice creation or settlement still binds the credit.
+    const envelope = deps.envelope(input.wallet, amount);
+    if (!envelope.allowed) {
+      await client.query("ROLLBACK");
+      return { ok: false, status: 403, code: envelope.code ?? "DW_ENVELOPE_DENIED",
+        error: envelope.error ?? "Deposit exceeds the configured envelope." };
+    }
     await deps.credit(client, input.wallet, amount);
     const marked = await client.query(
       "UPDATE lightning_invoices SET status = 'credited' WHERE r_hash = $1 AND status = 'pending' RETURNING r_hash", [input.rHash],

@@ -48,24 +48,43 @@ export function nativeLogoUrl(symbol: string): string | null {
 }
 
 /* ── In-memory caches ─────────────────────────────────────────────────────── */
-/** symbol (uppercase) → best logo URL */
+/** symbol (uppercase) → best logo URL (display only) */
 const logoCache  = new Map<string, string>();
-/** symbol (uppercase) → chainId → { address, decimals } */
-const tokenMeta  = new Map<string, Record<number, { address: string; decimals: number }>>();
+/** assetId (evm:chainId:contract) → logo URL, exact identity (CT-10) */
+const logoByAssetId = new Map<string, string>();
+/** assetId → { symbol, chainId, address, decimals }; same-symbol contracts
+ *  on one chain stay distinct instead of overwriting each other. */
+const tokenMetaByAssetId = new Map<string, {
+  symbol: string; chainId: number; address: string; decimals: number;
+}>();
 
 export function getCachedLogoUrl(symbol: string): string | null {
   return nativeLogoUrl(symbol) ?? logoCache.get(symbol.toUpperCase()) ?? null;
 }
 
+export function getCachedLogoUrlForAsset(assetId: string): string | null {
+  return logoByAssetId.get(assetId) ?? null;
+}
+
 export function getCachedTokenMeta(
   symbol: string, chainId: number,
 ): { address: string; decimals: number } | null {
-  return tokenMeta.get(symbol.toUpperCase())?.[chainId] ?? null;
+  // Ambiguous same-symbol+chain contracts return null, never a guess.
+  const matches = [...tokenMetaByAssetId.values()]
+    .filter(t => t.symbol === symbol.toUpperCase() && t.chainId === chainId);
+  return matches.length === 1
+    ? { address: matches[0].address, decimals: matches[0].decimals } : null;
+}
+
+export function getCachedTokenMetaByAssetId(
+  assetId: string,
+): { symbol: string; chainId: number; address: string; decimals: number } | null {
+  return tokenMetaByAssetId.get(assetId) ?? null;
 }
 
 export function getAllCachedSymbols(): string[] {
   const set = new Set(Object.keys(NATIVE_LOGOS));
-  for (const sym of tokenMeta.keys()) set.add(sym);
+  for (const t of tokenMetaByAssetId.values()) set.add(t.symbol);
   return Array.from(set).sort();
 }
 
@@ -90,12 +109,14 @@ interface RawToken {
 function loadIntoCache(tokens: RawToken[]): void {
   for (const t of tokens) {
     const sym = t.symbol.toUpperCase();
+    // EVM contract identity is chainId + lowercase address (CT-09/10).
+    const address = t.address.toLowerCase();
+    const assetId = `evm:${t.chainId}:${address}`;
     if (t.logoUrl && !logoCache.has(sym)) logoCache.set(sym, t.logoUrl);
-    if (!tokenMeta.has(sym)) tokenMeta.set(sym, {});
-    tokenMeta.get(sym)![t.chainId] = {
-      address:  t.address.toLowerCase(),
-      decimals: t.decimals,
-    };
+    if (t.logoUrl) logoByAssetId.set(assetId, t.logoUrl);
+    tokenMetaByAssetId.set(assetId, {
+      symbol: sym, chainId: t.chainId, address, decimals: t.decimals,
+    });
   }
 }
 
