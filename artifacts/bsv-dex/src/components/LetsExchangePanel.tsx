@@ -32,6 +32,10 @@ import { useCustomTokenStore } from "@/store/useCustomTokenStore";
 import { useEvmBalances, ERC20_TOKENS } from "@/hooks/useEvmBalances";
 import { fetchErc20BalanceRaw, sendEvmTransfer, sendErc20Transfer, switchEvmNetwork, waitForEvmTransaction } from "@/lib/reown";
 import { fetchReownSwapCoins, type ReownSwapCoin } from "@/lib/reown-appkit";
+import {
+  mergeReownSwapCoins, coinSearchMatches, isSameCoinIdentity,
+  hasSymbolCollision, swapQuoteEligibility, REOWN_TOKEN_WARNING, ZERO_ADDRESS,
+} from "@/lib/reownSwapPairs.mjs";
 import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
 import {
   buildProviderSwapCreateBody, providerSwapCreateProofContext,
@@ -92,6 +96,7 @@ interface LeCoin {
   providerTicker?: string;
   tokenAddress?: string;
   tokenDecimals?: number;
+  chainId?: number;
   tokenSource?: "reown";
 }
 
@@ -245,35 +250,9 @@ async function fetchCoins(): Promise<LeCoin[]> {
 }
 
 function mergeReownCoins(base: LeCoin[], reownCoins: ReownSwapCoin[]): LeCoin[] {
-  const merged = [...base];
-  const names = new Set(base.map(coin =>
-    `${coin.symbol.toUpperCase()}::${canonicalNetworkKey(coin.network, coin.providerTicker)}::${coin.name.trim().toLowerCase()}`,
-  ));
-  const addresses = new Set(base.map(coin => coin.tokenAddress?.toLowerCase()).filter(Boolean));
-
-  for (const token of reownCoins) {
-    const nameKey = `${token.symbol.toUpperCase()}::${canonicalNetworkKey(token.network)}::${token.name.trim().toLowerCase()}`;
-    const addressKey = token.address.toLowerCase();
-    if (names.has(nameKey) || addresses.has(addressKey)) continue;
-    names.add(nameKey);
-    addresses.add(addressKey);
-    merged.push({
-      symbol: token.symbol,
-      name: token.name,
-      network: token.network,
-      networkName: token.networkName,
-      provider: undefined,
-      providerTicker: undefined,
-      image: token.logoUri,
-      hasExtraId: false,
-      minAmount: null,
-      maxAmount: null,
-      tokenAddress: token.address,
-      tokenDecimals: token.decimals,
-      tokenSource: "reown",
-    });
-  }
-  return merged;
+  // Identity is chain + contract: distinct contracts sharing a symbol
+  // stay separate warned entries, never collapsed by name/symbol.
+  return mergeReownSwapCoins(base as never[], reownCoins as never[]) as LeCoin[];
 }
 
 function loadHistory(): HistoryEntry[] {
@@ -384,7 +363,7 @@ const DONE_STATUSES = new Set(["finished", "success", "done", "failed", "error",
 // ─── CoinPicker ───────────────────────────────────────────────────────────────
 
 function CoinPicker({ coins, selected, onChange, exclude, compact, onOpen, supplementalLoading }: {
-  coins: LeCoin[]; selected: LeCoin|null; onChange: (c: LeCoin) => void; exclude?: string|null; compact?: boolean;
+  coins: LeCoin[]; selected: LeCoin|null; onChange: (c: LeCoin) => void; exclude?: LeCoin|null; compact?: boolean;
   onOpen?: () => void;
   supplementalLoading?: boolean;
 }) {
@@ -403,11 +382,10 @@ function CoinPicker({ coins, selected, onChange, exclude, compact, onOpen, suppl
 
   const filtered = useMemo(() => {
     const qq = q.toLowerCase().trim();
-    const list = exclude ? coins.filter(c => c.symbol !== exclude) : coins;
-    const matches = !qq ? list : list.filter(c =>
-      c.symbol.toLowerCase().includes(qq) || c.name.toLowerCase().includes(qq) ||
-      (c.networkName ?? "").toLowerCase().includes(qq)
-    );
+    // Exclude only the identical chain+contract asset; the same symbol
+    // on another chain/contract is a legitimate pair leg.
+    const list = exclude ? coins.filter(c => !isSameCoinIdentity(c, exclude)) : coins;
+    const matches = !qq ? list : list.filter(c => coinSearchMatches(c, qq));
     // Put a native-network entry (BTC on btc, ETH on eth) before a
     // networkless catalog fallback for the same symbol.
     return qq ? matches.sort((a, b) => {
@@ -474,7 +452,7 @@ function CoinPicker({ coins, selected, onChange, exclude, compact, onOpen, suppl
         <div className={cn("absolute z-50 top-full mt-1 w-72 bg-card border border-border/50 rounded-2xl shadow-2xl overflow-hidden flex flex-col", compact ? "right-0" : "left-0")} style={{ maxHeight: 340 }}>
           <div className="p-2.5 border-b border-border/40 flex items-center gap-2">
             <Search className="w-3.5 h-3.5 text-muted-foreground/60 shrink-0" />
-            <input ref={inputRef} placeholder={`Search ${coins.length.toLocaleString()} coins…`} value={q}
+            <input ref={inputRef} placeholder={`Search ${coins.length.toLocaleString()} coins, chain or contract…`} value={q}
               onChange={e => setQ(e.target.value)}
               className="flex-1 bg-transparent text-xs outline-none placeholder:text-muted-foreground/40 text-foreground" />
             {q && <button type="button" onClick={() => setQ("")}><X className="w-3.5 h-3.5 text-muted-foreground/60 hover:text-foreground" /></button>}
@@ -492,6 +470,12 @@ function CoinPicker({ coins, selected, onChange, exclude, compact, onOpen, suppl
                     <p className="text-sm font-semibold leading-tight text-foreground">{c.symbol}</p>
                     <p className="text-[10px] text-muted-foreground leading-tight truncate">
                       {c.name}{c.networkName ? ` · ${c.networkName}` : ""}
+                      {c.tokenAddress ? ` · ${shortAddr(c.tokenAddress)}` : ""}
+                    </p>
+                    <p className="text-[9px] leading-tight">
+                      {c.tokenSource === "reown"
+                        ? <span className="text-amber-400">Reown list · unverified{hasSymbolCollision(c, coins) ? " · same symbol as another token — check contract" : ""}</span>
+                        : <span className="text-muted-foreground/70">Provider catalog · quote comparison, execution gated</span>}
                     </p>
                   </div>
                   {isSelectedCoin(c) && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
@@ -586,9 +570,35 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
   // EVM chains, so the active wallet network should not hide its source-chain balance.
   const { balances: evmBalances, loading: evmBalancesLoading } = useEvmBalances(effectiveAddress, sourceChainId);
 
+  // Reown-listed token balance is read by exact chain + contract, never
+  // by symbol (a fake token must not inherit the real token's balance).
+  const [reownTokenBal, setReownTokenBal] = useState<number|null>(null);
+  const [reownTokenBalLoading, setReownTokenBalLoading] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    setReownTokenBal(null);
+    if (!fromCoin || fromCoin.tokenSource !== "reown" || !effectiveAddress ||
+        sourceChainId === null || !fromCoin.tokenAddress ||
+        fromCoin.tokenAddress.toLowerCase() === ZERO_ADDRESS ||
+        !Number.isInteger(fromCoin.tokenDecimals)) {
+      setReownTokenBalLoading(false);
+      return;
+    }
+    setReownTokenBalLoading(true);
+    fetchErc20BalanceRaw(effectiveAddress, fromCoin.tokenAddress, sourceChainId)
+      .then(raw => { if (!cancelled) setReownTokenBal(Number(formatUnits(raw, fromCoin.tokenDecimals!))); })
+      .catch(() => { if (!cancelled) setReownTokenBal(null); })
+      .finally(() => { if (!cancelled) setReownTokenBalLoading(false); });
+    return () => { cancelled = true; };
+  }, [fromCoin, effectiveAddress, sourceChainId]);
+
   // Resolve the available balance: native token (e.g. ETH) or ERC-20 token
   const availBal = useMemo(() => {
     if (!fromCoin || !effectiveAddress || sourceChainId === null) return null;
+    if (fromCoin.tokenSource === "reown" &&
+        fromCoin.tokenAddress?.toLowerCase() !== ZERO_ADDRESS) {
+      return reownTokenBal;
+    }
     const sym = fromCoin.symbol.toUpperCase();
     // Native + ERC-20 balances from the on-chain hook
     if (evmBalances.length > 0) {
@@ -604,7 +614,7 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
       }
     }
     return null;
-  }, [fromCoin, effectiveAddress, evmBalances, nativeBal, sourceChainId, activeWalletMatchesSource]);
+  }, [fromCoin, effectiveAddress, evmBalances, nativeBal, sourceChainId, activeWalletMatchesSource, reownTokenBal]);
 
   // Pre-select coins — use initialFrom/initialTo when provided, else BTC → BSV
   useEffect(() => {
@@ -654,11 +664,13 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
       setEstLoading(false);
       return;
     }
-    if (fromCoin.symbol === "A8" || toCoin.symbol === "A8") {
-      // A8 has no provider listing/liquidity; never fabricate a quote.
+    const eligibility = swapQuoteEligibility(fromCoin, toCoin);
+    if (!eligibility.quotable) {
+      // A8 has no provider listing; Reown-listed contracts have no
+      // verified provider route. Never price either by symbol.
       setEstimate(null);
       setEstLoading(false);
-      setEstError("No provider liquidity for A8 — use Trade tab A8/ETH");
+      setEstError(eligibility.reason);
       return;
     }
     const controller = new AbortController();
@@ -901,7 +913,7 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
           <input type="number" min="0" placeholder="0.0" value={amount}
             onChange={e => setAmount(e.target.value)}
             className="flex-1 bg-transparent text-[2.2rem] font-semibold text-foreground outline-none placeholder:text-muted-foreground/30 min-w-0 leading-none py-1" />
-          <CoinPicker compact coins={coins} selected={fromCoin} onChange={c => { setFromCoin(c); setEstimate(null); }} exclude={toCoin?.symbol} onOpen={onLoadReownCoins} supplementalLoading={reownCoinsLoading} />
+          <CoinPicker compact coins={coins} selected={fromCoin} onChange={c => { setFromCoin(c); setEstimate(null); }} exclude={toCoin} onOpen={onLoadReownCoins} supplementalLoading={reownCoinsLoading} />
         </div>
         {/* Wallet balance and spend limits */}
         {fromCoin && (
@@ -911,7 +923,7 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
               <span className={cn("text-right", availBal !== null ? "text-foreground" : "text-muted-foreground/70")}>
                 {!effectiveAddress ? "Connect wallet to view" :
                  sourceChainId === null ? `Connect a ${fromCoin.networkName ?? fromCoin.network ?? fromCoin.symbol} wallet` :
-                 evmBalancesLoading && availBal === null ? "Loading on-chain balance…" :
+                 (evmBalancesLoading || reownTokenBalLoading) && availBal === null ? "Loading on-chain balance…" :
                  availBal !== null ? `${fmtNum(availBal, 8)} ${fromCoin.symbol} · ${activeWalletMatchesSource ? "on-chain" : `switch to ${fromCoin.networkName ?? fromCoin.network ?? fromCoin.symbol} to send`}` :
                  "Balance unavailable"}
               </span>
@@ -952,6 +964,12 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
               <p className="text-[10px] text-muted-foreground/60">Leave enough {fromCoin.symbol} for the network fee when sending.</p>
             )}
           </div>
+        )}
+        {fromCoin?.tokenSource === "reown" && (
+          <p className="mt-2 text-[10px] leading-relaxed text-amber-400">
+            {REOWN_TOKEN_WARNING} Contract: <span className="font-mono">{fromCoin.tokenAddress}</span>
+            {fromCoin.chainId ? ` · chain ${fromCoin.chainId}` : ""}
+          </p>
         )}
         {/* Min/max hints */}
         {(belowMin || aboveMax) && fromCoin && (
@@ -1013,8 +1031,14 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
               <span className="text-muted-foreground/20">0.0</span>
             )}
           </div>
-          <CoinPicker compact coins={coins} selected={toCoin} onChange={c => { setToCoin(c); setEstimate(null); }} exclude={fromCoin?.symbol} onOpen={onLoadReownCoins} supplementalLoading={reownCoinsLoading} />
+          <CoinPicker compact coins={coins} selected={toCoin} onChange={c => { setToCoin(c); setEstimate(null); }} exclude={fromCoin} onOpen={onLoadReownCoins} supplementalLoading={reownCoinsLoading} />
         </div>
+        {toCoin?.tokenSource === "reown" && (
+          <p className="mt-2 text-[10px] leading-relaxed text-amber-400">
+            {REOWN_TOKEN_WARNING} Contract: <span className="font-mono">{toCoin.tokenAddress}</span>
+            {toCoin.chainId ? ` · chain ${toCoin.chainId}` : ""}
+          </p>
+        )}
         {/* Venue comparison — tap to lock a route */}
         {estimate?.venue_quotes && estimate.venue_quotes.length > 1 && fromCoin && toCoin && (() => {
           const qs = estimate.venue_quotes!;
@@ -2393,6 +2417,10 @@ export function LetsExchangePanel({
     let idempotencyKey = "";
     try {
       if (!fromCoin || !toCoin) return;
+      if (!swapQuoteEligibility(fromCoin, toCoin).quotable) {
+        setCreateError("This pair has no verified provider route. No order was created.");
+        return;
+      }
       const ownerWallet = (storeAddress && /^0x[0-9a-fA-F]{40}$/.test(storeAddress))
         ? storeAddress
         : (walletAddress && /^0x[0-9a-fA-F]{40}$/.test(walletAddress) ? walletAddress : null);
@@ -2581,7 +2609,7 @@ export function LetsExchangePanel({
           <>
             <div className="mb-4 rounded-xl bg-amber-500/10 border border-amber-500/30 p-3 text-xs text-amber-300 flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>Provider swap execution is gated OFF — quote comparison only; no signature and no deposit address while disabled. A8 is not provider-listed, so ETH ⇄ A8 has no provider liquidity here — use the Trade tab A8/ETH orderbook (pilot restrictions apply). LetsExchange ceased operations on 1 Oct 2026 and is closed — not a live venue. Existing-order status remains available via sign-to-refresh. {PROVIDER_SWAP_DISCLOSURE}</span>
+              <span>Provider swap execution is gated OFF — quote comparison only; no signature and no deposit address while disabled. Reown swap token pairs are listed here by chain + contract for search and balance checks; Reown-listed tokens are unverified and get no quote until a verified provider route binds that exact contract. A8 is not provider-listed, so ETH ⇄ A8 has no provider liquidity here — use the Trade tab A8/ETH orderbook (pilot restrictions apply). LetsExchange ceased operations on 1 Oct 2026 and is closed — not a live venue. Existing-order status remains available via sign-to-refresh. {PROVIDER_SWAP_DISCLOSURE}</span>
             </div>
             {createError && (
               <div className="mb-4 rounded-xl bg-red-500/10 border border-red-500/30 p-3 text-xs text-red-400 flex items-start gap-2">
