@@ -20,10 +20,12 @@ migrateStaleDerivedAddresses();
 const root = createRoot(document.getElementById("root")!);
 
 root.render(
-  // reconnectOnMount false: wagmi must not blindly reconnect on refresh
-  // (iOS wallet universal-link popup untapped). Valid sessions are restored
-  // silently via restoreWalletSessionSilently(), which only reconnects
-  // already-authorized connectors and never creates a pairing/deeplink.
+  // reconnectOnMount false: wagmi must not blindly reconnect on refresh —
+  // that duplicate path raced AppKit init and popped the iOS wallet
+  // universal-link prompt untapped. AppKit session persistence stays enabled
+  // (enableReconnect:false would delete the WalletConnect session on load),
+  // and restoreWalletSessionSilently() re-checks after AppKit ready, only
+  // reconnecting already-authorized connectors, never a pairing/deeplink.
   createElement(WagmiProvider, { config: wagmiAdapter.wagmiConfig, reconnectOnMount: false },
     createElement(App)
   )

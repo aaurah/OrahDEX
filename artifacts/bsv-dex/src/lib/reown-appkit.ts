@@ -1,6 +1,7 @@
 import { createAppKit } from "@reown/appkit/react";
 import { ConnectionController, StorageUtil } from "@reown/appkit-controllers";
 import { createReownConnectionFlow } from "./reownConnectionFlow";
+import { restoreWalletSession, type WalletRestoreStatus } from "./walletSessionRestore";
 import { WagmiAdapter } from "@reown/appkit-adapter-wagmi";
 import { SolanaAdapter } from "@reown/appkit-adapter-solana";
 import { BitcoinAdapter } from "@reown/appkit-adapter-bitcoin";
@@ -100,11 +101,17 @@ const appKit = createAppKit({
   // mobile browsers such as Brave, which can silently return without opening
   // the installed wallet app.
   experimental_preferUniversalLinks: true,
-  // Never restore a WalletConnect session automatically on page load/refresh:
-  // on iOS that restoration navigates via the wallet's universal link and
-  // pops "Open this page in 'Rabby Wallet'?" with no user tap. The wallet
-  // opens only from an explicit Connect/trade tap via openReownModal.
-  enableReconnect: false,
+  // Keep AppKit session persistence enabled. In @reown/appkit 1.8.x,
+  // enableReconnect:false actively disconnects and DELETES the stored
+  // WalletConnect session on every page load (unSyncExistingConnection +
+  // universalProvider.disconnect), which left the wallet disconnected after
+  // every refresh. AppKit's sync path only reads stored session accounts —
+  // it does not navigate via a wallet universal link. The iOS
+  // "Open this page in 'Rabby Wallet'?" popup came from the duplicate wagmi
+  // reconnect-on-mount path, which stays disabled (reconnectOnMount:false
+  // in production-main.tsx). The wallet app opens only from an explicit
+  // Connect/trade tap via openReownModal.
+  enableReconnect: true,
   enableWallets: true,
   themeMode: _initialThemeMode,
   themeVariables: {
@@ -481,45 +488,37 @@ export function getAppKitWagmiConfig() {
   return wagmiAdapter.wagmiConfig;
 }
 
-let _silentRestore: Promise<boolean> | undefined;
+let _silentRestore: Promise<WalletRestoreStatus> | undefined;
 
 /**
  * Restore a still-valid wallet session after refresh WITHOUT opening the
- * wallet app. AppKit's own auto-reconnect stays disabled (enableReconnect:
- * false) because on iOS it navigates via the wallet universal link and pops
- * "Open this page in 'Rabby Wallet'?" untapped.
- *
- * Silent path: ask each wagmi connector `isAuthorized()` first. Injected /
- * EIP-6963 connectors answer from already-granted accounts; the
- * WalletConnect connector answers true only when a live, unexpired session
- * with accounts already exists in storage. Only those connectors are passed
- * to wagmi `reconnect()`, so no new pairing URI is created and no deeplink /
- * universal-link navigation can occur. If nothing is authorized (expired or
- * revoked session) this returns false and the user reconnects with one
- * explicit Connect tap — connected state is never faked.
+ * wallet app. Waits for AppKit ready first (connectors register async during
+ * init), then only reconnects already-authorized connectors — no new pairing
+ * URI, no deeplink/universal-link navigation, no popup. The restored
+ * address must match the persisted address when one is known. Expired or
+ * revoked sessions report "no-session"; connected state is never faked.
+ * See walletSessionRestore.ts for the full rationale.
  */
-export function restoreWalletSessionSilently(): Promise<boolean> {
+export function restoreWalletSessionSilently(
+  expectedAddress?: string | null,
+): Promise<WalletRestoreStatus> {
   if (_silentRestore) return _silentRestore;
   _silentRestore = (async () => {
     try {
       const { getAccount, reconnect } = await import("wagmi/actions");
       const config = wagmiAdapter.wagmiConfig;
-      if (getAccount(config).isConnected) return true;
-      const authorized = [];
-      for (const connector of config.connectors) {
-        try {
-          const ok = await Promise.race([
-            connector.isAuthorized(),
-            new Promise<false>((resolve) => setTimeout(() => resolve(false), 4000)),
-          ]);
-          if (ok) authorized.push(connector);
-        } catch { /* not authorized / provider unavailable */ }
-      }
-      if (!authorized.length) return false;
-      await reconnect(config, { connectors: authorized });
-      return getAccount(config).isConnected;
+      return await restoreWalletSession({
+        ready: () => appKit.ready(),
+        getConnectedAddress: () => {
+          const account = getAccount(config);
+          return account.isConnected ? account.address : null;
+        },
+        connectors: () => config.connectors,
+        reconnect: (connectors) => reconnect(config, { connectors }),
+        expectedAddress: expectedAddress ?? null,
+      });
     } catch {
-      return false;
+      return "unavailable" as const;
     } finally {
       // Allow a later explicit retry (e.g. after Connect) to re-check.
       setTimeout(() => { _silentRestore = undefined; }, 0);
