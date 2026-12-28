@@ -45,4 +45,7 @@ test("frontend provider execution is disabled while quotes/status remain", async
   assert.match(panel, /Provider execution disabled — estimates only/);
   assert.match(panel, /existing-order status remain available/);
   assert.match(external, /PROVIDER_SWAP_EXECUTION_DISABLED/);
+  assert.match(swap, /custodial third-party exchanges/);
+  assert.match(swap, /A8 is not provider-supported/);
+  assert.doesNotMatch(swap, /"1INCH","AAVE"/);
 });
