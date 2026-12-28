@@ -48,6 +48,7 @@ import {
 import { useWalletOrderPages } from "@/hooks/useWalletOrderPages";
 import { WalletOrdersSummary } from "@/components/WalletOrdersSummary";
 import { isActiveOrder } from "@/lib/walletOrderPages";
+import { buildRecoveryActivation, isRecoveryQuarantined } from "@/lib/recoveryOrderActions";
 import { getViemAccountForAddress } from "@/lib/walletSigner";
 import { buildOrderIntentMessage, buildOrderActionMessage, signWalletMessage } from "@/lib/tradeAuth";
 import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
@@ -681,6 +682,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
     } finally { setSyncingCancellationId(null); }
   };
   const [recoveringEvmOrders, setRecoveringEvmOrders] = useState(false);
+  const [activatingId, setActivatingId] = useState<string | null>(null);
   const getOrderWalletAddress = (order: any) => (
     String(order?.walletAddress || order?.ownerWalletAddress || "")
   );
@@ -845,6 +847,38 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       });
     } finally {
       setRecoveringEvmOrders(false);
+    }
+  };
+
+  // Explicit tap only: signed activation promotes a quarantined recovered
+  // order into the book. Never called on load/refresh/poll.
+  const handleActivateRecoveredOrder = async (order: any) => {
+    const walletAddress = getOrderWalletAddress(order);
+    const activation = buildRecoveryActivation(order, walletAddress);
+    if (!activation || activatingId) {
+      if (!activation) toast({ title: "Cannot activate", description: "Recovered order details are missing. Rescan Ethereum escrow and try again.", variant: "destructive" });
+      return;
+    }
+    setActivatingId(String(order.id));
+    try {
+      const proof = await walletRequestAuthHeaders({ address: walletAddress, network: "evm", provider: provider ?? undefined,
+        resource: "financial-action", method: "POST", context: activation.context });
+      const response = await fetch(`${API_BASE}/orders/recover-evm`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...proof },
+        body: JSON.stringify(activation.body),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || result?.activated !== true) throw new Error(result?.error ?? "Activation was not confirmed. The order stays quarantined; funds remain in escrow.");
+      await Promise.all([
+        orderPages.refetch(),
+        queryClient.invalidateQueries({ queryKey: ["orderbook", symbol] }),
+      ]);
+      toast({ title: "Recovered order activated", description: "Your escrow order is now open in the order book and can match." });
+    } catch (error: any) {
+      toast({ title: "Activation failed", description: String(error?.message ?? "Could not activate recovered order."), variant: "destructive" });
+    } finally {
+      setActivatingId(null);
     }
   };
 
@@ -2758,7 +2792,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                               "w-16 text-right text-[10px] font-semibold",
                               o.status === "filled" ? "text-primary" : "text-muted-foreground/60"
                             )}>
-                              {o.status.charAt(0).toUpperCase() + o.status.slice(1)}
+                              {o.status === "recovery_quarantined" ? "Quarantined" : o.status.charAt(0).toUpperCase() + o.status.slice(1)}
                             </span>
                           )}
                         </div>
@@ -2784,6 +2818,30 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                             </a>
                           )}
                         </div>
+                        {isRecoveryQuarantined(o) && (
+                          <div className="mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5">
+                            <p className="text-[10px] font-semibold text-amber-300">Recovered escrow order — quarantined</p>
+                            <p className="mt-0.5 text-[10px] text-muted-foreground">Funds are locked in Ethereum escrow. Activate to open it in the book (one sign prompt), or cancel for a full refund to your wallet (one wallet transaction).</p>
+                            <div className="mt-2 flex gap-2">
+                              <button
+                                type="button"
+                                onClick={() => void handleActivateRecoveredOrder(o)}
+                                disabled={!!activatingId || cancelMutation.isPending || !!syncingCancellationId}
+                                className="rounded-lg border border-emerald-500/50 px-3 py-1.5 text-[11px] font-bold text-emerald-300 disabled:opacity-40"
+                              >
+                                {activatingId === String(o.id) ? "Activating…" : "Activate"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleCancelOrder(o)}
+                                disabled={!!activatingId || cancelMutation.isPending || !!syncingCancellationId}
+                                className="rounded-lg border border-red-500/40 px-3 py-1.5 text-[11px] font-bold text-red-400 disabled:opacity-40"
+                              >
+                                {cancellingId === String(o.id) ? "Cancelling…" : "Cancel / refund"}
+                              </button>
+                            </div>
+                          </div>
+                        )}
                         {o.status === "cancelled" &&
                           !o.txid &&
                           String(o.fundingRef ?? "").startsWith("evm-order:1:") && (
