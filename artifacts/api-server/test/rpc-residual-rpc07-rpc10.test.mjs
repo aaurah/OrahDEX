@@ -459,12 +459,13 @@ test("RPC-09 cascadeHttp shares attestation, circuits and size bound", async () 
   void cascadeRpc;
 });
 
-test("CodeQL endpoint key: keyed HMAC, rotation re-probes, key material never stored", async () => {
-  // Source guard: no unsalted fast hash of endpoint identity remains.
+test("CodeQL endpoint key: opaque ID, rotation re-probes, key material never stored", async () => {
+  // Source guard: endpoint identity (may embed an API key) is never
+  // hashed at all — no fast hash, no HMAC sink for CodeQL to flag.
   const source = read("../src/lib/rpcCascade.mjs");
   assert.equal(source.includes("createHash"), false);
-  assert.match(source, /createHmac\("sha256", endpointKeySecret\)/);
-  assert.match(source, /randomBytes\(32\)/);
+  assert.equal(source.includes("createHmac"), false);
+  assert.match(source, /endpointIds\.get\(identity\)/);
 
   let probes = 0;
   const events = [];
@@ -495,12 +496,12 @@ test("CodeQL endpoint key: keyed HMAC, rotation re-probes, key material never st
   await cascadeRpc("1", providerB, req("eth_blockNumber"), { expectedChainId: 1 });
   assert.equal(probes, 2);
 
-  // Stored keys are full-length HMAC digests and contain neither the
+  // Stored keys are opaque sequential IDs and contain neither the
   // endpoint host nor the embedded key material; events stay log-safe.
   const stored = [...attestedUntil.keys(), ...quarantined];
   assert.equal(stored.length, 2);
   for (const key of stored) {
-    assert.match(key, /^1:alchemy:[0-9a-f]{64}$/);
+    assert.match(key, /^1:alchemy:\d+$/);
     assert.equal(key.includes(secretA), false);
     assert.equal(key.includes(secretB), false);
     assert.equal(key.includes("eth.example"), false);

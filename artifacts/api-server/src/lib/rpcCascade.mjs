@@ -15,8 +15,8 @@
  * the limit is exceeded; the body is never buffered whole and only
  * then checked.
  *
- * Residual RPC-10: chain attestation is endpoint-specific (keyed by a
- * per-process HMAC of the exact endpoint URL, not just provider name), expires
+ * Residual RPC-10: chain attestation is endpoint-specific (keyed by an
+ * opaque in-memory ID for the exact endpoint URL, not just provider name), expires
  * after a bounded TTL and is re-probed, parses the identity result
  * strictly (canonical quantity / exact genesis hash, matching JSON-RPC
  * id, no error object, HTTP 200), and distinguishes transient failure
@@ -27,7 +27,6 @@
  * Solana providers are attested by mainnet genesis hash the same way.
  */
 
-import { createHmac, randomBytes } from "node:crypto";
 
 export const RPC_PROVIDER_TIMEOUT_MS = 3_000;
 export const RPC_RATE_LIMIT_COOLDOWN_MS = 60_000;
@@ -303,20 +302,35 @@ export function createRpcCascade({
   const quarantined = new Set();
   let inFlight = 0;
 
-  // Endpoint-specific attestation key: scope + provider name + a keyed
-  // HMAC of the exact endpoint identity. The HMAC key is random per
-  // cascade instance and never leaves this process, so the stored key
-  // cannot be brute-forced back to an endpoint URL that embeds an API
-  // key (CodeQL js/insufficient-password-hash on the previous unsalted,
-  // truncated SHA-256). Rotating the URL (or pointing the same provider
-  // name at a different endpoint) invalidates prior attestation and
-  // quarantine; the URL itself is never stored in a loggable form.
-  const endpointKeySecret = randomBytes(32);
+  // Endpoint-specific attestation key: scope + provider name + an opaque
+  // sequential ID assigned per exact endpoint identity. The endpoint URL
+  // may embed an API key, so it is never hashed (CodeQL
+  // js/insufficient-password-hash flags any fast hash/HMAC of it), logged
+  // or returned — the identity string lives only as an in-process Map
+  // key, alongside the provider config that already holds it. Rotating
+  // the URL (or pointing the same provider name at a different endpoint)
+  // gets a fresh ID, invalidating prior attestation and quarantine. The
+  // ID table is bounded: provider URLs come from operator config and the
+  // hardcoded pool, and if it ever grows past the bound all attestation
+  // state resets fail-safe (everything re-probes) rather than retaining
+  // unbounded endpoint identities.
+  const endpointIds = new Map(); // endpoint identity -> opaque id
+  let nextEndpointId = 1;
   function endpointKey(scope, provider) {
-    const digest = createHmac("sha256", endpointKeySecret)
-      .update(endpointIdentity(provider.url))
-      .digest("hex");
-    return `${scope}:${provider.name}:${digest}`;
+    const identity = endpointIdentity(provider.url);
+    let id = endpointIds.get(identity);
+    if (id === undefined) {
+      if (endpointIds.size >= 512) {
+        endpointIds.clear();
+        attestedUntil.clear();
+        quarantinedUntil.clear();
+        quarantined.clear();
+        attestationInFlight.clear();
+      }
+      id = nextEndpointId++;
+      endpointIds.set(identity, id);
+    }
+    return `${scope}:${provider.name}:${id}`;
   }
 
   function timedFetch(url, init, budgetMs) {
