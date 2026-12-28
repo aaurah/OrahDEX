@@ -1081,6 +1081,7 @@ router.post("/provider-swap/exchange", async (req, res) => {
     const amountUsd = usdPrice > 0 && amount > 0 ? amount * usdPrice : NaN;
     const result = await executeProviderSwapIntent({
       gate: providerDecision,
+      gateProvider: () => providerSwapExecutionDecision(process.env),
       store: providerSwapJournalStore,
       adapters: providerSwapAdapters,
       quoteProvider: (v: Record<string, unknown>) => quoteProviderForSwap(v as never),

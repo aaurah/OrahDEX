@@ -852,8 +852,8 @@ export function P2P() {
 
 function LegacyP2P() {
   useSEO({
-    title: "P2P Trading — Buy & Sell Crypto Peer-to-Peer",
-    description: "Buy and sell Bitcoin, Ethereum, BSV and more with 0 fees on OrahDEX P2P. Escrow-secured trades, 100+ payment methods, global merchants.",
+    title: "P2P Trading Unavailable",
+    description: "OrahDEX P2P posting and fills are disabled. Historical intent records do not establish escrow funding or completed settlement.",
     keywords: "P2P crypto, peer to peer bitcoin, buy BTC, sell ETH, crypto OTC, escrow trading, zero fee P2P, OrahDEX P2P",
     url: "/p2p",
     jsonLd: {

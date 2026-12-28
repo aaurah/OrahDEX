@@ -39,6 +39,7 @@ import { isVerifiedPairSupported } from "@/lib/pairNetwork";
 import { getEthereumOrderbookBlockerMessage, useTradingReadiness } from "@/hooks/useTradingReadiness";
 import { getCloudflareOrderbookBlockerMessage } from "@/lib/ethereumOrderbookReadiness";
 import { formatExactOrderAmount, isPositiveOrderAmount, subtractExactOrderAmounts } from "@/lib/orderAmountDisplay";
+import { trackEvent } from "@/lib/analytics";
 
 type BottomTab = "open" | "history" | "trades" | "liquidity";
 // Markets-style category tabs — same structure as the Markets page
@@ -396,14 +397,14 @@ export function SpotTrading() {
     "@context": "https://schema.org",
     "@type": "WebPage",
     "name": `${base}/${quote} Spot Trading on OrahDEX`,
-    "description": `Live ${base}/${quote} spot trading with real-time charts and order book`,
+    "description": rawSymbol === "A8-ETH" ? "Restricted A8/ETH orderbook pilot for allowlisted wallets with caps." : `${base}/${quote} market reference and orderbook information; trading availability varies by pair.`,
     "url": `https://orahdex.com/trade/${rawSymbol}`
   }), [base, quote, rawSymbol]);
 
   const priceSign = ticker.priceChangePercent >= 0 ? "▲" : "▼";
   useSEO({
     title: `${priceSign} ${formatPrice(ticker.lastPrice)} | ${base}/${quote}`,
-    description: `Trade ${base}/${quote} on OrahDEX spot market. Real-time price chart, order book, and depth data. Place limit, market, and stop orders instantly.`,
+    description: rawSymbol === "A8-ETH" ? "Restricted A8/ETH wallet-to-wallet orderbook pilot for allowlisted wallets with caps. Check readiness before placing an order." : `View ${base}/${quote} market reference, chart and orderbook information on OrahDEX. Trading availability varies by pair; only enabled pilot pairs can place orders.`,
     keywords: `${base} ${quote} trading, ${base} price, buy ${base}, sell ${base}, ${rawSymbol} spot, OrahDEX spot`,
     url: `/trade/${rawSymbol}`,
     jsonLd: seoJsonLd,
@@ -517,6 +518,10 @@ export function SpotTrading() {
       setCancellingIds(prev => { const n = new Set(prev); n.add(orderId); return n; });
     },
     onSuccess: (result) => {
+      trackEvent("spot_order_cancel_result", {
+        outcome: "success",
+        refund_confirmed: Boolean(result?.refundConfirmed),
+      });
       if (result?.refundConfirmed) {
         toast({
           title: "Ethereum refund confirmed",
@@ -527,6 +532,7 @@ export function SpotTrading() {
       }
     },
     onError: (error: any) => {
+      trackEvent("spot_order_cancel_result", { outcome: "failed" });
       toast({
         title: "Cancel failed",
         description: String(error?.message ?? "Could not cancel this order."),

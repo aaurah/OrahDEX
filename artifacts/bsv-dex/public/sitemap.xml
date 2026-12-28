@@ -174,13 +174,6 @@
     <priority>0.8</priority>
   </url>
 
-  <!-- Copy Trading -->
-  <url>
-    <loc>https://orahdex.com/copy</loc>
-    <lastmod>2026-12-29</lastmod>
-    <changefreq>daily</changefreq>
-    <priority>0.8</priority>
-  </url>
 
   <!-- Liquidity / Genesis -->
   <url>
@@ -189,29 +182,9 @@
     <changefreq>daily</changefreq>
     <priority>0.7</priority>
   </url>
-  <url>
-    <loc>https://orahdex.com/genesis</loc>
-    <lastmod>2026-12-29</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
-  </url>
 
 
-  <!-- Prediction -->
-  <url>
-    <loc>https://orahdex.com/prediction</loc>
-    <lastmod>2026-12-29</lastmod>
-    <changefreq>daily</changefreq>
-    <priority>0.7</priority>
-  </url>
 
-  <!-- Staking -->
-  <url>
-    <loc>https://orahdex.com/staking</loc>
-    <lastmod>2026-12-29</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
-  </url>
 
   <!-- Keeper Program -->
   <url>
@@ -294,11 +267,5 @@
     <lastmod>2026-12-29</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.7</priority>
-  </url>
-  <url>
-    <loc>https://orahdex.com/copy-trading</loc>
-    <lastmod>2026-12-29</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.6</priority>
   </url>
 </urlset>

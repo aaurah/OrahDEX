@@ -157,8 +157,12 @@ export class WebhookHandlers {
                 error_message = $3,
                 updated_at = NOW()
           WHERE stripe_payment_intent_id = $1
-            AND LOWER(status) NOT IN ('refund_pending', 'refunded', 'disputed', 'refund_review', 'dispute_review')`,
-        [pi.id, event.id ?? null, executionSurfaceUnavailable("stripeProviderFulfillment").error],
+            AND LOWER(status) IN ('pending', 'failed')
+            AND fiat_amount_cents = $4
+            AND LOWER(fiat_currency) = LOWER($5)
+            AND ($2::text IS NULL OR fulfillment_event_id IS DISTINCT FROM $2)`,
+        [pi.id, event.id ?? null, executionSurfaceUnavailable("stripeProviderFulfillment").error,
+         pi.amount_received ?? pi.amount, pi.currency],
       );
       logger.warn({ paymentIntentId: pi.id }, "Stripe payment recorded for manual review; provider fulfillment is disabled");
       return;
@@ -188,7 +192,8 @@ export class WebhookHandlers {
                 error_message = $5,
                 updated_at = NOW()
           WHERE stripe_payment_intent_id = $1
-            AND status NOT IN ('refunded', 'disputed')`,
+            AND LOWER(status) NOT IN ('refunded', 'disputed')
+            AND ($4::text IS NULL OR fulfillment_event_id IS DISTINCT FROM $4)`,
         [
           paymentIntentId,
           reviewStatus,
@@ -210,7 +215,8 @@ export class WebhookHandlers {
                 fulfillment_event_id = COALESCE($2, fulfillment_event_id),
                 updated_at = NOW()
           WHERE stripe_payment_intent_id = $1
-            AND status NOT IN ('refund_pending', 'refunded', 'disputed', 'refund_review', 'dispute_review')`,
+            AND LOWER(status) = 'pending'
+            AND ($2::text IS NULL OR fulfillment_event_id IS DISTINCT FROM $2)`,
         [pi.id, event.id ?? null],
       );
     }

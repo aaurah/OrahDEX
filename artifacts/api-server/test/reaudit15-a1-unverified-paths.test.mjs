@@ -59,7 +59,7 @@ test("A1 surfaces are hard-disabled under every flag/kill/cap combination", () =
       assert.equal(d.allowed, false, `${surface} ${JSON.stringify(env)}`);
       assert.equal(d.hardDisabled, true, surface);
       assert.equal(d.code, Object.entries(UNVERIFIED_MONEY_PATHS).find(([n]) => n === surface)[1].code, surface);
-      assert.equal(d.killSwitch, env.TRADING_KILL_SWITCH === "true", surface);
+      assert.equal(d.killSwitch, env.TRADING_KILL_SWITCH !== "false", surface);
     }
   }
   // Unknown surface fails closed, never open.

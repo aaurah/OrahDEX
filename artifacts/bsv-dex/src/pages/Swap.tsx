@@ -43,6 +43,7 @@ import { FiatBuySellPanel } from "@/components/FiatBuySellPanel";
 import { SorRouteDisplay } from "@/components/SorRouteDisplay";
 import { makeSorQuoteDebouncer } from "@/lib/sorClient";
 import type { SorQuoteResponse } from "@/lib/sorClient";
+import { trackEvent } from "@/lib/analytics";
 
 const ONCHAIN_AMM_EXECUTION_ENABLED = false;
 
@@ -2278,6 +2279,7 @@ export function Swap() {
 
   function selectTab(tab: ExchangeTab) {
     if (getExchangeTab(urlTab) === tab) return;
+    trackEvent("exchange_mode_selected", { mode: tab });
     setActiveTab(tab);
     const nextParams = new URLSearchParams(searchStr);
     if (tab === "swap") nextParams.delete("tab");
@@ -2463,6 +2465,7 @@ export function Swap() {
 
   const handleSwap = async () => {
     if (!ONCHAIN_AMM_EXECUTION_ENABLED) {
+      trackEvent("dex_swap_attempt_blocked", { reason: "execution_disabled" });
       toast({
         title: "DEX execution unavailable",
         description: "This route is currently quote-only. No wallet request was sent.",
@@ -2535,12 +2538,14 @@ export function Swap() {
         });
       });
       setTxSuccess(true);
+      trackEvent("dex_swap_result", { outcome: "confirmed" });
 
       toast({
         title: "Swap confirmed!",
         description: `${amountIn} ${fromToken.symbol} → ${parseFloat(formatUnits(quote.amountOut, toToken.decimals)).toFixed(6)} ${toToken.symbol}`,
       });
     } catch (e: any) {
+      trackEvent("dex_swap_result", { outcome: "failed" });
       toast({ title: "Swap failed", description: e.shortMessage ?? e.message ?? "Transaction rejected.", variant: "destructive" });
     }
     setSwapping(false);

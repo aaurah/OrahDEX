@@ -290,7 +290,7 @@ export async function recoverProviderSwapIntent({ store, value }) {
  * rejection; anything else is unknown_submission and is NEVER retried
  * automatically — the same key returns the recorded intent.
  */
-export async function createProviderSwap({ gate, store, provider, value, now = Date.now() }) {
+export async function createProviderSwap({ gate, gateProvider, store, provider, value, now = Date.now() }) {
   if (!gate?.allowed) {
     return { ok: false, status: 503, code: gate?.code ?? "PROVIDER_SWAP_EXECUTION_DISABLED",
       error: gate?.error ?? "Provider swap execution is disabled.",
@@ -337,6 +337,16 @@ export async function createProviderSwap({ gate, store, provider, value, now = D
     const winner = await store.get(key);
     if (!winner) throw err;
     return duplicateResult(winner);
+  }
+  // KS-03: fresh halt decision immediately before irreversible provider
+  // submission, after journal reservation. No provider call when halted.
+  const freshGate = typeof gateProvider === "function" ? gateProvider() : gate;
+  if (!freshGate?.allowed) {
+    const patch = { state: "failed_definite", providerError: "Halted before provider submission; no exchange was created." };
+    await store.update(key, patch).catch(() => {});
+    return { ok: false, status: 503, code: freshGate?.code ?? "SPOT_KILL_SWITCH_ACTIVE",
+      error: freshGate?.error ?? "Provider swap creation is halted.",
+      orderCreated: false, retrySafe: true, intent: { ...intent, ...patch } };
   }
   let created;
   try {

@@ -159,10 +159,19 @@ const router = Router();
 router.get("/stripe/config", async (_req, res) => {
   try {
     const publishableKey = await getStripePublishableKey();
-    res.json({ publishableKey });
+    const buy = executionSurfaceUnavailable("stripePaymentIntents");
+    const fulfillment = executionSurfaceUnavailable("stripeProviderFulfillment");
+    res.json({
+      publishableKey,
+      availability: {
+        buy: { allowed: false, code: buy.code, error: buy.error },
+        sell: { allowed: false, code: buy.code, error: buy.error },
+        fulfillment: { allowed: false, code: fulfillment.code, error: fulfillment.error },
+      },
+    });
   } catch (err: any) {
     logger.warn({ err: err?.message }, "Stripe config unavailable");
-    res.status(503).json({ error: "Stripe not connected", publishableKey: null });
+    res.status(503).json({ error: "Stripe not connected", publishableKey: null, availability: { buy: { allowed: false }, sell: { allowed: false }, fulfillment: { allowed: false } } });
   }
 });
 
@@ -711,6 +720,10 @@ router.delete("/admin/stripe-orders/:id", requireAdminToken, async (req, res) =>
 /* POST /api/admin/stripe-orders/:id/fulfill — verify payment and claim an
    untouched order or a provider rejection explicitly eligible for retry. */
 router.post("/admin/stripe-orders/:id/fulfill", requireAdminToken, async (req, res) => {
+  if (!isExecutionSurfaceAvailable("stripeProviderFulfillment")) {
+    const decision = executionSurfaceUnavailable("stripeProviderFulfillment");
+    return res.status(503).json({ code: decision.code, error: decision.error, orderCreated: false });
+  }
   try {
     await ensureStripeOrdersSchema();
     const { rows } = await pool.query(
