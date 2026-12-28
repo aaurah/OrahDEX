@@ -96,61 +96,9 @@ export async function fulfillOrder(
         };
       }
 
-      if (provider !== "letsexchange") {
-        return { state: "rejected", error: `Unsupported fulfillment provider: ${provider}` };
-      }
+      // LetsExchange ceased operations 2026-10-01: never revive this path.
+      return { state: "rejected", error: "LetsExchange is closed; fulfillment provider unavailable." };
 
-      let leMeta: ReturnType<typeof getLeCoinNetwork>;
-      try {
-        leMeta = getLeCoinNetwork(coinSymbol);
-      } catch {
-        return { state: "rejected", error: `No LetsExchange network mapping for ${coinSymbol}.` };
-      }
-
-      const leBody: Record<string, unknown> = {
-        float: true,
-        coin_from: "USDT",
-        coin_to: leMeta.coin,
-        network_from: "ERC20",
-        network_to: leMeta.network,
-        deposit_amount: parseFloat(netUsd.toFixed(4)),
-        withdrawal: walletAddress,
-        withdrawal_extra_id: "",
-        affiliate_id: AFFILIATE_ID,
-      };
-      logger.info({ orderId, coinSymbol, netUsd, provider }, "Fulfillment: creating provider exchange");
-      const response = await leRequest("/v1/transaction", "POST", leBody);
-      if (!response.ok) {
-        const data = response.data as Record<string, unknown> | null;
-        const message = (data?.error as string) ?? (data?.message as string) ?? `LetsExchange returned HTTP ${response.status}`;
-        return {
-          state: classifyProviderFailure(response.status, true),
-          error: message,
-        };
-      }
-
-      const data = response.data as Record<string, unknown> | null;
-      const transactionId = String(data?.transaction_id ?? "").trim();
-      const depositAddress = String(data?.deposit ?? "").trim();
-      const depositExtraId = data?.deposit_extra_id ? String(data.deposit_extra_id) : null;
-      const cryptoAmount = data?.withdrawal_amount ? String(data.withdrawal_amount) : null;
-      if (!transactionId || !depositAddress) {
-        return {
-          state: "review",
-          providerTransactionId: transactionId || null,
-          depositAddress: depositAddress || null,
-          depositExtraId,
-          cryptoAmount,
-          error: "LetsExchange returned an incomplete success response; reconcile before retrying.",
-        };
-      }
-      return {
-        state: "accepted",
-        providerTransactionId: transactionId,
-        depositAddress,
-        depositExtraId,
-        cryptoAmount,
-      };
     },
   });
   logger.info({ orderId, action: result.action, attemptId: result.attemptId }, "Stripe fulfillment attempt finished");

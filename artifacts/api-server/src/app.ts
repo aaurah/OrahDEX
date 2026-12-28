@@ -617,6 +617,7 @@ const EXCHANGE_WRITE_PATHS = [
   "/api/orders",
   "/api/p2p/intents",
   "/api/letsexchange/exchange",
+  "/api/provider-swap/exchange",
   "/api/genesis/swap",
   "/api/settlement/evm/session",
   "/api/settlement/evm/confirm-lock",
