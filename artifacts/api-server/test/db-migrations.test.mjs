@@ -16,6 +16,7 @@ test("DB-01: journal exactly matches SQL files on disk", async () => {
     "0001_trade_execution_events",
     "0002_treasury_sweep_recovery",
     "0003_user_balances_case_insensitive_unique",
+    "0004_provider_swap_intents",
   ]);
 });
 
