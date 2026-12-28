@@ -25,8 +25,6 @@
  */
 
 import { logger } from "./logger.js";
-import { leRequest, AFFILIATE_ID } from "./lePriceCache.js";
-import { LE_COIN_NETWORK } from "./leCoinNetwork.js";
 import { quoteFromSSPair, isSimpleSwapConfigured } from "./simpleswap.js";
 import { quoteFromCN, isChangeNowConfigured }                  from "./changenow.js";
 import { quoteFromSX, isStealthExConfigured }                  from "./stealthex.js";
@@ -127,70 +125,6 @@ export function scoreQuote(
 }
 
 // ─── Provider quote collectors ────────────────────────────────────────────────
-
-async function quoteLetsExchange(
-  from:   string,
-  to:     string,
-  amount: number,
-  networkFrom?: string,
-  networkTo?: string,
-): Promise<{ quote: RouteQuote | null; error: string | null }> {
-  try {
-    // Never infer a network from a ticker. Estimates without explicit
-    // provider network codes may still come from other venues, but LE must
-    // receive the exact selected codes.
-    const selectedNetworkFrom = networkFrom?.trim();
-    const selectedNetworkTo = networkTo?.trim();
-    if (!selectedNetworkFrom || !selectedNetworkTo) {
-      return { quote: null, error: "LetsExchange quote requires explicit network selections" };
-    }
-    const { ok, status, data } = await leRequest("/v1/info", "POST", {
-      from,
-      to,
-      network_from:   selectedNetworkFrom,
-      network_to:     selectedNetworkTo,
-      amount,
-      affiliate_id:   AFFILIATE_ID,
-    }, 8_000);
-
-    if (!ok || !data || typeof data !== "object") {
-      return { quote: null, error: `LetsExchange HTTP ${status}` };
-    }
-
-    const d = data as Record<string, unknown>;
-    const estimated = parseFloat(String(d.estimated_to ?? d.to_amount ?? "")) || 0;
-    const minAmt    = d.min_amount != null ? parseFloat(String(d.min_amount)) || null : null;
-    const maxAmt    = d.max_amount != null ? parseFloat(String(d.max_amount)) || null : null;
-
-    if (estimated <= 0) return { quote: null, error: "LetsExchange returned zero estimate" };
-
-    const canExecute =
-      (minAmt == null || amount >= minAmt) &&
-      (maxAmt == null || amount <= maxAmt);
-
-    const feeRatio = VENUE_FEE_RATIOS.letsexchange;
-    const inputUsd = amount; // caller provides USD context for scoring; we store ratios here
-    const quote: RouteQuote = {
-      venue:          "letsexchange",
-      inputToken:     from,
-      outputToken:    to,
-      inputAmount:    amount,
-      expectedOutput: estimated,
-      networkFeeUsd:  0,           // baked into rate
-      venueFeeUsd:    amount * feeRatio, // rough USD est — caller rescales with inputUsdPrice
-      venueFeeRatio:  feeRatio,
-      slippageBps:    0,           // instant-swap providers give fixed quotes
-      minAmount:      minAmt,
-      maxAmount:      maxAmt,
-      canExecute,
-      score:          0,           // filled by getBestExternalQuote
-      raw:            data,
-    };
-    return { quote, error: null };
-  } catch (err: any) {
-    return { quote: null, error: err?.message ?? "LetsExchange error" };
-  }
-}
 
 async function quoteSimpleSwap(
   from:   string,
