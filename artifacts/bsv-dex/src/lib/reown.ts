@@ -36,12 +36,12 @@ const _proxy  = (chainId: number) => `${_origin}${_base}/api/rpc/${chainId}`;
 export const wagmiConfig = createConfig({
   chains: [mainnet, polygon, arbitrum, optimism, base, bsc, avalanche, linea, zkSync, scroll, mantle, fantom, cronos, sepolia],
   transports: {
-    [mainnet.id]:   http(QN.eth  ?? _proxy(1)),
-    [polygon.id]:   http(QN.poly ?? _proxy(137)),
-    [arbitrum.id]:  http(QN.arb  ?? _proxy(42161)),
-    [optimism.id]:  http(QN.op   ?? _proxy(10)),
-    [base.id]:      http(QN.base ?? _proxy(8453)),
-    [bsc.id]:       http(QN.bsc  ?? _proxy(56)),
+    [mainnet.id]:   http(QN.eth  ?? _proxy(1), { batch: true }),
+    [polygon.id]:   http(QN.poly ?? _proxy(137), { batch: true }),
+    [arbitrum.id]:  http(QN.arb  ?? _proxy(42161), { batch: true }),
+    [optimism.id]:  http(QN.op   ?? _proxy(10), { batch: true }),
+    [base.id]:      http(QN.base ?? _proxy(8453), { batch: true }),
+    [bsc.id]:       http(QN.bsc  ?? _proxy(56), { batch: true }),
     [avalanche.id]: http(QN.avax ?? "https://api.avax.network/ext/bc/C/rpc"),
     [linea.id]:     http("https://rpc.linea.build"),
     [zkSync.id]:    http("https://mainnet.era.zksync.io"),

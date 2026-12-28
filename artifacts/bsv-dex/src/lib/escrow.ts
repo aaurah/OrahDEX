@@ -598,7 +598,7 @@ export async function lockErc20Universal(
 function rpcTransport(chainId: number) {
   const urls = [...new Set([CHAIN_RPC_URLS[chainId], CHAIN_RPC_FALLBACKS[chainId]].filter((url): url is string => Boolean(url)))];
   if (urls.length === 0) throw new Error(`No RPC URL for chainId ${chainId}`);
-  const transports = urls.map((url) => http(url, { timeout: 8_000, retryCount: 0 }));
+  const transports = urls.map((url) => http(url, { timeout: 8_000, retryCount: 0, batch: true })); // batch concurrent pre-popup reads into one POST
   return transports.length === 1 ? transports[0] : fallback(transports, { retryCount: 1, retryDelay: 250 });
 }
 
@@ -629,6 +629,7 @@ export function getPublicClient(chainId: number) {
   return createPublicClient({
     chain: inlineChain(chainId) as any,
     transport: rpcTransport(chainId),
+    cacheTime: 30_000, // chainId/block reads cached briefly; allowance/balance stay live eth_calls
   });
 }
 
