@@ -5,6 +5,12 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { API_BASE } from "@/lib/api";
+import { useWalletStore } from "@/store/useWalletStore";
+import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
+import {
+  providerSwapIntentStatusUrl, providerSwapStatusProofContext,
+  PROVIDER_SWAP_STATUS_UNAVAILABLE,
+} from "@/lib/providerSwapFrontend";
 
 const LS_KEY = "le_swap_history";
 
@@ -22,11 +28,11 @@ interface BridgeEntry {
   status?:           string;
   rate?:             string;
   venue?:            string;
+  idempotency_key?:  string;
+  owner_wallet?:     string;
   createdAt?:        string | number;
   created_at?:       string;
 }
-
-const DONE = new Set(["finished", "failed", "refunded", "overdue"]);
 
 function loadHistory(): BridgeEntry[] {
   try {
@@ -80,7 +86,7 @@ function statusMeta(status: string) {
   };
 }
 
-function Row({ entry, liveStatus, onRemove }: { entry: BridgeEntry; liveStatus?: any; onRemove?: () => void }) {
+function Row({ entry, liveStatus, onRemove, onRefreshStatus, refreshingStatus }: { entry: BridgeEntry; liveStatus?: any; onRemove?: () => void; onRefreshStatus?: () => void; refreshingStatus?: boolean }) {
   const [expanded,   setExpanded]   = useState(false);
   const [copied,     setCopied]     = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -213,6 +219,21 @@ function Row({ entry, liveStatus, onRemove }: { entry: BridgeEntry; liveStatus?:
             </button>
           </div>
 
+          <div className="pt-1 border-t border-border/40">
+            {entry.idempotency_key && entry.owner_wallet ? (
+              <button
+                onClick={() => onRefreshStatus?.()}
+                disabled={refreshingStatus}
+                className="flex items-center gap-1.5 text-[11px] text-primary hover:underline disabled:opacity-50 transition py-0.5"
+              >
+                <RefreshCw className={cn("w-3.5 h-3.5", refreshingStatus && "animate-spin")} />
+                Refresh status (sign once)
+              </button>
+            ) : (
+              <p className="text-[11px] text-muted-foreground/70 py-0.5">{PROVIDER_SWAP_STATUS_UNAVAILABLE}</p>
+            )}
+          </div>
+
           {onRemove && (
             <div className="pt-1 border-t border-border/40">
               {confirming ? (
@@ -253,11 +274,6 @@ export function BridgeHistory() {
   const [visible,      setVisible]      = useState(true);
   const [liveStatuses, setLiveStatuses] = useState<Record<string, any>>({});
   const [refreshing,   setRefreshing]   = useState(false);
-  const entriesRef = useRef(entries);
-  const liveRef    = useRef(liveStatuses);
-  entriesRef.current = entries;
-  liveRef.current    = liveStatuses;
-
   const refreshFromStorage = useCallback(() => setEntries(loadHistory()), []);
 
   const removeEntry = useCallback((id: string) => {
@@ -279,79 +295,52 @@ export function BridgeHistory() {
     return () => window.removeEventListener("storage", onStorage);
   }, [refreshFromStorage]);
 
-  const pollPending = useCallback(async () => {
-    const allEntries = entriesRef.current;
-    const allLive    = liveRef.current;
+  const { address: storeAddress, network: storeNetwork, provider: storeProvider } = useWalletStore();
+  const [refreshingId, setRefreshingId] = useState<string | null>(null);
+  const refreshInFlightRef = useRef(new Set<string>());
 
-    const pending = allEntries.filter(e => {
-      const s = (allLive[e.transaction_id]?.status ?? e.status ?? "wait").toLowerCase();
-      return !DONE.has(s);
-    });
-    if (!pending.length) return;
-
+  // FE-01/FE-03: status is owner-bound and single-use signed, so it is
+  // refreshed manually per entry — never polled, never signed on load,
+  // and legacy entries without idempotency/owner get no fetch at all.
+  const refreshStatus = useCallback(async (entry: BridgeEntry) => {
+    if (!entry.idempotency_key || !entry.owner_wallet) return;
+    if (refreshInFlightRef.current.has(entry.transaction_id)) return;
+    refreshInFlightRef.current.add(entry.transaction_id);
+    setRefreshingId(entry.transaction_id);
     setRefreshing(true);
     try {
-      const results = await Promise.all(pending.map(async e => {
-        try {
-          // Use stored venue to hit the correct provider directly
-          const venueSuffix = e.venue && e.venue !== "letsexchange"
-            ? `?venue=${encodeURIComponent(e.venue)}`
-            : "";
-          const r = await fetch(`${API_BASE}/letsexchange/status/${encodeURIComponent(e.transaction_id)}${venueSuffix}`);
-          if (!r.ok) return null;
-          const data = await r.json();
-          return { id: e.transaction_id, data };
-        } catch { return null; }
-      }));
-
-      const next: Record<string, any> = { ...liveRef.current };
-      let liveChanged    = false;
-      let storageChanged = false;
-      const updated = [...entriesRef.current];
-
-      for (const r of results) {
-        if (!r || !r.data) continue;
-        const prev = next[r.id];
-        // Only count as changed if status actually differs
-        if (prev?.status !== r.data.status || !prev) {
-          next[r.id] = r.data;
-          liveChanged = true;
-        }
-        const idx = updated.findIndex(x => x.transaction_id === r.id);
-        if (idx >= 0) {
-          let changed = false;
-          // Update status in storage
-          if (r.data.status && r.data.status !== updated[idx].status) {
-            updated[idx] = { ...updated[idx], status: r.data.status };
-            changed = true;
-          }
-          // If rescue returned a corrected venue, persist it so future polls hit the right endpoint
-          if (r.data.venue_rescued && r.data.best_venue && r.data.best_venue !== updated[idx].venue) {
-            updated[idx] = { ...updated[idx], venue: r.data.best_venue };
-            changed = true;
-          }
-          if (changed) storageChanged = true;
+      const owner = (storeAddress && /^0x[0-9a-fA-F]{40}$/.test(storeAddress))
+        ? storeAddress : entry.owner_wallet;
+      const authHeaders = await walletRequestAuthHeaders({
+        address: owner,
+        network: storeNetwork ?? "evm",
+        provider: storeProvider ?? undefined,
+        resource: "financial-action",
+        method: "POST",
+        context: providerSwapStatusProofContext(entry.idempotency_key, entry.transaction_id),
+      });
+      const r = await fetch(
+        providerSwapIntentStatusUrl(API_BASE, entry.idempotency_key, entry.transaction_id, owner),
+        { headers: authHeaders },
+      );
+      const data = await r.json().catch(() => ({}));
+      if (r.ok && data.transaction_id) {
+        const status = data.status ?? data.intent_state ?? entry.status;
+        setLiveStatuses(prev => ({ ...prev, [entry.transaction_id]: { ...data, status } }));
+        if (status && status !== entry.status) {
+          setEntries(prev => {
+            const updated = prev.map(e =>
+              e.transaction_id === entry.transaction_id ? { ...e, status } : e);
+            saveHistory(updated);
+            return updated;
+          });
         }
       }
-
-      if (liveChanged)    setLiveStatuses(next);
-      if (storageChanged) { saveHistory(updated); setEntries(updated); }
-    } finally {
-      setRefreshing(false);
-    }
-  }, []);
-
-  // Poll immediately on mount, then every 15 s while there are pending entries.
-  // The interval resets whenever entries change (new swap added or one finishes).
-  useEffect(() => {
-    if (!visible) return;
-    pollPending();
-    const hasPending = entries.some(e => !DONE.has((liveStatuses[e.transaction_id]?.status ?? e.status ?? "wait").toLowerCase()));
-    if (!hasPending) return;
-    const id = setInterval(pollPending, 15_000);
-    return () => clearInterval(id);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, entries.length]);
+    } catch { /* manual refresh failure stays foreground via unchanged status */ }
+    refreshInFlightRef.current.delete(entry.transaction_id);
+    setRefreshingId(null);
+    setRefreshing(false);
+  }, [storeAddress, storeNetwork, storeProvider]);
 
   return (
     <div className="rounded-2xl border border-border bg-card shadow-lg overflow-hidden">
@@ -373,7 +362,7 @@ export function BridgeHistory() {
         </div>
         <div className="flex items-center gap-2">
           <button
-            onClick={e => { e.stopPropagation(); refreshFromStorage(); pollPending(); }}
+            onClick={e => { e.stopPropagation(); refreshFromStorage(); }}
             className="p-1.5 rounded-lg hover:bg-white/10 transition"
             title="Refresh"
           >
@@ -407,6 +396,8 @@ export function BridgeHistory() {
                   entry={e}
                   liveStatus={liveStatuses[e.transaction_id]}
                   onRemove={() => removeEntry(e.transaction_id)}
+                  onRefreshStatus={() => void refreshStatus(e)}
+                  refreshingStatus={refreshingId === e.transaction_id}
                 />
               ))}
             </div>
