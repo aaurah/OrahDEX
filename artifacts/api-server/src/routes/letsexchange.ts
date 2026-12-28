@@ -1126,8 +1126,14 @@ router.post("/provider-swap/exchange", async (req, res) => {
       deposit: intent.depositAddress,
       deposit_extra_id: intent.depositExtraId,
       deposit_amount: String(intent.amount),
-      withdrawal_amount: intent.estimatedOutput == null ? "0" : String(intent.estimatedOutput),
+      // PS-R04/FE-R04: accepted fixed output + complete immutable intent.
+      withdrawal_amount: String(intent.acceptedOutput ?? intent.estimatedOutput ?? "0"),
+      estimated_output: intent.estimatedOutput == null ? null : String(intent.estimatedOutput),
+      accepted_output: intent.acceptedOutput == null ? null : String(intent.acceptedOutput),
+      min_received: intent.minReceived == null ? null : String(intent.minReceived),
       withdrawal: intent.recipient,
+      refund_address: intent.refundAddress,
+      idempotency_key: String(body.idempotency_key ?? ""),
       coin_from: intent.coinFrom,
       coin_to: intent.coinTo,
       coin_from_network: intent.networkFrom,
@@ -1148,8 +1154,9 @@ router.get("/provider-swap/intent-status", async (req, res) => {
   const idempotencyKey = typeof req.query.idempotency_key === "string" ? req.query.idempotency_key : "";
   const providerId = typeof req.query.provider_id === "string" ? req.query.provider_id : "";
   const ownerWallet = typeof req.query.owner_wallet === "string" ? req.query.owner_wallet.trim().toLowerCase() : "";
-  if (!idempotencyKey || !providerId || !/^0x[0-9a-f]{40}$/.test(ownerWallet)) {
-    res.status(400).json({ error: "idempotency_key, provider_id and owner_wallet are required" });
+  // PS-R02: provider_id optional — owner+key journal recovery.
+  if (!idempotencyKey || !/^0x[0-9a-f]{40}$/.test(ownerWallet)) {
+    res.status(400).json({ error: "idempotency_key and owner_wallet are required" });
     return;
   }
   const proofOk = await requireFinancialActionProof(req, res, ownerWallet, {
@@ -1173,7 +1180,16 @@ router.get("/provider-swap/intent-status", async (req, res) => {
       transaction_id: result.intent.providerId,
       intent_state: result.intent.state,
       status: result.providerStatus ?? "unknown",
+      recovery: result.recovery ?? false,
       best_venue: result.intent.venue,
+      coin_from: result.intent.coinFrom, coin_to: result.intent.coinTo,
+      coin_from_network: result.intent.networkFrom, coin_to_network: result.intent.networkTo,
+      deposit_amount: String(result.intent.amount),
+      deposit: result.intent.state === "created" ? result.intent.depositAddress : null,
+      withdrawal: result.intent.recipient, refund_address: result.intent.refundAddress,
+      min_received: result.intent.minReceived == null ? null : String(result.intent.minReceived),
+      accepted_output: result.intent.acceptedOutput == null ? null : String(result.intent.acceptedOutput),
+      estimated_output: result.intent.estimatedOutput == null ? null : String(result.intent.estimatedOutput),
     });
   } catch (err: any) {
     logger.error({ err }, "provider-swap /intent-status failed");

@@ -216,6 +216,12 @@ export async function checkProviderSwapReadiness(
   }
 }
 
+/** FE-R05: only executable venues may proceed; quote-only never substitutes. */
+export function providerSwapExecutableVenue(venue: unknown): string | null {
+  const v = String(venue ?? "").toLowerCase();
+  return ["simpleswap", "changenow", "changelly"].includes(v) ? v : null;
+}
+
 // ─── Persistent idempotency (FE-05) ──────────────────────────────────────────
 
 export type ProviderSwapIdempotencyState = "pending" | "submitted-unknown" | "resolved";
@@ -224,6 +230,8 @@ export interface ProviderSwapIdempotencyRecord {
   fingerprint: string;
   key: string;
   state: ProviderSwapIdempotencyState;
+  ownerWallet?: string;
+  updatedAt?: number;
 }
 
 export interface ProviderSwapStorage {
@@ -232,53 +240,94 @@ export interface ProviderSwapStorage {
   removeItem(key: string): void;
 }
 
-export const PROVIDER_SWAP_IDEMPOTENCY_STORAGE_KEY = "provider_swap_idempotency_v1";
+export const PROVIDER_SWAP_IDEMPOTENCY_STORAGE_KEY = "provider_swap_idempotency_v2";
+const LEGACY_STORAGE_KEY = "provider_swap_idempotency_v1";
 
+function validRecord(r: any): r is ProviderSwapIdempotencyRecord {
+  return Boolean(r && typeof r.fingerprint === "string" && r.fingerprint &&
+    typeof r.key === "string" && r.key &&
+    ["pending", "submitted-unknown", "resolved"].includes(r.state));
+}
+
+/** FE-R01: owner-scoped collection; unresolved records are never overwritten. */
+export function loadProviderSwapIdempotencyRecords(
+  storage: ProviderSwapStorage,
+): ProviderSwapIdempotencyRecord[] {
+  try {
+    const raw = storage.getItem(PROVIDER_SWAP_IDEMPOTENCY_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.filter(validRecord);
+    }
+    const legacy = storage.getItem(LEGACY_STORAGE_KEY);
+    if (legacy) {
+      const parsed = JSON.parse(legacy);
+      if (validRecord(parsed)) return [parsed];
+    }
+  } catch { /* corrupted storage reads as no records */ }
+  return [];
+}
+
+function saveRecords(storage: ProviderSwapStorage, records: ProviderSwapIdempotencyRecord[]): void {
+  // Prune resolved only; unresolved recovery records are kept indefinitely.
+  const unresolved = records.filter((r) => r.state !== "resolved");
+  const resolved = records.filter((r) => r.state === "resolved").slice(-20);
+  try {
+    storage.setItem(PROVIDER_SWAP_IDEMPOTENCY_STORAGE_KEY, JSON.stringify([...unresolved, ...resolved]));
+  } catch { /* storage unavailable: in-memory ref still guards this session */ }
+}
+
+/** Most relevant record: latest unresolved, else latest overall. */
 export function loadProviderSwapIdempotency(
   storage: ProviderSwapStorage,
 ): ProviderSwapIdempotencyRecord | null {
-  try {
-    const raw = storage.getItem(PROVIDER_SWAP_IDEMPOTENCY_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (
-      parsed && typeof parsed.fingerprint === "string" && parsed.fingerprint &&
-      typeof parsed.key === "string" && parsed.key &&
-      ["pending", "submitted-unknown", "resolved"].includes(parsed.state)
-    ) {
-      return parsed as ProviderSwapIdempotencyRecord;
-    }
-  } catch { /* corrupted storage reads as no record */ }
-  return null;
+  const records = loadProviderSwapIdempotencyRecords(storage);
+  const unresolved = records.filter((r) => r.state !== "resolved");
+  return unresolved[unresolved.length - 1] ?? records[records.length - 1] ?? null;
 }
 
 export function saveProviderSwapIdempotency(
   storage: ProviderSwapStorage,
   record: ProviderSwapIdempotencyRecord,
 ): void {
-  try {
-    storage.setItem(PROVIDER_SWAP_IDEMPOTENCY_STORAGE_KEY, JSON.stringify(record));
-  } catch { /* storage unavailable: in-memory ref still guards this session */ }
+  const records = loadProviderSwapIdempotencyRecords(storage)
+    .filter((r) => !(r.fingerprint === record.fingerprint && r.key === record.key));
+  saveRecords(storage, [...records, record]);
 }
 
-/**
- * Resolve the key for an intent and persist it BEFORE submit. The same
- * fingerprint reuses the stored key across reloads and unknown outcomes;
- * a changed fingerprint can never reuse the old key; a resolved record
- * (validated creation) starts a fresh key for a deliberate repeat.
- */
 export function resolveProviderSwapIdempotency(
   storage: ProviderSwapStorage,
   fingerprint: string,
   makeKey: () => string,
 ): { key: string; reused: boolean; state: ProviderSwapIdempotencyState } {
-  const existing = loadProviderSwapIdempotency(storage);
-  if (existing && existing.fingerprint === fingerprint && existing.state !== "resolved") {
-    return { key: existing.key, reused: true, state: existing.state };
-  }
+  const records = loadProviderSwapIdempotencyRecords(storage);
+  const existing = [...records].reverse()
+    .find((r) => r.fingerprint === fingerprint && r.state !== "resolved");
+  if (existing) return { key: existing.key, reused: true, state: existing.state };
   const key = makeKey();
-  saveProviderSwapIdempotency(storage, { fingerprint, key, state: "pending" });
+  saveRecords(storage, [...records, {
+    fingerprint, key, state: "pending",
+    ownerWallet: fingerprint.split("|")[0] ?? "", updatedAt: Date.now(),
+  }]);
   return { key, reused: false, state: "pending" };
+}
+
+/**
+ * FE-R03: cross-tab atomic resolve via Web Locks when available; the
+ * second tab re-reads storage inside the lock and reuses the same key.
+ * Server journal reservation remains authoritative for duplicates.
+ */
+export async function resolveProviderSwapIdempotencyLocked(
+  storage: ProviderSwapStorage,
+  fingerprint: string,
+  makeKey: () => string,
+  lockManager?: { request(name: string, cb: () => unknown): Promise<unknown> } | null,
+): Promise<{ key: string; reused: boolean; state: ProviderSwapIdempotencyState }> {
+  if (lockManager && typeof lockManager.request === "function") {
+    return lockManager.request("provider-swap-idempotency", () =>
+      resolveProviderSwapIdempotency(storage, fingerprint, makeKey)) as Promise<any>;
+  }
+  return resolveProviderSwapIdempotency(storage, fingerprint, makeKey);
 }
 
 export function markProviderSwapIdempotency(
@@ -287,27 +336,26 @@ export function markProviderSwapIdempotency(
   key: string,
   state: ProviderSwapIdempotencyState,
 ): void {
-  const existing = loadProviderSwapIdempotency(storage);
-  if (existing && existing.fingerprint === fingerprint && existing.key === key) {
-    saveProviderSwapIdempotency(storage, { fingerprint, key, state });
-  }
+  const records = loadProviderSwapIdempotencyRecords(storage);
+  saveRecords(storage, records.map((r) =>
+    r.fingerprint === fingerprint && r.key === key ? { ...r, state, updatedAt: Date.now() } : r));
 }
 
-/** Clear only the matching record (definite rejection, FE-05). */
+/** Clear only the matching record (journal-confirmed definite rejection). */
 export function clearProviderSwapIdempotency(
   storage: ProviderSwapStorage,
   fingerprint: string,
   key: string,
 ): void {
-  const existing = loadProviderSwapIdempotency(storage);
-  if (existing && existing.fingerprint === fingerprint && existing.key === key) {
-    try { storage.removeItem(PROVIDER_SWAP_IDEMPOTENCY_STORAGE_KEY); } catch { /* noop */ }
-  }
+  const records = loadProviderSwapIdempotencyRecords(storage)
+    .filter((r) => !(r.fingerprint === fingerprint && r.key === key));
+  if (records.length) saveRecords(storage, records);
+  else try { storage.removeItem(PROVIDER_SWAP_IDEMPOTENCY_STORAGE_KEY); } catch { /* noop */ }
 }
 
 /**
- * Definite rejection = the server provably created no order (4xx
- * validation/gating, or a gated 503). Everything else after submit —
+ * Definite rejection = journal-confirmed failed_definite or explicit
+ * orderCreated:false + retrySafe:true. Everything else after submit —
  * 5xx, non-JSON, timeout — is unknown: preserve the key, never mint a
  * new one for the same intent (FE-05).
  */
@@ -315,15 +363,12 @@ export function classifyProviderSwapCreateOutcome(
   status: number,
   data: any,
 ): "definite-rejection" | "unknown" {
-  if (status >= 400 && status < 500) return "definite-rejection";
-  const code = String(data?.code ?? "");
-  if (
-    status === 503 &&
-    (code.includes("DISABLED") || code.includes("GATED") ||
-      (data?.orderCreated === false && data?.retrySafe === true))
-  ) {
-    return "definite-rejection";
-  }
+  // FE-R02: auth/conflict/throttle never prove non-creation — preserve key.
+  if ([401, 403, 409, 429].includes(status)) return "unknown";
+  // Journal-confirmed definite state, or explicit server guarantee that
+  // no order was created and retry is safe (pre-journal validation/gate).
+  if (data?.intent_state === "failed_definite") return "definite-rejection";
+  if (data?.orderCreated === false && data?.retrySafe === true) return "definite-rejection";
   return "unknown";
 }
 
@@ -380,19 +425,27 @@ export function validateProviderSwapCreatedResponse(
   if (String(data.coin_to ?? "").toUpperCase() !== input.coinTo.toUpperCase()) {
     return fail("coin_to mismatch");
   }
-  if (data.coin_from_network != null && String(data.coin_from_network) !== "" &&
+  if (!data.coin_from_network ||
       canonicalProviderSwapNetwork(data.coin_from_network) !== canonicalProviderSwapNetwork(input.networkFrom)) {
-    return fail("source network mismatch");
+    return fail("source network missing/mismatch");
   }
-  if (data.coin_to_network != null && String(data.coin_to_network) !== "" &&
+  if (!data.coin_to_network ||
       canonicalProviderSwapNetwork(data.coin_to_network) !== canonicalProviderSwapNetwork(input.networkTo)) {
-    return fail("destination network mismatch");
+    return fail("destination network missing/mismatch");
   }
   if (!amountsMatch(input.amount, data.deposit_amount)) return fail("deposit amount mismatch");
   if (!addressesMatch(input.recipient, data.withdrawal)) return fail("recipient mismatch");
-  if (data.best_venue != null && String(data.best_venue) !== "" &&
-      String(data.best_venue).toLowerCase() !== input.venue.toLowerCase()) {
-    return fail("venue mismatch");
+  if (!data.best_venue || String(data.best_venue).toLowerCase() !== input.venue.toLowerCase()) {
+    return fail("venue missing/mismatch");
+  }
+  if (!addressesMatch(input.refundAddress, data.refund_address)) return fail("refund address mismatch");
+  if (String(data.idempotency_key ?? "") !== input.idempotencyKey) return fail("idempotency key mismatch");
+  const accepted = Number(data.accepted_output ?? data.withdrawal_amount);
+  if (!(accepted > 0)) return fail("accepted output missing");
+  const floor = Number(input.minReceived || data.min_received);
+  if (floor > 0 && accepted < floor) return fail("accepted output below min-received");
+  if (input.minReceived && !amountsMatch(input.minReceived, data.min_received)) {
+    return fail("min-received mismatch");
   }
   return { ok: true };
 }

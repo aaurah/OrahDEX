@@ -31,7 +31,7 @@ function mockProvider(behavior = {}) {
     async create(value) {
       calls.push(value);
       if (behavior.throw) throw behavior.throw;
-      return { providerId: "prov-1", depositAddress: EVM2, estimatedAmount: value.estimatedOutput, binding: { recipient: value.recipient, refundAddress: value.refundAddress, from: value.coinFrom, to: value.coinTo, amountFrom: value.amount } };
+      return { providerId: "prov-1", depositAddress: EVM2, estimatedAmount: value.estimatedOutput, binding: { recipient: value.recipient, refundAddress: value.refundAddress, from: "eth", to: "usdterc20", amountFrom: value.amount } };
     },
     async status() { return { status: "waiting" }; },
   };

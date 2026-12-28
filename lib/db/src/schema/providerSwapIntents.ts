@@ -21,6 +21,7 @@ export const providerSwapIntentsTable = pgTable("provider_swap_intents", {
   networkTo:        text("network_to").notNull(),
   amount:           numeric("amount", { precision: 36, scale: 18 }).notNull(),
   estimatedOutput:  numeric("estimated_output", { precision: 36, scale: 18 }),
+  acceptedOutput:   numeric("accepted_output", { precision: 36, scale: 18 }),
   minReceived:      numeric("min_received", { precision: 36, scale: 18 }),
   quoteExpiresAt:   timestamp("quote_expires_at"),
   recipient:        text("recipient").notNull(),

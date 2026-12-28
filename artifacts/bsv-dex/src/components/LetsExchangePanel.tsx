@@ -37,7 +37,7 @@ import {
   buildProviderSwapCreateBody, providerSwapCreateProofContext,
   providerSwapStatusProofContext, providerSwapIntentStatusUrl,
   providerSwapErrorMessage, providerSwapFingerprint, PROVIDER_SWAP_DISCLOSURE,
-  checkProviderSwapReadiness, resolveProviderSwapIdempotency,
+  checkProviderSwapReadiness, resolveProviderSwapIdempotencyLocked, providerSwapExecutableVenue,
   markProviderSwapIdempotency, clearProviderSwapIdempotency,
   loadProviderSwapIdempotency, classifyProviderSwapCreateOutcome,
   validateProviderSwapCreatedResponse, validateProviderSwapAddress,
@@ -2422,9 +2422,12 @@ export function LetsExchangePanel({
       // is an executable provider venue, else the simpleswap default.
       // minReceived only from an explicit estimate floor — estimate
       // min_amount is the deposit minimum, not a receive floor.
-      const estimateVenue = String(estimate?.best_venue ?? "").toLowerCase();
-      const venue = ["simpleswap", "changenow", "changelly"].includes(estimateVenue)
-        ? estimateVenue : "simpleswap";
+      // FE-R05: quote-only venue never silently substitutes another venue.
+      const venue = providerSwapExecutableVenue(estimate?.best_venue);
+      if (!venue) {
+        setCreateError("Selected venue is quote-only and cannot execute this swap. Choose an executable venue quote and review it before continuing. No order was created.");
+        return;
+      }
       const minReceived = String(estimate?.min_received ?? estimate?.minReceived ?? "");
       const inputBase = {
         ownerWallet,
@@ -2450,8 +2453,9 @@ export function LetsExchangePanel({
       // FE-05: persist {fingerprint,key,state} before submit; reloads
       // and unknown outcomes reuse the same key for the same intent.
       fingerprint = providerSwapFingerprint(inputBase);
-      const resolved = resolveProviderSwapIdempotency(
+      const resolved = await resolveProviderSwapIdempotencyLocked(
         localStorage, fingerprint, () => `pswap-${crypto.randomUUID()}`,
+        typeof navigator !== "undefined" ? (navigator as any).locks ?? null : null,
       );
       idempotencyKey = resolved.key;
       idempotencyRef.current = { fingerprint, key: idempotencyKey };
