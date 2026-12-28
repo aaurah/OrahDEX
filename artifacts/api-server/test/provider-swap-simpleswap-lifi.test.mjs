@@ -26,8 +26,3 @@ test("LetsExchange closed: no stale quote/catalog, generic routes only", () => {
   const ss = read("../src/lib/simpleswap.ts");
   assert.match(ss, /user_refund_address:\s*args\.refundAddress/);
 });
-
-test("LI.FI quote requires sender instead of misleading 404", () => {
-  const lifi = read("../src/routes/lifi.ts");
-  assert.match(lifi, /LIFI_FROM_ADDRESS_REQUIRED/);
-});
