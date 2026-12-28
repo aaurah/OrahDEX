@@ -5,6 +5,16 @@ import zlib from "zlib";
 import crypto from "crypto";
 import { fileURLToPath } from "url";
 import { resolveStaticPath } from "./static-path.mjs";
+// Bare Replit publish-healthcheck roots: liveness-only 200 "starting,
+// ready:false" while the API boots; readiness/trading stay 503. Inlined
+// (not imported) because this file is also run standalone; keep in sync
+// with artifacts/api-server/src/lib/healthProbe.mjs.
+const PROBE_ROOT_PATHS = new Set(["/", "/api", "/api/", "/v1", "/v1/", "/docs", "/docs/", "/rpc", "/rpc/"]);
+const probePathname = url => String(url ?? "/").split("?")[0] || "/";
+const isProbeRoot = (method, url) =>
+  (method === "GET" || method === "HEAD") && PROBE_ROOT_PATHS.has(probePathname(url));
+const isReadinessPath = url => ["/ready", "/api/ping", "/api/health", "/api/healthz", "/v1/health", "/v1/healthz", "/health", "/healthz"].includes(probePathname(url));
+const startingBody = () => JSON.stringify({ ok: false, status: "starting", ready: false });
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, "dist", "public");
@@ -54,6 +64,13 @@ function etag(buf) {
 
 function proxyToApi(req, res) {
   if (!apiReady) {
+    // Bare probe roots are liveness only (200 "starting, ready:false");
+    // readiness and every real API/trading route stay 503, never masked.
+    if (isProbeRoot(req.method, req.url)) {
+      res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store", ...SECURITY_HEADERS });
+      res.end(startingBody());
+      return;
+    }
     res.writeHead(503, { "Content-Type": "application/json", "Cache-Control": "no-store", "Retry-After": "5", ...SECURITY_HEADERS });
     res.end(JSON.stringify({ error: "API is recovering. No new transaction should be started.", code: "API_NOT_READY" }));
     return;
@@ -83,13 +100,10 @@ function proxyToApi(req, res) {
 
   proxyReq.on("error", (err) => {
     if (!res.headersSent) {
-      const url = req.url ?? "/";
-      const isHealthProbe =
-        url.includes("health") ||
-        url.includes("ping") ||
-        url === "/api"  || url === "/api/"  ||
-        url === "/v1"   || url === "/v1/";
-      if (isHealthProbe) {
+      if (isProbeRoot(req.method, req.url)) {
+        res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store", ...SECURITY_HEADERS });
+        res.end(startingBody());
+      } else if (isReadinessPath(req.url)) {
         res.writeHead(503, { "Content-Type": "application/json", "Cache-Control": "no-store", ...SECURITY_HEADERS });
         res.end(JSON.stringify({ status: "starting", apiReady: false }));
       } else {
