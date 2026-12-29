@@ -88,13 +88,13 @@ test("security headers always include HSTS, CSP and nosniff", () => {
   assert.equal(mergeSecurityHeaders(null)["X-Content-Type-Options"], "nosniff");
 });
 
-test("credential comparison is exact and rejects empty/non-string input", () => {
-  assert.equal(credentialEquals("correct horse", "correct horse"), true);
-  assert.equal(credentialEquals("correct horse", "correct horsf"), false);
-  assert.equal(credentialEquals("short", "a much longer expected value"), false);
-  assert.equal(credentialEquals("", ""), false);
-  assert.equal(credentialEquals(undefined, "x"), false);
-  assert.equal(credentialEquals("x", undefined), false);
+test("credential comparison is exact and rejects empty/non-string input", async () => {
+  assert.equal(await credentialEquals("correct horse", "correct horse"), true);
+  assert.equal(await credentialEquals("correct horse", "correct horsf"), false);
+  assert.equal(await credentialEquals("short", "a much longer expected value"), false);
+  assert.equal(await credentialEquals("", ""), false);
+  assert.equal(await credentialEquals(undefined, "x"), false);
+  assert.equal(await credentialEquals("x", undefined), false);
 });
 
 function legacyEnvelope(plaintext, purpose, secret) {

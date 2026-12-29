@@ -269,7 +269,7 @@ router.post("/auth", async (req, res) => {
   const emailMatch    = typeof email === "string" && email.trim().toLowerCase() === validEmail.trim().toLowerCase();
   // Compare fixed-length digests so timingSafeEqual does not throw when a
   // rejected password has a different byte length.
-  const passwordMatch = credentialEquals(password, validPassword);
+  const passwordMatch = await credentialEquals(password, validPassword);
   if (!emailMatch || !passwordMatch) {
     recordAuthFailure(req);
     res.status(401).json({ error: "Invalid email or password." });
@@ -582,7 +582,7 @@ router.post("/auth/revoke-all", requireAdminToken, async (req, res) => {
     return;
   }
   const password = typeof body.password === "string" ? body.password : "";
-  const passwordOk = credentialEquals(password, expectedPassword);
+  const passwordOk = await credentialEquals(password, expectedPassword);
   if (!passwordOk) {
     res.status(401).json({ error: "Re-enter the admin password to revoke sessions." });
     return;
@@ -632,7 +632,7 @@ router.put("/wallet-whitelist", requireAdminToken, async (req, res) => {
       totpCode?: string;
     };
     const expectedPassword = process.env.ADMIN_PASSWORD;
-    const passwordOk = credentialEquals(password, expectedPassword);
+    const passwordOk = await credentialEquals(password, expectedPassword);
     if (!passwordOk) {
       res.status(401).json({ error: "Re-enter the admin password to change wallet sign-in access." });
       return;

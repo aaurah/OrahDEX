@@ -55,37 +55,39 @@ async function lndFetch(
   options: { method?: string; body?: unknown; timeoutMs?: number } = {},
 ): Promise<{ ok: boolean; status: number; body: unknown }> {
   const { method = "GET", body, timeoutMs = 15_000 } = options;
-
   if (!transport.ok) throw new Error("LND_TRANSPORT_CONFIG_INVALID");
-  const agent = new https.Agent({
-    rejectUnauthorized: true,
-    ...(transport.caCert ? { ca: transport.caCert } : {}),
-  });
-
-  const ctrl    = new AbortController();
-  const timer   = setTimeout(() => ctrl.abort(), timeoutMs);
-
-  try {
-    const res = await fetch(`${LND_REST_URL}${path}`, {
+  // node:https directly: native fetch (undici) ignores https.Agent, so the
+  // pinned private CA would silently not apply. Here ca + rejectUnauthorized
+  // are honoured by the actual TLS handshake; verification cannot be off.
+  const url = new URL(`${LND_REST_URL}${path}`);
+  if (url.protocol !== "https:") throw new Error("LND_TRANSPORT_CONFIG_INVALID");
+  const payload = body !== undefined ? JSON.stringify(body) : undefined;
+  return await new Promise((resolve, reject) => {
+    const req = https.request(url, {
       method,
+      agent: false,
+      rejectUnauthorized: true,
+      ...(transport.caCert ? { ca: transport.caCert } : {}),
       headers: {
         "Grpc-Metadata-macaroon": LND_MACAROON,
         "Content-Type": "application/json",
+        ...(payload ? { "Content-Length": Buffer.byteLength(payload) } : {}),
       },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: ctrl.signal,
-      // @ts-ignore — native fetch in Node 18+ accepts `agent` for https
-      dispatcher: undefined,
-      ...({ agent } as Record<string, unknown>),
+      timeout: timeoutMs,
+    }, (res) => {
+      const chunks: Buffer[] = []; let size = 0;
+      res.on("data", (c: Buffer) => { size += c.length; if (size > 1_048_576) req.destroy(new Error("LND_RESPONSE_TOO_LARGE")); else chunks.push(c); });
+      res.on("end", () => {
+        let json: unknown; try { json = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { json = null; }
+        const status = res.statusCode ?? 0;
+        resolve({ ok: status >= 200 && status < 300, status, body: json });
+      });
     });
-
-    let json: unknown;
-    try { json = await res.json(); } catch { json = null; }
-
-    return { ok: res.ok, status: res.status, body: json };
-  } finally {
-    clearTimeout(timer);
-  }
+    req.on("timeout", () => req.destroy(new Error("LND_REQUEST_TIMEOUT")));
+    req.on("error", reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
 }
 
 // ── Public API ─────────────────────────────────────────────────────────────────

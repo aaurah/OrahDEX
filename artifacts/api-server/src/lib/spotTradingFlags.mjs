@@ -197,6 +197,13 @@ const TRADING_ROUTES = [
   /^\/trade\/exchange\/advanced$/,
   /^\/swap$/,
   /^\/universal-liquidity\/execute$/,
+  // Hard-disabled product mutations (P2P/futures/staking/LP): classified so
+  // kill/trading gate blocks before handler; handler hard-disable remains
+  // even when pilot trading is allowed. Cancels/exits stay reachable.
+  /^\/p2p\/intents(\/[^/]+\/fill)?$/,
+  /^\/futures\/(positions|margin\/deposit)$/,
+  /^\/staking\/(stake|unstake\/[^/]+)$/,
+  /^\/liquidity$/,
 ];
 const DEPOSIT_CREDITING_ROUTES = [
   /^\/deposit\/(verify|sweep-wallet|bsv-verify|solana-verify)$/,
