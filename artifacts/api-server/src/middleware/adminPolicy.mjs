@@ -9,9 +9,17 @@ const PUBLIC_ADMIN_AUTH_ROUTES = new Set([
   "POST /auth/wallet",
 ]);
 
+// Manual trailing-slash strip: a /\/+$/ regex over a user-controlled path
+// is polynomial on long slash runs (CodeQL js/polynomial-redos).
+function stripTrailingSlashes(value) {
+  let end = value.length;
+  while (end > 0 && value[end - 1] === "/") end -= 1;
+  return value.slice(0, end);
+}
+
 export function isPublicAdminAuthRoute(method, path) {
   const normalizedMethod = String(method ?? "").toUpperCase();
-  const normalizedPath = String(path ?? "/").toLowerCase().replace(/\/+$/, "") || "/";
+  const normalizedPath = stripTrailingSlashes(String(path ?? "/").toLowerCase()) || "/";
   return PUBLIC_ADMIN_AUTH_ROUTES.has(`${normalizedMethod} ${normalizedPath}`);
 }
 
@@ -92,7 +100,7 @@ function underSegment(normalizedPath, segment) {
 }
 
 export function requiredAdminPermission(method, path) {
-  const normalizedPath = String(path ?? "/").toLowerCase().replace(/\/+$/, "") || "/";
+  const normalizedPath = stripTrailingSlashes(String(path ?? "/").toLowerCase()) || "/";
   const upperMethod = String(method ?? "").toUpperCase();
   const safeMethod = ["GET", "HEAD", "OPTIONS"].includes(upperMethod);
 
