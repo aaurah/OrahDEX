@@ -68,7 +68,7 @@ test("Exchange tab mounts own gated swap panel, not Reown swap", async () => {
   const panel = await readFile(new URL("../src/components/LetsExchangePanel.tsx", import.meta.url), "utf8");
   assert.match(panel, /Provider swap execution is gated OFF/);
   assert.match(panel, /A8 is not provider-listed/);
-  assert.match(panel, /No provider liquidity for A8/);
+  assert.match(panel, /has no provider liquidity here/);
   // Token search + balances + quote comparison remain in the panel.
   assert.match(panel, /Search \$\{coins\.length\.toLocaleString\(\)\} coins/);
   assert.match(panel, /Supplier comparison/);

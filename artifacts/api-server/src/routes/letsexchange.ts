@@ -1084,14 +1084,22 @@ router.post("/provider-swap/exchange", async (req, res) => {
       return;
     }
     const intent = result.intent;
+    // PS-07/EX-03: deposit instructions only for a fresh, fundable intent.
+    // A duplicate (or expired) intent must re-prove fundability through the
+    // owner-signed intent-status refresh before any deposit disclosure.
+    const fundingAllowed = result.duplicate !== true
+      && intent.state === "created"
+      && Number(intent.quoteExpiresAt) > Date.now();
     // F9: no commission booked at creation; book only on confirmed completion.
     res.status(result.status).json({
       transaction_id: intent.providerId,
       status: intent.state === "created" ? "wait" : intent.state,
       intent_state: intent.state,
       duplicate: result.duplicate ?? false,
-      deposit: intent.depositAddress,
-      deposit_extra_id: intent.depositExtraId,
+      deposit: fundingAllowed ? intent.depositAddress : null,
+      deposit_extra_id: fundingAllowed ? intent.depositExtraId : null,
+      funding_allowed: fundingAllowed,
+      funding_reason: fundingAllowed ? null : "fresh_provider_status_required",
       deposit_amount: String(intent.amount),
       // PS-R04/FE-R04: accepted fixed output + complete immutable intent.
       withdrawal_amount: String(intent.acceptedOutput ?? intent.estimatedOutput ?? "0"),
@@ -1114,7 +1122,8 @@ router.post("/provider-swap/exchange", async (req, res) => {
     });
   } catch (err: any) {
     logger.error({ err }, "provider-swap /exchange failed");
-    res.status(502).json({ error: "Failed to reach exchange provider", orderCreated: false, retrySafe: false });
+    // PS-06: a generic exception proves nothing about creation.
+    res.status(502).json({ code: "PROVIDER_SWAP_UNKNOWN_SUBMISSION", error: "Exchange creation outcome unknown; do not retry with a new key.", orderCreated: "unknown", retrySafe: false });
   }
 });
 
@@ -1189,7 +1198,14 @@ router.get("/provider-swap/pairs", (_req, res) => {
   const decision = providerSwapExecutionDecision(process.env);
   res.set("Cache-Control", "no-store");
   res.json({ ...providerSwapPairClassification(),
-    executionEnabled: decision.allowed, executionCode: decision.code });
+    executionEnabled: decision.allowed, executionCode: decision.code,
+    // PS-05: provider-supported route != execution authorisation;
+    // executablePairs membership alone never authorises creation.
+    executionAuthorised: decision.allowed,
+    executionMessage: decision.allowed
+      ? "Exchange creation requires allowlisted wallet + route, caps and a signed fixed-rate quote."
+      : "Exchange creation is currently unavailable. Provider-supported routes are quote-only; executablePairs membership is not execution authorisation.",
+  });
 });
 
 // Legacy LetsExchange paths: venue closed 2026-10-01, never executable.

@@ -99,7 +99,7 @@ export interface ProviderSwapExecuteResult {
   status: number;
   code: string | null;
   error: string | null;
-  orderCreated: boolean;
+  orderCreated: boolean | "unknown";
   retrySafe: boolean;
   intent: ProviderSwapIntent | null;
   duplicate?: boolean;

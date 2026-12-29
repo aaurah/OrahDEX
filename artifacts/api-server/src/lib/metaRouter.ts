@@ -180,7 +180,7 @@ async function quoteChangeNow(
   networkTo?: string,
 ): Promise<{ quote: RouteQuote | null; error: string | null }> {
   if (!(await isChangeNowConfigured())) {
-    return { quote: null, error: "CHANGENOW_API_KEY not configured" };
+    return { quote: null, error: "ChangeNOW key not configured (CHANGENOW_API_KEY / CHANGENOW_API / Changenow_API)" };
   }
   const { venueNetwork } = await import("./providerSwapExecution.mjs");
   const nf = venueNetwork("changenow", from, networkFrom);

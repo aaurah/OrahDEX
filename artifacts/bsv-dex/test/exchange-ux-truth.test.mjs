@@ -6,7 +6,7 @@ const panel = () => read("../src/components/LetsExchangePanel.tsx");
 
 test("EX-01/EX-02 quote-only: button never enters execution flow while gated", () => {
   const s = panel();
-  assert.ok(s.includes("Review quote (execution unavailable)"));
+  assert.ok(s.includes("View quote details · Trading unavailable"));
   assert.ok(s.includes("Quote available for comparison. Provider execution is currently disabled."));
   assert.ok(s.includes("const hasValidQuote ="));
   assert.ok(s.includes("const canCreateExchange = hasValidQuote && executionReady;"));
@@ -59,6 +59,6 @@ test("EX-08 history freshness is explicit, manual sign-to-refresh only", () => {
   assert.ok(!s.includes("Start a swap"));
   assert.ok(s.includes("Browse swap quotes"));
   assert.ok(s.includes("Status last refreshed"));
-  assert.ok(s.includes("shown status may be stale"));
+  assert.ok(s.includes("Last saved status"));
   assert.ok(s.includes("no live polling"));
 });

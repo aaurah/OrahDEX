@@ -1215,9 +1215,11 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, initialFromNetw
           }}
         className={cn(
           "w-full py-4 rounded-2xl font-bold text-base transition-all flex items-center justify-center gap-2 mt-1",
-          canContinue
+          canContinue && executionReady
             ? "bg-foreground text-background hover:opacity-90 active:scale-[0.99]"
-            : "bg-muted/50 text-muted-foreground/40 cursor-not-allowed"
+            : canContinue
+              ? "bg-transparent border border-amber-500/50 text-amber-300 hover:bg-amber-500/10 active:scale-[0.99]"
+              : "bg-muted/50 text-muted-foreground/40 cursor-not-allowed"
         )}>
         {!fromCoin || !toCoin ? "Select coins" :
          !numAmt             ? "Enter amount" :
@@ -1225,7 +1227,7 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, initialFromNetw
          estError            ? (estError.length < 48 ? estError : "No route available") :
          belowMin            ? `Below minimum (${fmtNum(minAmt)} ${fromCoin.symbol})` :
          aboveMax            ? `Above maximum (${fmtNum(maxAmt, 7)} ${fromCoin.symbol})` :
-         estimateValid       ? (executionReady ? "Review swap" : "Review quote (execution unavailable)") :
+         estimateValid       ? (executionReady ? "Review swap" : "View quote details · Trading unavailable") :
                                "Enter amount"}
       </button>
     </div>
@@ -1622,13 +1624,13 @@ function StepDeposit({ order, fromCoin, toCoin, onBack, onReset }: {
     try {
       const receiptStatus = await waitForEvmTransaction(hash, chainId);
       if (receiptStatus === "reverted") {
-        setSendError("Base included the transaction, but the token transfer reverted. Network fees may still have been charged.");
+        setSendError("Transaction confirmation could not be verified on the selected network: the token transfer reverted. Network fees may still have been charged.");
         setSendState("error");
         return;
       }
       setSendState("sent");
     } catch {
-      setSendError("The wallet returned an ID, but no Base transaction receipt was found. Check your wallet or the explorer before retrying.");
+      setSendError("Transaction confirmation could not be verified on the selected network. Check your wallet or the explorer before retrying.");
       setSendState("unconfirmed");
     }
   }
@@ -2293,7 +2295,7 @@ function HistoryView({ onClose }: { onClose: () => void }) {
                 <p className="text-[10px] text-muted-foreground/70">
                   {refreshedAt[entry.transaction_id]
                     ? `Status last refreshed ${new Date(refreshedAt[entry.transaction_id]).toLocaleString()} via sign-to-refresh.`
-                    : "Status not refreshed this session — shown status may be stale. Refresh is manual sign-to-refresh only; no live polling."}
+                    : "Last saved status — not refreshed this session, so it may be stale and no deposit instructions are shown from it. Refresh is manual owner sign-to-refresh only; no live polling."}
                 </p>
 
 
@@ -2432,10 +2434,26 @@ export function LetsExchangePanel({
   const [showHistory, setShowHistory] = useState(false);
   useEffect(() => {
     let cancelled = false;
-    void checkProviderSwapReadiness((url, init) => fetch(url, init), API)
-      .then(r => { if (!cancelled) setExecutionReady(r.ready); })
-      .catch(() => { if (!cancelled) setExecutionReady(false); });
-    return () => { cancelled = true; };
+    // EX-RV01: only the latest revalidation may apply — a slow older
+    // response must never resurrect readiness after a newer check.
+    let seq = 0;
+    const revalidate = () => {
+      const mine = ++seq;
+      // EX-02: stale readiness never survives returning to the page.
+      setExecutionReady(false);
+      void checkProviderSwapReadiness((url, init) => fetch(url, init), API)
+        .then(r => { if (!cancelled && mine === seq) setExecutionReady(r.ready); })
+        .catch(() => { if (!cancelled && mine === seq) setExecutionReady(false); });
+    };
+    revalidate();
+    const onVisibility = () => { if (document.visibilityState === "visible") revalidate(); };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", revalidate);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", revalidate);
+    };
   }, []);
 
   const loadReownCoins = useCallback(() => {
@@ -2760,7 +2778,7 @@ export function LetsExchangePanel({
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{executionReady
                 ? "Provider swap execution is enabled for allowlisted routes only; readiness is rechecked before any signature. "
-                : "Provider swap execution is gated OFF — quote comparison only; no signature and no deposit address while disabled. "} Reown swap token pairs are listed here by chain + contract for search and balance checks; Reown-listed tokens are unverified and get no quote until a verified provider route binds that exact contract. A8 is not provider-listed, so ETH ⇄ A8 has no provider liquidity here — use the Trade tab A8/ETH orderbook (pilot restrictions apply). LetsExchange ceased operations on 1 Oct 2026 and is closed — not a live venue. Existing orders are saved in History above after reload; status refreshes only when you sign once as the owner wallet. {PROVIDER_SWAP_DISCLOSURE}</span>
+                : "Exchange creation is currently unavailable. Provider swap execution is gated OFF — quote comparison only; a provider-supported route is not execution authorisation, and no signature or deposit address is issued while disabled. "} Reown swap token pairs are listed here by chain + contract for search and balance checks; Reown-listed tokens are unverified and get no quote until a verified provider route binds that exact contract. A8 is not provider-listed, so ETH ⇄ A8 has no provider liquidity here — use the Trade tab A8/ETH orderbook (pilot restrictions apply). LetsExchange ceased operations on 1 Oct 2026 and is closed — not a live venue. Existing orders are saved in History above after reload; status refreshes only when you sign once as the owner wallet. {PROVIDER_SWAP_DISCLOSURE}</span>
             </div>
             {createError && (
               <div className="mb-4 rounded-xl bg-red-500/10 border border-red-500/30 p-3 text-xs text-red-400 flex items-start gap-2">

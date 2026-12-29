@@ -27,7 +27,7 @@ export const PROVIDER_SWAP_DISCLOSURE =
 /** Operator key names to verify present (names only, never values). */
 export const PROVIDER_SWAP_KEY_NAMES = Object.freeze({
   simpleswap: ["SIMPLESWAP_API_KEY"],
-  changenow: ["CHANGENOW_API_KEY"],
+  changenow: ["CHANGENOW_API_KEY", "CHANGENOW_API", "Changenow_API"],
   changelly: ["CHANGELLY_API_KEY", "CHANGELLY_PRIVATE_KEY"],
 });
 
