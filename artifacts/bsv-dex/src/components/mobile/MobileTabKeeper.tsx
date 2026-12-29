@@ -110,7 +110,16 @@ function AdminGuard({ children }: { children: React.ReactNode }) {
 }
 
 function Tab({ active, children }: { active: boolean; children: React.ReactNode }) {
-  return <div style={active ? { height: "100%" } : { display: "none" }}>{children}</div>;
+  return (
+    <div
+      aria-hidden={!active}
+      // @ts-expect-error inert is a valid HTML attribute; React types lag
+      inert={!active ? "" : undefined}
+      style={active ? { height: "100%" } : { display: "none" }}
+    >
+      {children}
+    </div>
+  );
 }
 
 export function MobileTabKeeper() {
@@ -185,7 +194,7 @@ export function MobileTabKeeper() {
     <>
       {vis("markets")    && <Tab active={act("markets")}>    <Suspense fallback={<Skeleton />}><MobileMarkets active={act("markets")} /></Suspense></Tab>}
       {vis("swap")       && <Tab active={act("swap")}>       <Suspense fallback={<Skeleton />}><SwapPage /></Suspense></Tab>}
-      {vis("trade")      && <Tab active={act("trade")}>      <Suspense fallback={<Skeleton />}><MobileTrade symbol={tradeSymbol} /></Suspense></Tab>}
+      {vis("trade")      && <Tab active={act("trade")}>      <Suspense fallback={<Skeleton />}><MobileTrade symbol={tradeSymbol} active={act("trade")} /></Suspense></Tab>}
       {vis("futures")    && <Tab active={act("futures")}>    <Suspense fallback={<Skeleton />}><MobileFuturesReference symbol={futuresSymbol} /></Suspense></Tab>}
       {vis("wallet")     && <Tab active={act("wallet")}>     <Suspense fallback={<Skeleton />}><MobileWalletPortfolio defaultTab={location === "/wallet" ? "wallet" : location === "/portfolio" ? "portfolio" : undefined} /></Suspense></Tab>}
       {vis("settings")   && <Tab active={act("settings")}>   <Suspense fallback={<Skeleton />}><MobileSettings /></Suspense></Tab>}

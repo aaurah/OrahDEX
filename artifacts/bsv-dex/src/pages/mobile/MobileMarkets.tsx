@@ -1,5 +1,5 @@
 import { useRememberedView } from "@/hooks/useRememberedView";
-import { useState, useRef, useEffect, useMemo } from "react";
+import { useState, useRef, useEffect, useMemo, memo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Search, X, Star, ChevronUp, ChevronDown, Wallet } from "lucide-react";
 import { useLocation } from "wouter";
@@ -30,6 +30,7 @@ import { cn } from "@/lib/utils";
 import { hasCategory } from "@/lib/market-categories";
 import { TopMovers } from "@/components/markets/TopMovers";
 import { useVisibleMarketChange } from "@/components/markets/MarketChangeValue";
+import { BSV_NETWORK_INFO_TITLE, BSV_NETWORK_INFO_BODY, MARKET_DISCOVERY_NOTICE, MARKET_PAGE_SIZE, nextVisibleCount } from "@/lib/mobileA11y.mjs";
 
 
 function fmt(p: number): string {
@@ -220,7 +221,7 @@ function getCatRows(
 export function MobileMarkets({ active = true }: { active?: boolean }) {
   const [, navigate] = useLocation();
   const [search, setSearch]       = useState("");
-  const [visibleCount, setVisibleCount] = useState(100);
+  const [visibleCount, setVisibleCount] = useState(MARKET_PAGE_SIZE);
   const {
     results: serverSearchResults,
     loading: serverSearchLoading,
@@ -442,6 +443,9 @@ export function MobileMarkets({ active = true }: { active?: boolean }) {
       return n;
     });
 
+  // MOB-02: selection is discovery/navigation only. It does not imply the
+  // pair is verified or executable; the trade screen re-checks readiness
+  // (wallet, network, settlement route, gates) before any order.
   const goTrade = (m: MktRow) => {
     const slug = m.symbol.replace(/\//g, "-");
     if (m.type === "futures") { navigate(`/futures/${slug}`); return; }
@@ -468,15 +472,19 @@ export function MobileMarkets({ active = true }: { active?: boolean }) {
         <div className="flex items-center gap-2 px-4 pt-1 pb-1">
           <span className="text-base font-bold shrink-0">Spot</span>
           <div className="flex-1 flex items-center gap-2 bg-secondary/60 border border-border/60 rounded-xl px-3 h-9">
-            <Search size={13} className="text-muted-foreground shrink-0" />
+            <Search size={13} aria-hidden="true" className="text-muted-foreground shrink-0" />
+            <label htmlFor="mobile-market-search" className="sr-only">Search coins</label>
             <input
-              className="flex-1 bg-transparent text-sm placeholder:text-muted-foreground/60 outline-none"
+              id="mobile-market-search"
+              type="search"
+              autoComplete="off"
+              className="flex-1 bg-transparent text-base placeholder:text-muted-foreground/60 outline-none"
               placeholder="Search coins…"
               value={search}
-              onChange={e => setSearch(e.target.value)}
+              onChange={e => { setSearch(e.target.value); setVisibleCount(MARKET_PAGE_SIZE); }}
               onKeyDown={e => e.key === 'Enter' && e.preventDefault()}
             />
-            {search && <button onClick={() => setSearch("")}><X size={13} className="text-muted-foreground" /></button>}
+            {search && <button type="button" aria-label="Clear search" onClick={() => setSearch("")} className="flex h-11 w-11 shrink-0 items-center justify-center"><X size={13} aria-hidden="true" className="text-muted-foreground" /></button>}
           </div>
         </div>
 
@@ -488,7 +496,9 @@ export function MobileMarkets({ active = true }: { active?: boolean }) {
             return (
               <button
                 key={c.id}
-                onClick={() => { setCat(c.id); setSearch(""); setVisibleCount(100); }}
+                type="button"
+                aria-pressed={isActive}
+                onClick={() => { setCat(c.id); setSearch(""); setVisibleCount(MARKET_PAGE_SIZE); }}
                 className={cn(
                   "shrink-0 px-3.5 py-2.5 text-[13px] font-medium whitespace-nowrap relative transition-colors",
                   isActive && isBsv ? "text-green-400 font-bold"
@@ -497,7 +507,7 @@ export function MobileMarkets({ active = true }: { active?: boolean }) {
                   : "text-muted-foreground hover:text-foreground/80"
                 )}
               >
-                {isBsv ? "⚡ BSV" : c.label}
+                {c.label}
                 {isActive && !isBsv && (
                   <span className="absolute bottom-0 left-2 right-2 h-[2px] bg-primary rounded-full" />
                 )}
@@ -518,21 +528,22 @@ export function MobileMarkets({ active = true }: { active?: boolean }) {
               <p className="text-[10px] text-muted-foreground leading-tight mt-0.5">Auto-filtered for your wallet · tap any tab to browse all</p>
             </div>
             <button
+              type="button"
+              aria-label="Dismiss wallet market filter notice"
               onClick={() => setWalletBannerDismissed(true)}
-              className="text-muted-foreground p-1 shrink-0"
+              className="flex h-11 w-11 items-center justify-center text-muted-foreground shrink-0"
             >
-              <X className="w-3.5 h-3.5" />
+              <X aria-hidden="true" className="w-3.5 h-3.5" />
             </button>
           </div>
         )}
 
-        {/* BSV fastest settlement banner — mobile */}
+        {/* MOB-01: BSV network information — no unsupported speed/fee claims */}
         {cat === "bsv" && (
           <div className="mx-4 mt-2 mb-0 flex items-center gap-2 px-3 py-2 bg-green-500/10 border border-green-500/25 rounded-xl">
-            <span className="text-base leading-none">⚡</span>
             <div className="min-w-0">
-              <p className="text-[11px] font-bold text-green-400 leading-tight">World's Fastest Settlement — BSV</p>
-              <p className="text-[10px] text-green-300/60 leading-tight mt-0.5">On-chain in &lt;5s · ~$0.001 fee · No bridges</p>
+              <p className="text-[11px] font-bold text-green-400 leading-tight">{BSV_NETWORK_INFO_TITLE}</p>
+              <p className="text-[10px] text-green-300/60 leading-tight mt-0.5">{BSV_NETWORK_INFO_BODY}</p>
             </div>
           </div>
         )}
@@ -569,16 +580,23 @@ export function MobileMarkets({ active = true }: { active?: boolean }) {
             <TopMovers markets={rows} loading={marketsLoading} limit={3} compact />
           )}
 
+          <p data-testid="text-market-discovery" className="px-4 py-2 text-[10px] leading-relaxed text-muted-foreground">
+            {MARKET_DISCOVERY_NOTICE}
+          </p>
           {/* ── Column headers ── */}
           <div className="flex items-center px-4 py-2 border-b border-border/30 bg-background/80">
-            <div className="w-[23px] mr-2.5 shrink-0" />
+            <div className="w-11 shrink-0" aria-hidden="true" />
             <button
+              type="button"
+              aria-label={`Sort by pair${sortKey === "base" ? `, currently ${sortDir === "asc" ? "ascending" : "descending"}` : ""}`}
               onClick={() => toggleSort("base")}
               className="flex items-center text-[11px] text-muted-foreground font-semibold flex-1"
             >
               Pair <SortIcon k="base" />
             </button>
             <button
+              type="button"
+              aria-label={`Sort by price${sortKey === "price" ? `, currently ${sortDir === "asc" ? "ascending" : "descending"}` : ""}`}
               onClick={() => toggleSort("price")}
               className="flex flex-col items-end text-[11px] text-muted-foreground font-semibold w-36 pr-3"
             >
@@ -589,10 +607,12 @@ export function MobileMarkets({ active = true }: { active?: boolean }) {
               </span>
               <span className="flex items-center gap-2 text-[9px] font-normal mt-0.5">
                 <span className="text-orange-400/70">₿ BTC</span>
-                <span className="text-yellow-400/70">⚡ BSV</span>
+                <span className="text-yellow-400/70">BSV</span>
               </span>
             </button>
             <button
+              type="button"
+              aria-label={`Sort by 24 hour change${sortKey === "chg" ? `, currently ${sortDir === "asc" ? "ascending" : "descending"}` : ""}`}
               onClick={() => toggleSort("chg")}
               className="flex items-center justify-center text-[11px] text-muted-foreground font-semibold w-[68px]"
             >
@@ -627,13 +647,23 @@ export function MobileMarkets({ active = true }: { active?: boolean }) {
                   onBuy={() => goTrade(m)}
                 />
               ))}
-              {rows.length > visibleCount && (
+              <p role="status" aria-live="polite" className="sr-only">
+                Showing {Math.min(visibleCount, rows.length)} of {rows.length.toLocaleString()} pairs
+              </p>
+              {rows.length > visibleCount && nextVisibleCount(visibleCount, rows.length) > visibleCount && (
                 <button
-                  onClick={() => setVisibleCount(v => v + 200)}
-                  className="w-full py-3 text-center text-xs font-bold text-primary"
+                  type="button"
+                  aria-label={`Show more markets, currently showing ${visibleCount} of ${rows.length.toLocaleString()} pairs`}
+                  onClick={() => setVisibleCount(v => nextVisibleCount(v, rows.length))}
+                  className="min-h-[44px] w-full py-3 text-center text-xs font-bold text-primary"
                 >
                   Show more ({visibleCount} of {rows.length.toLocaleString()} pairs)
                 </button>
+              )}
+              {rows.length > visibleCount && nextVisibleCount(visibleCount, rows.length) <= visibleCount && (
+                <p className="py-3 text-center text-xs text-muted-foreground">
+                  Showing the first {visibleCount} pairs. Search to narrow the list.
+                </p>
               )}
               {searchHasMore && (
                 <div className="py-3 text-center text-xs text-muted-foreground">
@@ -667,7 +697,7 @@ function fmtCross(v: number, decimals: number): string {
   return v.toFixed(Math.min(mag + 3, 18)).replace(/\.?0+$/, "");
 }
 
-function MexcRow({
+const MexcRow = memo(function MexcRow({
   m, quoteCurrency, btcUSD, bsvUSD, quoteUSD, isFav, onFav, onTrade, onBuy
 }: {
   m: MktRow; quoteCurrency: string;
@@ -694,16 +724,22 @@ function MexcRow({
 
   return (
     <div ref={rowRef} className="flex items-center px-4 py-[9px] active:bg-secondary/30 transition-colors">
-      <button onClick={onFav} className="mr-2.5 shrink-0 self-start mt-1">
-        <Star size={13} className={isFav ? "fill-green-400 text-green-400" : "text-muted-foreground/30"} />
+      <button
+        type="button"
+        onClick={onFav}
+        aria-pressed={isFav}
+        aria-label={isFav ? `Remove ${m.base}/${m.quote} from favourites` : `Add ${m.base}/${m.quote} to favourites`}
+        className="flex h-11 w-11 shrink-0 items-center justify-center"
+      >
+        <Star size={13} aria-hidden="true" className={isFav ? "fill-green-400 text-green-400" : "text-muted-foreground/30"} />
       </button>
 
-      <button onClick={onTrade} className="mr-3 shrink-0">
+      <button type="button" onClick={onTrade} aria-label={`View ${m.base}/${m.quote} market`} className="mr-1 flex h-11 w-11 shrink-0 items-center justify-center">
         <CoinLogo symbol={m.base} size={32} />
       </button>
 
       <div className="flex-1 text-left min-w-0 flex flex-col gap-[2px]">
-        <button onClick={onTrade} className="text-left">
+        <button type="button" onClick={onTrade} aria-label={`View ${m.base}/${m.quote} market. Listing is for discovery; trading readiness is checked on the trade screen`} className="min-h-[44px] text-left">
           <div className="flex items-center gap-1">
             <span className="text-[14px] font-semibold text-foreground leading-tight">{m.base}</span>
             <span className="text-[12px] text-muted-foreground font-normal">/{m.quote}</span>
@@ -724,7 +760,7 @@ function MexcRow({
         <ContractAddressBadge baseAsset={m.base} variant="inline" className="mt-[1px]" />
       </div>
 
-      <button onClick={onTrade} className="text-right pr-3 w-36 shrink-0">
+      <button type="button" onClick={onTrade} aria-label={`View ${m.base}/${m.quote} market, price ${currSym}${fmt(displayPrice)}`} className="min-h-[44px] text-right pr-3 w-36 shrink-0">
         <span className="text-[14px] font-semibold text-foreground tabular-nums leading-tight block">
           {currSym}{fmt(displayPrice)}
         </span>
@@ -739,9 +775,11 @@ function MexcRow({
       </button>
 
       <button
+        type="button"
         onClick={onBuy}
+        aria-label={`View ${m.base}/${m.quote} market, 24 hour change ${change === null ? "unavailable" : `${change.toFixed(2)} percent`}`}
         className={cn(
-          "px-2 py-[3px] rounded-md flex items-center justify-center shrink-0 tabular-nums",
+          "min-h-[44px] min-w-[68px] px-2 py-[3px] rounded-md flex items-center justify-center shrink-0 tabular-nums",
           change === null
             ? "bg-muted/20 text-muted-foreground border border-border/40"
             : isUp
@@ -755,4 +793,4 @@ function MexcRow({
       </button>
     </div>
   );
-}
+});

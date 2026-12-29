@@ -601,6 +601,18 @@ export function ExchangePage() {
           <p className="mt-1 text-xs text-muted-foreground">
             Discover exact-chain routes. Funded limit orders and provider swaps remain separate settlement paths.
           </p>
+          <p data-testid="text-exchange-read-only" role="status" className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+            {EXCHANGE_READ_ONLY_NOTICE}
+          </p>
+          {!address && (
+            <button
+              type="button"
+              onClick={openWallet}
+              className="mt-2 min-h-[44px] rounded-xl border border-border px-4 py-2 text-sm font-semibold hover:bg-secondary"
+            >
+              Connect wallet (read-only)
+            </button>
+          )}
         </header>
         <PairRouteExplorer />
       </div>
@@ -620,10 +632,12 @@ export function ExchangePage() {
               )}
 
               <button
+                type="button"
                 onClick={swapCoins}
-                className="w-8 h-8 flex items-center justify-center rounded-full bg-secondary/60 hover:bg-secondary border border-border/50 transition-colors shrink-0"
+                aria-label="Swap from and to coins"
+                className="flex h-11 w-11 items-center justify-center rounded-full bg-secondary/60 hover:bg-secondary border border-border/50 transition-colors shrink-0"
               >
-                <ArrowUpDown size={14} />
+                <ArrowUpDown size={14} aria-hidden="true" />
               </button>
 
               {/* To */}

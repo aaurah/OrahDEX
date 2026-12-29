@@ -18,6 +18,13 @@ export type AndroidRelease = {
   downloadStatus: "pending" | "published";
 };
 
+/**
+ * The published download is v1.5 (versionCode 4) only. A v1.5.1 build is
+ * prepared in the separate Android repo but is NOT released: do not claim a
+ * signed v1.5.1 is available until its APK URL, hash and signing-certificate
+ * fingerprint are verified and recorded here. Download UI must gate on
+ * isAndroidDownloadAvailable() (lib/mobileA11y.mjs).
+ */
 export const ANDROID_RELEASE: AndroidRelease = Object.freeze({
   version: "1.5",
   versionCode: 4,

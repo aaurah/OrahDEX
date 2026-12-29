@@ -807,9 +807,12 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
 
       {/* Slide-in drawer */}
       <div
+        aria-hidden={!open}
+        // @ts-expect-error inert is a valid HTML attribute; React types lag
+        inert={!open ? "" : undefined}
         className={cn(
           "fixed top-0 left-0 bottom-0 z-50 w-[88vw] max-w-sm bg-background flex flex-col shadow-2xl transition-transform duration-250 ease-out",
-          open ? "translate-x-0" : "-translate-x-full"
+          open ? "translate-x-0 visible" : "-translate-x-full invisible"
         )}
       >
         {/* Header */}
@@ -824,8 +827,8 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
             >
               <RefreshCw size={15} className={refreshing ? "animate-spin text-primary" : "text-muted-foreground"} />
             </button>
-            <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-white/10 transition-colors">
-              <X size={18} />
+            <button type="button" onClick={onClose} aria-label="Close market selector" className="flex h-11 w-11 items-center justify-center rounded-lg hover:bg-white/10 transition-colors">
+              <X size={18} aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -834,15 +837,19 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
         <div className="px-4 py-2.5 border-b border-border/40 shrink-0">
           <div className="flex items-center gap-2 bg-secondary/60 border border-border/60 rounded-xl px-3 h-9">
             <Search size={13} className="text-muted-foreground shrink-0" />
+            <label htmlFor="mobile-selector-search" className="sr-only">Search markets</label>
             <input
-              className="flex-1 bg-transparent text-[13px] placeholder:text-muted-foreground/60 outline-none"
+              id="mobile-selector-search"
+              type="search"
+              autoComplete="off"
+              className="flex-1 bg-transparent text-base placeholder:text-muted-foreground/60 outline-none"
               placeholder="Search by coin, name, or quote (e.g. ETH, bitcoin, BTC)"
               value={search}
               onChange={e => setSearch(e.target.value)}
               onKeyDown={e => e.key === 'Enter' && e.preventDefault()}
             />
             {search && (
-              <button onClick={() => setSearch("")}><X size={12} className="text-muted-foreground" /></button>
+              <button type="button" aria-label="Clear market search" onClick={() => setSearch("")} className="flex h-11 w-11 shrink-0 items-center justify-center"><X size={12} aria-hidden="true" className="text-muted-foreground" /></button>
             )}
           </div>
         </div>
