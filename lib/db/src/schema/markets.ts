@@ -31,6 +31,12 @@ export const marketsTable = pgTable("markets", {
    * LetsExchange pairs are not pinned.
    */
   pinned: boolean("pinned").notNull().default(false),
+  // High-6 price provenance: nominal/static/simulated values never
+  // overwrite lastPrice; observed=false rows are reference-only and
+  // must not feed money decisions (caps, stops, settlement).
+  priceSource: text("price_source"),
+  priceObserved: boolean("price_observed").notNull().default(false),
+  priceObservedAt: timestamp("price_observed_at", { withTimezone: true }),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
 

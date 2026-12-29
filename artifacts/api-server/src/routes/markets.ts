@@ -504,18 +504,18 @@ router.get("/markets/catalog", async (req, res) => {
       const overlays = new Map<string, {
         symbol: string; base_asset: string; quote_asset: string; last_price: string;
         price_change_percent_24h: string; volume_24h: string; high_24h: string;
-        low_24h: string; market_cap: string | null; type: string;
+        low_24h: string; market_cap: string | null; type: string; pinned: boolean;
       }>();
 
       if (symbols.length > 0 && overlayTypes.length > 0) {
         const result = await withDbRetry(() => pool.query<{
           symbol: string; base_asset: string; quote_asset: string; last_price: string;
           price_change_percent_24h: string; volume_24h: string; high_24h: string;
-          low_24h: string; market_cap: string | null; type: string;
+          low_24h: string; market_cap: string | null; type: string; pinned: boolean;
         }>(
           `SELECT symbol, base_asset, quote_asset, last_price,
                   price_change_percent_24h, volume_24h, high_24h, low_24h,
-                  market_cap, type
+                  market_cap, type, pinned
              FROM markets
             WHERE enabled = true
               AND symbol = ANY($1::text[])
@@ -541,8 +541,11 @@ router.get("/markets/catalog", async (req, res) => {
           marketCap: real?.market_cap ? parseFloat(real.market_cap) : undefined,
           type,
           sources: real ? [real.type, "catalog"] : ["catalog"],
-          nativeTrading: type === "spot" || type === "futures",
-          externalRouting: type !== "futures",
+          // High-7: catalog overlay never implies native trading;
+          // only a pinned internal spot row does. Closed LetsExchange
+          // rows are not external routing either.
+          nativeTrading: type === "spot" && real?.pinned === true,
+          externalRouting: type === "simpleswap",
         };
       });
 
@@ -615,8 +618,8 @@ router.get("/markets/catalog", async (req, res) => {
       marketCap: m.market_cap ? parseFloat(m.market_cap) : undefined,
       type: m.type,
       sources: [m.type],
-      nativeTrading: m.type === "spot" || m.type === "futures",
-      externalRouting: m.type !== "futures",
+      nativeTrading: m.type === "spot" && m.pinned === true,
+      externalRouting: m.type === "simpleswap",
     }));
 
     res.setHeader("Cache-Control", "public, max-age=15");
@@ -852,8 +855,8 @@ router.get("/markets/:symbol/ticker", async (req, res) => {
     if (!market) {
       // Unknown pair — derive price from cross-rate fallback prices (same as candles)
       lastPrice = await resolveLiveCrossPrice(symbol, 0);
-      high24h       = lastPrice * 1.02;
-      low24h        = lastPrice * 0.98;
+      high24h       = 0;
+      low24h        = 0;
       volume24h     = 0;
       priceChange24h = 0;
       pctChange     = 0;
@@ -867,8 +870,8 @@ router.get("/markets/:symbol/ticker", async (req, res) => {
       if (!Number.isFinite(pctChange)) pctChange = 0;
       else if (pctChange !== 0) priceChangeSource = "market";
 
-      high24h       = parseFloat(market.high24h) || lastPrice * 1.02;
-      low24h        = parseFloat(market.low24h)  || lastPrice * 0.98;
+      high24h       = parseFloat(market.high24h) || 0;
+      low24h        = parseFloat(market.low24h)  || 0;
       volume24h     = parseFloat(market.volume24h);
       priceChange24h = parseFloat(market.priceChange24h);
       sym           = market.symbol;
@@ -906,7 +909,9 @@ router.get("/markets/:symbol/ticker", async (req, res) => {
         priceChangePercent24h: pctChange,
       }),
       priceChangeSource,
-      priceSource: "online-reference",
+      priceSource: market?.priceSource ?? "online-reference",
+      priceObserved: market?.priceObserved === true,
+      priceObservedAt: market?.priceObservedAt ?? null,
       type:         market?.type ?? "spot",
       isBridgePair,
     };

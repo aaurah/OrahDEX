@@ -16,6 +16,14 @@ export function isDustRemainderRaw(quantityRaw: bigint): boolean {
   return quantityRaw > 0n && quantityRaw < DUST_REMAINDER_RAW;
 }
 
+/** Matchable = positive and not sub-minimum dust (book/readiness agree). */
+export function isMatchableQuantity(value: string | number): boolean {
+  try {
+    const raw = parseUnits(expandOrderDecimal(value), 18);
+    return raw >= DUST_REMAINDER_RAW;
+  } catch { return false; }
+}
+
 function expandOrderDecimal(value: string | number): string {
   const input = String(value).trim();
   const match = /^([+-]?)(\d+)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(input);

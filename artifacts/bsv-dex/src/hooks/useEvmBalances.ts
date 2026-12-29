@@ -21,6 +21,8 @@ export interface TokenBalance {
   isNative?: boolean;
   contractAddress?: string;
   isCustom?: boolean;
+  isAutoDiscovered?: boolean;
+  chainId?: number;
 }
 
 type ExactBalance = { amount: number; rawAmount: string };
@@ -413,7 +415,9 @@ export interface PriceTick { usd: number; change24h: number }
 
 async function fetchMarketPrices(): Promise<Record<string, PriceTick>> {
   const prices: Record<string, PriceTick> = {};
-  for (const sym of STABLECOINS) prices[sym] = { usd: 1, change24h: 0 };
+  // High-5/6: no nominal $1 stablecoin peg and no hardcoded fallback
+  // prices by symbol — a fake same-symbol token must not inherit a
+  // dollar value. Unpriced stays unpriced (0) until a feed prices it.
 
   try {
     const res = await globalThis.fetch(`${BASE_URL}/api/prices-full`, { cache: "no-store" });
@@ -429,16 +433,6 @@ async function fetchMarketPrices(): Promise<Record<string, PriceTick>> {
       }
     }
   } catch { /* use hardcoded fallbacks only */ }
-
-  const def = (sym: string, usd: number) => { if (!prices[sym]) prices[sym] = { usd, change24h: 0 }; };
-  def("ETH",  2400);
-  def("BNB",  580);
-  def("AVAX", 18);
-  def("FTM",  0.2);
-  def("CRO",  0.09);
-  def("MNT",  1.02);
-  def("POL",  0.32);
-  def("MATIC",0.32);
 
   return prices;
 }
@@ -1022,6 +1016,7 @@ export function useEvmBalances(
         color:     nativeDef.color,
         decimals:  18,
         isNative:  true,
+        chainId,
       });
 
       // Build token list: built-ins + tokens from store
@@ -1038,11 +1033,12 @@ export function useEvmBalances(
         decimals: ct.decimals,
         color:    ct.color,
         isCustom: !ct.isAutoDiscovered,
+        isAutoDiscovered: !!ct.isAutoDiscovered,
       }));
 
       const tokensByAddress = new Map<
         string,
-        { symbol: string; name: string; address: string; decimals: number; color: string; isCustom?: boolean }
+        { symbol: string; name: string; address: string; decimals: number; color: string; isCustom?: boolean; isAutoDiscovered?: boolean }
       >();
       for (const token of builtInTokens) {
         if (!tokensByAddress.has(token.address.toLowerCase())) {
@@ -1082,8 +1078,11 @@ export function useEvmBalances(
         if (amount <= 0 && !token.isCustom) continue;
 
         const tick  = usdPrices[token.symbol];
-        const price = tick ? (typeof tick === "number" ? tick : tick.usd) : 0;
-        const ch24  = tick ? (typeof tick === "number" ? 0   : tick.change24h) : 0;
+        // Custom/auto-discovered contracts are unverified identity:
+        // symbol prices (incl. stablecoins) never value them.
+        const unverified = token.isCustom === true || token.isAutoDiscovered === true;
+        const price = !unverified && tick ? (typeof tick === "number" ? tick : tick.usd) : 0;
+        const ch24  = !unverified && tick ? (typeof tick === "number" ? 0   : tick.change24h) : 0;
         result.push({
           symbol:          token.symbol,
           name:            token.name,
@@ -1099,6 +1098,8 @@ export function useEvmBalances(
                            : (token.symbol === "WBTC" || token.symbol === "cbBTC") ? 6 : 4,
           contractAddress: token.address,
           isCustom:        token.isCustom,
+          isAutoDiscovered: token.isAutoDiscovered,
+          chainId,
         });
       }
 

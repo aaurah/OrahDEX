@@ -235,13 +235,31 @@ export function dedupeCatalogCoins(coins) {
 /** Generated discovery candidates only — never executable/verified pairs. */
 export function catalogPairCandidates(coins, quotes = CATALOG_QUOTE_ASSETS) {
   const out = [];
+  const bySymbol = new Map();
+  for (const coin of coins ?? []) {
+    if (!coin?.assetId || !coin?.symbol) continue;
+    const key = String(coin.symbol).toUpperCase();
+    bySymbol.set(key, [...(bySymbol.get(key) ?? []), coin]);
+  }
   for (const coin of coins ?? []) {
     if (!coin?.assetId || !coin?.symbol) continue;
     for (const quoteSymbol of quotes) {
       if (coin.symbol === quoteSymbol) continue;
+      // High-7: bind the quote leg to an exact asset identity when it
+      // is unambiguous — same network as base first, then the quote's
+      // native network. Ambiguous same-symbol quotes stay null and
+      // unverified, never collapsed by symbol.
+      const candidates = bySymbol.get(String(quoteSymbol).toUpperCase()) ?? [];
+      const sameNetwork = candidates.filter(c =>
+        String(c.network ?? "").toUpperCase() === String(coin.network ?? "").toUpperCase());
+      const native = candidates.filter(c =>
+        String(c.network ?? "").toUpperCase() === String(quoteSymbol).toUpperCase());
+      const pool = sameNetwork.length ? sameNetwork : native;
+      const quoteCoin = pool.length === 1 ? pool[0] : null;
       out.push({
         baseAssetId: coin.assetId, baseSymbol: coin.symbol, baseNetwork: coin.network,
-        quoteAssetId: null, quoteSymbol,
+        quoteAssetId: quoteCoin?.assetId ?? null, quoteSymbol,
+        quoteNetwork: quoteCoin?.network ?? null,
         classification: "generated_candidate", executable: false,
         identityVerified: false, settlementVerified: false,
       });

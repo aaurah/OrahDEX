@@ -18,6 +18,7 @@ import {
 } from "../lib/tradingReadinessPolicy.js";
 import { spotReadinessStatus, spotPilotDecision, pilotReadinessEligibility, parseSpotLimitConfig } from "../lib/spotTradingFlags.mjs";
 import { unverifiedMoneyPathStatus } from "../lib/unverifiedMoneyPaths.mjs";
+import { isMatchableQuantity } from "../lib/orderMatchingAmounts.js";
 
 const router = Router();
 
@@ -226,9 +227,11 @@ router.get(["/trading/readiness", "/order-engine/status"], async (req, res) => {
           like(ordersTable.fundingRef, "evm-order:1:%"),
         ),
       ));
+    // Dust remainders stay escrow-backed/cancellable but are not
+    // matchable book liquidity — readiness must agree with the book.
     const validOrders = openOrders.filter(order =>
       Number(order.price) > 0 &&
-      Number(order.remainingQuantity) > 0 &&
+      isMatchableQuantity(order.remainingQuantity) &&
       (order.side === "buy" || order.side === "sell")
     );
     const bookObservation = classifyOrderbookObservation({

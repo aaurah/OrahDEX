@@ -31,7 +31,7 @@ export function dedupeCatalogCoins(coins: CatalogCoin[]): {
 };
 export function catalogPairCandidates(coins: CatalogCoin[], quotes?: string[]): Array<{
   baseAssetId: string; baseSymbol: string; baseNetwork: string;
-  quoteAssetId: string | null; quoteSymbol: string;
+  quoteAssetId: string | null; quoteSymbol: string; quoteNetwork: string | null;
   classification: string; executable: false; identityVerified: false; settlementVerified: false;
 }>;
 export function catalogPairs(symbols: string[], quotes?: string[]): Array<[string, string]>;

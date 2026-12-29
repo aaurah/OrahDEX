@@ -251,16 +251,19 @@ async function resolveUsdReference(symbol: string): Promise<UsdReference | null>
   // 1) Fresh DB market row (bounded; stale rows are not verified references).
   try {
     const [mkt] = await withTimeout(db
-      .select({ lastPrice: marketsTable.lastPrice, updatedAt: marketsTable.updatedAt })
+      .select({ lastPrice: marketsTable.lastPrice, updatedAt: marketsTable.updatedAt, priceObserved: marketsTable.priceObserved, priceObservedAt: marketsTable.priceObservedAt, priceSource: marketsTable.priceSource })
       .from(marketsTable)
       .where(and(eq(marketsTable.symbol, `${symbol}/USDT`), ne(marketsTable.type, "letsexchange")))
       .orderBy(desc(marketsTable.updatedAt))
       .limit(1), 3_000, "USD reference DB lookup");
     const price = Number(mkt?.lastPrice);
-    const ageMs = mkt?.updatedAt ? Date.now() - new Date(mkt.updatedAt).getTime() : null;
-    if (Number.isFinite(price) && price > 0 && ageMs !== null && ageMs <= USD_REFERENCE_STALE_MS) {
-      return { price, source: "markets-db", stale: false, ageMs, nominal: false, observed: true,
-        observedAt: new Date(mkt!.updatedAt).getTime() };
+    // High-6: DB lastPrice is observed only when provenance says so;
+    // nominal/static/simulated rows never relabel as observed.
+    const observedAtMs = mkt?.priceObservedAt ? new Date(mkt.priceObservedAt).getTime() : null;
+    const ageMs = observedAtMs !== null ? Date.now() - observedAtMs : null;
+    if (mkt?.priceObserved === true && Number.isFinite(price) && price > 0 && ageMs !== null && ageMs <= USD_REFERENCE_STALE_MS) {
+      return { price, source: mkt.priceSource ?? "markets-db", stale: false, ageMs, nominal: false, observed: true,
+        observedAt: observedAtMs };
     }
   } catch { /* fall through to live feeds */ }
 

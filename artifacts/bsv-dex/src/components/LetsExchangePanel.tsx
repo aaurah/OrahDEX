@@ -49,6 +49,10 @@ import {
   evaluateHistoricalProviderSwapDeposit,
   PROVIDER_SWAP_UNKNOWN_OUTCOME_MESSAGE,
 } from "@/lib/providerSwapFrontend";
+import {
+  resolveWalletIdentity, senderMatchesOwner, evaluateQuoteValidity,
+  pickExactCoin, catalogBalanceMatch,
+} from "@/lib/providerSwapIdentity.mjs";
 
 // ─── EVM chain helpers ────────────────────────────────────────────────────────
 // Maps LetsExchange / venue network codes → EVM chainId
@@ -526,11 +530,13 @@ function Countdown({ seconds, onEnd }: { seconds: number; onEnd: () => void }) {
 
 // ─── Step 1: Amount ───────────────────────────────────────────────────────────
 
-function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, forceVenue, onLoadReownCoins, reownCoinsLoading, executionReady }: {
+function StepAmount({ coins, onContinue, initialFrom, initialTo, initialFromNetwork, initialToNetwork, walletAddress, forceVenue, onLoadReownCoins, reownCoinsLoading, executionReady }: {
   coins: LeCoin[];
   onContinue: (from: LeCoin, to: LeCoin, amount: string, estimate: Estimate|null) => void;
   initialFrom?: string;
   initialTo?: string;
+  initialFromNetwork?: string;
+  initialToNetwork?: string;
   walletAddress?: string | null;
   forceVenue?: string;
   onLoadReownCoins: () => void;
@@ -561,9 +567,12 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
   // useAccount (wagmi) is the authoritative source for the connected chain ID,
   // covering WalletConnect, injected, and all external wallet providers.
   const { chainId: wagmiChainId, address: wagmiAddress } = useAccount();
-  const { chainId: storeChainId, balance: nativeBal } = useWalletStore();
+  const { chainId: storeChainId, address: storeAddress, balance: nativeBal } = useWalletStore();
   const effectiveChainId = wagmiChainId ?? storeChainId ?? null;
-  const effectiveAddress  = wagmiAddress ?? walletAddress ?? null;
+  // High-1: one wallet identity. Distinct wagmi/store/prop addresses
+  // fail closed (no balance, no MAX) until sources agree.
+  const walletIdentity = resolveWalletIdentity({ wagmi: wagmiAddress, store: storeAddress, prop: walletAddress });
+  const effectiveAddress = walletIdentity.address;
 
   const sourceChainId = fromCoin
     ? LE_NETWORK_CHAIN[String(fromCoin.network ?? fromCoin.providerTicker ?? fromCoin.symbol).toUpperCase()] ?? null
@@ -604,9 +613,12 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
       return reownTokenBal;
     }
     const sym = fromCoin.symbol.toUpperCase();
-    // Native + ERC-20 balances from the on-chain hook
+    // High-5: exact contract identity only, never symbol — a fake
+    // same-symbol token must not inherit the real balance/MAX.
     if (evmBalances.length > 0) {
-      const match = evmBalances.find(b => b.symbol.toUpperCase() === sym);
+      const match = catalogBalanceMatch(evmBalances, fromCoin, {
+        chainId: sourceChainId, nativeSymbol: CHAIN_NATIVE[sourceChainId] ?? null,
+      });
       if (match) return Math.max(0, match.amount);
     }
     // Fallback: wallet store native balance string (e.g. "0.0121")
@@ -624,34 +636,21 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
   useEffect(() => {
     if (!coins.length) return;
 
-    function pickCoin(sym: string): LeCoin | null {
-      const up = sym.toUpperCase();
-      return coins.find(c => c.symbol === up && c.network?.toUpperCase() === up)
-          ?? coins.find(c => c.symbol === up)
-          ?? null;
-    }
-
+    // High-4: exact chain from the header; symbol-only ambiguity
+    // selects nothing instead of the first/native wrong-chain row.
     if (!fromCoin) {
-      if (initialFrom) {
-        const c = pickCoin(initialFrom);
-        if (c) setFromCoin(c);
-      } else {
-        const btc = pickCoin("BTC");
-        if (btc) setFromCoin(btc);
-      }
+      const c = initialFrom
+        ? pickExactCoin(coins, initialFrom, initialFromNetwork ?? null)
+        : pickExactCoin(coins, "BTC", "BTC");
+      if (c) setFromCoin(c);
     }
-
     if (!toCoin) {
-      if (initialTo) {
-        const c = pickCoin(initialTo);
-        if (c) setToCoin(c);
-      } else {
-        const bsv = pickCoin("BSV");
-        const eth = pickCoin("ETH");
-        if (bsv ?? eth) setToCoin(bsv ?? eth ?? null);
-      }
+      const c = initialTo
+        ? pickExactCoin(coins, initialTo, initialToNetwork ?? null)
+        : pickExactCoin(coins, "BSV", "BSV") ?? pickExactCoin(coins, "ETH", "ETH");
+      if (c) setToCoin(c);
     }
-  }, [coins, initialFrom, initialTo, fromCoin, toCoin]);
+  }, [coins, initialFrom, initialTo, initialFromNetwork, initialToNetwork, fromCoin, toCoin]);
 
   useEffect(() => {
     setSelectedVenue(null);
@@ -825,11 +824,12 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
   const executableQuotes = sortedVenueQuotes.filter(
     quote => quote.canExecute && Number.isFinite(parseFloat(quote.output)) && parseFloat(quote.output) > 0,
   );
-  const bestOutputQuote = executableQuotes[0] ?? null;
-  const selectedQuote = selectedVenue
-    ? executableQuotes.find(quote => quote.venue === selectedVenue) ?? null
-    : null;
-  const activeQuote = selectedQuote ?? bestOutputQuote;
+  // High-3: stale / quote-only / retired / expired estimates are not
+  // valid quotes; a selected venue that stops executing never falls
+  // back silently to another venue.
+  const quoteValidity = evaluateQuoteValidity(estimate, { selectedVenue });
+  const activeQuote = quoteValidity.valid ? quoteValidity.activeQuote : null;
+  const bestOutputQuote = evaluateQuoteValidity(estimate).activeQuote;
   const activeEstimate: Estimate|null = estimate && activeQuote
     ? {
         ...estimate,
@@ -848,7 +848,7 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
     : estimate;
 
   // A live estimate with a positive output is proof the amount is accepted by at least one venue.
-  const estimateValid = activeEstimate !== null && parseFloat(activeEstimate.amount) > 0;
+  const estimateValid = quoteValidity.valid && activeEstimate !== null && parseFloat(activeEstimate.amount) > 0;
 
   // Prefer the current quote's minimum; use catalog metadata when a quote omits it.
   const liveMinAmt = activeEstimate?.min_amount ? parseFloat(activeEstimate.min_amount) : null;
@@ -907,6 +907,11 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, walletAddress, 
 
   return (
     <div className="flex flex-col gap-2">
+      {walletIdentity.conflict && (
+        <div className="rounded-xl bg-red-500/10 border border-red-500/30 p-3 text-xs text-red-300">
+          Wallet identity mismatch: connected wallet sources disagree. Balances and swap creation are paused until they show the same wallet. No order was created.
+        </div>
+      )}
 
       {/* ── You Send card ── */}
       <div className="rounded-2xl bg-secondary/60 border border-border/50 px-4 pt-3 pb-4">
@@ -1428,7 +1433,8 @@ function StepDeposit({ order, fromCoin, toCoin, onBack, onReset }: {
   // FE-R07: copy/fund only on fresh owner/status/expiry evidence. The
   // validated created response is the initial evidence; a wallet switch
   // or expiry invalidates it until a signed status refresh re-verifies.
-  const connectedOwner = storeAddress ?? evmAddress ?? null;
+  const depositIdentity = resolveWalletIdentity({ wagmi: evmAddress, store: storeAddress });
+  const connectedOwner = depositIdentity.address;
   const initialFresh = {
     transaction_id: order.transaction_id,
     idempotency_key: order.idempotency_key,
@@ -1452,9 +1458,9 @@ function StepDeposit({ order, fromCoin, toCoin, onBack, onReset }: {
       asset_from: order.asset_from ?? null, asset_to: order.asset_to ?? null },
     freshStatus ?? initialFresh, connectedOwner);
   const fundingAllowed = fundingDecision.allowed;
-  const canSendFromWallet = fundingAllowed && !!evmAddress && isEvmDeposit
+  const canSendFromWallet = fundingAllowed && senderMatchesOwner(evmAddress, order.owner_wallet) && isEvmDeposit
     && chainId !== null && (isNative || erc20Entry !== null);
-  const walletSendTokenMissing = fundingAllowed && !!evmAddress && isEvmDeposit
+  const walletSendTokenMissing = fundingAllowed && senderMatchesOwner(evmAddress, order.owner_wallet) && isEvmDeposit
     && !fundingToken;
 
   const refreshWalletTokenBalance = useCallback(async () => {
@@ -1530,7 +1536,7 @@ function StepDeposit({ order, fromCoin, toCoin, onBack, onReset }: {
   }
 
   async function handleSendFromWallet() {
-    if (!evmAddress || !chainId || !fundingAllowed) return;
+    if (!evmAddress || !chainId || !fundingAllowed || !senderMatchesOwner(evmAddress, order.owner_wallet)) return;
     setSendState("checking"); setSendError(null); setSendDiagnostic(null); setSendInsufficientToken(false); setTxHash(null);
     setWalletPromptDelayed(false);
     let walletPromptTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1632,8 +1638,8 @@ function StepDeposit({ order, fromCoin, toCoin, onBack, onReset }: {
   const fetchStatus = useCallback(async () => {
     if (!order.idempotency_key || !order.owner_wallet) { setStatusError(true); return; }
     // FE-R07: only the connected owner wallet may refresh/fund.
-    const owner = (storeAddress && /^0x[0-9a-fA-F]{40}$/.test(storeAddress)) ? storeAddress : null;
-    if (!owner || owner.toLowerCase() !== order.owner_wallet.toLowerCase()) {
+    const owner = resolveWalletIdentity({ wagmi: evmAddress, store: storeAddress }).address;
+    if (!owner || !senderMatchesOwner(owner, order.owner_wallet)) {
       setFreshStatus(null); setStatusError(true); return;
     }
     try {
@@ -1658,7 +1664,7 @@ function StepDeposit({ order, fromCoin, toCoin, onBack, onReset }: {
         setStatusError(true);
       }
     } catch { setStatusError(true); }
-  }, [order.idempotency_key, order.owner_wallet, order.transaction_id, storeAddress, storeNetwork, storeProvider]);
+  }, [order.idempotency_key, order.owner_wallet, order.transaction_id, storeAddress, evmAddress, storeNetwork, storeProvider]);
 
   const prevConnectedOwnerRef = useRef(connectedOwner?.toLowerCase() ?? "");
   useEffect(() => {
@@ -2041,7 +2047,7 @@ function StepDeposit({ order, fromCoin, toCoin, onBack, onReset }: {
         </div>
         <div className="flex items-center justify-between">
           <span className="text-xs text-muted-foreground">Provider</span>
-          <span className="text-xs text-foreground/70">OrahDEX Router</span>
+          <span className="text-xs text-foreground/70">{VENUE_LABELS[venue] ?? venue} (third-party provider, custodial deposit)</span>
         </div>
         <div className="flex items-center justify-between">
           <span className="text-xs text-muted-foreground">Rate</span>
@@ -2118,6 +2124,7 @@ function HistoryView({ onClose }: { onClose: () => void }) {
   liveStatusRef.current = liveStatus;
 
   const { address: storeAddress, network: storeNetwork, provider: storeProvider } = useWalletStore();
+  const { address: wagmiAddress } = useAccount();
   // FE-R07: wallet switch invalidates all fresh deposit evidence.
   const prevHistoryOwnerRef = useRef(storeAddress?.toLowerCase() ?? "");
   useEffect(() => {
@@ -2137,8 +2144,8 @@ function HistoryView({ onClose }: { onClose: () => void }) {
     inFlightRef.current.add(id);
     setFetching(prev => new Set(prev).add(id));
     try {
-      const owner = (storeAddress && /^0x[0-9a-fA-F]{40}$/.test(storeAddress)) ? storeAddress : null;
-      if (!owner || owner.toLowerCase() !== entry.owner_wallet.toLowerCase()) throw new Error("owner mismatch");
+      const owner = resolveWalletIdentity({ wagmi: wagmiAddress, store: storeAddress }).address;
+      if (!owner || !senderMatchesOwner(owner, entry.owner_wallet)) throw new Error("owner mismatch");
       const authHeaders = await walletRequestAuthHeaders({
         address: owner,
         network: storeNetwork ?? "evm",
@@ -2385,6 +2392,8 @@ function HistoryView({ onClose }: { onClose: () => void }) {
 export function LetsExchangePanel({
   initialFrom,
   initialTo,
+  initialFromNetwork,
+  initialToNetwork,
   walletAddress,
   onConnectWallet,
   onExchangeCreated,
@@ -2392,6 +2401,8 @@ export function LetsExchangePanel({
 }: {
   initialFrom?: string;
   initialTo?: string;
+  initialFromNetwork?: string;
+  initialToNetwork?: string;
   walletAddress?: string | null;
   onConnectWallet?: () => void;
   onExchangeCreated?: (
@@ -2418,6 +2429,7 @@ export function LetsExchangePanel({
   // pairs endpoint explicitly reports executionEnabled. Quote display
   // never implies execution readiness.
   const [executionReady, setExecutionReady] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
   useEffect(() => {
     let cancelled = false;
     void checkProviderSwapReadiness((url, init) => fetch(url, init), API)
@@ -2485,6 +2497,8 @@ export function LetsExchangePanel({
   // double click / double tap can never start a second create.
   const createInFlightRef = useRef(false);
   const { address: storeAddress, network: storeNetwork, provider: storeProvider } = useWalletStore();
+  const { address: wagmiAddress } = useAccount();
+  const mainIdentity = resolveWalletIdentity({ wagmi: wagmiAddress, store: storeAddress, prop: walletAddress });
 
   // FE-05: surface a restored unknown-outcome record on reload. Read
   // only — never sign or submit on load.
@@ -2504,7 +2518,7 @@ export function LetsExchangePanel({
   // The persisted record is keyed by a fingerprint that includes the
   // owner, so another wallet can never reuse it; it is not deleted, so
   // unknown-outcome recovery for the original wallet survives.
-  const ownerIdentity = (storeAddress ?? walletAddress ?? "").toLowerCase();
+  const ownerIdentity = mainIdentity.address ?? "";
   const prevOwnerRef = useRef(ownerIdentity);
   useEffect(() => {
     if (prevOwnerRef.current && prevOwnerRef.current !== ownerIdentity) {
@@ -2526,11 +2540,14 @@ export function LetsExchangePanel({
         setCreateError("This pair has no verified provider route. No order was created.");
         return;
       }
-      const ownerWallet = (storeAddress && /^0x[0-9a-fA-F]{40}$/.test(storeAddress))
-        ? storeAddress
-        : (walletAddress && /^0x[0-9a-fA-F]{40}$/.test(walletAddress) ? walletAddress : null);
+      // High-1: create owner must be the one agreed wallet identity;
+      // a stale store/prop address can never become the owner while
+      // wagmi shows a different live sender.
+      const ownerWallet = mainIdentity.address;
       if (!ownerWallet) {
-        setCreateError("Connect your allowlisted EVM wallet to create a provider swap. No order was created.");
+        setCreateError(mainIdentity.conflict
+          ? "Wallet identity mismatch: connected wallet sources disagree. No order was created."
+          : "Connect your allowlisted EVM wallet to create a provider swap. No order was created.");
         return;
       }
       // FE-09: memo/tag destinations rejected before readiness/sign.
@@ -2708,6 +2725,10 @@ export function LetsExchangePanel({
           Cross-Chain Exchange
         </div>
         <div className="flex items-center gap-2">
+          <button type="button" onClick={() => setShowHistory(v => !v)}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-muted/30 border border-border/50 text-[11px] text-muted-foreground font-semibold hover:bg-muted/60 hover:text-foreground/80 transition-colors">
+            <History className="w-3 h-3" /> History
+          </button>
           {/* Wallet connection status */}
           {walletAddress ? (
             <div className="flex flex-col items-end gap-0.5">
@@ -2739,7 +2760,7 @@ export function LetsExchangePanel({
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{executionReady
                 ? "Provider swap execution is enabled for allowlisted routes only; readiness is rechecked before any signature. "
-                : "Provider swap execution is gated OFF — quote comparison only; no signature and no deposit address while disabled. "} Reown swap token pairs are listed here by chain + contract for search and balance checks; Reown-listed tokens are unverified and get no quote until a verified provider route binds that exact contract. A8 is not provider-listed, so ETH ⇄ A8 has no provider liquidity here — use the Trade tab A8/ETH orderbook (pilot restrictions apply). LetsExchange ceased operations on 1 Oct 2026 and is closed — not a live venue. Existing-order status remains available via sign-to-refresh. {PROVIDER_SWAP_DISCLOSURE}</span>
+                : "Provider swap execution is gated OFF — quote comparison only; no signature and no deposit address while disabled. "} Reown swap token pairs are listed here by chain + contract for search and balance checks; Reown-listed tokens are unverified and get no quote until a verified provider route binds that exact contract. A8 is not provider-listed, so ETH ⇄ A8 has no provider liquidity here — use the Trade tab A8/ETH orderbook (pilot restrictions apply). LetsExchange ceased operations on 1 Oct 2026 and is closed — not a live venue. Existing orders are saved in History above after reload; status refreshes only when you sign once as the owner wallet. {PROVIDER_SWAP_DISCLOSURE}</span>
             </div>
             {createError && (
               <div className="mb-4 rounded-xl bg-red-500/10 border border-red-500/30 p-3 text-xs text-red-400 flex items-start gap-2">
@@ -2753,12 +2774,13 @@ export function LetsExchangePanel({
               </div>
             )}
 
-            {step === 1 && <StepAmount coins={coins} onContinue={handleAmountContinue} initialFrom={initialFrom} initialTo={initialTo} walletAddress={walletAddress} forceVenue={forceVenue} onLoadReownCoins={loadReownCoins} reownCoinsLoading={reownCoinsLoading} executionReady={executionReady} />}
+            {showHistory && <div className="mb-4"><HistoryView onClose={() => setShowHistory(false)} /></div>}
+            {step === 1 && <StepAmount coins={coins} onContinue={handleAmountContinue} initialFrom={initialFrom} initialTo={initialTo} initialFromNetwork={initialFromNetwork} initialToNetwork={initialToNetwork} walletAddress={walletAddress} forceVenue={forceVenue} onLoadReownCoins={loadReownCoins} reownCoinsLoading={reownCoinsLoading} executionReady={executionReady} />}
             {step === 2 && fromCoin && toCoin && (
               <StepAddress key={`${fromCoin.symbol}-${toCoin.symbol}-${ownerIdentity}`}
                 fromCoin={fromCoin} toCoin={toCoin} amount={sendAmount} estimate={estimate}
                 onBack={() => setStep(1)} onContinue={handleAddressContinue}
-                walletAddress={walletAddress ?? storeAddress} creating={creating} />
+                walletAddress={mainIdentity.address} creating={creating} />
             )}
             {step === 3 && order && fromCoin && toCoin && (
               <StepDeposit order={order} fromCoin={fromCoin} toCoin={toCoin}
