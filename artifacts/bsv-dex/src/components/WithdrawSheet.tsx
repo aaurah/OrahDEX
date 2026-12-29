@@ -542,7 +542,7 @@ export function WithdrawSheet({
   const hcAuthToken = useHandCashStore(s => s.authToken);
   const hcProfile   = useHandCashStore(s => s.profile);
   const [hcHandleInfo, setHcHandleInfo] = useState<{
-    handle: string; address: string | null; displayName: string; avatarUrl: string | null; paymail: string;
+    handle: string; address: string | null; displayName: string; avatarUrl: string | null; paymail: string | null;
   } | null>(null);
   const [hcHandleFetching, setHcHandleFetching] = useState(false);
 

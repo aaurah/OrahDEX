@@ -156,17 +156,20 @@ test("liquidity/creator/P2P signature binding (behavioural, real EVM signatures)
 
   // Creator delete challenge cannot authorise update, and is single-use.
   const delChallenge = walletAuth.issueCreatorProfileChallenge({
-    walletAddress: account.address, action: "delete",
+    walletAddress: account.address, action: "delete", context: { confirm: "DELETE" },
   });
   const delSig = await account.signMessage({ message: delChallenge.message });
   assert.throws(() => walletAuth.verifyCreatorProfileSignature({
     walletAddress: account.address, nonce: delChallenge.nonce, signature: delSig, action: "update",
+    context: { confirm: "DELETE" },
   }), /issued for 'delete'/);
   walletAuth.verifyCreatorProfileSignature({
     walletAddress: account.address, nonce: delChallenge.nonce, signature: delSig, action: "delete",
+    context: { confirm: "DELETE" },
   });
   assert.throws(() => walletAuth.verifyCreatorProfileSignature({
     walletAddress: account.address, nonce: delChallenge.nonce, signature: delSig, action: "delete",
+    context: { confirm: "DELETE" },
   }), /expired or not found/);
 
   // P2P targets bind full terms / fill amount.

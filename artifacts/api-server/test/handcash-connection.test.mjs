@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import vm from "node:vm";
+import { createHash } from "node:crypto";
 import { transform } from "esbuild";
 
 const source = await readFile(new URL("../src/routes/handcash.ts", import.meta.url), "utf8");
@@ -14,6 +15,9 @@ const diagnostic = await import(`data:text/javascript;base64,${Buffer.from(diagn
 const pairingSource = await readFile(new URL("../src/lib/handcashCredentialPairing.ts", import.meta.url), "utf8");
 const pairingCode = await transform(pairingSource, { loader: "ts", format: "esm" });
 const pairing = await import(`data:text/javascript;base64,${Buffer.from(pairingCode.code).toString("base64")}`);
+const validationSource = await readFile(new URL("../src/lib/handcashValidation.ts", import.meta.url), "utf8");
+const validationCode = await transform(validationSource, { loader: "ts", format: "esm" });
+const validation = await import(`data:text/javascript;base64,${Buffer.from(validationCode.code).toString("base64")}`);
 
 function harness() {
   const handlers = new Map();
@@ -21,9 +25,9 @@ function harness() {
     balances: { data: { items: [{ currencyCode: "BSV", spendableBalance: 0.125 }] } }, calls: [],
     upstreamStatus: undefined, responseInterceptor: undefined, permissions: null };
   const router = {
-    get: (path, fn) => handlers.set(path, fn),
-    post: (path, fn) => handlers.set(path, fn),
-    route: (path) => ({ all: fn => handlers.set(path, fn) }),
+    get: (path, ...fns) => handlers.set(path, fns[fns.length - 1]),
+    post: (path, ...fns) => handlers.set(path, fns[fns.length - 1]),
+    route: (path) => ({ all: (...fns) => handlers.set(path, fns[fns.length - 1]) }),
   };
   const Connect = {
     getCurrentUserProfile: async opts => {
@@ -32,7 +36,12 @@ function harness() {
       if (state.upstreamStatus >= 400) throw { secret: "do-not-log-provider-body" };
       return state.profile;
     },
-    getSpendableBalances: async opts => { state.calls.push(opts); return state.balances; },
+    getSpendableBalances: async opts => {
+      state.calls.push(opts);
+      if (state.upstreamStatus !== undefined) state.responseInterceptor?.({ status: state.upstreamStatus });
+      if (state.upstreamStatus >= 400) throw { secret: "do-not-log-provider-body" };
+      return state.balances;
+    },
     getPermissions: async opts => {
       state.calls.push(opts);
       if (!state.permissions) throw { secret: "do-not-log-provider-body" };
@@ -40,7 +49,7 @@ function harness() {
     },
   };
   vm.runInNewContext(code, {
-    module: { exports: {} }, exports: {}, Promise,
+    module: { exports: {} }, exports: {}, Promise, Buffer, URL, AbortSignal, fetch: globalThis.fetch,
     mockSDK: { Connect, getInstance: () => ({
       getRedirectionUrl: () => "https://app.handcash.io/#/authorizeApp?appId=test",
       getAccountClient: () => ({
@@ -50,6 +59,13 @@ function harness() {
     }) },
     require: name => {
       if (name === "express") return { Router: () => router };
+      if (name === "express-rate-limit") {
+        const rateLimit = () => (_req, _res, next) => next();
+        rateLimit.default = rateLimit;
+        return rateLimit;
+      }
+      if (name === "node:crypto") return { createHash };
+      if (name.includes("handcashValidation")) return validation;
       if (name.includes("logger")) return { logger: { warn() {}, error() {} } };
       if (name.includes("handcashConnectionError")) return diagnostic;
       if (name.includes("unverifiedMoneyPaths")) return {
@@ -105,9 +121,13 @@ test("missing auth token is rejected before the SDK is called", async () => {
   assert.equal(h.state.calls.length, 0);
 });
 
-test("legacy GET profile remains compatible", async () => {
+test("HC-R01 GET profile/balance with query token is refused, SDK untouched", async () => {
   const h = harness();
-  assert.equal((await h.call("/handcash/profile", { method: "GET" })).body.handle, "test-user");
+  const profile = await h.call("/handcash/profile", { method: "GET" });
+  assert.equal(profile.statusCode, 405);
+  assert.equal(profile.headers.Allow, "POST");
+  assert.equal((await h.call("/handcash/balance", { method: "GET" })).statusCode, 405);
+  assert.equal(h.state.calls.length, 0);
 });
 
 test("balance uses SDK spendableBalance, not the nonexistent amount field", async () => {
@@ -120,9 +140,9 @@ test("balance uses SDK spendableBalance, not the nonexistent amount field", asyn
 test("unavailable balances are not reported as zero", async () => {
   const h = harness();
   h.state.balances = { error: {} };
-  assert.equal((await h.call("/handcash/balance")).statusCode, 400);
+  assert.equal((await h.call("/handcash/balance")).statusCode, 502);
   h.state.balances = { data: { items: [] } };
-  assert.equal((await h.call("/handcash/balance")).statusCode, 400);
+  assert.equal((await h.call("/handcash/balance")).statusCode, 502);
 });
 
 test("a confirmed zero spendable balance remains valid", async () => {

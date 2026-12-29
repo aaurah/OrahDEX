@@ -86,7 +86,7 @@ function registrationFixture({ credentialIdBytes = VICTIM_CREDENTIAL_ID, origin 
       id: credentialId,
       rawId: credentialId,
       clientDataJSON: Buffer.from(JSON.stringify({
-        type: "webauthn.create", challenge: CHALLENGE, origin,
+        type: "webauthn.create", challenge: CHALLENGE, origin, crossOrigin: false,
       })).toString("base64url"),
       attestationObject: attestationObject.toString("base64url"),
     },
@@ -95,7 +95,7 @@ function registrationFixture({ credentialIdBytes = VICTIM_CREDENTIAL_ID, origin 
 
 function assertionProof(fixture, { origin = "https://orahdex.com", rpId = "orahdex.com" } = {}) {
   const clientDataJSON = Buffer.from(JSON.stringify({
-    type: "webauthn.get", challenge: CHALLENGE, origin,
+    type: "webauthn.get", challenge: CHALLENGE, origin, crossOrigin: false,
   }));
   const authenticatorData = Buffer.concat([
     createHash("sha256").update(rpId).digest(),

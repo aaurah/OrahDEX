@@ -129,10 +129,13 @@ function hashPersonalMessage(message: string): Uint8Array {
 
 function recoverEthAddress(message: string, sigHex: string): string {
   const sigStr = sigHex.startsWith("0x") ? sigHex.slice(2) : sigHex;
-  if (sigStr.length !== 130) throw new Error("Invalid signature length");
+  // AUTH-R10: Buffer.from(hex) silently truncates non-hex input; require
+  // exact hex and a canonical recovery id instead of coercing garbage.
+  if (!/^[0-9a-fA-F]{130}$/.test(sigStr)) throw new Error("Invalid signature length");
   const rBytes = Buffer.from(sigStr.slice(0, 64), "hex");
   const sBytes = Buffer.from(sigStr.slice(64, 128), "hex");
   const v = parseInt(sigStr.slice(128, 130), 16);
+  if (v !== 0 && v !== 1 && v !== 27 && v !== 28) throw new Error("Invalid signature recovery id");
   const recovery = v >= 27 ? v - 27 : v;
   const msgHash = hashPersonalMessage(message);
 
@@ -158,7 +161,12 @@ const pendingNonces = new AdminWalletChallengeStore();
 const pendingTotpChallenges = new BoundedMap<string, {
   expiresAt: number;
   session: AdminSessionClaims;
+  /** AUTH-R10: bound to the IP that passed the first factor, with a
+   * per-challenge attempt cap (IP rate limits alone are distributable). */
+  clientIp: string;
+  attempts: number;
 }>(10_000);
+const MAX_TOTP_CHALLENGE_ATTEMPTS = 5;
 setInterval(() => {
   const now = Date.now();
   pendingNonces.sweep(now);
@@ -279,6 +287,8 @@ router.post("/auth", async (req, res) => {
     pendingTotpChallenges.set(challengeId, {
       expiresAt: Date.now() + 5 * 60 * 1000,
       session: { principal: validEmail.trim().toLowerCase(), role: "owner", permissions: ["*"] },
+      clientIp: getClientIp(req),
+      attempts: 0,
     });
     res.setHeader("Cache-Control", "no-store");
     res.json({ success: true, requiresTotp: true, twoFaEnabled: true, challengeId });
@@ -308,7 +318,7 @@ router.post("/auth/totp", async (req, res) => {
     return;
   }
   const challenge = typeof challengeId === "string" ? pendingTotpChallenges.get(challengeId) : undefined;
-  if (!challenge || challenge.expiresAt < Date.now()) {
+  if (!challenge || challenge.expiresAt < Date.now() || challenge.clientIp !== getClientIp(req)) {
     if (challengeId) pendingTotpChallenges.delete(challengeId);
     recordAuthFailure(req);
     res.status(401).json({ error: "Your sign-in challenge expired. Enter your password again." });
@@ -333,6 +343,10 @@ router.post("/auth/totp", async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     res.json({ success: true });
   } else {
+    challenge.attempts += 1;
+    if (challenge.attempts >= MAX_TOTP_CHALLENGE_ATTEMPTS) {
+      pendingTotpChallenges.delete(challengeId!);
+    }
     recordAuthFailure(req);
     res.status(401).json({ error: "Incorrect code. Try again." });
   }
@@ -439,7 +453,7 @@ router.post("/auth/wallet-challenge", (req, res) => {
   const ts      = new Date().toISOString();
   const message = `Sign in to OrahDEX Admin Panel\n\nNonce: ${nonce}\nTimestamp: ${ts}\n\nThis request will not trigger a blockchain transaction.`;
   try {
-    pendingNonces.issue(address, nonce, message, Date.now() + 5 * 60 * 1000);
+    pendingNonces.issue(address, nonce, message, Date.now() + 5 * 60 * 1000, getClientIp(req));
   } catch {
     res.status(429).json({ error: "Too many active sign-in challenges. Use an existing challenge or wait for expiry." });
     return;
@@ -459,7 +473,7 @@ router.post("/auth/wallet", async (req, res) => {
     res.status(400).json({ error: "address and signature are required" });
     return;
   }
-  const candidates = pendingNonces.forWallet(address);
+  const candidates = pendingNonces.forWallet(address, getClientIp(req));
   if (candidates.length === 0) {
     recordAuthFailure(req);
     res.status(401).json({ error: "Challenge expired or not found. Request a new one." });
@@ -520,6 +534,8 @@ router.post("/auth/wallet", async (req, res) => {
     pendingTotpChallenges.set(challengeId, {
       expiresAt: Date.now() + 5 * 60 * 1000,
       session,
+      clientIp: getClientIp(req),
+      attempts: 0,
     });
     res.setHeader("Cache-Control", "no-store");
     res.json({ success: true, requiresTotp: true, twoFaEnabled: true, challengeId, address });

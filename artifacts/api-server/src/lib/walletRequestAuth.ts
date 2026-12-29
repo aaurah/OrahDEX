@@ -48,9 +48,22 @@ interface StoredWalletRequestChallenge {
 
 const CHALLENGE_PREFIX = "wallet_request_challenge:";
 const CHALLENGE_TTL_MS = 2 * 60 * 1000;
+/** AUTH-R08: unauthenticated issuance must not grow platform_settings
+ * without bound (per-IP route limits are distributable). */
+export const MAX_OUTSTANDING_WALLET_REQUEST_CHALLENGES = 5_000;
 
-function normalizeWallet(walletAddress: string): string {
+export function normalizeWalletRequestWallet(walletAddress: string): string {
+  if (typeof walletAddress !== "string") {
+    throw new Error("Wallet authorization wallet is invalid.");
+  }
   const trimmed = walletAddress.trim();
+  // AUTH-R08: the wallet is interpolated into the message the user signs.
+  // Whitespace/control characters would let a crafted "wallet" inject
+  // extra Action/Request lines into that prompt, and an unbounded value
+  // bloats every stored challenge row.
+  if (!trimmed || trimmed.length > 128 || /[\s\u0000-\u001f\u007f]/.test(trimmed)) {
+    throw new Error("Wallet authorization wallet is invalid.");
+  }
   // EVM addresses are case-insensitive. BSV Base58 and Solana public keys are
   // case-sensitive, so preserve their exact wallet-provided representation.
   return /^0x[0-9a-fA-F]{40}$/.test(trimmed) ? trimmed.toLowerCase() : trimmed;
@@ -167,7 +180,7 @@ export async function issueWalletRequestChallenge(params: {
   resourceId?: string;
   context?: string;
 }): Promise<{ challengeId: string; message: string }> {
-  const wallet = normalizeWallet(params.walletAddress);
+  const wallet = normalizeWalletRequestWallet(params.walletAddress);
   const method = params.method.toUpperCase();
   if (!wallet || !isAllowedMethod(params.resource, method, params.resourceId)) {
     throw new Error("Unsupported wallet authorization request.");
@@ -212,18 +225,38 @@ export async function issueWalletRequestChallenge(params: {
     wallet, resource: params.resource, method, path, context: params.context, message, expiresAt,
   };
 
-  await pool.query(
-    `DELETE FROM platform_settings
-     WHERE key LIKE $1
-       AND updated_at < NOW() - INTERVAL '10 minutes'`,
-    [`${CHALLENGE_PREFIX}%`],
-  );
-  await pool.query(
-    `INSERT INTO platform_settings (key, value, updated_at)
-     VALUES ($1, $2, NOW())
-     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
-    [`${CHALLENGE_PREFIX}${challengeId}`, JSON.stringify(value)],
-  );
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", ["wallet_request_challenge:issue"]);
+    // starts_with, not LIKE: "_" in the prefix is a LIKE wildcard and
+    // must never match (or delete) a sibling namespace.
+    await client.query(
+      `DELETE FROM platform_settings
+       WHERE starts_with(key, $1)
+         AND updated_at < NOW() - INTERVAL '2 minutes'`,
+      [CHALLENGE_PREFIX],
+    );
+    const { rows } = await client.query<{ count: string }>(
+      "SELECT COUNT(*)::text AS count FROM platform_settings WHERE starts_with(key, $1)",
+      [CHALLENGE_PREFIX],
+    );
+    if (Number(rows[0]?.count ?? 0) >= MAX_OUTSTANDING_WALLET_REQUEST_CHALLENGES) {
+      throw new Error("Too many wallet authorization challenges outstanding. Try again later.");
+    }
+    await client.query(
+      `INSERT INTO platform_settings (key, value, updated_at)
+       VALUES ($1, $2, NOW())
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+      [`${CHALLENGE_PREFIX}${challengeId}`, JSON.stringify(value)],
+    );
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
 
   return { challengeId, message };
 }
@@ -240,7 +273,10 @@ export async function verifyWalletRequestProof(params: {
   if (!params.challengeId || !params.signature) {
     throw new Error("Wallet signature proof is required.");
   }
-  const wallet = normalizeWallet(params.walletAddress);
+  if (!/^[a-f0-9]{64}$/.test(params.challengeId) || params.signature.length > 1024) {
+    throw new Error("Wallet signature proof is invalid.");
+  }
+  const wallet = normalizeWalletRequestWallet(params.walletAddress);
   const method = params.method.toUpperCase();
   if (!isAllowedMethod(params.resource, method, params.resourceId)) {
     throw new Error("Unsupported wallet authorization request.");
@@ -274,10 +310,18 @@ export async function verifyWalletRequestProof(params: {
   const row = result.rows[0];
   if (!row) throw new Error("Wallet authorization expired or was already used.");
 
-  const stored = JSON.parse(row.value) as StoredWalletRequestChallenge;
+  let stored: StoredWalletRequestChallenge;
+  try {
+    stored = JSON.parse(row.value) as StoredWalletRequestChallenge;
+  } catch {
+    throw new Error("Wallet authorization does not match this request.");
+  }
   const expectedPath = targetPath(params.resource, wallet, params.resourceId);
   if (
+    !stored || typeof stored !== "object" ||
+    typeof stored.expiresAt !== "number" || !Number.isFinite(stored.expiresAt) ||
     stored.expiresAt < Date.now() ||
+    typeof stored.message !== "string" || stored.message.length === 0 || stored.message.length > 4096 ||
     stored.wallet !== wallet ||
     stored.resource !== params.resource ||
     stored.method !== method ||

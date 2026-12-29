@@ -1,5 +1,15 @@
 import { Router } from "express";
+import rateLimit from "express-rate-limit";
+import { createHash } from "node:crypto";
 import { logger } from "../lib/logger.js";
+import {
+  isAllowedHandCashAuthUrl,
+  isValidHandCashAuthToken,
+  normalizeHandCashHandle,
+  sanitizeHandCashBalances,
+  sanitizeHandCashProfile,
+  sanitizeHandCashResolve,
+} from "../lib/handcashValidation.js";
 import { getHandCashCredentials } from "../lib/handcashCredentials.js";
 import { handCashConnectionError, handCashPermissionMissingError, handCashPermissionsIncludeProfile } from "../lib/handcashConnectionError.js";
 import { rejectUnverifiedMoneyPath } from "../lib/unverifiedMoneyPaths.mjs";
@@ -8,7 +18,20 @@ const router = Router();
 
 let sdkInstance: any        = null;
 let sdkInstanceKey          = "";
-let sdkImportFailed         = false;
+let sdkImportFailedAt       = 0;
+/** HC-R06: a transient SDK import failure must not latch forever. */
+const SDK_IMPORT_RETRY_MS = 60_000;
+
+/** HC-R03: these routes are unauthenticated provider proxies; bound them. */
+const handCashAuthUrlLimiter = rateLimit({
+  windowMs: 60_000, limit: 20, standardHeaders: "draft-8", legacyHeaders: false,
+});
+const handCashAccountLimiter = rateLimit({
+  windowMs: 60_000, limit: 30, standardHeaders: "draft-8", legacyHeaders: false,
+});
+const handCashResolveLimiter = rateLimit({
+  windowMs: 60_000, limit: 60, standardHeaders: "draft-8", legacyHeaders: false,
+});
 
 async function getSDK(): Promise<any> {
   /* Credentials come from the environment first, then the admin panel, and are
@@ -20,19 +43,20 @@ async function getSDK(): Promise<any> {
     logger.warn("HandCash: app ID / secret not configured (admin panel or environment)");
     return null;
   }
-  if (sdkImportFailed) return null;
-  // Key the cached client on the credentials so a rotated app ID or secret is
-  // never served from a stale instance when a supervisor injects a new env into
-  // the running process.
-  const key = `${appId}:${appSecret}`;
+  if (sdkImportFailedAt && Date.now() - sdkImportFailedAt < SDK_IMPORT_RETRY_MS) return null;
+  // Key the cached client on a hash of the credentials so a rotated app
+  // ID or secret is never served from a stale instance, without keeping
+  // the secret itself in a long-lived module string (HC-R06).
+  const key = createHash("sha256").update(`${appId}:${appSecret}`).digest("hex");
   if (sdkInstance && sdkInstanceKey === key) return sdkInstance;
   try {
     const { getInstance } = await import("@handcash/sdk");
     sdkInstance    = getInstance({ appId, appSecret });
     sdkInstanceKey = key;
+    sdkImportFailedAt = 0;
     return sdkInstance;
   } catch (err) {
-    sdkImportFailed = true;
+    sdkImportFailedAt = Date.now();
     logger.warn({ err }, "HandCash SDK import failed — is @handcash/sdk installed?");
     return null;
   }
@@ -77,26 +101,36 @@ async function sendHandCashUnavailable(res: any) {
 
 // ─── GET /api/handcash/auth-url ───────────────────────────────────────────────
 // Returns the HandCash OAuth redirect URL for this app.
-router.get("/handcash/auth-url", async (_req, res) => {
+router.get("/handcash/auth-url", handCashAuthUrlLimiter, async (_req, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
     const sdk = await getSDK();
     if (!sdk) return sendHandCashUnavailable(res);
     const url = sdk.getRedirectionUrl();
+    if (!isAllowedHandCashAuthUrl(url)) {
+      logger.warn("HandCash auth-url returned an unexpected redirect host");
+      return void res.status(502).json({ error: "HandCash returned an unexpected authorization URL." });
+    }
     res.json({ url });
-  } catch (err: any) {
-    logger.error({ err }, "HandCash auth-url error");
-    res.status(500).json({ error: err?.message ?? "Failed to get auth URL" });
+  } catch {
+    logger.warn("HandCash auth-url error");
+    res.status(502).json({ error: "Failed to get HandCash authorization URL." });
   }
 });
 
 // ─── GET /api/handcash/profile?authToken=... ─────────────────────────────────
 // Returns the connected user's profile (handle, displayName, avatarUrl).
-router.route("/handcash/profile").all(async (req, res, next) => {
-  if (req.method !== "GET" && req.method !== "POST") return next();
+router.route("/handcash/profile").all(handCashAccountLimiter, async (req, res, next) => {
+  // HC-R01: auth tokens are POST-body only; a query-string token leaks
+  // into access logs, proxies and browser history.
+  if (req.method !== "POST") {
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Allow", "POST");
+    return void res.status(405).json({ error: "Use POST with the authToken in the request body." });
+  }
   res.setHeader("Cache-Control", "no-store");
-  const authToken = req.method === "POST" ? req.body?.authToken : req.query.authToken;
-  if (!authToken || typeof authToken !== "string") {
+  const authToken = req.body?.authToken;
+  if (!isValidHandCashAuthToken(authToken)) {
     return void res.status(400).json({ error: "authToken required" });
   }
   let upstreamStatus: number | undefined;
@@ -115,16 +149,9 @@ router.route("/handcash/profile").all(async (req, res, next) => {
       fetch(input, { ...init, signal: AbortSignal.timeout(15_000) });
     client.setConfig({ fetch: timedFetch });
     const result  = await Connect.getCurrentUserProfile({ client, throwOnError: true });
-    const pub     = (result as any)?.data?.publicProfile;
-    if (!pub || typeof pub.handle !== "string" || !pub.handle.trim()) {
-      throw new Error("Invalid HandCash profile");
-    }
-    res.json({
-      handle:      pub.handle      ?? "",
-      displayName: pub.displayName ?? pub.handle ?? "",
-      avatarUrl:   pub.avatarUrl   ?? null,
-      paymail:     pub.paymail ?? `${pub.handle}@handcash.io`,
-    });
+    const profile = sanitizeHandCashProfile((result as any)?.data?.publicProfile);
+    if (!profile) throw new Error("Invalid HandCash profile");
+    res.json(profile);
   } catch {
     // 401/403 alone cannot separate bad credentials from a missing
     // USER_PUBLIC_PROFILE grant. A successful signed getPermissions call
@@ -155,30 +182,44 @@ router.route("/handcash/profile").all(async (req, res, next) => {
 
 // ─── GET /api/handcash/balance?authToken=... ─────────────────────────────────
 // Returns the user's spendable BSV balance.
-router.route("/handcash/balance").all(async (req, res, next) => {
-  if (req.method !== "GET" && req.method !== "POST") return next();
+router.route("/handcash/balance").all(handCashAccountLimiter, async (req, res, next) => {
+  if (req.method !== "POST") {
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Allow", "POST");
+    return void res.status(405).json({ error: "Use POST with the authToken in the request body." });
+  }
   res.setHeader("Cache-Control", "no-store");
-  const authToken = req.method === "POST" ? req.body?.authToken : req.query.authToken;
-  if (!authToken || typeof authToken !== "string") {
+  const authToken = req.body?.authToken;
+  if (!isValidHandCashAuthToken(authToken)) {
     return void res.status(400).json({ error: "authToken required" });
   }
+  let upstreamStatus: number | undefined;
   try {
     const sdk = await getSDK();
     if (!sdk) return sendHandCashUnavailable(res);
     const { Connect } = await import("@handcash/sdk");
     const client  = sdk.getAccountClient(authToken);
+    client.interceptors.response.use((response: Response) => {
+      upstreamStatus = response.status;
+      return response;
+    });
+    const timedFetch: typeof fetch = (input, init) =>
+      fetch(input, { ...init, signal: AbortSignal.timeout(15_000) });
+    client.setConfig({ fetch: timedFetch });
     const result  = await Connect.getSpendableBalances({ client, throwOnError: true });
-    const items   = (result as any)?.data?.items;
-    if (!Array.isArray(items)) throw new Error("Invalid HandCash balances");
-    const bsvItem = items.find((i: any) => i.currencyCode === "BSV");
-    const bsv = bsvItem?.spendableBalance;
-    if (typeof bsv !== "number" || !Number.isFinite(bsv) || bsv < 0) {
-      throw new Error("BSV spendable balance unavailable");
-    }
-    res.json({ bsv, items });
+    const balance = sanitizeHandCashBalances((result as any)?.data?.items);
+    if (!balance) throw new Error("BSV spendable balance unavailable");
+    res.json(balance);
   } catch {
-    logger.warn("HandCash balance request failed");
-    res.status(400).json({ error: "Could not read HandCash spendable BSV balance. Check balance permissions in HandCash." });
+    // HC-R04: same sanitized status mapping as profile; a rejected or
+    // rate-limited token is not a generic 400, and raw provider items
+    // never pass through.
+    const diagnostic = handCashConnectionError(upstreamStatus);
+    logger.warn({ code: diagnostic.code, upstreamStatus }, "HandCash balance request failed");
+    res.status(diagnostic.status).json({
+      code: diagnostic.code,
+      error: "Could not read HandCash spendable BSV balance. Check balance permissions in HandCash.",
+    });
   }
 });
 
@@ -219,32 +260,41 @@ router.post("/handcash/pay", async (req, res) => {
 
 // ─── GET /api/handcash/resolve-handle?handle=... ─────────────────────────────
 // Resolve a $handle to its public BSV address (no auth required).
-router.get("/handcash/resolve-handle", async (req, res) => {
-  const { handle } = req.query;
-  if (!handle || typeof handle !== "string") {
-    return void res.status(400).json({ error: "handle required" });
+router.get("/handcash/resolve-handle", handCashResolveLimiter, async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  const raw = normalizeHandCashHandle(req.query.handle);
+  if (!raw) {
+    return void res.status(400).json({ error: "A valid HandCash handle is required" });
   }
-  const raw = handle.trim().replace(/^\$/, "");
   try {
     const apiRes = await fetch(
       `https://api.handcash.io/api/users/public-data?alias=${encodeURIComponent(raw)}`,
-      { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(6_000) },
+      { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(6_000), redirect: "error" },
     );
     if (!apiRes.ok) {
-      return void res.status(404).json({ error: `Handle $${raw} not found` });
+      // HC-R05: only a provider 404 means "not found"; rate limits and
+      // provider outages must not masquerade as a missing handle.
+      if (apiRes.status === 404) {
+        return void res.status(404).json({ error: `Handle $${raw} not found` });
+      }
+      const diagnostic = handCashConnectionError(apiRes.status);
+      return void res.status(diagnostic.status).json({ code: diagnostic.code, error: diagnostic.error });
     }
-    const data: any    = await apiRes.json();
-    const pub          = data?.publicProfile ?? {};
-    res.json({
-      handle:      raw,
-      address:     pub.receivingAddress ?? null,
-      paymail:     pub.paymail          ?? `${raw}@handcash.io`,
-      avatarUrl:   pub.avatarUrl        ?? null,
-      displayName: pub.displayName      ?? raw,
+    const data: any = await apiRes.json().catch(() => null);
+    const resolved = sanitizeHandCashResolve(raw, data?.publicProfile);
+    if (!resolved) {
+      return void res.status(502).json({
+        code: "HANDCASH_PROFILE_INVALID",
+        error: "HandCash returned an unexpected public profile for that handle.",
+      });
+    }
+    res.json(resolved);
+  } catch {
+    logger.warn("HandCash resolve-handle error");
+    res.status(502).json({
+      code: "HANDCASH_CONNECTION_FAILED",
+      error: "The server could not resolve that HandCash handle. Please try again shortly.",
     });
-  } catch (err: any) {
-    logger.error({ err }, "HandCash resolve-handle error");
-    res.status(500).json({ error: err?.message ?? "Resolution failed" });
   }
 });
 

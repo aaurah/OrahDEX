@@ -83,10 +83,12 @@ import {
   verifyPasskeyBackupAssertionAgainstAny,
   verifyPasskeyRegistration,
   recordPasskeySignCount,
+  recordPasskeyRegistrationSignCount,
   type PasskeyAttestation,
   type PasskeyBackupAssertion,
 } from "../lib/passkeyBackupAuth.js";
 import {
+  isValidPasskeyCredentialId,
   parsePasskeyTransferRequestBody,
   type PasskeyChallengePayload,
   type PasskeyChallengePurpose,
@@ -613,7 +615,7 @@ router.post("/passkey/register", passkeyBackupLimiter, async (req, res) => {
       credentialId: string; challengeId: string; attestation: PasskeyAttestation;
     };
     if (
-      typeof credentialId !== "string" || credentialId.length === 0 || credentialId.length > 512 ||
+      !isValidPasskeyCredentialId(credentialId) ||
       typeof challengeId !== "string" || !attestation
     ) {
       res.status(400).json({ error: "Passkey registration attestation is required." });
@@ -656,6 +658,10 @@ router.post("/passkey/register", passkeyBackupLimiter, async (req, res) => {
     } finally {
       client.release();
     }
+    // PK-R05: baseline the counter from attestation (idempotent, never
+    // lowers an existing counter for this credential+key).
+    await recordPasskeyRegistrationSignCount(credentialId, registered, registered.signCount);
+    res.setHeader("Cache-Control", "no-store");
     res.json({ success: true });
   } catch (err: any) {
     if (err instanceof PasskeyCapacityError) {
@@ -678,7 +684,8 @@ router.post("/passkey/backup", passkeyBackupLimiter, async (req, res) => {
       return;
     }
     if (
-      typeof credentialId !== "string" || credentialId.length > 512 ||
+      !isValidPasskeyCredentialId(credentialId) ||
+      typeof assertion !== "object" || Array.isArray(assertion) ||
       typeof encryptedKey !== "string" || encryptedKey.length > 8192 || !encryptedKey.startsWith("prf2:") ||
       typeof iv !== "string" || iv.length > 128 ||
       typeof address !== "string" || address.length > 200
@@ -787,6 +794,7 @@ router.post("/passkey/backup", passkeyBackupLimiter, async (req, res) => {
     } finally {
       client.release();
     }
+    res.setHeader("Cache-Control", "no-store");
     res.json(alreadySaved ? { success: true, alreadySaved: true } : { success: true });
   } catch (err: any) {
     if (err instanceof PasskeyCapacityError) {
@@ -809,7 +817,7 @@ router.post("/passkey/backup/restore", passkeyBackupLimiter, async (req, res) =>
     const { credentialId, challengeId, assertion } = req.body as {
       credentialId: string; challengeId: string; assertion: PasskeyBackupAssertion;
     };
-    if (!credentialId || !challengeId || !assertion) {
+    if (!isValidPasskeyCredentialId(credentialId) || !challengeId || !assertion) {
       res.status(400).json({ error: "Passkey proof is required." });
       return;
     }
@@ -830,7 +838,7 @@ router.post("/passkey/backup/restore", passkeyBackupLimiter, async (req, res) =>
       res.status(404).json({ error: "No secure backup found." });
       return;
     }
-    const backup = JSON.parse(row.value) as {
+    let backup: {
       credentialId?: string;
       publicKeySpki?: string;
       algorithm?: number;
@@ -849,7 +857,14 @@ router.post("/passkey/backup/restore", passkeyBackupLimiter, async (req, res) =>
         savedAt?: number;
       }>;
     };
+    try {
+      backup = JSON.parse(row.value) as typeof backup;
+    } catch {
+      res.status(410).json({ error: "This backup needs a new passkey before it can be restored." });
+      return;
+    }
     if (
+      !backup || typeof backup !== "object" ||
       backup.credentialId !== credentialId ||
       !backup.publicKeySpki ||
       !backup.algorithm ||
@@ -858,7 +873,7 @@ router.post("/passkey/backup/restore", passkeyBackupLimiter, async (req, res) =>
       res.status(410).json({ error: "This backup needs a new passkey before it can be restored." });
       return;
     }
-    const entries = [backup, ...(Array.isArray(backup.alternates) ? backup.alternates : [])]
+    const entries = [backup, ...(Array.isArray(backup.alternates) ? backup.alternates.slice(0, 32) : [])]
       .filter((item): item is typeof item & { publicKeySpki: string; algorithm: number; encryptedKey: string; iv: string; address: string } =>
         typeof item.publicKeySpki === "string" &&
         typeof item.algorithm === "number" &&
@@ -891,8 +906,8 @@ router.post("/passkey/backup/restore", passkeyBackupLimiter, async (req, res) =>
       encryptedKey: matched.encryptedKey,
       iv: matched.iv,
       address: matched.address,
-      label: matched.label ?? "Passkey Wallet",
-      savedAt: matched.savedAt,
+      label: typeof matched.label === "string" ? matched.label.slice(0, 80) : "Passkey Wallet",
+      savedAt: typeof matched.savedAt === "number" && Number.isFinite(matched.savedAt) ? matched.savedAt : null,
       publicKeySpki: matched.publicKeySpki,
       algorithm: matched.algorithm,
     });
@@ -927,12 +942,22 @@ router.post("/passkey/transfer", passkeyBackupLimiter, requirePasskeyTransferReq
       res.status(403).json({ error: "No registered cloud backup exists for this passkey, so a transfer code cannot be created." });
       return;
     }
-    const storedBackup = JSON.parse(backupRow.value) as {
+    let storedBackup: {
       publicKeySpki?: string; algorithm?: number; encryptedKey?: string; iv?: string;
       address?: string; label?: string;
       alternates?: Array<{ publicKeySpki?: string; algorithm?: number; encryptedKey?: string; iv?: string; address?: string; label?: string }>;
     };
-    const storedEntries = [storedBackup, ...(Array.isArray(storedBackup.alternates) ? storedBackup.alternates : [])];
+    try {
+      storedBackup = JSON.parse(backupRow.value) as typeof storedBackup;
+    } catch {
+      res.status(403).json({ error: "Transfer data does not match the registered cloud backup for this passkey." });
+      return;
+    }
+    if (!storedBackup || typeof storedBackup !== "object") {
+      res.status(403).json({ error: "Transfer data does not match the registered cloud backup for this passkey." });
+      return;
+    }
+    const storedEntries = [storedBackup, ...(Array.isArray(storedBackup.alternates) ? storedBackup.alternates.slice(0, 32) : [])];
     const payloadLabel = label;
     const matchedEntry = storedEntries.find(item =>
       item.publicKeySpki === publicKeySpki &&
@@ -975,12 +1000,21 @@ router.post("/passkey/transfer", passkeyBackupLimiter, requirePasskeyTransferReq
       publicKeySpki, algorithm, expiresAt: Date.now() + 2 * 60 * 1000,
     });
     await pool.query(
-      "DELETE FROM platform_settings WHERE key LIKE 'pk_tc:%' AND updated_at < $1",
+      "DELETE FROM platform_settings WHERE starts_with(key, 'pk_tc:') AND updated_at < $1",
       [new Date(Date.now() - 2 * 60 * 1000)],
+    );
+    // PK-R07: one live transfer code per credential — issuing a new code
+    // revokes every earlier code for the same credential. credentialId
+    // is charset-validated, so it cannot act as a LIKE pattern.
+    await pool.query(
+      `DELETE FROM platform_settings
+       WHERE starts_with(key, 'pk_tc:') AND value LIKE $1`,
+      [`%"credentialId":"${credentialId}"%`],
     );
     await db.insert(platformSettingsTable)
       .values({ key, value })
       .onConflictDoUpdate({ target: platformSettingsTable.key, set: { value, updatedAt: new Date() } });
+    res.setHeader("Cache-Control", "no-store");
     res.json({ success: true, code });
   } catch (err: any) {
     const status = /challenge|assertion|credential|signature|origin|verification/i.test(err?.message ?? "") ? 401 : 500;
@@ -997,8 +1031,9 @@ const passkeyTransferRedeemLimiter = rateLimit({
 });
 
 router.post("/passkey/transfer/redeem", passkeyTransferRedeemLimiter, async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   try {
-    const code = typeof req.body?.code === "string" ? req.body.code.toUpperCase() : "";
+    const code = typeof req.body?.code === "string" ? req.body.code.trim().toUpperCase() : "";
     if (!/^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{12}$/.test(code)) {
       res.status(400).json({ error: "Enter a valid 12-character transfer code." });
       return;
@@ -1012,12 +1047,36 @@ router.post("/passkey/transfer/redeem", passkeyTransferRedeemLimiter, async (req
     );
     const row = rows[0];
     if (!row) { res.status(404).json({ error: "Code not found or expired" }); return; }
-    const data = JSON.parse(row.value);
-    if (data.expiresAt && Date.now() > data.expiresAt) {
+    let data: Record<string, unknown>;
+    try {
+      data = JSON.parse(row.value) as Record<string, unknown>;
+    } catch {
       res.status(410).json({ error: "Transfer code has expired (2 minute limit)" }); return;
     }
-    res.setHeader("Cache-Control", "no-store");
-    res.json(data);
+    // PK-R07: expiry is mandatory — a legacy/corrupt row without a
+    // finite expiresAt must not redeem forever — and only the
+    // allowlisted wallet fields leave the server.
+    if (
+      !data || typeof data !== "object" ||
+      typeof data.expiresAt !== "number" || !Number.isFinite(data.expiresAt) ||
+      Date.now() > data.expiresAt ||
+      !isValidPasskeyCredentialId(data.credentialId) ||
+      typeof data.encryptedKey !== "string" || !data.encryptedKey.startsWith("prf2:") ||
+      typeof data.iv !== "string" || typeof data.address !== "string" ||
+      typeof data.publicKeySpki !== "string" ||
+      (data.algorithm !== -7 && data.algorithm !== -257)
+    ) {
+      res.status(410).json({ error: "Transfer code has expired (2 minute limit)" }); return;
+    }
+    res.json({
+      credentialId: data.credentialId,
+      encryptedKey: data.encryptedKey,
+      iv: data.iv,
+      address: data.address,
+      label: typeof data.label === "string" ? data.label.slice(0, 80) : "Passkey Wallet",
+      publicKeySpki: data.publicKeySpki,
+      algorithm: data.algorithm,
+    });
   } catch (err: any) {
     res.status(500).json({ error: "Transfer code lookup failed" });
   }
@@ -1268,6 +1327,16 @@ interface ConnectSession {
 }
 const connectSessions = new Map<string, ConnectSession>();
 const SESSION_TTL_MS = 5 * 60 * 1000;
+/** AUTH-R09: unauthenticated creation must be bounded like every other
+ * challenge store; a connected session is readable only briefly. */
+const MAX_CONNECT_SESSIONS = 5_000;
+const CONNECTED_SESSION_TTL_MS = 60 * 1000;
+const connectSessionCreateLimiter = rateLimit({
+  windowMs: 60_000, limit: 20, standardHeaders: "draft-8", legacyHeaders: false,
+});
+const connectSessionPollLimiter = rateLimit({
+  windowMs: 60_000, limit: 120, standardHeaders: "draft-8", legacyHeaders: false,
+});
 
 // Prune expired sessions every minute
 setInterval(() => {
@@ -1499,17 +1568,28 @@ router.post("/user/bsv-wallet", async (req, res) => {
 });
 
 /** POST /api/connect-session — desktop creates a pairing session */
-router.post("/connect-session", (_req, res) => {
-  const token = randomBytes(32).toString("hex");
+router.post("/connect-session", connectSessionCreateLimiter, (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   const now = Date.now();
+  for (const [k, s] of connectSessions) {
+    if (s.expiresAt < now) connectSessions.delete(k);
+  }
+  if (connectSessions.size >= MAX_CONNECT_SESSIONS) {
+    res.status(429).json({ error: "Too many connect sessions. Try again shortly." });
+    return;
+  }
+  const token = randomBytes(32).toString("hex");
   const session: ConnectSession = { token, status: "pending", createdAt: now, expiresAt: now + SESSION_TTL_MS };
   connectSessions.set(token, session);
   res.json({ token, expiresAt: session.expiresAt });
 });
 
 /** GET /api/connect-session/:token — desktop polls for connection */
-router.get("/connect-session/:token", (req, res) => {
-  const session = connectSessions.get(req.params.token);
+router.get("/connect-session/:token", connectSessionPollLimiter, (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  const token = String(req.params.token ?? "");
+  const session = /^[a-f0-9]{64}$/.test(token)
+    ? connectSessions.get(token) : undefined;
   if (!session || session.expiresAt < Date.now()) {
     res.status(404).json({ error: "Session not found or expired" }); return;
   }
@@ -1517,8 +1597,11 @@ router.get("/connect-session/:token", (req, res) => {
 });
 
 /** PUT /api/connect-session/:token — mobile submits a signed wallet pairing (AUTH-03) */
-router.put("/connect-session/:token", async (req, res) => {
-  const session = connectSessions.get(req.params.token);
+router.put("/connect-session/:token", connectSessionCreateLimiter, async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  const token = String(req.params.token ?? "");
+  const session = /^[a-f0-9]{64}$/.test(token)
+    ? connectSessions.get(token) : undefined;
   if (!session || session.expiresAt < Date.now()) {
     res.status(404).json({ error: "Session not found or expired" }); return;
   }
@@ -1541,19 +1624,22 @@ router.put("/connect-session/:token", async (req, res) => {
       walletAddress: address,
       resource: "connect-session",
       method: "PUT",
-      resourceId: req.params.token,
+      resourceId: token,
       context,
     });
   } catch (err: any) {
     res.status(401).json({ error: err?.message ?? "Wallet authorization failed." });
     return;
   }
-  const currentSession = connectSessions.get(req.params.token);
+  const currentSession = connectSessions.get(token);
   if (!currentSession || currentSession.status === "connected" || currentSession.expiresAt < Date.now()) {
     res.status(409).json({ error: "Session is already connected or expired" }); return;
   }
   const parsedContext = JSON.parse(context) as { chain: string; walletType: string };
   session.status = "connected";
+  // AUTH-R09: once paired, the address stays readable only long enough
+  // for the desktop poll (2s) to collect it, not the full 5 minutes.
+  session.expiresAt = Math.min(session.expiresAt, Date.now() + CONNECTED_SESSION_TTL_MS);
   session.address = address;
   session.chain = parsedContext.chain;
   session.walletType = parsedContext.walletType;

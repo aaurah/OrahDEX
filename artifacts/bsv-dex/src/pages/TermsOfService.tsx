@@ -2,7 +2,7 @@ import { ArrowLeft, FileText, AlertTriangle, Shield, Scale, Globe, Ban, RefreshC
 import { useLocation } from "wouter";
 import { OrahInline } from "@/components/BrandLogo";
 
-const EFFECTIVE_DATE = "28 November 2026";
+const REVISION_DATE = "29 December 2026";
 const COMPANY = "OrahDEX";
 const DOMAIN = "orahdex.com";
 const CONTACT = "legal@orahdex.com";
@@ -46,7 +46,7 @@ export function TermsOfService() {
             <FileText className="w-4 h-4 text-primary" />
             <span className="font-bold text-sm">Terms of Service</span>
           </div>
-          <span className="ml-auto text-xs text-muted-foreground">Draft · Updated: {EFFECTIVE_DATE}</span>
+          <span className="ml-auto text-xs text-muted-foreground">Draft · Updated: {REVISION_DATE}</span>
         </div>
       </div>
 
@@ -90,7 +90,7 @@ export function TermsOfService() {
           <ul className="list-disc list-inside space-y-1.5 ml-1">
             <li>Some wallet-connected routes use transactions authorized by your wallet. The wallet prompt and selected route determine what you are approving.</li>
             <li>Some orders may use a smart contract or other escrow mechanism that can lock assets until settlement, cancellation, or contract rules release them.</li>
-            <li>Other features may use service-managed systems or independent providers and can have different funding, custody, and settlement behavior. Do not assume every feature is direct wallet-to-wallet.</li>
+            <li>Other features may use service-managed systems or independent providers and can have different funding, custody, and settlement behavior. In particular, internal-wallet features are service-managed: wallet keys for those features are generated and held by the service rather than solely by you. Do not assume every feature is direct wallet-to-wallet or non-custodial.</li>
             <li>A market listing, quote, or open order does not guarantee a counterparty, fill, exchange rate, or settlement.</li>
             <li>Blockchain transactions may be irreversible once confirmed. {COMPANY} cannot promise that a lost key, mistaken transfer, or failed third-party transaction can be recovered.</li>
           </ul>
@@ -134,7 +134,7 @@ export function TermsOfService() {
             <li><span className="font-medium text-foreground">Liquidity Risk:</span> Thin order books may result in significant slippage. AMM pools are subject to impermanent loss.</li>
             <li><span className="font-medium text-foreground">Regulatory Risk:</span> Cryptocurrency regulation is rapidly evolving. Changes in laws may adversely affect the value of your assets or your ability to use the Platform.</li>
             <li><span className="font-medium text-foreground">Technology Risk:</span> Network outages, protocol upgrades, or 51% attacks on underlying blockchains may disrupt trading.</li>
-            <li><span className="font-medium text-foreground">Key Loss Risk:</span> Loss of your private key means permanent, irreversible loss of your funds. {COMPANY} cannot assist in key recovery.</li>
+            <li><span className="font-medium text-foreground">Key Loss Risk:</span> For self-custody wallets, loss of your private key or recovery phrase can mean permanent, irreversible loss of funds and {COMPANY} cannot recover them. Separate service-managed internal-wallet or encrypted passkey-backup features, where available, have different recovery and custody behaviour and must not be assumed to be self-custody; review the feature description before funding them.</li>
           </ul>
           <p>
             Nothing on the Platform constitutes financial, investment, legal, or tax advice. You should consult qualified professionals before making any investment decisions. Past performance of any cryptocurrency or trading pair is not indicative of future results.
@@ -259,7 +259,7 @@ export function TermsOfService() {
             Read the <button onClick={() => navigate("/privacy")} className="text-primary hover:underline">Privacy Policy</button>.
           </p>
           <p className="text-xs text-muted-foreground/70">
-            Last updated: {EFFECTIVE_DATE} · Draft pending operator and jurisdiction details.
+            Last updated: {REVISION_DATE} · Draft pending operator and jurisdiction details.
           </p>
         </div>
       </div>

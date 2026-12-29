@@ -33,6 +33,12 @@ function boundedString(value: unknown, maxLength: number): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= maxLength;
 }
 
+/** PK-R05: credential IDs are base64url. Anything else (notably ":")
+ * can collide across the pk_reg:/pk_bk2:/pk_ctr: settings namespaces. */
+export function isValidPasskeyCredentialId(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{16,512}$/.test(value);
+}
+
 export function parsePasskeyTransferRequestBody(
   rawBody: unknown,
 ): PasskeyTransferRequestBody | null {
@@ -57,7 +63,7 @@ export function parsePasskeyTransferRequestBody(
   const label = typeof body.label === "string" ? body.label.slice(0, 80) : "Passkey Wallet";
 
   if (
-    !boundedString(credentialId, 512) ||
+    !isValidPasskeyCredentialId(credentialId) ||
     !boundedString(encryptedKey, 8192) ||
     !encryptedKey.startsWith("prf2:") ||
     !boundedString(iv, 128) ||
@@ -144,7 +150,11 @@ export function normalizePasskeyChallengePayload(
   }
   if (purpose === "restore") {
     requireOnlyKeys(payload, ["credentialId"]);
-    return { credentialId: requireString(payload, "credentialId", 512) };
+    const credentialId = requireString(payload, "credentialId", 512);
+    if (!isValidPasskeyCredentialId(credentialId)) {
+      throw new Error("Passkey challenge payload field 'credentialId' is invalid.");
+    }
+    return { credentialId };
   }
 
   const base = {
@@ -154,6 +164,9 @@ export function normalizePasskeyChallengePayload(
     address: requireString(payload, "address", 200),
     label: requireString(payload, "label", 80, { optional: true, fallback: "Passkey Wallet" }),
   };
+  if (!isValidPasskeyCredentialId(base.credentialId)) {
+    throw new Error("Passkey challenge payload field 'credentialId' is invalid.");
+  }
   if (!base.encryptedKey.startsWith("prf2:")) {
     throw new Error("Passkey challenge payload must use PRF-encrypted wallet data.");
   }

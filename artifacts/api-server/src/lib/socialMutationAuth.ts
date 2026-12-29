@@ -83,7 +83,11 @@ export function handleSocialChallenge(req: any, res: any): void {
     res.status(429).json({ error: "Too many challenge requests — please wait a minute." });
     return;
   }
-  res.json(issueSocialMutationChallenge({ walletAddress: address, action, context }));
+  try {
+    res.json(issueSocialMutationChallenge({ walletAddress: address, action, context }));
+  } catch {
+    res.status(400).json({ error: "context is invalid", code: "INVALID_CONTEXT" });
+  }
 }
 
 /**

@@ -2,7 +2,7 @@ import { ArrowLeft, Shield, Eye, Database, Globe, Lock, Mail, RefreshCw, FileTex
 import { useLocation } from "wouter";
 import { OrahInline } from "@/components/BrandLogo";
 
-const REVISION_DATE = "28 November 2026";
+const REVISION_DATE = "29 December 2026";
 const COMPANY = "OrahDEX";
 const DOMAIN = "orahdex.com";
 const CONTACT = "privacy@orahdex.com";
@@ -105,7 +105,7 @@ export function PrivacyPolicy() {
           </Sub>
           <Sub title="Browser storage and optional wallet features">
             <p>
-              The app may store preferences, wallet connection state, and some locally displayed history in your browser. If you choose the passkey-wallet backup feature, an encrypted wallet backup may be sent to the service for recovery; the feature is designed to encrypt it on your device. Your wallet provider and device ecosystem may also process passkey or wallet data under their own policies.
+              The app may store preferences, wallet connection state, and some locally displayed history in your browser. If you connect HandCash, its auth token and profile/balance details are stored in your browser storage and the token is sent to the service to fetch your HandCash profile and balance from HandCash; disconnecting removes the locally stored token. Support-ticket access links sent by email contain a secret capability token — anyone with the link can read that ticket, so keep it private. If you choose the passkey-wallet backup feature, an encrypted wallet backup may be sent to the service for recovery; the feature is designed to encrypt it on your device. Your wallet provider and device ecosystem may also process passkey or wallet data under their own policies.
             </p>
           </Sub>
         </Section>
@@ -115,7 +115,7 @@ export function PrivacyPolicy() {
             Blockchain transactions and smart-contract events are public and generally permanent. Network validators, RPC services, explorers, and other blockchain participants can receive or observe addresses, transaction data, and network requests. {COMPANY} cannot remove or edit data already written to a public blockchain.
           </p>
           <p>
-            In direct wallet-to-wallet trading flows, you authorize transactions with your wallet; the platform does not need your wallet password, recovery phrase, or private key to process a wallet signature. Some trades can use smart-contract escrow, which may lock assets in a contract temporarily. Other features, internal services, or third-party routes can have different fund flows. Review the selected route, wallet prompt, contract, and provider terms before signing; this policy does not promise that every feature has the same custody model.
+            In direct wallet-to-wallet trading flows, you authorize transactions with your wallet; the platform does not need your wallet password, recovery phrase, or private key to process a wallet signature. Some trades can use smart-contract escrow, which may lock assets in a contract temporarily. Internal-wallet features are service-managed: keys for those wallets are generated and held by the service (encrypted at rest) rather than solely by you, so those features are not direct wallet-to-wallet. Other features or third-party routes can also have different fund flows. Review the selected route, wallet prompt, contract, and provider terms before signing; this policy does not promise that every feature has the same custody model.
           </p>
         </Section>
 

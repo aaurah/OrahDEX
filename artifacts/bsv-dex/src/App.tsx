@@ -57,6 +57,9 @@ async function linkHandCashReceivingAddress(handle: string) {
   if (!response.ok) return;
   const result = await response.json().catch(() => ({}));
   if (typeof result.address !== "string" || !result.address) return;
+  // HC-R05: never link a resolved address for a different handle.
+  if (typeof result.handle !== "string" ||
+      result.handle.toLowerCase() !== handle.toLowerCase()) return;
 
   const wallet = useWalletStore.getState();
   wallet.setInternalBsvAddress(result.address);
@@ -481,6 +484,22 @@ function Router() {
     const params = new URLSearchParams(window.location.search);
     const hcToken = params.get("authToken");
     if (!hcToken) return;
+    // HC-R02: accept the callback only when this browser started a
+    // HandCash connect within the last 10 minutes. An unsolicited
+    // ?authToken= link must not connect/link someone else's account.
+    const pendingAt = Number(localStorage.getItem("orahdex-handcash-pending") ?? 0);
+    localStorage.removeItem("orahdex-handcash-pending");
+    if (!Number.isFinite(pendingAt) || Date.now() - pendingAt > 10 * 60 * 1000) {
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete("authToken");
+      window.history.replaceState({}, "", cleanUrl.toString());
+      toast({
+        title: "HandCash connection ignored",
+        description: "Start the HandCash connection from the wallet menu so we can verify it was you.",
+        variant: "destructive",
+      });
+      return;
+    }
     // Remove the credential before any API call or navigation can expose it.
     const callbackUrl = new URL(window.location.href);
     callbackUrl.searchParams.delete("authToken");

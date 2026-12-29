@@ -66,7 +66,7 @@ function attestationFixture({ credentialIdBytes, flags = 0x45, challenge = CHALL
     ["authData", authData],
   ]));
   const clientDataJSON = Buffer.from(JSON.stringify({
-    type: "webauthn.create", challenge, origin,
+    type: "webauthn.create", challenge, origin, crossOrigin: false,
   }));
   const credentialId = credId.toString("base64url");
   return {

@@ -739,7 +739,7 @@ test("internal admin metadata and authentication state have bounded capacity", a
     read(path.join(__dirname, "..", "src", "lib", "boundedMap.ts")),
   ]);
   assert.match(adminSrc, /new AdminWalletChallengeStore\(\)/);
-  assert.match(adminSrc, /pendingNonces\.forWallet\(address\)/);
+  assert.match(adminSrc, /pendingNonces\.forWallet\(address, getClientIp\(req\)\)/);
   assert.match(adminSrc, /pendingNonces\.consume\(matchedNonce, address\)/);
   assert.match(adminChallengeSrc, /DEFAULT_MAX_ENTRIES = 10_000/);
   assert.match(adminChallengeSrc, /DEFAULT_MAX_PER_WALLET = 20/);
