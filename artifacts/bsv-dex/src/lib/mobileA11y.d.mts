@@ -11,3 +11,6 @@ export function isAndroidDownloadAvailable(release: {
   downloadStatus?: string; apkUrl?: string | null;
   sha256?: string | null; certificateSha256?: string | null;
 } | null | undefined): boolean;
+export function pushModal<T>(stack: T[], token: T): T[];
+export function removeModal<T>(stack: T[], token: T): T[];
+export function isTopModal<T>(stack: T[], token: T): boolean;

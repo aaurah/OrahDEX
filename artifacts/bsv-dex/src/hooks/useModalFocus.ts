@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { nextTrapIndex } from "@/lib/mobileA11y.mjs";
+import { nextTrapIndex, pushModal, removeModal, isTopModal } from "@/lib/mobileA11y.mjs";
+
+// One token per open dialog; only the topmost dialog handles Tab (A11Y-01
+// nested sheets: order-type over order form must not compete for focus).
+const modalStack: object[] = [];
 
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -19,7 +23,9 @@ function focusableIn(container: HTMLElement): HTMLElement[] {
  * - isolates the background with `inert` + `aria-hidden` on every other
  *   top-level body child (the dialog is portalled to <body>), restoring
  *   prior values on close. Nested dialogs stack: the inner dialog inerts
- *   the outer one and restores it when it closes.
+ *   the outer one, only the topmost dialog traps Tab, closing the inner
+ *   restores the outer (and focus to its opener), and closing the final
+ *   dialog restores focus to the original opener.
  */
 export function useModalFocus(open: boolean, containerRef: RefObject<HTMLElement | null>) {
   const openerRef = useRef<HTMLElement | null>(null);
@@ -30,6 +36,8 @@ export function useModalFocus(open: boolean, containerRef: RefObject<HTMLElement
     if (!container) return;
     openerRef.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const token = {};
+    pushModal(modalStack, token);
 
     // Background isolation.
     const overlayRoot = container.closest("body > *") ?? container;
@@ -50,6 +58,8 @@ export function useModalFocus(open: boolean, containerRef: RefObject<HTMLElement
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Tab") return;
+      // Nested dialogs: underlying sheets stand down until topmost again.
+      if (!isTopModal(modalStack, token)) return;
       const items = focusableIn(container);
       if (items.length === 0) {
         event.preventDefault();
@@ -63,11 +73,12 @@ export function useModalFocus(open: boolean, containerRef: RefObject<HTMLElement
       const atEdge = current === -1 || (event.shiftKey ? current === 0 : current === items.length - 1);
       if (!atEdge) return;
       event.preventDefault();
-      items[next]?.focus({ preventScroll: true });
+      items.find((_, i) => i === next)?.focus({ preventScroll: true });
     };
     document.addEventListener("keydown", onKeyDown, true);
 
     return () => {
+      removeModal(modalStack, token);
       document.removeEventListener("keydown", onKeyDown, true);
       for (const { el, inert, ariaHidden } of isolated) {
         if (!inert) el.removeAttribute("inert");

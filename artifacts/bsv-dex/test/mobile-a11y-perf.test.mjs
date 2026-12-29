@@ -5,18 +5,18 @@ import {
   BSV_NETWORK_INFO_TITLE, BSV_NETWORK_INFO_BODY, MARKET_DISCOVERY_NOTICE,
   nextTrapIndex, pollingInterval, MARKET_PAGE_SIZE, MARKET_MAX_RENDERED,
   nextVisibleCount, initialVisibleCount, isAndroidDownloadAvailable,
+  pushModal, removeModal, isTopModal,
 } from "../src/lib/mobileA11y.mjs";
 
-const read = (rel) => readFile(new URL(rel, import.meta.url), "utf8");
-const trade = await read("../src/pages/mobile/MobileTrade.tsx");
-const markets = await read("../src/pages/mobile/MobileMarkets.tsx");
-const selector = await read("../src/components/mobile/MobileMarketSelector.tsx");
-const keeper = await read("../src/components/mobile/MobileTabKeeper.tsx");
-const hook = await read("../src/hooks/useModalFocus.ts");
-const exchange = await read("../src/pages/Exchange.tsx");
-const androidSettings = await read("../src/components/settings/AndroidAppSettings.tsx");
-const androidRelease = await read("../src/lib/androidRelease.ts");
-const assetlinks = JSON.parse(await read("../public/.well-known/assetlinks.json"));
+const trade = await readFile(new URL("../src/pages/mobile/MobileTrade.tsx", import.meta.url), "utf8");
+const markets = await readFile(new URL("../src/pages/mobile/MobileMarkets.tsx", import.meta.url), "utf8");
+const selector = await readFile(new URL("../src/components/mobile/MobileMarketSelector.tsx", import.meta.url), "utf8");
+const keeper = await readFile(new URL("../src/components/mobile/MobileTabKeeper.tsx", import.meta.url), "utf8");
+const hook = await readFile(new URL("../src/hooks/useModalFocus.ts", import.meta.url), "utf8");
+const exchange = await readFile(new URL("../src/pages/Exchange.tsx", import.meta.url), "utf8");
+const androidSettings = await readFile(new URL("../src/components/settings/AndroidAppSettings.tsx", import.meta.url), "utf8");
+const androidRelease = await readFile(new URL("../src/lib/androidRelease.ts", import.meta.url), "utf8");
+const assetlinks = JSON.parse(await readFile(new URL("../public/.well-known/assetlinks.json", import.meta.url), "utf8"));
 
 test("A11Y-01 dialog focus: initial, trap, inert background, restore opener", () => {
   assert.match(hook, /openerRef\.current =\s*\n?\s*document\.activeElement/);
@@ -134,10 +134,10 @@ test("disabled reason is associated with submit; sticky uses same predicate", ()
 });
 
 test("wallet: no popup on refresh, expired session is honest disconnected", async () => {
-  const main = await read("../src/production-main.tsx");
+  const main = await readFile(new URL("../src/production-main.tsx", import.meta.url), "utf8");
   assert.match(main, /reconnectOnMount: false/);
   assert.doesNotMatch(main, /reconnectOnMount: true/);
-  const restore = await read("../src/lib/walletSessionRestore.ts");
+  const restore = await readFile(new URL("../src/lib/walletSessionRestore.ts", import.meta.url), "utf8");
   assert.match(restore, /no-session/);
 });
 
@@ -162,4 +162,25 @@ test("AND-01/02 download gated on signing evidence; no v1.5.1 claim", () => {
   const cert = androidRelease.match(/certificateSha256: "([0-9A-F:]+)"/)[1];
   assert.equal(assetlinks[0].target.package_name, "com.orahdex.app");
   assert.deepEqual(assetlinks[0].target.sha256_cert_fingerprints, [cert]);
+});
+
+test("A11Y-01 nested modal stack: only topmost traps Tab, restore order", () => {
+  const stack = [];
+  const parent = {}; const nested = {};
+  pushModal(stack, parent);
+  assert.equal(isTopModal(stack, parent), true);
+  pushModal(stack, nested);
+  assert.equal(isTopModal(stack, nested), true);
+  assert.equal(isTopModal(stack, parent), false); // parent stands down
+  pushModal(stack, nested); // duplicate push is a no-op
+  assert.equal(stack.length, 2);
+  removeModal(stack, nested); // nested closes first (Escape order)
+  assert.equal(isTopModal(stack, parent), true); // parent regains trap
+  removeModal(stack, parent);
+  assert.equal(stack.length, 0);
+  assert.equal(isTopModal(stack, parent), false);
+  // Hook wiring: stack guard + inert/restore ordering preserved.
+  assert.match(hook, /pushModal\(modalStack, token\)/);
+  assert.match(hook, /if \(!isTopModal\(modalStack, token\)\) return;/);
+  assert.match(hook, /removeModal\(modalStack, token\)/);
 });

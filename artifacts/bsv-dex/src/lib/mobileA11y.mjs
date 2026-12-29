@@ -45,13 +45,47 @@ export function initialVisibleCount(total) {
  * fingerprint. Anything less is "pending" — never claim a signed build
  * (e.g. an unreleased v1.5.1) is available.
  */
+function isHexString(value, length) {
+  if (typeof value !== "string" || value.length !== length) return false;
+  for (const ch of value) {
+    const c = ch.charCodeAt(0);
+    const digit = c >= 48 && c <= 57;
+    const lower = c >= 97 && c <= 102;
+    const upper = c >= 65 && c <= 70;
+    if (!digit && !lower && !upper) return false;
+  }
+  return true;
+}
+function isCertificateFingerprint(value) {
+  if (typeof value !== "string") return false;
+  const parts = value.split(":");
+  return parts.length === 32 && parts.every((part) => isHexString(part, 2));
+}
 export function isAndroidDownloadAvailable(release) {
   if (!release) return false;
   return (
     release.downloadStatus === "published" &&
     typeof release.apkUrl === "string" && release.apkUrl.startsWith("https://") &&
-    typeof release.sha256 === "string" && /^[0-9a-f]{64}$/i.test(release.sha256) &&
-    typeof release.certificateSha256 === "string" &&
-    /^([0-9a-f]{2}:){31}[0-9a-f]{2}$/i.test(release.certificateSha256)
+    isHexString(release.sha256, 64) &&
+    isCertificateFingerprint(release.certificateSha256)
   );
+}
+
+/**
+ * Nested-modal focus stack (A11Y-01): only the topmost open dialog may
+ * process Tab navigation. Underlying dialogs stay inert (hook-side) and
+ * their key handlers must stand down until they are topmost again.
+ * Tokens are opaque identities (one per open dialog instance).
+ */
+export function pushModal(stack, token) {
+  if (!stack.includes(token)) stack.push(token);
+  return stack;
+}
+export function removeModal(stack, token) {
+  const i = stack.indexOf(token);
+  if (i >= 0) stack.splice(i, 1);
+  return stack;
+}
+export function isTopModal(stack, token) {
+  return stack.length > 0 && stack[stack.length - 1] === token;
 }
