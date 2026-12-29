@@ -56,8 +56,8 @@ test("A11Y-02 icon-only controls have names; toggles expose pressed", () => {
 
 test("A11Y-03 persistent associated labels, 16px inputs (no iOS zoom)", () => {
   for (const id of ["mobile-stop-price", "mobile-trailing-rate", "mobile-limit-price", "mobile-trade-amount", "mobile-receive-address"]) {
-    assert.match(trade, new RegExp(`htmlFor="${id}"`), id);
-    assert.match(trade, new RegExp(`id="${id}"`), id);
+    assert.ok(trade.includes(`htmlFor="${id}"`), id);
+    assert.ok(trade.includes(`id="${id}"`), id);
   }
   assert.match(trade, /id="mobile-trade-amount"[\s\S]*?text-base/);
   assert.match(markets, /htmlFor="mobile-market-search"/);
@@ -92,8 +92,8 @@ test("PERF-01 non-essential polling pauses inactive/hidden, cache shared", () =>
   assert.equal(pollingInterval(5000, { active: true, visible: true }), 5000);
   assert.equal(pollingInterval(5000, { active: false, visible: true }), false);
   assert.equal(pollingInterval(5000, { active: true, visible: false }), false);
-  for (const base of [5000, 30000, 300_000]) {
-    assert.match(trade, new RegExp(`pollingInterval\\(${base === 300_000 ? "300_000" : base}, \\{ active, visible: pageVisible \\}\\)`));
+  for (const base of ["5000", "30000", "300_000"]) {
+    assert.ok(trade.includes(`pollingInterval(${base}, { active, visible: pageVisible })`), base);
   }
   assert.doesNotMatch(trade, /refetchInterval: 5000,/);
   assert.match(trade, /queryKey: \["ticker", symbol\][\s\S]*?staleTime: 4000/);
