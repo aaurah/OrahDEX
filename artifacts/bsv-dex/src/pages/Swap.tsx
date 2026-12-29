@@ -448,9 +448,13 @@ async function getOpenOceanQuote(
     if (!r.ok) return { quote: null, rpcError: true };
     const d = await r.json();
     if (d.code !== 200 || !d.data?.outAmount) return { quote: null, rpcError: false };
-    const via = (d.data.path as any[])
-      ?.flatMap((p: any) => p.dexes?.map((x: any) => x.dex) ?? [])
-      .filter(Boolean).slice(0, 3).join(", ") || "OpenOcean";
+    // OpenOcean v3 path is an object ({routes:[{subRoutes:[{dexes}]}]}),
+    // not an array; dexes[] at top level is the fallback. A parse miss
+    // must never discard a valid quote.
+    const routeDexes = (Array.isArray(d.data.path?.routes) ? d.data.path.routes : [])
+      .flatMap((r: any) => (r.subRoutes ?? []).flatMap((sr: any) => (sr.dexes ?? []).map((x: any) => x.dex)));
+    const via = [...new Set(routeDexes.filter(Boolean))].slice(0, 3).join(", ")
+      || d.data.dexes?.[0]?.dexCode || "OpenOcean";
     return { quote: { amountOut: BigInt(d.data.outAmount), via }, rpcError: false };
   } catch { return { quote: null, rpcError: true }; }
 }
@@ -1311,7 +1315,6 @@ function ExchangeSwapPanel({
   const [quoting,   setQuoting]   = useState(false);
   const [quoteErr,  setQuoteErr]  = useState<string | null>(null);
   const [swapping,  setSwapping]  = useState(false);
-  const [dexDetails, setDexDetails] = useState(false);
   const [result,    setResult]    = useState<ExchangeQuote | null>(null);
   const [swapErr,   setSwapErr]   = useState<string | null>(null);
   const [balances,       setBalances]       = useState<ExBalance[]>([]);
@@ -2335,6 +2338,7 @@ export function Swap() {
   const [protocolQuotes, setProtocolQuotes] = useState<ProtocolQuote[]>([]);
 
   const [swapping,  setSwapping]  = useState(false);
+  const [dexDetails, setDexDetails] = useState(false);
   const [txHash,    setTxHash]    = useState<string | null>(null);
   const [txSuccess, setTxSuccess] = useState(false);
 
