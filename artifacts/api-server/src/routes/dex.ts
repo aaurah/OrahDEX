@@ -13,7 +13,7 @@ import { Router, type IRouter } from "express";
 import { db, pool } from "@workspace/db";
 import { marketsTable } from "@workspace/db/schema";
 import { eq, desc, and } from "drizzle-orm";
-import { FALLBACK_PRICES, fetchCoinGeckoPrices, simulateDailyChange, cgMarketCapCache } from "../lib/priceUpdater.js";
+import { FALLBACK_PRICES, fetchCoinGeckoPrices, cgMarketCapCache } from "../lib/priceUpdater.js";
 import { BSV_NET } from "../lib/bsvNetworkConfig.js";
 import { getCachedLEPrices } from "../lib/lePriceCache.js";
 import { getCachedLECurrencies } from "./letsexchange.js";
@@ -238,14 +238,7 @@ export async function fetchKeyPrices() {
     results[symbol] = { usd, change24h: 0 };
   }
 
-  // 5. Apply simulated 24h change for any non-stablecoin symbol still at 0
-  // This ensures every coin displays a plausible movement in the UI.
-  const PRICE_STABLES = new Set(["USDT","USDC","DAI","BUSD","TUSD","USDD"]);
-  for (const [sym, v] of Object.entries(results)) {
-    if (v.change24h === 0 && !PRICE_STABLES.has(sym)) {
-      results[sym] = { ...v, change24h: simulateDailyChange(sym) };
-    }
-  }
+  // High-6: unknown 24h change stays 0; never simulated.
 
   return results;
 }

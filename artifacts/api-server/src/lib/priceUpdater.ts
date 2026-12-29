@@ -943,7 +943,7 @@ async function fetchSovereignPrices(): Promise<Record<string, CoinGeckoPrice>> {
           usd_24h_vol:    parseFloat(trade.total),
           usd_market_cap: 0,
           observedAt: trade.timestamp ? new Date(trade.timestamp).getTime() : null,
-          source: "orahdex-last-trade", nominal: false, observed: true,
+          source: "orahdex-last-trade", nominal: true, observed: false,
           derivedFromNominalQuote: true,
         };
       }
@@ -959,15 +959,8 @@ async function fetchSovereignPrices(): Promise<Record<string, CoinGeckoPrice>> {
   if (out["POL"] && !out["MATIC"]) out["MATIC"] = out["POL"];
   if (out["MATIC"] && !out["POL"]) out["POL"] = out["MATIC"];
 
-  // ── Inject simulated change% for any coin that came back with 0 change ──────
-  // This covers the case where Binance is unreachable (blocked in sandbox envs)
-  // or for coins Binance doesn't list.  Uses a seeded deterministic approach so
-  // the value is stable within a 4-hour window but looks natural over time.
-  for (const sym of Object.keys(out)) {
-    if (out[sym].usd_24h_change === 0) {
-      out[sym].usd_24h_change = simulateDailyChange(sym);
-    }
-  }
+  // High-6: never inject simulated change%. Unknown change stays 0
+  // with provenance; fabricated movement must not reach DB/tickers.
 
   // ── Merge any missing symbols from FALLBACK_PRICES (last resort) ────────────
   // Only reached for coins no live feed could price.
@@ -975,8 +968,8 @@ async function fetchSovereignPrices(): Promise<Record<string, CoinGeckoPrice>> {
     if (!out[sym]) {
       out[sym] = {
         usd,
-        usd_24h_change: simulateDailyChange(sym),
-        usd_24h_vol: usd * 500_000,
+        usd_24h_change: 0,
+        usd_24h_vol: 0,
         usd_market_cap: 0,
         // CT-11: static fallback is nominal reference data, not observed.
         observedAt: null, source: "static-fallback", nominal: true, observed: false,
@@ -1292,6 +1285,8 @@ export async function seedMarketsIfNeeded() {
     }
 
     if (toInsert.length > 0) {
+      // Seed prices are static nominal reference only (observed=false).
+      for (const row of toInsert) Object.assign(row, { priceSource: "static-fallback-seed", priceObserved: false, priceObservedAt: null });
       await db.insert(marketsTable).values(toInsert).onConflictDoNothing();
       logger.info(`Seeded ${toInsert.length} new markets`);
     }
@@ -1550,12 +1545,21 @@ export async function updateMarketPrices() {
       symbol: string; lastPrice: string; priceChange24h: string;
       priceChangePercent24h: string; volume24h: string;
       high24h: string; low24h: string; marketCap: string | null;
+      priceSource: string; priceObserved: boolean; priceObservedAt: string | null;
     }> = [];
+    const PRICE_FRESH_MS = 15 * 60_000;
+    const isObservedFresh = (d: CoinGeckoPrice | undefined) =>
+      !!d && d.observed === true && d.nominal !== true
+      && typeof d.observedAt === "number" && Date.now() - d.observedAt <= PRICE_FRESH_MS;
 
     for (const market of markets) {
       // Look up by base-asset symbol directly — no CoinGecko ID needed
       const data = prices[market.baseAsset];
-      const baseUSD = data?.usd ?? FALLBACK_PRICES[market.baseAsset] ?? 0;
+      // High-6: nominal/static/simulated prices never overwrite DB
+      // lastPrice/high/low/change/volume. Only fresh observed base
+      // prices write; stale rows keep their old provenance.
+      if (!isObservedFresh(data)) continue;
+      const baseUSD = data!.usd;
       if (!baseUSD || baseUSD <= 0) continue;
 
       const changePercent = data?.usd_24h_change ?? 0;
@@ -1573,9 +1577,15 @@ export async function updateMarketPrices() {
 
       // Helper: safely get USD price for a quote asset — prefers live sovereign
       // data, falls back to FALLBACK_PRICES, never returns 0.
+      let quoteObserved = market.quoteAsset === "USDT" || market.quoteAsset === "USD";
       const getQuoteUSD = (sym: string, defaultVal: number): number => {
-        const live = prices[sym]?.usd;
-        return live || FALLBACK_PRICES[sym] || defaultVal;
+        const q = prices[sym];
+        if (isObservedFresh(q)) { quoteObserved = true; return q!.usd; }
+        // Nominal/stable quote divisor: cross price is derived, not
+        // observed; provenance below records that honestly.
+        if (STABLECOIN_QUOTES.has(sym)) { quoteObserved = false; return q?.usd || defaultVal; }
+        quoteObserved = false;
+        return 0;
       };
 
       // Stablecoin quote (USDC/TUSD/USDD) — price ≈ same as USD value
@@ -1652,7 +1662,7 @@ export async function updateMarketPrices() {
 
       // Skip markets with invalid prices (Infinity / NaN) to avoid DB overflow
       const safePrice = (n: number) => Number.isFinite(n) && n > 0;
-      if (!safePrice(lastPrice)) {
+      if (!safePrice(lastPrice) || !(quoteUSD > 0)) {
         logger.warn({ symbol: market.symbol, lastPrice }, "Skipping market update — price is Infinity or NaN");
         continue;
       }
@@ -1666,13 +1676,16 @@ export async function updateMarketPrices() {
         high24h:              fmtPrice(safePrice(high24h) ? high24h : lastPrice * 1.01),
         low24h:               fmtPrice(safePrice(low24h)  ? low24h  : lastPrice * 0.99),
         marketCap:            data?.usd_market_cap ? data.usd_market_cap.toFixed(2) : null,
+        priceSource:          data?.source ?? "observed",
+        priceObserved:        quoteObserved,
+        priceObservedAt:      data?.observedAt ? new Date(data.observedAt).toISOString() : null,
       });
     }
 
     // Flush all price updates in a single bulk UPDATE per chunk — uses exactly
     // 1 DB connection instead of N concurrent ones, eliminating the pool
     // exhaustion that caused the 15 May 2026 production outage.
-    // 8 params per row × 4000 rows = 32000 — well within PostgreSQL's 65535 limit.
+    // 11 params per row × 4000 rows = 44000 — well within PostgreSQL's 65535 limit.
     // CHUNK SIZE: 4000 → ~1 chunk for all spot/futures markets (~4K rows).
     // Old value of 500 produced 8 chunks; under pool exhaustion each chunk waited
     // connectionTimeoutMillis (15 s) before failing, so 8 × 15 s = 120 s burned
@@ -1682,8 +1695,8 @@ export async function updateMarketPrices() {
       const chunk = pendingUpdates.slice(i, i + BULK_CHUNK);
       const placeholders = chunk
         .map((_, j) => {
-          const b = j * 8;
-          return `($${b+1}, $${b+2}::numeric, $${b+3}::numeric, $${b+4}::numeric, $${b+5}::numeric, $${b+6}::numeric, $${b+7}::numeric, $${b+8}::numeric)`;
+          const b = j * 11;
+          return `($${b+1}, $${b+2}::numeric, $${b+3}::numeric, $${b+4}::numeric, $${b+5}::numeric, $${b+6}::numeric, $${b+7}::numeric, $${b+8}::numeric, $${b+9}, $${b+10}::boolean, $${b+11}::timestamptz)`;
         })
         .join(", ");
       const params = chunk.flatMap(u => [
@@ -1695,6 +1708,9 @@ export async function updateMarketPrices() {
         u.high24h,
         u.low24h,
         u.marketCap ?? null,
+        u.priceSource,
+        u.priceObserved,
+        u.priceObservedAt,
       ]);
       const updateFailed = await withRetry(() => pool.query(
           `UPDATE markets AS m
@@ -1704,9 +1720,13 @@ export async function updateMarketPrices() {
                  volume_24h              = v.vol,
                  high_24h                = v.hi,
                  low_24h                 = v.lo,
-                 market_cap              = v.mc
+                 market_cap              = v.mc,
+                 price_source            = v.ps,
+                 price_observed          = v.po,
+                 price_observed_at       = v.poa,
+                 updated_at              = NOW()
            FROM (VALUES ${placeholders})
-             AS v(sym, lp, pc, pcp, vol, hi, lo, mc)
+             AS v(sym, lp, pc, pcp, vol, hi, lo, mc, ps, po, poa)
            WHERE m.symbol = v.sym
              AND m.type IN ('spot', 'futures')`,
           params,
@@ -1725,7 +1745,11 @@ export async function updateMarketPrices() {
     // Push live USD prices into Genesis VAMM so it tracks the real market
     for (const [sym, data] of Object.entries(prices)) {
       const usd = data?.usd;
-      if (usd && usd > 0) updateGenesisPrice(sym, usd);
+      // High-6: Genesis VAMM never tracks nominal/simulated prices.
+      if (usd && usd > 0 && data?.observed === true && data?.nominal !== true
+        && typeof data?.observedAt === "number" && Date.now() - data.observedAt <= 15 * 60_000) {
+        updateGenesisPrice(sym, usd);
+      }
     }
 
     // After prices update, check for any open stop orders that should trigger.

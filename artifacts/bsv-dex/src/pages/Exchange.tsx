@@ -87,6 +87,8 @@ interface StatusResult {
 }
 
 interface HistoryEntry {
+  owner_wallet?: string;
+  idempotency_key?: string;
   transaction_id: string;
   coin_from: string;
   coin_to: string;
@@ -157,7 +159,10 @@ function exchangeHref(from: Coin, to: Coin): string {
   return `/exchange/${from.symbol}-${to.symbol}?${params.toString()}`;
 }
 
-const LS_HISTORY = "exchange_trade_history";
+// High-2: one history store — the panel's le_swap_history, reachable
+// after reload via its History button. The old exchange_trade_history
+// key was written nowhere and showed stale, ownerless rows.
+const LS_HISTORY = "le_swap_history";
 
 function loadHistory(): HistoryEntry[] {
   try {
@@ -669,11 +674,13 @@ export function ExchangePage() {
             while provider execution is off. */}
         <div className="self-start" data-testid="exchange-swap-panel">
           <LetsExchangePanel
-            key={`${fromCoin?.symbol ?? "ETH"}-${toCoin?.symbol ?? "USDT"}`}
+            key={`${fromCoin?.symbol ?? "ETH"}:${fromCoin?.network ?? ""}-${toCoin?.symbol ?? "USDT"}:${toCoin?.network ?? ""}`}
             walletAddress={address}
             onConnectWallet={openWallet}
             initialFrom={fromCoin?.symbol}
             initialTo={toCoin?.symbol}
+            initialFromNetwork={fromCoin?.network ?? undefined}
+            initialToNetwork={toCoin?.network ?? undefined}
           />
         </div>
 
@@ -682,6 +689,7 @@ export function ExchangePage() {
           <div className="flex items-center gap-1.5 px-4 py-3 border-b border-border/50">
             <History size={13} className="text-primary" />
             <span className="text-xs font-medium">Recent Exchanges</span>
+          <span className="text-[10px] text-muted-foreground">Saved locally · status may be stale — refresh in panel History (owner sign once). Deposit details are never shown here.</span>
           </div>
           <div className="divide-y divide-border/30">
             {history.length === 0 ? (

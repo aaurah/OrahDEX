@@ -2261,6 +2261,8 @@ export function Swap() {
   const searchParams = new URLSearchParams(searchStr);
   const leFrom = searchParams.get("from") ?? undefined;
   const leTo   = searchParams.get("to")   ?? undefined;
+  const leFromNetwork = searchParams.get("fromNetwork") ?? undefined;
+  const leToNetwork   = searchParams.get("toNetwork") ?? undefined;
   const isMobile = useIsMobile();
 
   const { address, chainId: walletChainId, network: walletNetwork, provider } = useWalletStore();
@@ -2600,6 +2602,8 @@ export function Swap() {
             onConnectWallet={openWalletModal}
             initialFrom={leFrom}
             initialTo={leTo}
+            initialFromNetwork={leFromNetwork}
+            initialToNetwork={leToNetwork}
           />
         )}
 
