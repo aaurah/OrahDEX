@@ -549,25 +549,14 @@ router.get("/markets/catalog", async (req, res) => {
     : requestedTypes.length > 0 ? requestedTypes : [...allowedTypes];
   const includeVirtualCatalog = scope === "all" && types.includes("catalog");
 
-  const params: unknown[] = [types];
-  const where: string[] = [
-    "enabled = true",
-    `type = ANY($${params.length}::text[])`,
-    "NOT (type = 'spot' AND quote_asset = 'BASE')",
-  ];
-
-  let qParamIndex = 0;
-  if (rawQ) {
-    params.push(`${rawQ}%`);
-    qParamIndex = params.length;
-    where.push(`(symbol ILIKE $${qParamIndex} OR base_asset ILIKE $${qParamIndex} OR quote_asset ILIKE $${qParamIndex})`);
-  }
-  if (quote) {
-    params.push(quote);
-    where.push(`quote_asset = $${params.length}`);
-  }
-
-  const whereSql = where.join(" AND ");
+  // Fixed parameterized SQL only: user input travels as bind values,
+  // never as SQL text (Semgrep SQL-construction). NULL = filter absent.
+  const params: unknown[] = [types, rawQ ? `${rawQ}%` : null, quote || null];
+  const whereSql = `enabled = true
+              AND type = ANY($1::text[])
+              AND NOT (type = 'spot' AND quote_asset = 'BASE')
+              AND ($2::text IS NULL OR symbol ILIKE $2 OR base_asset ILIKE $2 OR quote_asset ILIKE $2)
+              AND ($3::text IS NULL OR quote_asset = $3)`;
 
   try {
     if (includeVirtualCatalog) {
@@ -656,9 +645,9 @@ router.get("/markets/catalog", async (req, res) => {
            FROM markets
           WHERE ${whereSql}
           ORDER BY
-            ${qParamIndex > 0 ? `CASE WHEN base_asset || '%' = $${qParamIndex}::text THEN 0
-                           WHEN quote_asset || '%' = $${qParamIndex}::text THEN 1
-                           ELSE 2 END,` : ""}
+            CASE WHEN $2::text IS NOT NULL AND base_asset || '%' = $2 THEN 0
+                 WHEN $2::text IS NOT NULL AND quote_asset || '%' = $2 THEN 1
+                 ELSE 2 END,
             CASE
               WHEN type IN ('spot','futures') THEN 0
               WHEN type = 'simpleswap' THEN 1
@@ -669,16 +658,16 @@ router.get("/markets/catalog", async (req, res) => {
             (last_price::numeric > 0) DESC,
             volume_24h::numeric DESC,
             symbol ASC
-          LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+          LIMIT $4 OFFSET $5`,
         `SELECT symbol, base_asset, quote_asset, last_price,
                 price_change_percent_24h, volume_24h, high_24h, low_24h,
                 market_cap, type, pinned, enabled
            FROM markets
           WHERE ${whereSql}
           ORDER BY
-            ${qParamIndex > 0 ? `CASE WHEN base_asset || '%' = $${qParamIndex}::text THEN 0
-                           WHEN quote_asset || '%' = $${qParamIndex}::text THEN 1
-                           ELSE 2 END,` : ""}
+            CASE WHEN $2::text IS NOT NULL AND base_asset || '%' = $2 THEN 0
+                 WHEN $2::text IS NOT NULL AND quote_asset || '%' = $2 THEN 1
+                 ELSE 2 END,
             CASE
               WHEN type IN ('spot','futures') THEN 0
               WHEN type = 'simpleswap' THEN 1
@@ -689,7 +678,7 @@ router.get("/markets/catalog", async (req, res) => {
             (last_price::numeric > 0) DESC,
             volume_24h::numeric DESC,
             symbol ASC
-          LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+          LIMIT $4 OFFSET $5`,
         [...params, limit, offset],
       ),
     ]);
