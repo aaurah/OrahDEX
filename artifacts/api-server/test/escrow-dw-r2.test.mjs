@@ -352,8 +352,10 @@ function fakeWithdrawalDb() {
       }
       if (q.startsWith("update withdrawal_attempts")) {
         const a = attempts.get(params[0]);
-        if (a) { a.state = params[1]; if (params[2]) a.txid = params[2]; }
-        return { rows: [] };
+        const preds = params[3];
+        if (!a || (Array.isArray(preds) && !preds.includes(a.state))) return { rows: [] };
+        a.state = params[1]; if (params[2]) a.txid = params[2];
+        return { rows: [{ id: a.id }] };
       }
       if (q.startsWith("update withdrawal_requests")) {
         const r = requests.get(params.at(-1)) ?? requests.get(params[1]);
