@@ -2784,8 +2784,8 @@ export function LetsExchangePanel({
             <div className="mb-4 rounded-xl bg-amber-500/10 border border-amber-500/30 p-3 text-xs text-amber-300 flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{executionReady
-                ? "Provider swap execution is enabled for allowlisted routes only; readiness is rechecked before any signature. "
-                : "Exchange creation is currently unavailable. Provider swap execution is gated OFF — quote comparison only; a provider-supported route is not execution authorisation, and no signature or deposit address is issued while disabled. "} Reown swap token pairs are listed here by chain + contract for search and balance checks; Reown-listed tokens are unverified and get no quote until a verified provider route binds that exact contract. A8 is not provider-listed, so ETH ⇄ A8 has no provider liquidity here — use the Trade tab A8/ETH orderbook (pilot restrictions apply). LetsExchange ceased operations on 1 Oct 2026 and is closed — not a live venue. Existing orders are saved in History above after reload; status refreshes only when you sign once as the owner wallet. {PROVIDER_SWAP_DISCLOSURE}</span>
+                ? "Provider swap enabled for allowlisted routes only; readiness is rechecked before signing. "
+                : "Quote only — swap execution is gated OFF. No signature or deposit address is issued. "}{PROVIDER_SWAP_DISCLOSURE}</span>
             </div>
             {createError && (
               <div className="mb-4 rounded-xl bg-red-500/10 border border-red-500/30 p-3 text-xs text-red-400 flex items-start gap-2">

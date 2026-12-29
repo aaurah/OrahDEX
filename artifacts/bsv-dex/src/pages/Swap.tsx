@@ -2255,7 +2255,7 @@ function BuyCryptoPanel({
         Provider execution disabled · Quotes and existing-order status only
       </p>
       <p className="text-[11px] text-muted-foreground/50 text-center">
-        Provider swaps are custodial third-party exchanges (SimpleSwap/LetsExchange etc.) —
+        Provider swaps are custodial third-party exchanges —
         funds go to the provider deposit address, not wallet-to-wallet.
         A8 is not provider-supported; trade A8/ETH on the Trade tab.
       </p>
