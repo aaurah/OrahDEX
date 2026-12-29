@@ -70,6 +70,13 @@
             "tag": "0010_market_price_provenance",
             "version": "7",
             "when": 1798530000000
+        },
+        {
+            "breakpoints": true,
+            "idx": 10,
+            "tag": "0011_escrow_dw_r2",
+            "version": "7",
+            "when": 1798540000000
         }
     ],
     "version": "7"

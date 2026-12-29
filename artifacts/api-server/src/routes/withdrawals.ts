@@ -19,11 +19,10 @@ import {
 import {
   lockAndDailyWithdrawalUsage,
   reserveWithdrawalAttempt,
-  makeBroadcastGuard,
-  markAttemptState,
+  executeClaimedWithdrawal,
   serverReconciliation,
-  applyProcessResult,
 } from "../lib/withdrawalAttempts.js";
+import { WITHDRAWAL_RECORDED_MESSAGE } from "../lib/escrowDwR2.mjs";
 import { formatUnits, parseUnits } from "../lib/money.js";
 import { getEvmHotWalletAddress } from "../lib/exchangeHotWallet.js";
 import { getOrCreateWallet, fetchWalletBalance, isBsvAddress } from "../lib/bsvWallet.js";
@@ -55,6 +54,10 @@ import {
 } from "../lib/privilegedLedgerMutation.js";
 
 const router: IRouter = Router();
+
+// WD-01: stable per-process worker identity for attempt claims. A
+// restart gets a new identity; expired claims are resumable by anyone.
+const WITHDRAWAL_WORKER_ID = `api-${process.pid}-${crypto.randomUUID()}`;
 
 function isBsvSignableAddress(address: string): boolean {
   const p2pkhPrefix = BSV_NET.isTestnet ? /^[mn]/ : /^1/;
@@ -354,43 +357,26 @@ router.post("/withdrawals", async (req, res) => {
 
     req.log.info({ id, walletAddress, asset, amount: normalizedAmount.amount, network, recipient }, "withdrawals: request created and balance deducted");
 
-    // ── Attempt immediate on-chain processing ─────────────────────────────────
-    // Marked processing before this asynchronous send so an admin retry cannot
-    // race the first broadcast. Ambiguous failures stay processing for chain
-    // reconciliation; never refund when a send may already have reached a node.
+    // ── Attempt immediate on-chain processing (WD-01) ───────────────────────
+    // The attempt journal row committed above is the durable record: this
+    // in-process kick is only an optimisation. If the process exits after
+    // commit, during signing, or before this runs, the reserved attempt
+    // is resumed under claim by resumeReservedWithdrawals after restart.
+    // Once the broadcast guard fires the attempt is never rebroadcast.
     setImmediate(async () => {
-      try {
-        const result = await processWithdrawal({
-          asset,
-          amount: normalizedAmount.amount,
-          network: processorNetwork,
-          recipient,
-          guard: makeBroadcastGuard(pool as any, attemptId),
-        });
-        const applied = await applyProcessResult(pool as any, {
-          id, attemptId,
-          row: { network: processorNetwork, asset: String(asset), amount: normalizedAmount.amount, recipient: String(recipient) },
-          result, minConfirmations: dwMinConfirmations(processorNetwork),
-        });
-        req.log.info({ id, status: applied.status, txid: result.txid }, "withdrawals: auto-process attempt applied");
-      } catch (autoErr: any) {
-        const note = `Auto-process outcome is uncertain; verify the chain before retrying or refunding. ${(autoErr?.message ?? "unknown").slice(0, 200)}`;
-        await pool.query(
-          `UPDATE withdrawal_requests SET status = 'processing', note = $1
-           WHERE id = $2 AND status = 'processing'`,
-          [note, id],
-        ).catch((persistErr: any) => {
-          req.log.error({ persistErr, autoErr, id }, "withdrawals: failed to persist uncertain send state");
-        });
-        await markAttemptState(pool as any, attemptId, "broadcasting").catch(() => {});
-        req.log.error({ autoErr, id }, "withdrawals: automatic send outcome uncertain; balance remains reserved");
-      }
+      const outcome = await executeClaimedWithdrawal(pool as any, {
+        id, attemptId, walletAddress: String(walletAddress),
+        row: { network: processorNetwork, asset: String(asset), amount: normalizedAmount.amount, recipient: String(recipient) },
+      }, WITHDRAWAL_WORKER_ID, {
+        process: processWithdrawal, minConfirmations: dwMinConfirmations,
+      }).catch((err: any) => ({ outcome: "uncertain" as const, status: "processing", txid: undefined, note: String(err?.message ?? err) }));
+      req.log.info({ id, outcome: outcome.outcome, status: outcome.status }, "withdrawals: claimed attempt executed");
     });
 
     res.status(201).json({
       id,
       status: "processing",
-      message: "Withdrawal submitted — processing on-chain now. Check withdrawal history for live status.",
+      message: WITHDRAWAL_RECORDED_MESSAGE,
       walletAddress,
       asset,
       amount: Number(normalizedAmount.amount),
@@ -578,39 +564,24 @@ router.post("/admin/withdrawals/:id/retry", requireAdminToken, async (req, res) 
     });
     await client.query("COMMIT");
 
-    // Fire the on-chain attempt asynchronously and respond fast.
+    // Fire the claimed attempt asynchronously and respond fast (WD-01:
+    // the journaled attempt is resumable after restart if this kick is lost).
     setImmediate(async () => {
-      try {
-        const result = await processWithdrawal({
-          asset: wr.asset, amount: normalizedAmount.amount,
-          network: wr.network, recipient: wr.recipient,
-          guard: makeBroadcastGuard(pool as any, attemptId),
-        });
-        const applied = await applyProcessResult(pool as any, {
-          id, attemptId,
-          row: { network: wr.network, asset: wr.asset, amount: normalizedAmount.amount, recipient: wr.recipient },
-          result, minConfirmations: dwMinConfirmations(wr.network),
-          completedNote: result.explorer ?? "Manual retry completed with confirmed evidence",
-        });
-        await updatePrivilegedTreasuryAudit(pool as any, treasuryAuditId, {
-          status: applied.status === "completed" ? "completed"
-            : applied.status === "processing" ? "uncertain" : "failed",
-          txid: result.txid ?? null, detail: `single retry ${applied.status}`,
-        }).catch(() => {});
-      } catch (err: any) {
-        await pool.query(
-          `UPDATE withdrawal_requests SET status = 'processing', note = $1
-           WHERE id = $2 AND status = 'processing'`,
-          [`Retry outcome is uncertain; verify the chain before retrying or refunding. ${(err?.message ?? err).toString().slice(0, 200)}`, id],
-        ).catch(() => {});
-        await markAttemptState(pool as any, attemptId, "broadcasting").catch(() => {});
-        await updatePrivilegedTreasuryAudit(pool as any, treasuryAuditId, { status: "uncertain", detail: "single retry outcome uncertain" }).catch(() => {});
-        req.log.error({ err, id }, "withdrawals: retry outcome uncertain; balance remains reserved");
-      }
+      const outcome = await executeClaimedWithdrawal(pool as any, {
+        id, attemptId, walletAddress: wr.wallet_address,
+        row: { network: wr.network, asset: wr.asset, amount: normalizedAmount.amount, recipient: wr.recipient },
+      }, WITHDRAWAL_WORKER_ID, {
+        process: processWithdrawal, minConfirmations: dwMinConfirmations,
+      }).catch((err: any) => ({ outcome: "uncertain" as const, status: "processing", note: String(err?.message ?? err) }));
+      await updatePrivilegedTreasuryAudit(pool as any, treasuryAuditId, {
+        status: outcome.status === "completed" ? "completed"
+          : outcome.outcome === "applied" && outcome.status === "pending" ? "failed" : "uncertain",
+        detail: `single retry ${outcome.outcome}/${outcome.status ?? "unknown"}`,
+      }).catch(() => {});
     });
 
     req.log.info({ id, prevStatus: wr.status }, "withdrawals: retry initiated");
-    res.json({ id, status: "processing", message: "Retry initiated. Refresh in a few seconds." });
+    res.json({ id, status: "processing", message: WITHDRAWAL_RECORDED_MESSAGE });
   } catch (err: any) {
     await client.query("ROLLBACK").catch(() => {});
     req.log.error({ err: err?.message, id }, "withdrawals: retry failed");
