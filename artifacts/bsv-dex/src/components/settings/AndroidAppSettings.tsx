@@ -4,6 +4,7 @@ import {
   BellOff, Maximize2, Info, Settings as SettingsIcon,
 } from "lucide-react";
 import { ANDROID_RELEASE } from "@/lib/androidRelease";
+import { isAndroidDownloadAvailable } from "@/lib/mobileA11y.mjs";
 import { cn } from "@/lib/utils";
 
 export type SettingsTabId = "general" | "android-app";
@@ -115,7 +116,9 @@ function Item({ icon: Icon, color = "#EAB308", title, children, testId }: {
 export function AndroidAppSettings({ compact = false }: { compact?: boolean }) {
   const r = ANDROID_RELEASE;
   const apkUrl = r.apkUrl;
-  const pending = r.downloadStatus !== "published" || !apkUrl;
+  // Download is offered only with complete signing evidence (published
+  // status + APK URL + APK hash + certificate fingerprint).
+  const pending = !isAndroidDownloadAvailable(r) || !apkUrl;
   return (
     <div
       role="tabpanel"
@@ -195,7 +198,7 @@ export function AndroidAppSettings({ compact = false }: { compact?: boolean }) {
           </div>
         </div>
         <div className="px-4 py-4">
-          {!apkUrl ? (
+          {pending || !apkUrl ? (
             <button
               type="button"
               disabled
