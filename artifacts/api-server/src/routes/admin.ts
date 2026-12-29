@@ -53,7 +53,7 @@ import { processWithdrawal, normalizeWithdrawalAmount, dwMinConfirmations } from
 import { withdrawalEnvelopeDecision } from "../lib/dwPolicy.mjs";
 import {
   lockAndDailyWithdrawalUsage, reserveWithdrawalAttempt,
-  makeBroadcastGuard, markAttemptState, applyProcessResult,
+  executeClaimedWithdrawal,
 } from "../lib/withdrawalAttempts.js";
 import { normalizeLedgerAddress, normalizeLedgerAmount } from "../lib/ledger.js";
 import { requirePrivilegedLedgerPolicy } from "../lib/privilegedLedgerPolicy.mjs";
@@ -4202,35 +4202,22 @@ router.post("/retry-pending-withdrawals", requireAdminToken, async (req, res) =>
         claimClient.release();
       }
 
-      try {
-        const result = await processWithdrawal({
-          asset: row.asset, amount: normalizedAmount.amount,
-          network: row.network, recipient: row.recipient,
-          guard: makeBroadcastGuard(pool as any, attemptId!),
-        });
-        // DW-R03: completed only on confirmed server evidence.
-        const applied = await applyProcessResult(pool as any, {
-          id: row.id, attemptId: attemptId!,
-          row: { network: row.network, asset: row.asset, amount: normalizedAmount.amount, recipient: row.recipient },
-          result, minConfirmations: dwMinConfirmations(row.network),
-          completedNote: "Auto-retried by admin; confirmed evidence verified",
-        });
-        if (applied.status === "completed") {
-          succeeded++;
-          results.push({ id: row.id, status: "completed", txid: result.txid });
-        } else {
-          failed++;
-          results.push({ id: row.id, status: applied.status, txid: result.txid, error: applied.note });
-        }
-      } catch (err: any) {
-        await pool.query(
-          `UPDATE withdrawal_requests SET status = 'processing', note = $1
-           WHERE id = $2 AND status = 'processing'`,
-          [`Retry outcome is uncertain; verify the chain before retrying or refunding. ${(err?.message ?? "Retry failed").toString().slice(0, 200)}`, row.id],
-        ).catch(() => {});
-        await markAttemptState(pool as any, attemptId!, "broadcasting").catch(() => {});
+      // WD-01/INT-01: bulk retry goes through the same claim-bound
+      // execution as creation/single-retry/resume — no sibling path may
+      // broadcast an attempt another worker has claimed.
+      const outcome = await executeClaimedWithdrawal(pool as any, {
+        id: row.id, attemptId: attemptId!, walletAddress: row.wallet_address,
+        row: { network: row.network, asset: row.asset, amount: normalizedAmount.amount, recipient: row.recipient },
+        completedNote: "Auto-retried by admin; confirmed evidence verified",
+      }, `admin-bulk-${process.pid}`, {
+        process: processWithdrawal, minConfirmations: dwMinConfirmations,
+      }).catch((err: any) => ({ outcome: "uncertain" as const, status: "processing", txid: undefined, note: String(err?.message ?? err) }));
+      if (outcome.status === "completed") {
+        succeeded++;
+        results.push({ id: row.id, status: "completed", txid: outcome.txid });
+      } else {
         failed++;
-        results.push({ id: row.id, status: "processing", error: "On-chain reconciliation required before retry." });
+        results.push({ id: row.id, status: outcome.status ?? "processing", txid: outcome.txid, error: outcome.note });
       }
     }
 
