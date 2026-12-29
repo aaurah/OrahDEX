@@ -56,7 +56,8 @@ async function linkHandCashReceivingAddress(handle: string) {
   );
   if (!response.ok) return;
   const result = await response.json().catch(() => ({}));
-  if (typeof result.address !== "string" || !result.address) return;
+  if (typeof result.address !== "string" ||
+      !/^[13][a-km-zA-HJ-NP-Z1-9]{25,39}$/.test(result.address)) return;
   // HC-R05: never link a resolved address for a different handle.
   if (typeof result.handle !== "string" ||
       result.handle.toLowerCase() !== handle.toLowerCase()) return;
@@ -494,6 +495,9 @@ function Router() {
     localStorage.removeItem("orahdex-handcash-pending");
     let pending: { state?: unknown; issuedAt?: unknown } | null = null;
     try { pending = pendingRaw ? JSON.parse(pendingRaw) : null; } catch { pending = null; }
+    // HC-02: a legacy plain-timestamp pending marker (pre-state
+    // builds) parses as a number, has no state, and is rejected —
+    // there is no legacy fallback resolver for callback binding.
     const callbackState = params.get("state");
     const now = Date.now();
     const stateBound =
