@@ -1,4 +1,6 @@
 export const WITHDRAWAL_RECORDED_MESSAGE: string;
+export function canonicalDecimal(value: unknown): string | null;
+export function exactDecimalEqual(a: unknown, b: unknown): boolean;
 export function canonicalEvmWallet(value: unknown): string;
 export function depositEventIdentity(input: {
   chainId: number; txHash: string; eventIndex: number;

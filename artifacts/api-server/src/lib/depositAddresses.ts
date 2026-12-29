@@ -24,7 +24,7 @@ import {
 } from "node:crypto";
 import { pool } from "@workspace/db";
 import { assertLedgerIdentityAllowed } from "./reservedLedgerIdentity.mjs";
-import { canonicalEvmWallet, depositEventIdentity } from "./escrowDwR2.mjs";
+import { canonicalEvmWallet, depositEventIdentity, exactDecimalEqual } from "./escrowDwR2.mjs";
 
 const EVM_SECRET = process.env.EVM_WALLET_SECRET ?? "";
 
@@ -151,11 +151,14 @@ export async function verifyDepositSchema(
            AND indexname = 'evm_deposits_verified_event_uidx') AS event_index_ok,
        EXISTS (SELECT 1 FROM pg_indexes
          WHERE tablename = 'evm_deposit_addresses'
-           AND indexname = 'evm_deposit_addresses_user_wallet_lower_uidx') AS wallet_index_ok`,
+           AND indexname = 'evm_deposit_addresses_user_wallet_lower_uidx') AS wallet_index_ok,
+       EXISTS (SELECT 1 FROM pg_indexes
+         WHERE tablename = 'evm_deposit_addresses'
+           AND indexname = 'evm_deposit_addresses_deposit_address_lower_uidx') AS address_index_ok`,
   );
   const row = rows[0] ?? {};
   if (!row.addresses_ok || !row.verified_ok || Number(row.column_count) !== 3
-      || !row.event_index_ok || !row.wallet_index_ok) {
+      || !row.event_index_ok || !row.wallet_index_ok || !row.address_index_ok) {
     throw new Error(
       "EVM deposit schema missing or incomplete; apply migration " +
       "0011_escrow_dw_r2 before deposit operation (fail closed).",
@@ -265,13 +268,43 @@ function bindDepositEvent(params: VerifiedDepositEvent) {
   return { identity, owner, depositAddress };
 }
 
+/**
+ * DEP-01 authoritative ownership: the recipient must be the deposit
+ * address stored for this owner in evm_deposit_addresses — caller-
+ * supplied consistency (recipient === depositAddress argument) proves
+ * nothing. Exactly one registry row, checked inside the credit
+ * transaction under FOR SHARE so the address cannot change mid-credit.
+ */
+async function assertAuthoritativeDepositOwner(
+  client: { query(text: string, params?: unknown[]): Promise<{ rows: any[] }> },
+  owner: string, depositAddress: string,
+): Promise<void> {
+  const { rows } = await client.query(
+    `SELECT deposit_address FROM evm_deposit_addresses
+      WHERE lower(user_wallet) = $1 FOR SHARE`,
+    [owner],
+  );
+  if (rows.length !== 1) {
+    throw new Error(
+      "Deposit event refused: no unique registered deposit address for this wallet; reconcile ownership first.");
+  }
+  if (String(rows[0].deposit_address).toLowerCase() !== depositAddress) {
+    throw new Error(
+      "Deposit event refused: recipient is not the registered deposit address for this wallet.");
+  }
+}
+
 /** Record a verified deposit event so it cannot be double-credited. */
 export async function recordVerifiedDeposit(
   params: VerifiedDepositEvent,
 ): Promise<boolean> {
   const { identity, owner, depositAddress } = bindDepositEvent(params);
   await assertDepositSchema();
-  const { rows } = await pool.query(
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await assertAuthoritativeDepositOwner(client, owner, depositAddress);
+    const { rows } = await client.query(
     `INSERT INTO evm_deposits_verified
        (tx_hash, chain_id, user_wallet, asset, amount, deposit_address, event_index, recipient)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
@@ -280,8 +313,15 @@ export async function recordVerifiedDeposit(
      RETURNING tx_hash`,
     [identity.txHash, identity.chainId, owner, identity.asset, identity.amount,
      depositAddress, identity.eventIndex, identity.recipient],
-  );
-  return rows.length === 1;
+    );
+    await client.query("COMMIT");
+    return rows.length === 1;
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 /**
@@ -314,6 +354,7 @@ export async function recordAndCreditDeposit(
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    await assertAuthoritativeDepositOwner(client, owner, depositAddress);
 
     const { rows: legacy } = await client.query(
       `SELECT 1 FROM evm_deposits_verified
@@ -353,7 +394,7 @@ export async function recordAndCreditDeposit(
       );
       const row = existing[0];
       const sameAmount = row != null
-        && Number(row.amount) === Number(identity.amount);
+        && exactDecimalEqual(row.amount, identity.amount);
       if (!row || row.user_wallet.toLowerCase() !== owner
           || row.asset !== identity.asset || !sameAmount
           || row.recipient?.toLowerCase() !== identity.recipient

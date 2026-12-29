@@ -43,6 +43,12 @@ CREATE TABLE IF NOT EXISTS "evm_deposit_addresses" (
 CREATE UNIQUE INDEX IF NOT EXISTS "evm_deposit_addresses_user_wallet_lower_uidx"
   ON "evm_deposit_addresses" (lower("user_wallet"));
 --> statement-breakpoint
+-- One owner per deposit address (reverse ownership, DEP-01): a shared
+-- deposit address would make recipient->owner attribution ambiguous.
+-- Fails closed if duplicates exist; reconcile, never force.
+CREATE UNIQUE INDEX IF NOT EXISTS "evm_deposit_addresses_deposit_address_lower_uidx"
+  ON "evm_deposit_addresses" (lower("deposit_address"));
+--> statement-breakpoint
 -- 3. DEP-01: event-level deposit dedup. The old PRIMARY KEY
 --    (tx_hash, chain_id) made a second transfer event in the same
 --    transaction uncreditable and bound nothing about recipient/asset.
@@ -70,9 +76,8 @@ ALTER TABLE "evm_deposits_verified"
 ALTER TABLE "evm_deposits_verified"
   ADD COLUMN IF NOT EXISTS "recipient" text;
 --> statement-breakpoint
-ALTER TABLE "evm_deposits_verified"
-  DROP CONSTRAINT IF EXISTS "evm_deposits_verified_pkey";
---> statement-breakpoint
+-- Replacement unique indexes are built BEFORE the old PK is dropped,
+-- so a duplicate-identity failure leaves the original constraint intact.
 CREATE UNIQUE INDEX IF NOT EXISTS "evm_deposits_verified_event_uidx"
   ON "evm_deposits_verified" ("chain_id", lower("tx_hash"), "event_index")
   WHERE "event_index" IS NOT NULL;
@@ -83,6 +88,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS "evm_deposits_verified_legacy_uidx"
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "evm_deposits_verified_user_wallet_lower_idx"
   ON "evm_deposits_verified" (lower("user_wallet"));
+--> statement-breakpoint
+ALTER TABLE "evm_deposits_verified"
+  DROP CONSTRAINT IF EXISTS "evm_deposits_verified_pkey";
 --> statement-breakpoint
 -- 4. WD-01: durable worker claim on the attempt journal. A reserved
 --    attempt (provably not transmitted) may be claimed by exactly one

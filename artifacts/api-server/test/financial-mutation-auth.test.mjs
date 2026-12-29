@@ -10,6 +10,7 @@ import * as spotTradingFlags from "../src/lib/spotTradingFlags.mjs";
 import * as dwPolicy from "../src/lib/dwPolicy.mjs";
 import * as privilegedLedgerPolicy from "../src/lib/privilegedLedgerPolicy.mjs";
 import * as unverifiedMoneyPaths from "../src/lib/unverifiedMoneyPaths.mjs";
+import * as escrowDwR2 from "../src/lib/escrowDwR2.mjs";
 
 const nodeRequire = createRequire(import.meta.url);
 const compile = source => ts.transpileModule(source, {
@@ -45,6 +46,7 @@ async function load(relativePath, dependencies, globals = {}) {
         insertPrivilegedLedgerAudit: async () => { throw new Error("DB_REACHED"); },
       };
       if (name.endsWith("unverifiedMoneyPaths.mjs")) return unverifiedMoneyPaths;
+      if (name.endsWith("escrowDwR2.mjs")) return escrowDwR2;
       if (name.endsWith("canonicalCredit.js")) return {
         creditBalanceCanonical: async () => { throw new Error("DB_REACHED"); },
         ensureBalanceCanonical: async () => { throw new Error("DB_REACHED"); },

@@ -7,6 +7,25 @@ export const WITHDRAWAL_RECORDED_MESSAGE =
   "Withdrawal request recorded. Processing has been scheduled. " +
   "On-chain submission and confirmation have not yet been verified.";
 
+/**
+ * DEP-02 exact decimal: canonical form without floating point.
+ * "1", "1.0", "1.000" are one value; values differing beyond float64
+ * precision stay distinct. Bounds match numeric(36,18) storage:
+ * at most 18 integer and 18 fractional digits. Returns null if invalid.
+ */
+export function canonicalDecimal(value) {
+  const v = String(value ?? "").trim();
+  const m = /^(0|[1-9]\d*)(?:\.(\d{1,18}))?$/.exec(v);
+  if (!m || m[1].length > 18) return null;
+  const frac = (m[2] ?? "").replace(/0+$/, "");
+  return frac ? `${m[1]}.${frac}` : m[1];
+}
+
+export function exactDecimalEqual(a, b) {
+  const ca = canonicalDecimal(a), cb = canonicalDecimal(b);
+  return ca !== null && cb !== null && ca === cb;
+}
+
 /** DEP-02: canonical EVM wallet identity is lowercase; anything else fails. */
 export function canonicalEvmWallet(value) {
   const v = String(value ?? "").trim();
@@ -46,13 +65,10 @@ export function depositEventIdentity(input) {
     throw new Error("Deposit event refused: invalid asset.");
   }
   const amount = String(input?.amount ?? "").trim();
-  if (!/^(0|[1-9]\d*)(\.\d{1,18})?$/.test(amount) || Number(amount) <= 0) {
-    throw new Error("Deposit event refused: amount must be a positive decimal.");
+  const amountKey = canonicalDecimal(amount);
+  if (amountKey === null || amountKey === "0") {
+    throw new Error("Deposit event refused: amount must be a positive decimal within numeric(36,18).");
   }
-  // Normalise trailing zeros so "1.0" and "1" are the same event amount.
-  const [whole, frac = ""] = amount.split(".");
-  const amountKey = frac.replace(/0+$/, "")
-    ? `${whole}.${frac.replace(/0+$/, "")}` : whole;
   return {
     chainId, txHash, eventIndex, recipient, asset, amount,
     key: `evm-deposit:${chainId}:${txHash}:${eventIndex}:${recipient}:${asset}:${amountKey}`,

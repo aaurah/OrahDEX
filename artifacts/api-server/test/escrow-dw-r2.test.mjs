@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import vm from "node:vm";
 import {
-  canonicalEvmWallet, depositEventIdentity, settlementTransitionDecision,
+  canonicalDecimal, exactDecimalEqual, canonicalEvmWallet, depositEventIdentity, settlementTransitionDecision,
   withdrawalResumeDecision, WITHDRAWAL_RECORDED_MESSAGE,
 } from "../src/lib/escrowDwR2.mjs";
 import {
@@ -124,11 +124,12 @@ function fakeDepositDb() {
   const query = async (text, params = []) => {
     const q = text.replace(/\s+/g, " ").toLowerCase();
     if (q.includes("to_regclass('evm_deposit_addresses')")) {
-      return { rows: [{ addresses_ok: true, verified_ok: true, column_count: 3, event_index_ok: true, wallet_index_ok: true }] };
+      return { rows: [{ addresses_ok: true, verified_ok: true, column_count: 3, event_index_ok: true, wallet_index_ok: true, address_index_ok: true }] };
     }
     if (q === "begin" || q === "commit" || q === "rollback") return { rows: [] };
     if (q.startsWith("select deposit_address from evm_deposit_addresses")) {
       const found = addresses.get(params[0]);
+      if (Array.isArray(found)) return { rows: found.map((d) => ({ deposit_address: d })) };
       return { rows: found ? [{ deposit_address: found }] : [] };
     }
     if (q.startsWith("insert into evm_deposit_addresses")) {
@@ -180,6 +181,7 @@ async function loadDepositModule(fake) {
 
 test("DEP-01 multiple events in one tx credit once each; replay/mismatch/legacy refused", async () => {
   const fake = fakeDepositDb();
+  fake.addresses.set(OWNER, DEPOSIT);
   const mod = await loadDepositModule(fake);
   const ev = (eventIndex, amount, extra = {}) => ({
     txHash: TX, chainId: 1, eventIndex, userWallet: OWNER_CHECKSUM,
@@ -210,6 +212,7 @@ test("DEP-01 multiple events in one tx credit once each; replay/mismatch/legacy 
 
 test("DEP-01 reorg: same event replay never double-credits; replacement tx is a distinct event requiring finality", async () => {
   const fake = fakeDepositDb();
+  fake.addresses.set(OWNER, DEPOSIT);
   const mod = await loadDepositModule(fake);
   const ev = (txHash) => ({
     txHash, chainId: 1, eventIndex: 3, userWallet: OWNER, asset: "ETH",
@@ -241,6 +244,58 @@ test("DEP-02 checksummed and lowercase wallet share one deposit address", async 
   assert.equal(await mod.getDepositAddress(OWNER_CHECKSUM), first.depositAddress);
   const source = src("lib/depositAddresses.ts");
   assert.ok(!source.includes("CREATE TABLE"), "runtime must not create deposit tables");
+});
+
+test("DEP-01 authoritative ownership: wrong owner, missing and duplicate registry refused", async () => {
+  const ev = (extra = {}) => ({
+    txHash: TX, chainId: 1, eventIndex: 3, userWallet: OWNER,
+    asset: "ETH", amount: "1", recipient: DEPOSIT, depositAddress: DEPOSIT, ...extra,
+  });
+  // Internally consistent but unregistered: refused, nothing credited.
+  let fake = fakeDepositDb();
+  let mod = await loadDepositModule(fake);
+  await assert.rejects(mod.recordAndCreditDeposit(ev()), /no unique registered/);
+  assert.equal(fake.credits.length, 0);
+  // Registered to a different deposit address: refused.
+  fake = fakeDepositDb();
+  fake.addresses.set(OWNER, "0xcccccccccccccccccccccccccccccccccccccccc");
+  mod = await loadDepositModule(fake);
+  await assert.rejects(mod.recordAndCreditDeposit(ev()), /not the registered deposit address/);
+  assert.equal(fake.credits.length, 0);
+  // Duplicate registry rows for the owner: refused.
+  fake = fakeDepositDb();
+  fake.addresses.set(OWNER, [DEPOSIT, DEPOSIT]);
+  mod = await loadDepositModule(fake);
+  await assert.rejects(mod.recordAndCreditDeposit(ev()), /no unique registered/);
+  assert.equal(fake.credits.length, 0);
+  // Correct registered owner credits; recordVerifiedDeposit same binding.
+  fake = fakeDepositDb();
+  fake.addresses.set(OWNER, DEPOSIT);
+  mod = await loadDepositModule(fake);
+  assert.equal(await mod.recordVerifiedDeposit(ev({ eventIndex: 9 })), true);
+  assert.equal(await mod.recordAndCreditDeposit(ev()), true);
+  assert.equal(fake.credits.length, 1);
+  const source = src("lib/depositAddresses.ts");
+  assert.ok(source.includes("FOR SHARE"), "ownership checked under lock in credit tx");
+});
+
+test("DEP-02 exact decimal: float-colliding amounts stay distinct", () => {
+  assert.equal(canonicalDecimal("1.000"), "1");
+  assert.equal(canonicalDecimal("0.100000000000000001"), "0.100000000000000001");
+  assert.equal(exactDecimalEqual("1", "1.000"), true);
+  // These collapse to the same float64; exact comparison must not.
+  assert.equal(Number("1.000000000000000001"), Number("1"));
+  assert.equal(exactDecimalEqual("1.000000000000000001", "1"), false);
+  assert.equal(exactDecimalEqual("123456789012345678.123456789012345678",
+    "123456789012345678.123456789012345679"), false);
+  assert.equal(canonicalDecimal("1234567890123456789"), null, "beyond numeric(36,18)");
+  assert.equal(canonicalDecimal("1.1234567890123456789"), null);
+  assert.equal(canonicalDecimal("1e3"), null);
+  const base = { chainId: 1, txHash: TX, eventIndex: 3, recipient: DEPOSIT, asset: "ETH" };
+  assert.notEqual(depositEventIdentity({ ...base, amount: "1.000000000000000001" }).key,
+    depositEventIdentity({ ...base, amount: "1" }).key);
+  assert.throws(() => depositEventIdentity({ ...base, amount: "1234567890123456789" }), /numeric/);
+  assert.ok(!src("lib/depositAddresses.ts").includes("Number(row.amount)"));
 });
 
 // ── WD-01/02 ─────────────────────────────────────────────────────────────────
@@ -437,8 +492,20 @@ test("INT-01 sibling surfaces cannot bypass gates", () => {
   const withdrawals = src("routes/withdrawals.ts");
   assert.ok(withdrawals.includes('req.url = "/withdrawals"'));
   assert.ok(withdrawals.includes("executeClaimedWithdrawal"));
-  assert.ok(src("routes/admin.ts").includes("executeClaimedWithdrawal"));
-  assert.ok(!src("routes/admin.ts").includes("makeBroadcastGuard(pool"));
+  const admin = src("routes/admin.ts");
+  assert.ok(admin.includes("executeClaimedWithdrawal"));
+  assert.ok(!admin.includes("makeBroadcastGuard(pool"));
+  // INT-01 admin bulk retry: privileged policy + treasury audit precede
+  // claim-bound execution; per-item halt/envelope rechecked; no direct
+  // processWithdrawal call anywhere in admin/withdrawals routes.
+  const bulkAt = admin.indexOf('router.post("/retry-pending-withdrawals"');
+  const bulk = admin.slice(bulkAt);
+  assert.ok(bulk.indexOf("requirePrivilegedLedgerPolicy") < bulk.indexOf("executeClaimedWithdrawal"));
+  assert.ok(bulk.indexOf("insertPrivilegedTreasuryAudit") < bulk.indexOf("executeClaimedWithdrawal"));
+  assert.ok(bulk.includes("withdrawalEnvelopeDecision"));
+  assert.ok(!admin.includes("processWithdrawal({"), "admin must not broadcast directly");
+  assert.ok(!withdrawals.includes("processWithdrawal({"), "withdrawals must not broadcast directly");
+  assert.ok(!withdrawals.includes("makeBroadcastGuard(pool"));
   const watcher = src("lib/evmDepositWatcher.ts");
   assert.ok(watcher.includes("EVM_DEPOSIT_WATCHER_ACTIVE"));
   assert.ok(watcher.includes('spotGateDecision("depositCrediting"'));
@@ -456,9 +523,13 @@ test("migration 0011 is journaled, additive and claim/event aware", () => {
   for (const needle of [
     "evm_settlement_submissions", "evm_deposits_verified_event_uidx",
     "evm_deposit_addresses_user_wallet_lower_uidx",
+    "evm_deposit_addresses_deposit_address_lower_uidx",
     '"claimed_by"', '"claim_expires_at"', '"event_index"', '"recipient"',
   ]) assert.ok(sql.includes(needle), needle);
   assert.ok(!/DROP TABLE|DELETE FROM|TRUNCATE/i.test(sql));
+  // Replacement indexes built before old PK drop (fail leaves PK intact).
+  assert.ok(sql.indexOf("evm_deposits_verified_event_uidx")
+    < sql.indexOf("DROP CONSTRAINT"));
 });
 
 test("ESC-01/02 recovery doc exists and forbids live-contract mutation", () => {
