@@ -67,15 +67,26 @@ export async function reserveWithdrawalAttempt(
   return String(rows[0].id);
 }
 
+export const WITHDRAWAL_ATTEMPT_STATES = ["reserved","broadcasting","broadcast","confirmed","no_broadcast"] as const;
+const ATTEMPT_PREDECESSORS: Record<string, string[]> = {
+  broadcasting: ["reserved", "broadcasting"],
+  broadcast: ["broadcasting", "broadcast"],
+  confirmed: ["broadcasting", "broadcast"],
+  no_broadcast: ["reserved", "broadcasting"],
+};
 export async function markAttemptState(
   db: Queryable, attemptId: string, state: string, txid?: string | null,
 ): Promise<void> {
-  await db.query(
+  const predecessors = ATTEMPT_PREDECESSORS[state];
+  if (!predecessors) throw new Error(`Invalid withdrawal attempt state: ${state}`);
+  const { rows } = await db.query(
     `UPDATE withdrawal_attempts
         SET state = $2, txid = COALESCE($3, txid), updated_at = now()
-      WHERE id = $1`,
-    [attemptId, state, txid ?? null],
+      WHERE id = $1 AND state = ANY($4::text[])
+      RETURNING id`,
+    [attemptId, state, txid ?? null, predecessors],
   );
+  if (rows.length !== 1) throw new Error(`Withdrawal attempt transition refused: -> ${state} (predecessor mismatch)`);
 }
 
 /**

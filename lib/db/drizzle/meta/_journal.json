@@ -77,6 +77,13 @@
             "tag": "0011_escrow_dw_r2",
             "version": "7",
             "when": 1798540000000
+        },
+        {
+            "idx": 11,
+            "version": "7",
+            "when": 1798550000000,
+            "tag": "0012_markets_search_indexes",
+            "breakpoints": true
         }
     ],
     "version": "7"

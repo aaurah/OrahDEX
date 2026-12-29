@@ -10,6 +10,7 @@ export function providerSwapPreflight(env?: Record<string, string | undefined>):
   entries: ProviderSwapPreflightEntry[];
   changeNowKeySource: string;
   executionEnabled: boolean;
+  configurationReady: boolean;
   killSwitchHalted: boolean;
   readyToEnable: boolean;
   blockers: string[];

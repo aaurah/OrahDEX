@@ -75,3 +75,26 @@ test("RATE shared store fail-closed, LOG redact, SUP/SEO truth", async () => {
   const support = read("../../bsv-dex/src/pages/SupportThread.tsx");
   assert.doesNotMatch(support, /within 24 hours/);
 });
+
+test("CAT canonical identity, virtual non-executable, PS ready semantics, MKT bounded, REL/WD guards", async () => {
+  const cat = await import("../src/lib/marketCatalogTruth.mjs");
+  const usdt = "0xdAC17F958D2ee523a2206206994597C13D831ec7";
+  const good = cat.tokenIdentityStatus({symbol:"USDT",chainId:1,address:usdt,decimals:6,registryEntry:{chainId:1,address:usdt,decimals:6}});
+  assert.equal(good.identityVerified, true); assert.match(good.assetId, /^evm:1:0x/);
+  const fake = cat.tokenIdentityStatus({symbol:"USDT",chainId:1,address:"0x0000000000000000000000000000000000000001",decimals:6,registryEntry:{chainId:1,address:usdt,decimals:6}});
+  assert.equal(fake.identityVerified, false); assert.equal(fake.priceInheritance, false);
+  const virt = cat.marketReadiness({type:"simpleswap",virtual:true});
+  assert.equal(virt.executable, false); assert.equal(virt.classification, "generated_candidate");
+  const ps = await import("../src/lib/providerSwapPreflight.mjs");
+  const empty = ps.providerSwapPreflight({});
+  assert.equal(empty.configurationReady, false); assert.equal(empty.executionEnabled, false); assert.equal(empty.readyToEnable, false);
+  const markets = read("../src/routes/markets.ts");
+  assert.match(markets, /LIMIT \$4 OFFSET \$5/);
+  const mig = read("../../../lib/db/drizzle/0012_markets_search_indexes.sql");
+  assert.match(mig, /markets_symbol_lower_idx/);
+  const wd = read("../src/lib/withdrawalAttempts.ts");
+  assert.match(wd, /ATTEMPT_PREDECESSORS/); assert.match(wd, /rows\.length !== 1/);
+  const rel = read("../../../lib/db/drizzle/0011_escrow_dw_r2.sql");
+  assert.match(rel, /evm_settlement_submissions.*nonce.*bigint/s);
+  assert.match(rel, /evm_settlement_submissions_relayer_status_idx/);
+});
