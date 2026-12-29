@@ -101,12 +101,20 @@ async function sendHandCashUnavailable(res: any) {
 
 // ─── GET /api/handcash/auth-url ───────────────────────────────────────────────
 // Returns the HandCash OAuth redirect URL for this app.
-router.get("/handcash/auth-url", handCashAuthUrlLimiter, async (_req, res) => {
+router.get("/handcash/auth-url", handCashAuthUrlLimiter, async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
+    // HC-01 (Copilot PR190): the browser supplies an unpredictable
+    // single-use OAuth state; it is forwarded to HandCash so the
+    // callback can be bound to this exact connect attempt. A missing
+    // or malformed state fails closed — no unbound auth URL is issued.
+    const state = typeof req.query.state === "string" ? req.query.state : "";
+    if (!/^[A-Za-z0-9_-]{43,64}$/.test(state)) {
+      return void res.status(400).json({ error: "A valid HandCash connection state is required." });
+    }
     const sdk = await getSDK();
     if (!sdk) return sendHandCashUnavailable(res);
-    const url = sdk.getRedirectionUrl();
+    const url = sdk.getRedirectionUrl({ state });
     if (!isAllowedHandCashAuthUrl(url)) {
       logger.warn("HandCash auth-url returned an unexpected redirect host");
       return void res.status(502).json({ error: "HandCash returned an unexpected authorization URL." });

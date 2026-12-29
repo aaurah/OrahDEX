@@ -51,7 +51,7 @@ function harness() {
   vm.runInNewContext(code, {
     module: { exports: {} }, exports: {}, Promise, Buffer, URL, AbortSignal, fetch: globalThis.fetch,
     mockSDK: { Connect, getInstance: () => ({
-      getRedirectionUrl: () => "https://app.handcash.io/#/authorizeApp?appId=test",
+      getRedirectionUrl: (params = {}) => `https://app.handcash.io/#/authorizeApp?appId=test&state=${params.state ?? ""}`,
       getAccountClient: () => ({
         interceptors: { response: { use: fn => { state.responseInterceptor = fn; } } },
         setConfig() {},
@@ -80,7 +80,7 @@ function harness() {
   return { state, async call(path, { method = "POST", token = "test-token" } = {}) {
     const res = { statusCode: 200, headers: {}, status(n) { this.statusCode = n; return this; },
       setHeader(k, v) { this.headers[k] = v; }, json(body) { this.body = body; return this; } };
-    await handlers.get(path)({ method, body: { authToken: token }, query: { authToken: token } }, res, () => {});
+    await handlers.get(path)({ method, body: { authToken: token }, query: { authToken: token, state: "a".repeat(43) } }, res, () => {});
     return res;
   } };
 }
@@ -95,6 +95,8 @@ test("missing credentials can recover without caching an unavailable SDK", async
   assert.equal(new URL(res.body.url).host, "app.handcash.io");
   assert.equal(res.headers["Cache-Control"], "no-store");
   assert.doesNotMatch(JSON.stringify(res.body), /test-secret/);
+  // HC-01: state is forwarded to HandCash for callback binding.
+  assert.match(res.body.url, /state=a{43}/);
 });
 
 test("POST profile preserves provider paymail and requests SDK error propagation", async () => {

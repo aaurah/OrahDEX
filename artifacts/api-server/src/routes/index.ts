@@ -817,7 +817,22 @@ router.post("/passkey/backup/restore", passkeyBackupLimiter, async (req, res) =>
     const { credentialId, challengeId, assertion } = req.body as {
       credentialId: string; challengeId: string; assertion: PasskeyBackupAssertion;
     };
-    if (!isValidPasskeyCredentialId(credentialId) || !challengeId || !assertion) {
+    // Strict proof shape (CodeQL user-controlled-bypass): every field
+    // that gates backup release is format-validated, never mere
+    // truthiness of user-controlled values. The assertion is still
+    // cryptographically verified below before anything is returned.
+    const assertionShapeOk =
+      !!assertion && typeof assertion === "object" && !Array.isArray(assertion) &&
+      assertion.id === credentialId &&
+      typeof assertion.rawId === "string" && /^[A-Za-z0-9_-]{16,512}$/.test(assertion.rawId) &&
+      typeof assertion.clientDataJSON === "string" && assertion.clientDataJSON.length <= 4096 &&
+      typeof assertion.authenticatorData === "string" && assertion.authenticatorData.length <= 4096 &&
+      typeof assertion.signature === "string" && assertion.signature.length <= 2048;
+    if (
+      !isValidPasskeyCredentialId(credentialId) ||
+      typeof challengeId !== "string" || !/^[A-Za-z0-9_-]{40,48}$/.test(challengeId) ||
+      !assertionShapeOk
+    ) {
       res.status(400).json({ error: "Passkey proof is required." });
       return;
     }
@@ -999,21 +1014,39 @@ router.post("/passkey/transfer", passkeyBackupLimiter, requirePasskeyTransferReq
       credentialId, encryptedKey, iv, address, label: matchedEntry.label ?? label ?? "Passkey Wallet",
       publicKeySpki, algorithm, expiresAt: Date.now() + 2 * 60 * 1000,
     });
-    await pool.query(
-      "DELETE FROM platform_settings WHERE starts_with(key, 'pk_tc:') AND updated_at < $1",
-      [new Date(Date.now() - 2 * 60 * 1000)],
-    );
-    // PK-R07: one live transfer code per credential — issuing a new code
-    // revokes every earlier code for the same credential. credentialId
-    // is charset-validated, so it cannot act as a LIKE pattern.
-    await pool.query(
-      `DELETE FROM platform_settings
-       WHERE starts_with(key, 'pk_tc:') AND value LIKE $1`,
-      [`%"credentialId":"${credentialId}"%`],
-    );
-    await db.insert(platformSettingsTable)
-      .values({ key, value })
-      .onConflictDoUpdate({ target: platformSettingsTable.key, set: { value, updatedAt: new Date() } });
+    // PK-02 (Copilot PR190): one live transfer code per credential —
+    // expiry prune, revocation of prior codes
+    // and insertion of the replacement are ONE transaction under a
+    // credential-scoped advisory lock, so concurrent requests cannot
+    // leave two live codes or revoke the code just issued. Matching
+    // uses strpos on the exact JSON fragment — credentialId may
+    // contain "_" which would act as a LIKE wildcard.
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`pk_tc:${credentialId}`]);
+      await client.query(
+        "DELETE FROM platform_settings WHERE starts_with(key, 'pk_tc:') AND updated_at < $1",
+        [new Date(Date.now() - 2 * 60 * 1000)],
+      );
+      await client.query(
+        `DELETE FROM platform_settings
+         WHERE starts_with(key, 'pk_tc:') AND strpos(value, $1) > 0`,
+        [`"credentialId":"${credentialId}"`],
+      );
+      await client.query(
+        `INSERT INTO platform_settings (key, value, updated_at)
+         VALUES ($1, $2, NOW())
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+        [key, value],
+      );
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
     res.setHeader("Cache-Control", "no-store");
     res.json({ success: true, code });
   } catch (err: any) {

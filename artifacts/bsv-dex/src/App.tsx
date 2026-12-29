@@ -484,14 +484,31 @@ function Router() {
     const params = new URLSearchParams(window.location.search);
     const hcToken = params.get("authToken");
     if (!hcToken) return;
-    // HC-R02: accept the callback only when this browser started a
-    // HandCash connect within the last 10 minutes. An unsolicited
+    // HC-01: accept the callback only when it echoes the exact
+    // single-use state this browser generated for this connect
+    // attempt within the last 10 minutes. An unsolicited or replayed
     // ?authToken= link must not connect/link someone else's account.
-    const pendingAt = Number(localStorage.getItem("orahdex-handcash-pending") ?? 0);
+    // The pending record is consumed before any check, so it can
+    // never be reused; future timestamps are rejected.
+    const pendingRaw = localStorage.getItem("orahdex-handcash-pending");
     localStorage.removeItem("orahdex-handcash-pending");
-    if (!Number.isFinite(pendingAt) || Date.now() - pendingAt > 10 * 60 * 1000) {
+    let pending: { state?: unknown; issuedAt?: unknown } | null = null;
+    try { pending = pendingRaw ? JSON.parse(pendingRaw) : null; } catch { pending = null; }
+    const callbackState = params.get("state");
+    const now = Date.now();
+    const stateBound =
+      !!pending &&
+      typeof pending.state === "string" &&
+      /^[A-Za-z0-9_-]{43,64}$/.test(pending.state) &&
+      typeof pending.issuedAt === "number" &&
+      Number.isFinite(pending.issuedAt) &&
+      pending.issuedAt <= now + 60 * 1000 &&
+      now - pending.issuedAt <= 10 * 60 * 1000 &&
+      callbackState === pending.state;
+    if (!stateBound) {
       const cleanUrl = new URL(window.location.href);
       cleanUrl.searchParams.delete("authToken");
+      cleanUrl.searchParams.delete("state");
       window.history.replaceState({}, "", cleanUrl.toString());
       toast({
         title: "HandCash connection ignored",
@@ -503,6 +520,7 @@ function Router() {
     // Remove the credential before any API call or navigation can expose it.
     const callbackUrl = new URL(window.location.href);
     callbackUrl.searchParams.delete("authToken");
+    callbackUrl.searchParams.delete("state");
     window.history.replaceState({}, "", callbackUrl.toString());
 
     (async () => {

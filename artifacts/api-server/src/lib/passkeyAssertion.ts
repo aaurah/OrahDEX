@@ -44,6 +44,13 @@ function parseClientData(bytes: Buffer, kind: "assertion" | "registration"): {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error(`Passkey ${kind} client data is invalid.`);
   }
+  // PK-01 (Copilot PR190): crossOrigin is optional in WebAuthn
+  // clientDataJSON. Absent or false is same-origin; an explicit true
+  // (cross-origin iframe ceremony) or a non-boolean value is rejected.
+  const crossOrigin = (parsed as { crossOrigin?: unknown }).crossOrigin;
+  if (crossOrigin !== undefined && typeof crossOrigin !== "boolean") {
+    throw new Error(`Passkey ${kind} client data is invalid.`);
+  }
   return parsed as { type?: string; challenge?: string; origin?: string; crossOrigin?: boolean };
 }
 
@@ -163,7 +170,7 @@ export function verifyPasskeyAssertionSignature(
   if (
     clientData.type !== "webauthn.get" ||
     clientData.challenge !== expectedChallenge ||
-    clientData.crossOrigin !== false
+    clientData.crossOrigin === true
   ) {
     throw new Error("Passkey assertion challenge is invalid.");
   }
@@ -370,7 +377,7 @@ export function verifyPasskeyAttestation(
   }
   const clientDataBytes = decodeBase64Url(attestation.clientDataJSON, "client data");
   const clientData = parseClientData(clientDataBytes, "registration");
-  if (clientData.type !== "webauthn.create" || clientData.challenge !== expectedChallenge || clientData.crossOrigin !== false) {
+  if (clientData.type !== "webauthn.create" || clientData.challenge !== expectedChallenge || clientData.crossOrigin === true) {
     throw new Error("Passkey registration challenge is invalid.");
   }
   const origin = validatePasskeyOrigin(clientData.origin, requestOrigin, allowedOrigins, "registration");

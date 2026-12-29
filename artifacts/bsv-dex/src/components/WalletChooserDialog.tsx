@@ -1189,7 +1189,13 @@ export function WalletChooserDialog() {
     setHcConnecting(true);
     setHcError(null);
     try {
-      const res = await fetch(`${API_BASE}/handcash/auth-url`);
+      // HC-01: unpredictable single-use OAuth state binding this
+      // browser to this exact HandCash connect attempt.
+      const stateBytes = new Uint8Array(32);
+      crypto.getRandomValues(stateBytes);
+      const handCashState = btoa(String.fromCharCode(...stateBytes))
+        .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+      const res = await fetch(`${API_BASE}/handcash/auth-url?state=${encodeURIComponent(handCashState)}`);
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         setHcError(data.error ?? "HandCash is not configured. Add HANDCASH_APP_ID and HANDCASH_APP_SECRET to the server env.");
@@ -1206,7 +1212,7 @@ export function WalletChooserDialog() {
         setHcError("HandCash returned an unexpected authorization URL.");
         return;
       }
-      localStorage.setItem("orahdex-handcash-pending", String(Date.now()));
+      localStorage.setItem("orahdex-handcash-pending", JSON.stringify({ state: handCashState, issuedAt: Date.now() }));
       if (handCashLinkOnly) {
         localStorage.setItem("orahdex-handcash-link-only", "1");
       } else {
