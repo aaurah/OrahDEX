@@ -65,7 +65,7 @@ test("RATE shared store fail-closed, LOG redact, SUP/SEO truth", async () => {
   ok.init({ windowMs: 60000, limit: 30 });
   assert.equal((await ok.increment("k")).totalHits, 1);
   const logger = read("../src/lib/logger.ts");
-  for (const s of ["password","macaroon","signature","authorization"]) assert.match(logger, new RegExp(s));
+  for (const s of ["password","macaroon","signature","authorization"]) assert.ok(logger.includes(s), s);
   const sitemap = read("../../bsv-dex/public/sitemap.xml");
   assert.doesNotMatch(sitemap, /futures\/|\/liquidity|prediction|staking|nft/);
   assert.match(sitemap, /2026-12-29/); // today, not future
