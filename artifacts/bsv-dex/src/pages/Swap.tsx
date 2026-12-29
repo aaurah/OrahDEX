@@ -353,13 +353,22 @@ interface ProtocolQuote {
   txValue?:  bigint;
 }
 
+interface QuoteOutcome { quote: QuoteResult | null; rpcError: boolean }
+
+function isRpcTransportError(e: unknown): boolean {
+  const text = `${(e as any)?.name ?? ""} ${(e as any)?.message ?? ""} ${(e as any)?.shortMessage ?? ""}`;
+  return /HttpRequestError|TimeoutError|fetch failed|network|ECONN|ETIMEDOUT|429|502|503|504/i.test(text)
+    && !/revert/i.test(text);
+}
+
 async function tryQuoteOnRpc(
   rpcUrl: string,
   quoterAddr: `0x${string}`,
   tokenIn: `0x${string}`,
   tokenOut: `0x${string}`,
   amountIn: bigint,
-): Promise<QuoteResult | null> {
+): Promise<QuoteOutcome> {
+  let rpcError = false;
   const publicClient = createPublicClient({ transport: http(rpcUrl) });
   for (const fee of FEE_TIERS) {
     try {
@@ -370,11 +379,15 @@ async function tryQuoteOnRpc(
         args: [{ tokenIn, tokenOut, amountIn, fee: fee as 100|500|3000|10000, sqrtPriceLimitX96: 0n }],
       });
       if ((result as unknown as bigint[])[0] > 0n) {
-        return { amountOut: (result as unknown as bigint[])[0], gasEstimate: (result as unknown as bigint[])[3], fee };
+        return { quote: { amountOut: (result as unknown as bigint[])[0], gasEstimate: (result as unknown as bigint[])[3], fee }, rpcError: false };
       }
-    } catch {}
+    } catch (e) {
+      // A quoter revert means no pool/liquidity at this fee tier;
+      // a transport failure means the RPC could not answer at all.
+      if (isRpcTransportError(e)) rpcError = true;
+    }
   }
-  return null;
+  return { quote: null, rpcError };
 }
 
 async function getSwapQuote(
@@ -382,23 +395,24 @@ async function getSwapQuote(
   fromToken: Token,
   toToken: Token,
   amountIn: bigint,
-): Promise<QuoteResult | null> {
+): Promise<QuoteOutcome> {
   const quoterAddr = QUOTER_V2[chainId];
   const primaryRpc = CHAIN_RPC_URLS[chainId];
-  if (!quoterAddr || !primaryRpc || amountIn === 0n) return null;
+  if (!quoterAddr || !primaryRpc || amountIn === 0n) return { quote: null, rpcError: false };
 
   const tokenIn  = fromToken.isNative ? WETH[chainId] : fromToken.address;
   const tokenOut = toToken.isNative   ? WETH[chainId] : toToken.address;
 
   const primary = await tryQuoteOnRpc(primaryRpc, quoterAddr, tokenIn, tokenOut, amountIn);
-  if (primary) return primary;
+  if (primary.quote) return primary;
 
   const fallbackRpc = CHAIN_RPC_FALLBACKS[chainId];
   if (fallbackRpc && fallbackRpc !== primaryRpc) {
     const fallback = await tryQuoteOnRpc(fallbackRpc, quoterAddr, tokenIn, tokenOut, amountIn);
-    if (fallback) return fallback;
+    if (fallback.quote) return fallback;
+    return { quote: null, rpcError: primary.rpcError && fallback.rpcError };
   }
-  return null;
+  return primary;
 }
 
 async function getPancakeQuote(
@@ -406,16 +420,15 @@ async function getPancakeQuote(
   fromToken: Token,
   toToken: Token,
   amountIn: bigint,
-): Promise<QuoteResult | null> {
+): Promise<QuoteOutcome> {
   const quoterAddr = PANCAKE_QUOTER_V2[chainId];
   const primaryRpc = CHAIN_RPC_URLS[chainId];
-  if (!quoterAddr || !primaryRpc || amountIn === 0n) return null;
+  if (!quoterAddr || !primaryRpc || amountIn === 0n) return { quote: null, rpcError: false };
   const tokenIn  = fromToken.isNative ? WETH[chainId] : fromToken.address;
   const tokenOut = toToken.isNative   ? WETH[chainId] : toToken.address;
   try {
-    const q = await tryQuoteOnRpc(primaryRpc, quoterAddr, tokenIn, tokenOut, amountIn);
-    return q;
-  } catch { return null; }
+    return await tryQuoteOnRpc(primaryRpc, quoterAddr, tokenIn, tokenOut, amountIn);
+  } catch { return { quote: null, rpcError: true }; }
 }
 
 async function getOpenOceanQuote(
@@ -423,25 +436,23 @@ async function getOpenOceanQuote(
   fromToken: Token,
   toToken: Token,
   amount: string,
-): Promise<{ amountOut: bigint; via: string; calldata?: `0x${string}`; routerTo?: `0x${string}`; txValue?: bigint } | null> {
-  if (!OPENOCEAN_CHAIN[chainId]) return null;
+): Promise<{ quote: { amountOut: bigint; via: string } | null; rpcError: boolean }> {
+  if (!OPENOCEAN_CHAIN[chainId]) return { quote: null, rpcError: false };
   try {
     const inAddr  = fromToken.isNative ? "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE" : fromToken.address;
     const outAddr = toToken.isNative   ? "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE" : toToken.address;
     const r = await fetch(
-      `${API_BASE}/dex/aggregator/quote?chainId=${chainId}&inTokenAddress=${inAddr}&outTokenAddress=${outAddr}&amount=${amount}&slippage=1`,
+      `${API_BASE}/aggregator/quote?chainId=${chainId}&inTokenAddress=${inAddr}&outTokenAddress=${outAddr}&amount=${amount}&slippage=1`,
       { signal: AbortSignal.timeout(7000) },
     );
+    if (!r.ok) return { quote: null, rpcError: true };
     const d = await r.json();
-    if (d.code !== 200 || !d.data?.outAmount) return null;
+    if (d.code !== 200 || !d.data?.outAmount) return { quote: null, rpcError: false };
     const via = (d.data.path as any[])
       ?.flatMap((p: any) => p.dexes?.map((x: any) => x.dex) ?? [])
       .filter(Boolean).slice(0, 3).join(", ") || "OpenOcean";
-    return {
-      amountOut: BigInt(d.data.outAmount),
-      via,
-    };
-  } catch { return null; }
+    return { quote: { amountOut: BigInt(d.data.outAmount), via }, rpcError: false };
+  } catch { return { quote: null, rpcError: true }; }
 }
 
 // ─── Swap executor ────────────────────────────────────────────────────────────
@@ -777,14 +788,16 @@ function GasTopUpPanel({
       setQuoting(true); setGasQuote(null); setError(null);
       try {
         const amtIn = parseUnits(presetUSD.toString(), stablecoin.decimals);
-        const result = await getSwapQuote(chainId, stablecoin, nativeToken, amtIn);
+        const outcome = await getSwapQuote(chainId, stablecoin, nativeToken, amtIn);
         if (cancelled) return;
-        if (result) {
-          setGasQuote(result);
-          const gotNative = parseFloat(formatUnits(result.amountOut, 18));
+        if (outcome.quote) {
+          setGasQuote(outcome.quote);
+          const gotNative = parseFloat(formatUnits(outcome.quote.amountOut, 18));
           if (gotNative > 0) setNativePrice(presetUSD / gotNative);
         } else {
-          setError("No liquidity found for this pair on this chain");
+          setError(outcome.rpcError
+            ? "RPC unavailable — quote could not be checked. Try again shortly."
+            : "No liquidity found for this pair on this chain");
         }
       } catch (e: any) { if (!cancelled) setError(e.message ?? "Quote failed"); }
       if (!cancelled) setQuoting(false);
@@ -1298,6 +1311,7 @@ function ExchangeSwapPanel({
   const [quoting,   setQuoting]   = useState(false);
   const [quoteErr,  setQuoteErr]  = useState<string | null>(null);
   const [swapping,  setSwapping]  = useState(false);
+  const [dexDetails, setDexDetails] = useState(false);
   const [result,    setResult]    = useState<ExchangeQuote | null>(null);
   const [swapErr,   setSwapErr]   = useState<string | null>(null);
   const [balances,       setBalances]       = useState<ExBalance[]>([]);
@@ -2399,11 +2413,14 @@ export function Swap() {
     try {
       const amtIn = parseUnits(val, fromToken.decimals);
 
-      const [uniResult, pancakeResult, ooResult] = await Promise.all([
-        getSwapQuote(chainId, fromToken, toToken, amtIn).catch(() => null),
-        getPancakeQuote(chainId, fromToken, toToken, amtIn).catch(() => null),
-        getOpenOceanQuote(chainId, fromToken, toToken, val).catch(() => null),
+      const [uniOutcome, pancakeOutcome, ooOutcome] = await Promise.all([
+        getSwapQuote(chainId, fromToken, toToken, amtIn).catch(() => ({ quote: null, rpcError: true })),
+        getPancakeQuote(chainId, fromToken, toToken, amtIn).catch(() => ({ quote: null, rpcError: true })),
+        getOpenOceanQuote(chainId, fromToken, toToken, val).catch(() => ({ quote: null, rpcError: true })),
       ]);
+      const uniResult = uniOutcome.quote;
+      const pancakeResult = pancakeOutcome.quote;
+      const ooResult = ooOutcome.quote;
 
       const quotes: ProtocolQuote[] = [];
       if (uniResult) quotes.push({
@@ -2419,27 +2436,18 @@ export function Swap() {
         amountOut: ooResult.amountOut, decimals: toToken.decimals, via: ooResult.via,
       });
 
-      // Sort by best output
       quotes.sort((a, b) => (b.amountOut > a.amountOut ? 1 : -1));
       setProtocolQuotes(quotes);
 
-      // Pick best on-chain quote for execution (Uniswap or Pancake — whichever is higher)
-      const bestOnChain = [uniResult, pancakeResult]
-        .filter((q): q is QuoteResult => q !== null)
-        .sort((a, b) => (b.amountOut > a.amountOut ? 1 : -1))[0] ?? null;
-
-      if (bestOnChain) {
-        setQuote(bestOnChain);
-        // If best on-chain is pancake but dexProtocol is auto, track which router to use
-        if (pancakeResult && (!uniResult || pancakeResult.amountOut >= uniResult.amountOut)) {
-          if (dexProtocol === "auto") setDexProtocol("pancake");
-        } else {
-          if (dexProtocol === "pancake" || dexProtocol === "auto") setDexProtocol("auto");
-        }
-      } else if (ooResult) {
-        // If no on-chain quote available, still show OpenOcean quote amount
-        setQuote({ amountOut: ooResult.amountOut, gasEstimate: 0n, fee: 0 });
+      // Best quote overall for display in Auto mode. The selected
+      // protocol is never silently changed or substituted.
+      const best = quotes[0] ?? null;
+      if (best) {
+        setQuote({ amountOut: best.amountOut, gasEstimate: 0n, fee: best.fee ?? 0 });
         setQuoteErr(null);
+      } else if (uniOutcome.rpcError || pancakeOutcome.rpcError || ooOutcome.rpcError) {
+        setQuoteErr("RPC / quote service unavailable — liquidity could not be checked. Try again shortly.");
+        setQuote(null);
       } else {
         setQuoteErr(`No liquidity found for ${fromToken.symbol} → ${toToken.symbol}. Try a different pair or switch chains.`);
         setQuote(null);
@@ -2449,7 +2457,7 @@ export function Swap() {
       setQuote(null);
     }
     setQuoting(false);
-  }, [chainId, fromToken, toToken, dexProtocol]);
+  }, [chainId, fromToken, toToken]);
 
   const handleAmountChange = (val: string) => {
     setAmountIn(val);
@@ -2553,7 +2561,13 @@ export function Swap() {
     setSwapping(false);
   };
 
-  const amountOut    = quote ? formatUnits(quote.amountOut, toToken.decimals) : "";
+  const selectedProtocolQuote = dexProtocol === "auto"
+    ? (protocolQuotes[0] ?? null)
+    : (protocolQuotes.find(q => q.protocol === dexProtocol) ?? null);
+  const displayQuote = selectedProtocolQuote
+    ? { amountOut: selectedProtocolQuote.amountOut, fee: selectedProtocolQuote.fee ?? 0 }
+    : null;
+  const amountOut    = displayQuote ? formatUnits(displayQuote.amountOut, toToken.decimals) : "";
   const rateDisplay  = quote && amountIn ? `1 ${fromToken.symbol} ≈ ${(parseFloat(amountOut) / parseFloat(amountIn)).toFixed(6)} ${toToken.symbol}` : null;
   const explorerUrl  = txHash ? `${chainConfig.explorer}${txHash}` : null;
 
@@ -2816,7 +2830,7 @@ export function Swap() {
               </div>
 
               {/* Quote details */}
-              {quote && rateDisplay && (
+              {displayQuote && rateDisplay && (
                 <div className="rounded-xl bg-muted/30 px-3 py-2 space-y-1 text-xs">
                   <div className="flex justify-between text-muted-foreground">
                     <span>Rate</span>
@@ -2824,7 +2838,7 @@ export function Swap() {
                   </div>
                   <div className="flex justify-between text-muted-foreground">
                     <span>Fee tier</span>
-                    <span className="font-mono">{quote.fee / 10000}%</span>
+                    <span className="font-mono">{displayQuote.fee ? `${displayQuote.fee / 10000}%` : "—"}</span>
                   </div>
                   <div className="flex justify-between text-muted-foreground">
                     <span>Min received ({slippage}% slippage)</span>
@@ -2835,10 +2849,24 @@ export function Swap() {
                 </div>
               )}
 
+              {!quoting && amountIn && parseFloat(amountIn) > 0 && protocolQuotes.length > 0 && !selectedProtocolQuote && (
+                <div className="flex items-start gap-2 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-300" role="status">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  No {dexProtocol === "uniswap" ? "Uniswap V3" : dexProtocol === "pancake" ? "PancakeSwap" : "OpenOcean"} quote for this pair — another protocol's quote is not substituted. Choose Auto (Best) to see the highest quote.
+                </div>
+              )}
               {quoteErr && (
                 <div className="flex items-start gap-2 px-3 py-2 rounded-xl bg-red-500/10 border border-red-500/20 text-xs text-red-400">
                   <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                   {quoteErr}
+                </div>
+              )}
+              {dexDetails && displayQuote && !ONCHAIN_AMM_EXECUTION_ENABLED && (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2.5 text-xs leading-relaxed text-amber-200 space-y-1" role="status">
+                  <p className="font-semibold">Quote details · DEX execution unavailable</p>
+                  <p>{amountIn} {fromToken.symbol} → ≈{parseFloat(amountOut).toFixed(6)} {toToken.symbol} on {chainConfig.name} via {selectedProtocolQuote?.label ?? "best route"}{selectedProtocolQuote?.via ? ` (${selectedProtocolQuote.via})` : ""}.</p>
+                  <p>Min received at {slippage}% slippage ≈{(parseFloat(amountOut) * (1 - slippage / 100)).toFixed(6)} {toToken.symbol}. Estimates can change.</p>
+                  <p>On-chain DEX execution is disabled, so no approval or signature was requested and no transaction was sent.</p>
                 </div>
               )}
 
@@ -2877,9 +2905,9 @@ export function Swap() {
                 <button disabled className="w-full py-3.5 rounded-xl font-bold text-sm bg-muted text-muted-foreground cursor-not-allowed">
                   Enter an amount
                 </button>
-              ) : !quote ? (
+              ) : !displayQuote ? (
                 <button disabled className="w-full py-3.5 rounded-xl font-bold text-sm bg-muted text-muted-foreground cursor-not-allowed">
-                  {quoting ? "Getting quote…" : "No route found"}
+                  {quoting ? "Getting quote…" : protocolQuotes.length > 0 ? "No quote on selected protocol" : "No route found"}
                 </button>
               ) : (
                 <>
@@ -2890,12 +2918,12 @@ export function Swap() {
                     </div>
                   )}
                   <button
-                    onClick={handleSwap}
-                    disabled={!ONCHAIN_AMM_EXECUTION_ENABLED || swapping}
+                    onClick={() => { if (!ONCHAIN_AMM_EXECUTION_ENABLED) { setDexDetails(v => !v); return; } void handleSwap(); }}
+                    disabled={swapping}
                     className="w-full py-3.5 rounded-xl font-bold text-sm bg-gradient-to-r from-violet-500 to-fuchsia-600 text-white shadow-lg hover:shadow-xl hover:-translate-y-0.5 active:translate-y-0 transition-all disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-2"
                   >
                     {!ONCHAIN_AMM_EXECUTION_ENABLED
-                      ? "DEX execution unavailable · quotes only"
+                      ? "View quote details · DEX execution unavailable"
                       : swapping
                       ? <><Loader2 className="w-4 h-4 animate-spin" /> Swapping…</>
                       : isOrahWallet

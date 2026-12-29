@@ -403,6 +403,8 @@ export function BridgeAggPanel({ walletAddress }: { walletAddress?: string }) {
   const [reviewAccepted, setReviewAccepted] = useState(false);
   const [buildingTx, setBuildingTx] = useState(false);
   const [buildTxError, setBuildTxError] = useState<string | null>(null);
+  const [quoteAttempted, setQuoteAttempted] = useState(false);
+  const [showQuoteDetails, setShowQuoteDetails] = useState(false);
 
   // Execute state
   const [executing,      setExecuting]      = useState(false);
@@ -587,6 +589,8 @@ export function BridgeAggPanel({ walletAddress }: { walletAddress?: string }) {
       if (currentWallet?.toLowerCase() !== effectiveWallet.toLowerCase()) return;
       setQuotes(data.quotes ?? []);
       setSelectedQuote(data.bestQuote ?? data.quotes?.[0] ?? null);
+      setQuoteAttempted(true);
+      if (!(data.quotes?.length) && data.providerError) setQuoteError(data.providerError);
       setQuotesWallet(effectiveWallet);
     } catch (e: unknown) {
       setQuoteError(e instanceof Error ? e.message : "Failed to fetch quotes");
@@ -675,7 +679,7 @@ export function BridgeAggPanel({ walletAddress }: { walletAddress?: string }) {
       {/* ── Header ─────────────────────────────────────────────── */}
       <div className="text-center pb-1">
         <h2 className="text-lg font-semibold text-foreground">Bridge</h2>
-        <p className="text-xs text-muted-foreground mt-0.5">Best route across multiple providers</p>
+        <p className="text-xs text-muted-foreground mt-0.5">Socket bridge routes, sorted by score</p>
       </div>
       {!BRIDGE_TRANSACTION_EXECUTION_ENABLED && (
         <p className="rounded-xl border border-amber-400/20 bg-amber-500/5 px-3 py-2 text-xs text-amber-200" role="status">
@@ -823,12 +827,18 @@ export function BridgeAggPanel({ walletAddress }: { walletAddress?: string }) {
         {loadingQuotes ? (
           <>
             <RefreshCw size={15} className="animate-spin" />
-            Aggregating quotes...
+            Getting Socket quotes...
           </>
+        ) : !effectiveWallet ? (
+          <>Connect wallet to get bridge quotes</>
+        ) : !fromChain || !toChain || !fromToken || !toToken ? (
+          <>Select networks and tokens</>
+        ) : !(parseFloat(amount) > 0) ? (
+          <>Enter an amount</>
         ) : (
           <>
             <RefreshCw size={15} />
-            Get Quotes
+            Get Socket Quotes
           </>
         )}
       </button>
@@ -841,13 +851,19 @@ export function BridgeAggPanel({ walletAddress }: { walletAddress?: string }) {
         </div>
       )}
 
+      {quoteAttempted && !loadingQuotes && quotes.length === 0 && !quoteError && (
+        <div className="rounded-xl border border-border/40 bg-muted/20 px-4 py-3 text-sm text-muted-foreground" role="status">
+          No Socket bridge route for this pair and amount. Try a different amount, token or network — no funds were moved.
+        </div>
+      )}
+
       {/* ── Quotes table ─────────────────────────────────────────── */}
       {quotes.length > 0 && (
         <div className="space-y-2">
           <div className="flex items-center justify-between px-1">
             <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Routes</span>
             <span className="text-[11px] text-muted-foreground/60">
-              {quotes.length} provider{quotes.length > 1 ? "s" : ""} · sorted by score
+              {quotes.length} Socket route{quotes.length > 1 ? "s" : ""} · sorted by score
             </span>
           </div>
 
@@ -878,8 +894,8 @@ export function BridgeAggPanel({ walletAddress }: { walletAddress?: string }) {
       {/* ── Build Transaction button ─────────────────────────────── */}
       {selectedQuote && !builtTx && (
         <button
-          onClick={buildTx}
-          disabled={!BRIDGE_TRANSACTION_EXECUTION_ENABLED || buildingTx || !effectiveWallet || quotesWallet !== effectiveWallet}
+          onClick={() => { if (!BRIDGE_TRANSACTION_EXECUTION_ENABLED) { setShowQuoteDetails(v => !v); return; } void buildTx(); }}
+          disabled={buildingTx || (BRIDGE_TRANSACTION_EXECUTION_ENABLED && (!effectiveWallet || quotesWallet !== effectiveWallet))}
           className="w-full flex items-center justify-center gap-2.5 bg-card border border-primary/40 text-primary font-semibold rounded-xl py-3 text-sm hover:bg-primary/10 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
         >
           {buildingTx ? (
@@ -892,10 +908,19 @@ export function BridgeAggPanel({ walletAddress }: { walletAddress?: string }) {
               <ArrowRight size={14} />
                 {BRIDGE_TRANSACTION_EXECUTION_ENABLED
                   ? `Build Transaction via ${providerMeta(selectedQuote.providerId).label}`
-                  : "Bridge transaction execution unavailable"}
+                  : "View quote details · Bridge execution unavailable"}
             </>
           )}
         </button>
+      )}
+
+      {showQuoteDetails && selectedQuote && !BRIDGE_TRANSACTION_EXECUTION_ENABLED && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-xs leading-relaxed text-amber-200 space-y-1" role="status">
+          <p className="font-semibold">Quote details · execution unavailable</p>
+          <p>{amount} {fromToken?.symbol} on {fromChain?.name} → ≈{trimAmount(selectedQuote.amountOutHuman)} {toToken?.symbol} on {toChain?.name} via Socket{selectedQuote.routeMeta?.bridgeName ? ` (${String(selectedQuote.routeMeta.bridgeName)})` : ""}.</p>
+          <p>Fee ≈{trimAmount(selectedQuote.feeHuman)} {fromToken?.symbol} · estimated {fmtTime(selectedQuote.estimatedTimeSeconds)} · slippage {(selectedQuote.slippageBps / 100).toFixed(2)}%. Estimates can change.</p>
+          <p>Bridge transaction building and signing are disabled, so no transaction was built and no signature was requested. Do not send funds.</p>
+        </div>
       )}
 
       {/* ── Build tx error ───────────────────────────────────────── */}

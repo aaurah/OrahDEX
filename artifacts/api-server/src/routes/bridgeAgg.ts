@@ -152,7 +152,7 @@ router.post("/quote", async (req: Request, res: Response) => {
     }
 
     const params: BridgeQuoteParams = { fromChainId: sourceChainId, toChainId: destinationChainId, fromTokenAddress: fromToken.address, toTokenAddress: toToken.address, amountIn: amountInWei, userAddress };
-    const { quotes, bestQuote } = await getQuotesAcrossProviders(params);
+    const { quotes, bestQuote, providerError } = await getQuotesAcrossProviders(params);
 
     // Annotate with human-readable amounts
     const readable = quotes.map(q => ({
@@ -165,6 +165,7 @@ router.post("/quote", async (req: Request, res: Response) => {
     }));
 
     res.json({
+      providerError,
       quotes: readable,
       executionStatus: "quote_only",
       executionAvailable: false,
