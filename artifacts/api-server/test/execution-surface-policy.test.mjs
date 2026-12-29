@@ -120,8 +120,8 @@ test("order exposure checks are serialized and quote-asset scoped", async () => 
 test("direct on-chain DEX execution refuses before any wallet signing path", async () => {
   const swap = await read("../../bsv-dex/src/pages/Swap.tsx");
   assert.match(swap, /const ONCHAIN_AMM_EXECUTION_ENABLED = false/);
-  assert.equal((swap.match(/if \(!ONCHAIN_AMM_EXECUTION_ENABLED\)/g) ?? []).length, 3);
-  assert.match(swap, /DEX execution unavailable · quotes only/);
+  assert.equal((swap.match(/if \(!ONCHAIN_AMM_EXECUTION_ENABLED\)/g) ?? []).length, 4);
+  assert.match(swap, /View quote details · DEX execution unavailable/);
   assert.match(swap, /Quotes are display-only; wallet execution is unavailable/);
 });
 
