@@ -37,7 +37,10 @@ let _cachedKey: string | null = null;
 let _cacheExpiry = 0;
 
 async function getApiKey(): Promise<string> {
-  const envKey = process.env.CHANGENOW_API_KEY ?? process.env.Changenow_API ?? "";
+  // CFG-CN-01 precedence: CHANGENOW_API_KEY > CHANGENOW_API > legacy
+  // Changenow_API > DB fallback. Empty strings fall through.
+  const envKey = [process.env.CHANGENOW_API_KEY, process.env.CHANGENOW_API, process.env.Changenow_API]
+    .find((v) => typeof v === "string" && v.trim()) ?? "";
   if (envKey) return envKey;
 
   const now = Date.now();
@@ -72,7 +75,7 @@ async function cnRequest(
 ): Promise<{ ok: boolean; status: number; data: unknown }> {
   const apiKey = await getApiKey();
   if (!apiKey) {
-    return { ok: false, status: 0, data: { error: "CHANGENOW_API_KEY not configured" } };
+    return { ok: false, status: 0, data: { error: "ChangeNOW key not configured (CHANGENOW_API_KEY / CHANGENOW_API / Changenow_API)" } };
   }
 
   let url = `${CN_BASE}${path}`;

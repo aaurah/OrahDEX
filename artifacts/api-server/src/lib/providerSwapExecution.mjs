@@ -341,7 +341,8 @@ export function validateProviderSwapEnvelope({ value, valuation, dailyUsdUsed = 
   const valued = validateProviderSwapUsdValuation({ value, valuation, now });
   if (!valued.ok) return valued;
   const amountUsd = valued.amountUsd;
-  const cap = (raw, dflt) => { const n = raw == null || raw === "" ? dflt : Number(raw); return Number.isFinite(n) && n > 0 && n <= 1000 ? n : null; };
+  // PS-04: hard ceilings $25/order, $50/day — env may only lower them.
+  const cap = (raw, dflt) => { const n = raw == null || raw === "" ? dflt : Number(raw); return Number.isFinite(n) && n > 0 && n <= dflt ? n : null; };
   const maxOrder = cap(env.PROVIDER_SWAP_MAX_ORDER_USD, 25);
   const maxDaily = cap(env.PROVIDER_SWAP_MAX_DAILY_USD, 50);
   if (maxOrder == null || maxDaily == null || !(amountUsd > 0)) {
@@ -412,7 +413,9 @@ export function providerSwapDuplicateResult(existing, value) {
   if (!sameImmutableIntent(existing, value)) {
     return { ok: false, status: 409, code: "PROVIDER_SWAP_IDEMPOTENCY_CONFLICT",
       error: "Idempotency key was already used for a different swap.",
-      orderCreated: existing.state === "created", retrySafe: false, intent: existing, duplicate: true };
+      orderCreated: existing.state === "created" || existing.state === "terminal_settled" ? true
+        : isProviderSwapTerminalState(existing.state) ? false : "unknown",
+      retrySafe: false, intent: existing, duplicate: true };
   }
   if (existing.state === "created" || existing.state === "terminal_settled") {
     return { ok: true, status: 200, code: null, error: null, orderCreated: true, retrySafe: false, intent: existing, duplicate: true };
@@ -423,7 +426,8 @@ export function providerSwapDuplicateResult(existing, value) {
     error: definite
       ? "This intent reached a definite terminal state; use a new idempotency key for a new attempt."
       : "Provider submission outcome is pending/unknown; do not retry with a new key.",
-    orderCreated: false, retrySafe: false, intent: existing, duplicate: true };
+    // PS-06: unresolved duplicate is unknown, never asserted non-created.
+    orderCreated: definite ? false : "unknown", retrySafe: false, intent: existing, duplicate: true };
 }
 /** PS-03: recover a journaled intent without a fresh quote or cap capacity. */
 export async function recoverProviderSwapIntent({ store, value }) {
@@ -521,7 +525,8 @@ export async function createProviderSwap({ gate, gateProvider, store, provider, 
     await store.update(key, patch);
     return { ok: false, status: definite ? 422 : 502,
       code: definite ? "PROVIDER_SWAP_REJECTED" : "PROVIDER_SWAP_UNKNOWN_SUBMISSION",
-      error: patch.providerError, orderCreated: false, retrySafe: false,
+      // PS-06: only definite rejection asserts orderCreated:false.
+      error: patch.providerError, orderCreated: definite ? false : "unknown", retrySafe: false,
       intent: { ...intent, ...patch } };
   }
   // Validate provider return BEFORE showing deposit instructions (F3/F7).
@@ -554,7 +559,7 @@ export async function createProviderSwap({ gate, gateProvider, store, provider, 
       providerError: "Provider return failed validation; deposit instructions withheld pending reconciliation." };
     await store.update(key, patch);
     return { ok: false, status: 502, code: "PROVIDER_SWAP_PROVIDER_RETURN_INVALID",
-      error: patch.providerError, orderCreated: false, retrySafe: false,
+      error: patch.providerError, orderCreated: "unknown", retrySafe: false,
       intent: { ...intent, ...patch, depositAddress: null } };
   }
   // PS-R04: persist validated provider-returned fixed output, not estimate.
@@ -566,7 +571,7 @@ export async function createProviderSwap({ gate, gateProvider, store, provider, 
     // Withhold deposit, never retry; reconciler/operator resolves by key.
     return { ok: false, status: 502, code: "PROVIDER_SWAP_UNKNOWN_SUBMISSION",
       error: "Exchange may exist but journal update failed; do not retry with a new key.",
-      orderCreated: false, retrySafe: false, intent: { ...intent, providerId: patch.providerId, depositAddress: null } };
+      orderCreated: "unknown", retrySafe: false, intent: { ...intent, providerId: patch.providerId, depositAddress: null } };
   }
   return { ok: true, status: 201, code: null, error: null, orderCreated: true, retrySafe: false, intent: { ...intent, ...patch } };
 }

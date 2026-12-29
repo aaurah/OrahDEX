@@ -719,6 +719,7 @@ const ENVIRONMENT_SECRET_CATALOG = [
   { name: "NEON_API_KEY", category: "Provider access" },
   { name: "LETSEXCHANGE_API_KEY", category: "Provider access" },
   { name: "CHANGENOW_API_KEY", category: "Provider access" },
+  { name: "CHANGENOW_API", category: "Provider access" },
   { name: "Changenow_API", category: "Provider access" },
   { name: "SOLVER_API_KEY", category: "Provider access" },
   { name: "CHANGELLY_API_KEY", category: "Provider access" },
@@ -2902,6 +2903,31 @@ router.get("/treasury", requireAdminToken, async (req, res) => {
   } catch (err) {
     req.log.error({ err }, "admin: treasury fetch failed");
     res.status(500).json({ error: "Failed to load treasury data" });
+  }
+});
+
+/* ─── PROVIDER-SWAP PREFLIGHT (PS-02/PS-03, names only) ─────────────────── */
+// Authenticated admin only. Presence booleans + validation status and a
+// read-only journal-schema diagnostic; never values/partials/hashes, and
+// no table is created or modified. Does not enable anything.
+router.get("/provider-swap/preflight", requireAdminToken, async (_req, res) => {
+  try {
+    const { providerSwapPreflight, providerSwapJournalSchemaDiagnostic } =
+      await import("../lib/providerSwapPreflight.mjs");
+    let columns: string[] = [];
+    try {
+      const { rows } = await pool.query<{ column_name: string }>(
+        "SELECT column_name FROM information_schema.columns WHERE table_name = 'provider_swap_intents'",
+      );
+      columns = rows.map((r) => r.column_name);
+    } catch { columns = []; }
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      preflight: providerSwapPreflight(process.env),
+      journalSchema: providerSwapJournalSchemaDiagnostic(columns),
+    });
+  } catch {
+    res.status(500).json({ error: "Provider-swap preflight unavailable" });
   }
 });
 
