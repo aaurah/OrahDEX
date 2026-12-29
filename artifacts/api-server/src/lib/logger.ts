@@ -7,7 +7,13 @@ export const logger = pino({
   redact: [
     "req.headers.authorization",
     "req.headers.cookie",
+    "req.headers['x-orahdex-webhook-secret']",
+    "req.headers['x-nft-ai-poll-token']",
+    "req.headers['grpc-metadata-macaroon']",
     "res.headers['set-cookie']",
+    "*.password", "*.secret", "*.token", "*.apiKey", "*.api_key",
+    "*.macaroon", "*.signature", "*.privateKey", "*.seedPhrase",
+    "password", "secret", "token", "apiKey", "macaroon", "signature",
   ],
   ...(isProduction
     ? {}

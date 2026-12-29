@@ -54,3 +54,24 @@ test("mockup chart + options + native mock truth + AI/session guards", () => {
   assert.match(admin, /revokeAllAdminTokens/);
   assert.match(admin, /await credentialEquals/);
 });
+
+test("RATE shared store fail-closed, LOG redact, SUP/SEO truth", async () => {
+  const { createPgRateLimitStore } = await import("../src/lib/rateLimitStore.mjs");
+  const failing = createPgRateLimitStore(async () => { throw new Error("db down"); }, "x");
+  failing.init({ windowMs: 60000, limit: 30 });
+  assert.equal((await failing.increment("1.2.3.4")).totalHits, 31); // fail-safe 429
+  let n = 0;
+  const ok = createPgRateLimitStore(async (sql) => sql.startsWith("CREATE") ? {rows:[]} : {rows:[{hits:++n, reset_at:new Date()}]} , "x");
+  ok.init({ windowMs: 60000, limit: 30 });
+  assert.equal((await ok.increment("k")).totalHits, 1);
+  const logger = read("../src/lib/logger.ts");
+  for (const s of ["password","macaroon","signature","authorization"]) assert.match(logger, new RegExp(s));
+  const sitemap = read("../../bsv-dex/public/sitemap.xml");
+  assert.doesNotMatch(sitemap, /futures\/|\/liquidity|prediction|staking|nft/);
+  assert.match(sitemap, /2026-12-29/); // today, not future
+  const index = read("../../bsv-dex/index.html");
+  assert.match(index, /restricted pilot/);
+  assert.doesNotMatch(index, /100x|no KYC|guaranteed/i);
+  const support = read("../../bsv-dex/src/pages/SupportThread.tsx");
+  assert.doesNotMatch(support, /within 24 hours/);
+});

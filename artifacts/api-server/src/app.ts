@@ -7,6 +7,7 @@ import compression from "compression";
 import cookieParser from "cookie-parser";
 import pinoHttp from "pino-http";
 import { rateLimit, ipKeyGenerator } from "express-rate-limit";
+import { createPgRateLimitStore } from "./lib/rateLimitStore.mjs";
 import v8 from "node:v8";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -628,6 +629,9 @@ app.use("/api", quicknodeRouter);
 /* Stricter limit for financial write operations. Use the verified client IP;
  * request-body wallet strings are attacker-controlled and trivially rotated. */
 const exchangeLimiter = rateLimit({
+  // Shared Postgres store (fail-closed on DB error): per-process memory
+  // would multiply the financial-write limit by instance count.
+  store: createPgRateLimitStore(pool.query.bind(pool), "exchange"),
   windowMs:        60_000,
   max:             30,
   standardHeaders: "draft-7",
