@@ -89,9 +89,11 @@ import {
 } from "../lib/passkeyBackupAuth.js";
 import {
   isValidPasskeyCredentialId,
+  parsePasskeyRestoreRequestBody,
   parsePasskeyTransferRequestBody,
   type PasskeyChallengePayload,
   type PasskeyChallengePurpose,
+  type PasskeyRestoreRequestBody,
   type PasskeyTransferRequestBody,
 } from "../lib/passkeyChallengeBinding.js";
 import {
@@ -811,31 +813,22 @@ router.get("/passkey/backup/:credentialId", (_req, res) => {
   res.status(410).json({ error: "Credential-ID-only passkey backup retrieval is disabled." });
 });
 
-router.post("/passkey/backup/restore", passkeyBackupLimiter, async (req, res) => {
+function requirePasskeyRestoreRequest(req: Request, res: Response, next: NextFunction): void {
+  const restoreRequest = parsePasskeyRestoreRequestBody(req.body);
+  if (!restoreRequest) {
+    res.setHeader("Cache-Control", "no-store");
+    res.status(400).json({ error: "Passkey proof is required." });
+    return;
+  }
+  res.locals.passkeyRestoreRequest = restoreRequest;
+  next();
+}
+
+router.post("/passkey/backup/restore", passkeyBackupLimiter, requirePasskeyRestoreRequest, async (req, res) => {
   try {
     res.setHeader("Cache-Control", "no-store");
-    const { credentialId, challengeId, assertion } = req.body as {
-      credentialId: string; challengeId: string; assertion: PasskeyBackupAssertion;
-    };
-    // Strict proof shape (CodeQL user-controlled-bypass): every field
-    // that gates backup release is format-validated, never mere
-    // truthiness of user-controlled values. The assertion is still
-    // cryptographically verified below before anything is returned.
-    const assertionShapeOk =
-      !!assertion && typeof assertion === "object" && !Array.isArray(assertion) &&
-      assertion.id === credentialId &&
-      typeof assertion.rawId === "string" && /^[A-Za-z0-9_-]{16,512}$/.test(assertion.rawId) &&
-      typeof assertion.clientDataJSON === "string" && assertion.clientDataJSON.length <= 4096 &&
-      typeof assertion.authenticatorData === "string" && assertion.authenticatorData.length <= 4096 &&
-      typeof assertion.signature === "string" && assertion.signature.length <= 2048;
-    if (
-      !isValidPasskeyCredentialId(credentialId) ||
-      typeof challengeId !== "string" || !/^[A-Za-z0-9_-]{40,48}$/.test(challengeId) ||
-      !assertionShapeOk
-    ) {
-      res.status(400).json({ error: "Passkey proof is required." });
-      return;
-    }
+    const { credentialId, challengeId, assertion } =
+      res.locals.passkeyRestoreRequest as PasskeyRestoreRequestBody;
     const key = `pk_bk2:${credentialId}`;
     const [row] = await db.select().from(platformSettingsTable).where(
       drizzleSql`${platformSettingsTable.key} = ${key}`

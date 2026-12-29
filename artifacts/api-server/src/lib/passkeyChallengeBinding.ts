@@ -109,6 +109,51 @@ export function parsePasskeyTransferRequestBody(
   };
 }
 
+export interface PasskeyRestoreRequestBody {
+  credentialId: string;
+  challengeId: string;
+  assertion: PasskeyBackupAssertion;
+}
+
+/** Strict restore-proof shape. Returns null for any malformed field;
+ * the route middleware rejects null before the handler runs, and the
+ * assertion is still cryptographically verified in the handler. */
+export function parsePasskeyRestoreRequestBody(
+  rawBody: unknown,
+): PasskeyRestoreRequestBody | null {
+  if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) return null;
+  const body = rawBody as Record<string, unknown>;
+  const assertion = body.assertion;
+  if (!assertion || typeof assertion !== "object" || Array.isArray(assertion)) return null;
+  const rawAssertion = assertion as Record<string, unknown>;
+  const credentialId = body.credentialId;
+  const challengeId = body.challengeId;
+  if (
+    !isValidPasskeyCredentialId(credentialId) ||
+    typeof challengeId !== "string" ||
+    !/^[A-Za-z0-9_-]{40,48}$/.test(challengeId) ||
+    rawAssertion.id !== credentialId ||
+    typeof rawAssertion.rawId !== "string" ||
+    !/^[A-Za-z0-9_-]{16,512}$/.test(rawAssertion.rawId) ||
+    !boundedString(rawAssertion.clientDataJSON, 4096) ||
+    !boundedString(rawAssertion.authenticatorData, 4096) ||
+    !boundedString(rawAssertion.signature, 2048)
+  ) {
+    return null;
+  }
+  return {
+    credentialId,
+    challengeId,
+    assertion: {
+      id: credentialId,
+      rawId: rawAssertion.rawId,
+      clientDataJSON: rawAssertion.clientDataJSON,
+      authenticatorData: rawAssertion.authenticatorData,
+      signature: rawAssertion.signature,
+    },
+  };
+}
+
 function requireObject(payload: unknown): Record<string, unknown> {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     throw new Error("Passkey challenge payload is invalid.");

@@ -3,6 +3,7 @@ import test from "node:test";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { verifyPasskeyAssertionSignature } from "../src/lib/passkeyAssertion.ts";
+import { parsePasskeyRestoreRequestBody } from "../src/lib/passkeyChallengeBinding.ts";
 
 // Copilot PR #190 review: HC-01, PK-01, PK-02 + CodeQL
 // user-controlled-bypass at routes/index.ts restore gate.
@@ -87,8 +88,33 @@ test("HC-01/PK-02/CodeQL source guards", async () => {
   assert.match(index, /strpos\(value, \$1\) > 0/);
   assert.doesNotMatch(index, /value LIKE \$1/);
 
-  // CodeQL restore gate: format-validated proof, not truthiness.
-  assert.match(index, /assertionShapeOk/);
-  assert.match(index, /\/\^\[A-Za-z0-9_-\]\{40,48\}\$\/\.test\(challengeId\)/);
-  assert.doesNotMatch(index, /!isValidPasskeyCredentialId\(credentialId\) \|\| !challengeId \|\| !assertion/);
+  // CodeQL 9333 restore gate: parsed by middleware, handler never
+  // branches on raw user-controlled proof fields.
+  assert.match(index, /requirePasskeyRestoreRequest/);
+  assert.match(index, /parsePasskeyRestoreRequestBody\(req\.body\)/);
+  assert.doesNotMatch(index, /assertionShapeOk/);
+  // HC-02: no legacy timestamp fallback for callback binding.
+  assert.match(app, /no legacy fallback resolver/);
+});
+
+test("CodeQL 9333: restore proof parser accepts only strict shape", () => {
+  const credentialId = Buffer.from("sample-discoverable-credential-id").toString("base64url");
+  const good = {
+    credentialId,
+    challengeId: "a".repeat(43),
+    assertion: {
+      id: credentialId, rawId: credentialId,
+      clientDataJSON: "e30", authenticatorData: "AA", signature: "AA",
+    },
+  };
+  assert.equal(parsePasskeyRestoreRequestBody(good)?.credentialId, credentialId);
+  for (const bad of [
+    null, {}, { ...good, challengeId: "short" }, { ...good, challengeId: 42 },
+    { ...good, credentialId: "has:colon:namespace" },
+    { ...good, assertion: { ...good.assertion, id: "other-credential-id-1234" } },
+    { ...good, assertion: { ...good.assertion, signature: "" } },
+    { ...good, assertion: "yes" },
+  ]) {
+    assert.equal(parsePasskeyRestoreRequestBody(bad), null);
+  }
 });
