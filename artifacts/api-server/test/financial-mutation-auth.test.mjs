@@ -361,10 +361,8 @@ test("withdrawal asset/network mismatches fail before signature checks or balanc
     "../lib/withdrawalAttempts.js": {
       lockAndDailyWithdrawalUsage: async () => { throw new Error("unexpected attempt-journal access for rejected asset/network"); },
       reserveWithdrawalAttempt: async () => { throw new Error("unexpected attempt-journal access for rejected asset/network"); },
-      makeBroadcastGuard() { throw new Error("unexpected attempt-journal access for rejected asset/network"); },
-      markAttemptState: async () => { throw new Error("unexpected attempt-journal access for rejected asset/network"); },
+      executeClaimedWithdrawal: async () => { throw new Error("unexpected attempt-journal access for rejected asset/network"); },
       serverReconciliation: async () => { throw new Error("unexpected attempt-journal access for rejected asset/network"); },
-      applyProcessResult: async () => { throw new Error("unexpected attempt-journal access for rejected asset/network"); },
     },
     "../lib/money.js": {
       parseUnits() { throw new Error("unexpected amount parsing for rejected asset/network"); },
@@ -387,6 +385,7 @@ test("withdrawal asset/network mismatches fail before signature checks or balanc
     },
     "../lib/walletRequestAuth.js": { verifyWalletRequestProof() {} },
     "../lib/boundedMap.js": { BoundedMap: class extends Map { constructor(_limit) { super(); } } },
+    "../lib/escrowDwR2.mjs": { WITHDRAWAL_RECORDED_MESSAGE: "Withdrawal request recorded." },
   }, { process: { env: { WITHDRAWALS_ENABLED: "true", TRADING_KILL_SWITCH: "false" } } });
   const res = response();
   await harness.routes.get("POST /withdrawals")({
