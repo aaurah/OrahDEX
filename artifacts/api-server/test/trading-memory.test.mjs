@@ -145,7 +145,7 @@ test("market list builds are shared without sharing per-request pagination or ET
   const start = source.indexOf('router.get("/markets",');
   const end = source.indexOf('/** GET /markets/count', start);
   let handler, reads = 0;
-  const cache = new Map(), etags = new Map(), gate = deferred();
+  const cache = new Map(), gate = deferred();
   const baseRow = {
     baseAsset: "A8", quoteAsset: "ETH", type: "spot", status: "active", enabled: true,
     lastPrice: "2", priceChange24h: "0", priceChangePercent24h: "0", volume24h: "10",
@@ -155,21 +155,31 @@ test("market list builds are shared without sharing per-request pagination or ET
   const compiled = ts.transpileModule(source.slice(start, end), {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
+  const truth = await import("../src/lib/marketCatalogTruth.mjs");
+  const { toCompactMarket } = await import("../src/lib/compactMarket.mjs");
   vm.runInNewContext(compiled, {
     router: { get(_path, fn) { handler = fn; } },
-    marketsCache: cache, marketsETag: etags, marketLoads: new SingleFlight(),
-    makeETag: rows => `"rows-${rows.length}"`,
-    marketsTable: {},
+    marketsCache: {
+      get: (k) => cache.get(k) ?? null,
+      set: (k, v) => cache.set(k, v),
+    },
+    marketLoads: new SingleFlight(),
+    parseMarketPagination: truth.parseMarketPagination,
+    paginateWithTotal: truth.paginateWithTotal,
+    marketsETagFor: truth.marketsETagFor,
+    marketPriceProvenance: truth.marketPriceProvenance,
+    marketReadiness: truth.marketReadiness,
+    toCompactMarket,
+    marketsTable: { type: {}, quoteAsset: {}, enabled: {} },
     eq() {}, and() {}, ne() {}, or() {}, inArray() {},
-    withDbRetry: fn => fn(),
-    db: { select: () => ({ from: () => ({ where: async () => {
+    selectMarketsWhere: async () => {
       reads++;
       await gate.promise;
       return [{ ...baseRow, symbol: "A8/ETH" }, { ...baseRow, symbol: "APE/ETH" }];
-    } }) }) },
+    },
     fetchMarketUsdPrices: async () => ({}),
     fetchGatePairPrices: async () => ({}),
-    resolveCrossPrice: (_symbol, price) => price,
+    resolveCrossPriceWithProvenance: (_symbol, price) => ({ price, derivedSource: null }),
   });
   function response() {
     return {
