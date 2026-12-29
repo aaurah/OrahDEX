@@ -50,7 +50,6 @@
  */
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
-import { createHash } from "node:crypto";
 import {
   decryptBsvWalletKey,
   encryptBsvWalletKey,
@@ -112,17 +111,16 @@ export function classifyBsvWalletRows(rows, currentSecret, nextSecret) {
 
 /**
  * A survivor is already current when it is in the versioned bsv2 format
- * whose embedded key id matches the staged secret and it verifies under
- * that secret. Such rows are skipped, never re-encrypted again, so a
+ * and verifies under the staged secret (keyId is random, not a secret
+ * hash). Such rows are skipped, never re-encrypted again, so a
  * confirmed re-run leaves ciphertext untouched.
  */
 export function isAlreadyCurrentBsvRow(row, nextSecret) {
   const next = typeof nextSecret === "string" ? nextSecret.trim() : "";
   if (!next || typeof row?.encrypted_key !== "string") return false;
-  const [version, keyId] = row.encrypted_key.split(":");
+  const [version] = row.encrypted_key.split(":");
   if (version !== "bsv2") return false;
-  const expectedKeyId = createHash("sha256").update(next, "utf8").digest("hex").slice(0, 16);
-  return keyId === expectedKeyId && verifiesUnder(row, next);
+  return verifiesUnder(row, next);
 }
 
 async function referenceTablePresence(client) {
