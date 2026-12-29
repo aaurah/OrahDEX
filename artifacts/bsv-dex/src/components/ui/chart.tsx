@@ -77,20 +77,24 @@ const ChartStyle = ({ id, config }: { id: string; config: ChartConfig }) => {
   return (
     <style
       dangerouslySetInnerHTML={{
-        // Values are developer-supplied chart config (not user input).
-        // Strip </style> sequences to satisfy CodeQL css-injection rule.
+        // Only allowlisted keys/colors reach the style block (CSS-injection
+        // guard): anything else is dropped, never interpolated.
         __html: Object.entries(THEMES)
           .map(
             ([theme, prefix]) => `
-${prefix} [data-chart=${id}] {
+${prefix} [data-chart=${/^[A-Za-z0-9_-]+$/.test(id) ? id : "chart"}] {
 ${colorConfig
   .map(([key, itemConfig]) => {
     const color =
       itemConfig.theme?.[theme as keyof typeof itemConfig.theme] ||
       itemConfig.color
-    // Sanitize: remove any </style> that could break out of the style block
-    const safe = color ? color.replace(/<\/style>/gi, "") : null
-    return safe ? `  --color-${key}: ${safe};` : null
+    const safeKey = /^[A-Za-z0-9_-]{1,64}$/.test(key) ? key : null
+    const safe =
+      typeof color === "string" &&
+      /^(#[0-9a-fA-F]{3,8}|(?:rgb|rgba|hsl|hsla)\([0-9.,%\s/]+\)|var\(--[A-Za-z0-9_-]+\))$/.test(color.trim())
+        ? color.trim()
+        : null
+    return safe && safeKey ? `  --color-${safeKey}: ${safe};` : null
   })
   .join("\n")}
 }

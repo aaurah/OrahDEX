@@ -57,6 +57,8 @@ import { CoinInfoSheet } from "@/components/mobile/CoinInfoSheet";
 import { CHAIN_TOKEN_ADDRESSES, TOKEN_DECIMALS } from "@/lib/onChainLiquidity";
 import { withWalletRequestTimeout } from "@/lib/walletRequestTimeout.mjs";
 import { canSubmitOrder, submitBlockReason, CROSS_CHAIN_ADDRESS_NOTICE, ORDER_REVIEW_NOTICE, balanceReadState } from "@/lib/mobileTradeUx.mjs";
+import { pollingInterval } from "@/lib/mobileA11y.mjs";
+import { useModalFocus, usePageVisible } from "@/hooks/useModalFocus";
 import { TradingRouteReadiness } from "@/components/trading/TradingRouteReadiness";
 import { TradeExecutionTracker, type TradeExecutionSubjectType } from "@/components/trading/TradeExecutionTracker";
 import { ExecutionHistoryButtons } from "@/components/trading/ExecutionHistoryButtons";
@@ -204,9 +206,13 @@ function NotificationsDrawer({ open, onClose }: { open: boolean; onClose: () => 
           open ? "opacity-100 pointer-events-auto" : "opacity-0 pointer-events-none")}
         onClick={onClose}
       />
-      <div className={cn(
+      <div
+        aria-hidden={!open}
+        // @ts-expect-error inert is a valid HTML attribute; React types lag
+        inert={!open ? "" : undefined}
+        className={cn(
         "fixed top-0 right-0 bottom-0 z-50 w-[85vw] max-w-xs bg-background flex flex-col shadow-2xl transition-transform duration-250 ease-out border-l border-border",
-        open ? "translate-x-0" : "translate-x-full"
+        open ? "translate-x-0 visible" : "translate-x-full invisible"
       )}>
         {/* Header */}
         <div className="flex items-center justify-between px-4 pt-12 pb-3 border-b border-border shrink-0">
@@ -221,8 +227,8 @@ function NotificationsDrawer({ open, onClose }: { open: boolean; onClose: () => 
             {unread > 0 && (
               <button onClick={handleMarkAll} className="text-xs text-primary font-semibold">Mark all read</button>
             )}
-            <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-secondary transition-colors">
-              <X size={16} />
+            <button onClick={onClose} aria-label="Close notifications" className="flex h-11 w-11 items-center justify-center rounded-lg hover:bg-secondary transition-colors">
+              <X size={16} aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -268,8 +274,8 @@ function NotificationsDrawer({ open, onClose }: { open: boolean; onClose: () => 
               <div className="flex-1 min-w-0">
                 <div className="flex items-start justify-between gap-1">
                   <p className={cn("text-[13px] font-semibold leading-snug", !n.read ? "text-foreground" : "text-muted-foreground")}>{n.title}</p>
-                  <button onClick={(e) => { e.stopPropagation(); dismiss(n.id); }} className="shrink-0 p-0.5 text-muted-foreground/50 hover:text-muted-foreground">
-                    <X size={11} />
+                  <button onClick={(e) => { e.stopPropagation(); dismiss(n.id); }} aria-label={`Dismiss notification: ${n.title}`} className="flex h-11 w-11 shrink-0 items-center justify-center text-muted-foreground/50 hover:text-muted-foreground">
+                    <X size={11} aria-hidden="true" />
                   </button>
                 </div>
                 <p className="text-[11px] text-muted-foreground mt-0.5 leading-snug">{n.body}</p>
@@ -388,7 +394,8 @@ function supportsEthereumWalletOrderbookAsset(symbol: string): boolean {
     (TOKEN_DECIMALS[normalized] ?? 18) === 18;
 }
 
-export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
+export function MobileTrade({ symbol: rawSymbol, active = true }: { symbol: string; active?: boolean }) {
+  const pageVisible = usePageVisible();
   // Only replace the first hyphen (base-quote separator); keep -PERP suffix intact
   const symbol = rawSymbol.replace(/^([^-]+)-/, "$1/");
   const base = symbol.split("/")[0];
@@ -1350,6 +1357,12 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   }, [isSubmitting]);
   const scrollBodyRef  = useRef<HTMLDivElement>(null);
   const orderFormRef   = useRef<HTMLDivElement>(null);
+  const orderFormSheetRef = useRef<HTMLElement>(null);
+  const orderTypeSheetRef = useRef<HTMLElement>(null);
+  // A11Y-01: initial focus, Tab trap, background inert, restore to opener.
+  // Nested order-type sheet stacks on top and restores focus into the form.
+  useModalFocus(showOrderForm, orderFormSheetRef);
+  useModalFocus(showOrderForm && orderTypeOpen, orderTypeSheetRef);
   const revealOrderForm = useCallback(() => {
     setShowOrderForm(true);
   }, []);
@@ -1413,7 +1426,10 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
   const { data: ticker } = useQuery({
     queryKey: ["ticker", symbol],
     queryFn: () => fetch(`${BASE}/api/markets/${encodedSymbol}/ticker`).then(r => r.json()),
-    refetchInterval: 5000,
+    // PERF-01: pause while keep-alive tab inactive / page hidden; cache is
+    // shared by query key so tab switches do not refetch redundantly.
+    refetchInterval: pollingInterval(5000, { active, visible: pageVisible }),
+    staleTime: 4000,
   });
 
   const mobilePlan = chartFetchPlan(interval, chartRange);
@@ -1435,7 +1451,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
         source: response.headers.get("X-Candle-Source"),
       };
     },
-    refetchInterval: 30000,
+    refetchInterval: pollingInterval(30000, { active, visible: pageVisible }),
     staleTime: 20000,
     retry: 2,
   });
@@ -1447,14 +1463,15 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       { cache: "no-store" },
     ).then(r => r.json()),
     enabled: !isFutures,
-    refetchInterval: 300_000,
+    refetchInterval: pollingInterval(300_000, { active, visible: pageVisible }),
     staleTime: 240_000,
   });
 
   const { data: orderBook } = useQuery({
     queryKey: ["orderbook", symbol],
     queryFn: () => fetch(`${BASE}/api/markets/${encodedSymbol}/orderbook`).then(r => r.json()),
-    refetchInterval: 5000,
+    refetchInterval: pollingInterval(5000, { active, visible: pageVisible }),
+    staleTime: 4000,
   });
 
   const { data: recentTrades = [] } = useQuery({
@@ -1464,7 +1481,8 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
       const d = await r.json();
       return Array.isArray(d) ? d : [];
     },
-    refetchInterval: 5000,
+    refetchInterval: pollingInterval(5000, { active, visible: pageVisible }),
+    staleTime: 4000,
   });
 
   const lastExecution = Array.isArray(recentTrades) ? recentTrades[0] : undefined;
@@ -2265,14 +2283,14 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
 
         {/* Right icons */}
         <div className="flex items-center gap-2.5 text-muted-foreground shrink-0">
-          <button onClick={() => setStarred(s => !s)}>
-            <Star size={17} className={starred ? "fill-green-400 text-green-400" : ""} />
+          <button type="button" onClick={() => setStarred(s => !s)} aria-pressed={starred} aria-label={starred ? `Remove ${symbol} from favourites` : `Add ${symbol} to favourites`} className="flex h-11 w-11 items-center justify-center">
+            <Star size={17} aria-hidden="true" className={starred ? "fill-green-400 text-green-400" : ""} />
           </button>
-          <button onClick={() => setCoinInfoOpen(true)}>
-            <Info size={17} />
+          <button type="button" onClick={() => setCoinInfoOpen(true)} aria-label={`About ${base}`} className="flex h-11 w-11 items-center justify-center">
+            <Info size={17} aria-hidden="true" />
           </button>
-          <button onClick={handleShare} aria-label={`Share ${symbol} trading page`}>
-            <Share2 size={17} />
+          <button type="button" onClick={handleShare} aria-label={`Share ${symbol} trading page`} className="flex h-11 w-11 items-center justify-center">
+            <Share2 size={17} aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -2938,6 +2956,8 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
               className="absolute inset-0 h-full w-full cursor-default disabled:cursor-not-allowed"
             />
             <section
+              ref={orderFormSheetRef}
+              tabIndex={-1}
               role="dialog"
               aria-modal="true"
               aria-label={`${side === "sell" ? "Sell" : "Buy"} ${base} order`}
@@ -3048,10 +3068,14 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
 
             {/* Order type dropdown row */}
             <div className="flex items-center gap-2">
-              <button className="w-7 h-7 rounded-full border border-border flex items-center justify-center text-muted-foreground shrink-0">
-                <Info size={13} />
+              <button type="button" aria-label={`About ${ORDER_TYPE_LABELS[orderType]} orders`} className="flex h-11 w-11 rounded-full border border-border items-center justify-center text-muted-foreground shrink-0">
+                <Info size={13} aria-hidden="true" />
               </button>
               <button
+                type="button"
+                aria-haspopup="dialog"
+                aria-expanded={orderTypeOpen}
+                aria-label={`Order type: ${ORDER_TYPE_LABELS[orderType]}. Change order type`}
                 onClick={() => setOrderTypeOpen(true)}
                 className="flex-1 h-9 bg-card border border-border rounded-xl px-3 flex items-center justify-between text-sm font-semibold text-foreground"
               >
@@ -3062,55 +3086,66 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
 
             {/* Stop Price — for stop-limit & stop-market */}
             {(orderType === "stop-limit" || orderType === "stop-market") && (
+              <div>
+              <label htmlFor="mobile-stop-price" className="mb-1 block px-1 text-[11px] font-semibold text-muted-foreground">Stop price ({quote})</label>
               <div className="flex items-center gap-1.5 h-11 bg-card border border-border rounded-xl overflow-hidden">
-                <button onClick={() => stepStopPrice(-1)} className="w-10 h-full flex items-center justify-center text-muted-foreground border-r border-border shrink-0 active:bg-border/40">
-                  <Minus size={14} />
+                <button type="button" aria-label="Decrease stop price" onClick={() => stepStopPrice(-1)} className="w-11 h-full flex items-center justify-center text-muted-foreground border-r border-border shrink-0 active:bg-border/40">
+                  <Minus size={14} aria-hidden="true" />
                 </button>
                 <div className="flex-1 flex items-center px-1">
                   <input
-                    className="flex-1 bg-transparent text-sm text-center outline-none tabular-nums"
+                    id="mobile-stop-price"
+                    className="flex-1 bg-transparent text-base text-center outline-none tabular-nums"
                     placeholder={`Stop (${quote})`}
                     value={stopPrice}
                     onChange={e => setStopPrice(e.target.value)}
                     inputMode="decimal"
                   />
                 </div>
-                <button onClick={() => stepStopPrice(1)} className="w-10 h-full flex items-center justify-center text-muted-foreground border-l border-border shrink-0 active:bg-border/40">
-                  <Plus size={14} />
+                <button type="button" aria-label="Increase stop price" onClick={() => stepStopPrice(1)} className="w-11 h-full flex items-center justify-center text-muted-foreground border-l border-border shrink-0 active:bg-border/40">
+                  <Plus size={14} aria-hidden="true" />
                 </button>
+              </div>
               </div>
             )}
 
             {/* Trailing rate — for trailing-stop */}
             {orderType === "trailing-stop" && (
+              <div>
+              <label htmlFor="mobile-trailing-rate" className="mb-1 block px-1 text-[11px] font-semibold text-muted-foreground">Callback rate (%)</label>
               <div className="flex items-center gap-1.5 h-11 bg-card border border-border rounded-xl overflow-hidden">
-                <button onClick={() => setTrailingRate(r => String(Math.max(0, parseFloat(r||"0") - 0.1).toFixed(1)) as string)} className="w-10 h-full flex items-center justify-center text-muted-foreground border-r border-border shrink-0 active:bg-border/40">
+                <button type="button" aria-label="Decrease callback rate" onClick={() => setTrailingRate(r => String(Math.max(0, parseFloat(r||"0") - 0.1).toFixed(1)) as string)} className="w-11 h-full flex items-center justify-center text-muted-foreground border-r border-border shrink-0 active:bg-border/40">
                   <Minus size={14} />
                 </button>
                 <div className="flex-1 flex items-center px-1">
                   <input
-                    className="flex-1 bg-transparent text-sm text-center outline-none tabular-nums"
+                    id="mobile-trailing-rate"
+                    className="flex-1 bg-transparent text-base text-center outline-none tabular-nums"
                     placeholder="Callback Rate (%)"
                     value={trailingRate}
                     onChange={e => setTrailingRate(e.target.value)}
                     inputMode="decimal"
                   />
                 </div>
-                <button onClick={() => setTrailingRate(r => String((parseFloat(r||"0") + 0.1).toFixed(1)) as string)} className="w-10 h-full flex items-center justify-center text-muted-foreground border-l border-border shrink-0 active:bg-border/40">
-                  <Plus size={14} />
+                <button type="button" aria-label="Increase callback rate" onClick={() => setTrailingRate(r => String((parseFloat(r||"0") + 0.1).toFixed(1)) as string)} className="w-11 h-full flex items-center justify-center text-muted-foreground border-l border-border shrink-0 active:bg-border/40">
+                  <Plus size={14} aria-hidden="true" />
                 </button>
+              </div>
               </div>
             )}
 
             {/* Limit Price — for limit, stop-limit, post-only */}
             {needsLimitPrice && (
+              <div>
+              <label htmlFor="mobile-limit-price" className="mb-1 block px-1 text-[11px] font-semibold text-muted-foreground">Limit price ({quote})</label>
               <div className="flex items-center gap-1.5 h-11 bg-card border border-border rounded-xl overflow-hidden">
-                <button onClick={() => stepPrice(-1)} className="w-10 h-full flex items-center justify-center text-muted-foreground border-r border-border shrink-0 active:bg-border/40">
-                  <Minus size={14} />
+                <button type="button" aria-label="Decrease limit price" onClick={() => stepPrice(-1)} className="w-11 h-full flex items-center justify-center text-muted-foreground border-r border-border shrink-0 active:bg-border/40">
+                  <Minus size={14} aria-hidden="true" />
                 </button>
                 <div className="flex-1 flex items-center px-1">
                   <input
-                    className="flex-1 bg-transparent text-sm text-center outline-none tabular-nums"
+                    id="mobile-limit-price"
+                    className="flex-1 bg-transparent text-base text-center outline-none tabular-nums"
                     placeholder={fmt(lastPrice)}
                     value={price}
                     onChange={e => setPrice(e.target.value)}
@@ -3121,30 +3156,35 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                     inputMode="decimal"
                   />
                 </div>
-                <button onClick={() => stepPrice(1)} className="w-10 h-full flex items-center justify-center text-muted-foreground border-l border-border shrink-0 active:bg-border/40">
-                  <Plus size={14} />
+                <button type="button" aria-label="Increase limit price" onClick={() => stepPrice(1)} className="w-11 h-full flex items-center justify-center text-muted-foreground border-l border-border shrink-0 active:bg-border/40">
+                  <Plus size={14} aria-hidden="true" />
                 </button>
+              </div>
               </div>
             )}
 
             {/* Amount */}
+            <div>
+            <label htmlFor="mobile-trade-amount" className="mb-1 block px-1 text-[11px] font-semibold text-muted-foreground">Amount ({base})</label>
             <div className="flex items-center gap-1.5 h-11 bg-card border border-border rounded-xl overflow-hidden">
-              <button onClick={() => stepAmount(-1)} className="w-10 h-full flex items-center justify-center text-muted-foreground border-r border-border shrink-0 active:bg-border/40">
-                <Minus size={14} />
+              <button type="button" aria-label="Decrease amount" onClick={() => stepAmount(-1)} className="w-11 h-full flex items-center justify-center text-muted-foreground border-r border-border shrink-0 active:bg-border/40">
+                <Minus size={14} aria-hidden="true" />
               </button>
               <div className="flex-1 flex items-center px-1">
                 <input
+                  id="mobile-trade-amount"
                   data-testid="trade-amount-input"
-                  className="flex-1 bg-transparent text-sm text-center outline-none tabular-nums"
+                  className="flex-1 bg-transparent text-base text-center outline-none tabular-nums"
                   placeholder={`Amount (${base})`}
                   value={amount}
                   onChange={e => { setAmount(e.target.value); setOrderError(null); }}
                   inputMode="decimal"
                 />
               </div>
-              <button onClick={() => stepAmount(1)} className="w-10 h-full flex items-center justify-center text-muted-foreground border-l border-border shrink-0 active:bg-border/40">
-                <Plus size={14} />
+              <button type="button" aria-label="Increase amount" onClick={() => stepAmount(1)} className="w-11 h-full flex items-center justify-center text-muted-foreground border-l border-border shrink-0 active:bg-border/40">
+                <Plus size={14} aria-hidden="true" />
               </button>
+            </div>
             </div>
 
             {/* % quick-fill bar */}
@@ -3400,17 +3440,19 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
                   </div>
                 </div>
                 <div className="flex items-center gap-2 bg-black/20 border border-amber-500/20 rounded-lg px-2.5 py-1.5">
-                  <span className="text-amber-400/80 text-[10px] font-medium shrink-0">{base}</span>
+                  <label htmlFor="mobile-receive-address" className="text-amber-400/80 text-[10px] font-medium shrink-0">{base} receive address</label>
                   <input
+                    id="mobile-receive-address"
                     type="text"
+                    autoComplete="off"
                     value={receiveAddress}
                     onChange={e => setReceiveAddress(e.target.value)}
                     placeholder={crossChainPlaceholder}
-                    className="flex-1 bg-transparent text-[10px] font-mono text-foreground focus:outline-none placeholder:text-muted-foreground/40 min-w-0"
+                    className="flex-1 bg-transparent text-base font-mono text-foreground focus:outline-none placeholder:text-muted-foreground/40 min-w-0"
                   />
                   {receiveAddress && (
-                    <button type="button" onClick={() => setReceiveAddress("")} className="shrink-0 text-muted-foreground/40">
-                      <XCircle size={13} />
+                    <button type="button" aria-label="Clear receive address" onClick={() => setReceiveAddress("")} className="flex h-11 w-11 shrink-0 items-center justify-center text-muted-foreground/40">
+                      <XCircle size={13} aria-hidden="true" />
                     </button>
                   )}
                 </div>
@@ -3788,7 +3830,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
               <p role="alert" className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">Trading balance unavailable. Your balance could not be verified. This does not mean your balance is zero.</p>
             )}
             <p className="px-1 text-[11px] leading-relaxed text-muted-foreground">{ORDER_REVIEW_NOTICE}</p>
-            {submitReason && !isSubmitting && <p role="status" className="px-1 text-[11px] text-amber-300">{submitReason}</p>}
+            {submitReason && !isSubmitting && <p id="mobile-submit-reason" role="status" className="px-1 text-[11px] text-amber-300">{submitReason}</p>}
             {/* Confirm / Place Order button */}
             {!address ? (
               <button
@@ -3802,6 +3844,7 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
               <>
               <button
                 data-testid="mobile-order-submit"
+                aria-describedby={submitReason ? "mobile-submit-reason" : undefined}
                 onClick={handlePlaceOrder}
                 disabled={!canSubmit}
                 className={cn(
@@ -3938,6 +3981,8 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
           onClick={() => setOrderTypeOpen(false)}
         >
           <section
+            ref={orderTypeSheetRef}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-label="Select order type"
@@ -3951,6 +3996,8 @@ export function MobileTrade({ symbol: rawSymbol }: { symbol: string }) {
             {selectableOrderTypes.map((t, i) => (
               <button
                 key={t}
+                type="button"
+                aria-pressed={orderType === t}
                 onClick={() => { setOrderType(t); setOrderTypeOpen(false); }}
                 className={cn(
                   "w-full px-6 py-3.5 text-left transition-colors flex items-center justify-between gap-3",

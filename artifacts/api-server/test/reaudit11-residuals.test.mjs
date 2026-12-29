@@ -128,6 +128,7 @@ test("real-key EVM deposit verification derives address from decrypted key", asy
     "./reservedLedgerIdentity.mjs": await import("../src/lib/reservedLedgerIdentity.mjs"),
     "./spotTradingFlags.mjs": await import("../src/lib/spotTradingFlags.mjs"),
     "./dwPolicy.mjs": await import("../src/lib/dwPolicy.mjs"),
+    "./escrowDwR2.mjs": await import("../src/lib/escrowDwR2.mjs"),
     "./canonicalCredit.js": { creditBalanceCanonical: async () => { throw new Error("no DB in this test"); } },
   }, { process: { env: { EVM_WALLET_SECRET: secret } } });
 

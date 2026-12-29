@@ -409,9 +409,12 @@ export function CoinInfoSheet({ symbol, onClose }: Props) {
 }
 
 function LinkRow({ href, icon, label }: { href: string; icon: React.ReactNode; label: string }) {
+  // Coin metadata links are third-party data: https only (no javascript:).
+  let safeHref = "#";
+  try { const u = new URL(href); if (u.protocol === "https:") safeHref = u.toString(); } catch { safeHref = "#"; }
   return (
     <a
-      href={href}
+      href={safeHref}
       target="_blank"
       rel="noopener noreferrer"
       className="flex items-center justify-between gap-2 p-3 rounded-xl bg-secondary/40 hover:bg-secondary/60 border border-border transition"

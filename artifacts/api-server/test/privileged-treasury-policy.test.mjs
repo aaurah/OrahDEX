@@ -75,7 +75,7 @@ test("every treasury handler gates before broadcast and audits before broadcast"
     ["POST /admin/bot-profit/withdraw", "buildAndBroadcastBsvTx(address, satoshis"],
     ["POST /admin/bsv-wallet/send", "buildAndBroadcastBsvTx(toAddress, satoshis"],
     ["POST /admin/rescue-evm-wallet", "walletClient.sendTransaction({"],
-    ["POST /admin/retry-pending-withdrawals", "processWithdrawal({"],
+    ["POST /admin/retry-pending-withdrawals", "executeClaimedWithdrawal(pool as any,"],
   ];
   for (const [route, broadcast] of pairs) {
     const auditAt = admin.indexOf(`route: "${route}"`);
@@ -85,7 +85,7 @@ test("every treasury handler gates before broadcast and audits before broadcast"
       /insertPrivilegedTreasuryAudit/, route);
   }
   const retryAuditAt = withdrawals.indexOf('route: "POST /admin/withdrawals/:id/retry"');
-  const retryBroadcastAt = withdrawals.indexOf("processWithdrawal({", retryAuditAt);
+  const retryBroadcastAt = withdrawals.indexOf("executeClaimedWithdrawal(pool as any,", retryAuditAt);
   assert.ok(retryAuditAt >= 0 && retryBroadcastAt > retryAuditAt);
 });
 

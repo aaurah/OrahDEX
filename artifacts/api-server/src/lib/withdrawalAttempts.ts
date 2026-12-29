@@ -18,7 +18,8 @@
  *    proof and fail closed.
  */
 import { spotGateDecision } from "./spotTradingFlags.mjs";
-import { autoCompletionDecision } from "./dwPolicy.mjs";
+import { autoCompletionDecision, withdrawalEnvelopeDecision } from "./dwPolicy.mjs";
+import { withdrawalResumeDecision } from "./escrowDwR2.mjs";
 import type { ProcessResult } from "./withdrawalProcessor.js";
 
 type Queryable = {
@@ -78,14 +79,59 @@ export async function markAttemptState(
 }
 
 /**
- * DW-R06 transmission guard: revalidate the withdrawals halt AND durably
- * flip the journal to "broadcasting" immediately before transmission.
- * If either fails, the guard throws and nothing is transmitted.
+ * WD-01 durable worker claim. Exactly one worker may claim a reserved
+ * attempt, under a lease. Reserved proves nothing was transmitted (the
+ * guard flips to broadcasting before transmission), so a claim lost to
+ * a restart is safely resumable once the lease expires; broadcasting /
+ * broadcast attempts are never claimable and never rebroadcast.
  */
-export function makeBroadcastGuard(db: Queryable, attemptId: string) {
+export const WITHDRAWAL_CLAIM_LEASE_SECONDS = 600;
+
+export async function claimWithdrawalAttempt(
+  db: Queryable, attemptId: string, workerId: string,
+  leaseSeconds: number = WITHDRAWAL_CLAIM_LEASE_SECONDS,
+): Promise<boolean> {
+  const { rows } = await db.query(
+    `UPDATE withdrawal_attempts
+        SET claimed_by = $2,
+            claim_expires_at = now() + ($3::int * interval '1 second'),
+            updated_at = now()
+      WHERE id = $1 AND state = 'reserved'
+        AND (claim_expires_at IS NULL OR claim_expires_at < now()
+             OR claimed_by = $2)
+      RETURNING id`,
+    [attemptId, workerId, leaseSeconds],
+  );
+  return rows.length === 1;
+}
+
+/**
+ * DW-R06 transmission guard: revalidate the withdrawals halt AND durably
+ * flip the journal reserved -> broadcasting immediately before
+ * transmission. WD-01: when a workerId is given the flip additionally
+ * requires that worker's unexpired claim, atomically — a worker whose
+ * lease expired (and whose attempt was reclaimed) cannot transmit, so
+ * two workers can never both broadcast the same attempt. If either
+ * check fails, the guard throws and nothing is transmitted.
+ */
+export function makeBroadcastGuard(db: Queryable, attemptId: string, workerId?: string) {
   return async (info?: { txid?: string }): Promise<void> => {
     const gate = spotGateDecision("withdrawals", process.env);
     if (!gate.allowed) throw new Error(`Withdrawal broadcast refused: ${gate.code}.`);
+    if (workerId) {
+      const { rows } = await db.query(
+        `UPDATE withdrawal_attempts
+            SET state = 'broadcasting', txid = COALESCE($3, txid), updated_at = now()
+          WHERE id = $1 AND state = 'reserved'
+            AND claimed_by = $2 AND claim_expires_at > now()
+          RETURNING id`,
+        [attemptId, workerId, info?.txid ?? null],
+      );
+      if (rows.length !== 1) {
+        throw new Error("Withdrawal broadcast refused: attempt claim lost or already transmitted.");
+      }
+      return;
+    }
     await markAttemptState(db, attemptId, "broadcasting", info?.txid ?? null);
   };
 }
@@ -201,4 +247,152 @@ export async function applyProcessResult(
   ).catch(() => {});
   await markAttemptState(db, attemptId, "no_broadcast").catch(() => {});
   return { status: "pending", note };
+}
+
+export interface WithdrawalAttemptJob {
+  id: string;
+  attemptId: string;
+  walletAddress: string;
+  row: { network: string; asset: string; amount: string; recipient: string };
+  completedNote?: string;
+}
+
+export interface WithdrawalWorkerDeps {
+  process: (params: {
+    asset: string; amount: string; network: string; recipient: string;
+    guard: (info?: { txid?: string }) => Promise<void>;
+  }) => Promise<ProcessResult>;
+  minConfirmations: (network: string) => number;
+  /** Test/operator seam; defaults to the real spot gate. */
+  gateAllowed?: () => boolean;
+}
+
+/**
+ * WD-01: claim-then-process one journaled attempt. The claim is the
+ * durable record that survives restart: if the process exits after the
+ * creation commit, during signing, or before processing starts, the
+ * attempt stays "reserved" and a later worker resumes it. Once the
+ * guard fires the attempt is "broadcasting" and is never resumed —
+ * a lost broadcast response or a DB outage after broadcast leaves it
+ * uncertain for on-chain reconciliation, never blindly rebroadcast.
+ */
+export async function executeClaimedWithdrawal(
+  db: Queryable, job: WithdrawalAttemptJob, workerId: string,
+  deps: WithdrawalWorkerDeps,
+): Promise<{ outcome: "applied" | "not_claimed" | "gated" | "released" | "uncertain";
+             status?: string; txid?: string; note?: string }> {
+  const gateAllowed = deps.gateAllowed
+    ?? (() => spotGateDecision("withdrawals", process.env).allowed);
+  if (!gateAllowed()) return { outcome: "gated" };
+  const claimed = await claimWithdrawalAttempt(db, job.attemptId, workerId);
+  if (!claimed) return { outcome: "not_claimed" };
+  let guardFired = false;
+  const innerGuard = makeBroadcastGuard(db, job.attemptId, workerId);
+  try {
+    const result = await deps.process({
+      asset: job.row.asset, amount: job.row.amount,
+      network: job.row.network, recipient: job.row.recipient,
+      guard: async (info) => { await innerGuard(info); guardFired = true; },
+    });
+    const applied = await applyProcessResult(db, {
+      id: job.id, attemptId: job.attemptId, row: job.row, result,
+      minConfirmations: deps.minConfirmations(job.row.network),
+      completedNote: job.completedNote,
+    });
+    return { outcome: "applied", status: applied.status, txid: result.txid, note: applied.note };
+  } catch (err: any) {
+    if (!guardFired) {
+      // Nothing was transmitted (e.g. halt flipped, claim lost, signing
+      // failed): release the claim and leave the attempt reserved for a
+      // later worker instead of stranding it as uncertain.
+      await db.query(
+        `UPDATE withdrawal_attempts
+            SET claimed_by = NULL, claim_expires_at = NULL, updated_at = now()
+          WHERE id = $1 AND state = 'reserved' AND claimed_by = $2`,
+        [job.attemptId, workerId],
+      ).catch(() => {});
+      return { outcome: "released", status: "processing",
+               note: `No broadcast attempted: ${(err?.message ?? "unknown").toString().slice(0, 200)}` };
+    }
+    // Uncertain: balance stays reserved, attempt stays broadcasting
+    // (or is marked so) for reconciliation. Never refund, never retry
+    // automatically from here.
+    const note = `Auto-process outcome is uncertain; verify the chain before retrying or refunding. ${(err?.message ?? "unknown").toString().slice(0, 200)}`;
+    await db.query(
+      `UPDATE withdrawal_requests SET status = 'processing', note = $1
+        WHERE id = $2 AND status = 'processing'`,
+      [note, job.id],
+    ).catch(() => {});
+    await markAttemptState(db, job.attemptId, "broadcasting").catch(() => {});
+    return { outcome: "uncertain", status: "processing", note };
+  }
+}
+
+/**
+ * WD-01 restart resume: find processing withdrawals whose latest
+ * attempt is still "reserved" with no live claim and process them
+ * under claim. Broadcasting/broadcast attempts are reported as
+ * unresolved and left untouched. Each resumed attempt re-checks the
+ * withdrawals gate and the CURRENT day's envelope/allowlist (usage
+ * excludes the attempt itself), so a restart across midnight cannot
+ * escape today's caps. No-ops entirely while withdrawals are gated off.
+ */
+export async function resumeReservedWithdrawals(
+  db: Queryable, workerId: string, deps: WithdrawalWorkerDeps,
+  opts: { limit?: number } = {},
+): Promise<{ resumed: number; skipped: number; unresolved: number }> {
+  const gateAllowed = deps.gateAllowed
+    ?? (() => spotGateDecision("withdrawals", process.env).allowed);
+  if (!gateAllowed()) return { resumed: 0, skipped: 0, unresolved: 0 };
+  const limit = Math.min(Math.max(opts.limit ?? 20, 1), 100);
+  const { rows } = await db.query(
+    `SELECT w.id, w.wallet_address, w.asset, w.amount::text AS amount,
+            w.network, w.recipient, a.id AS attempt_id, a.state AS attempt_state
+       FROM withdrawal_requests w
+       JOIN withdrawal_attempts a ON a.withdrawal_id = w.id
+      WHERE w.status = 'processing' AND w.txid IS NULL
+        AND a.state IN ('reserved','broadcasting','broadcast')
+        AND NOT EXISTS (
+          SELECT 1 FROM withdrawal_attempts newer
+           WHERE newer.withdrawal_id = w.id
+             AND newer.reserved_at > a.reserved_at)
+      ORDER BY a.reserved_at ASC
+      LIMIT $1`,
+    [limit],
+  );
+  let resumed = 0, skipped = 0, unresolved = 0;
+  for (const row of rows) {
+    const decision = withdrawalResumeDecision(String(row.attempt_state));
+    if (!decision.allowed) { unresolved++; continue; }
+    if (!gateAllowed()) { skipped++; continue; }
+    // Current-day envelope re-check, excluding this attempt's own
+    // reservation from today's usage.
+    const { rows: usageRows } = await db.query(
+      `SELECT
+         COALESCE(SUM(amount) FILTER (WHERE LOWER(wallet_address) = LOWER($1)), 0)::text AS wallet_used,
+         COALESCE(SUM(amount), 0)::text AS system_used
+       FROM withdrawal_attempts
+       WHERE asset = $2 AND id <> $3
+         AND state IN ('reserved','broadcasting','broadcast','confirmed')
+         AND reserved_at >= date_trunc('day', now() AT TIME ZONE 'UTC')`,
+      [row.wallet_address, row.asset, row.attempt_id],
+    );
+    const envelope = withdrawalEnvelopeDecision({
+      walletAddress: String(row.wallet_address), amount: String(row.amount),
+      walletDailyUsed: usageRows[0]?.wallet_used ?? "0",
+      systemDailyUsed: usageRows[0]?.system_used ?? "0",
+    }, process.env);
+    if (!envelope.allowed) { skipped++; continue; }
+    const result = await executeClaimedWithdrawal(db, {
+      id: String(row.id), attemptId: String(row.attempt_id),
+      walletAddress: String(row.wallet_address),
+      row: {
+        network: String(row.network), asset: String(row.asset),
+        amount: String(row.amount), recipient: String(row.recipient),
+      },
+    }, workerId, deps);
+    if (result.outcome === "applied" || result.outcome === "uncertain") resumed++;
+    else skipped++;
+  }
+  return { resumed, skipped, unresolved };
 }

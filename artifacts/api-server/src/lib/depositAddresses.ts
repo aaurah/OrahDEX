@@ -24,6 +24,7 @@ import {
 } from "node:crypto";
 import { pool } from "@workspace/db";
 import { assertLedgerIdentityAllowed } from "./reservedLedgerIdentity.mjs";
+import { canonicalEvmWallet, depositEventIdentity, exactDecimalEqual } from "./escrowDwR2.mjs";
 
 const EVM_SECRET = process.env.EVM_WALLET_SECRET ?? "";
 
@@ -120,48 +121,62 @@ function generateEvmKeypair(): { privateKey: string; address: string } {
   };
 }
 
-async function ensureTable(): Promise<void> {
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS evm_deposit_addresses (
-      user_wallet    TEXT PRIMARY KEY,
-      deposit_address TEXT NOT NULL,
-      encrypted_key  TEXT NOT NULL,
-      created_at     TIMESTAMPTZ DEFAULT NOW()
-    )
-  `);
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS evm_deposits_verified (
-      tx_hash        TEXT NOT NULL,
-      chain_id       INT  NOT NULL,
-      user_wallet    TEXT NOT NULL,
-      asset          TEXT NOT NULL,
-      amount         NUMERIC(36,18) NOT NULL,
-      verified_at    TIMESTAMPTZ DEFAULT NOW(),
-      deposit_address TEXT,
-      PRIMARY KEY (tx_hash, chain_id)
-    )
-  `);
-  // Per-address attribution for the EVM watcher floor (re-audit 13 N4):
-  // legacy rows have NULL and are treated as unattributed/ambiguous there.
-  await pool.query(
-    `ALTER TABLE evm_deposits_verified ADD COLUMN IF NOT EXISTS deposit_address TEXT`,
+/**
+ * REL-02 sibling / DEP-01/02: deposit schema is migration-owned
+ * (0011_escrow_dw_r2). Runtime code verifies it and fails closed;
+ * it never creates tables or alters columns on the money path.
+ */
+let depositSchemaReady: Promise<void> | null = null;
+export function assertDepositSchema(
+  database: { query(text: string, params?: unknown[]): Promise<{ rows: any[] }> } = pool as any,
+): Promise<void> {
+  if (database !== (pool as any)) return verifyDepositSchema(database);
+  depositSchemaReady ??= verifyDepositSchema(database)
+    .catch((error) => { depositSchemaReady = null; throw error; });
+  return depositSchemaReady;
+}
+
+export async function verifyDepositSchema(
+  database: { query(text: string, params?: unknown[]): Promise<{ rows: any[] }> },
+): Promise<void> {
+  const { rows } = await database.query(
+    `SELECT
+       to_regclass('evm_deposit_addresses') IS NOT NULL AS addresses_ok,
+       to_regclass('evm_deposits_verified') IS NOT NULL AS verified_ok,
+       (SELECT count(*) FROM information_schema.columns
+         WHERE table_name = 'evm_deposits_verified'
+           AND column_name IN ('event_index','recipient','deposit_address')) AS column_count,
+       EXISTS (SELECT 1 FROM pg_indexes
+         WHERE tablename = 'evm_deposits_verified'
+           AND indexname = 'evm_deposits_verified_event_uidx') AS event_index_ok,
+       EXISTS (SELECT 1 FROM pg_indexes
+         WHERE tablename = 'evm_deposit_addresses'
+           AND indexname = 'evm_deposit_addresses_user_wallet_lower_uidx') AS wallet_index_ok,
+       EXISTS (SELECT 1 FROM pg_indexes
+         WHERE tablename = 'evm_deposit_addresses'
+           AND indexname = 'evm_deposit_addresses_deposit_address_lower_uidx') AS address_index_ok`,
   );
+  const row = rows[0] ?? {};
+  if (!row.addresses_ok || !row.verified_ok || Number(row.column_count) !== 3
+      || !row.event_index_ok || !row.wallet_index_ok || !row.address_index_ok) {
+    throw new Error(
+      "EVM deposit schema missing or incomplete; apply migration " +
+      "0011_escrow_dw_r2 before deposit operation (fail closed).",
+    );
+  }
 }
 
 /** Returns existing or freshly-generated deposit address for an EVM wallet. */
 export async function getOrCreateDepositAddress(
   userWallet: string,
 ): Promise<{ depositAddress: string; isNew: boolean }> {
-  await ensureTable();
+  // DEP-02: canonical lowercase identity on lookup AND insert, so a
+  // checksummed and a lowercase spelling are the same owner.
+  const owner = canonicalEvmWallet(userWallet);
+  await assertDepositSchema();
 
-  const { rows } = await pool.query<{ deposit_address: string }>(
-    "SELECT deposit_address FROM evm_deposit_addresses WHERE user_wallet = $1",
-    [userWallet],
-  );
-
-  if (rows.length > 0) {
-    return { depositAddress: rows[0].deposit_address, isNew: false };
-  }
+  const existing = await findDepositAddress(owner);
+  if (existing) return { depositAddress: existing, isNew: false };
 
   const { privateKey, address } = generateEvmKeypair();
   const enc = encrypt(privateKey);
@@ -169,9 +184,9 @@ export async function getOrCreateDepositAddress(
   const inserted = await pool.query<{ deposit_address: string }>(
     `INSERT INTO evm_deposit_addresses (user_wallet, deposit_address, encrypted_key)
      VALUES ($1, $2, $3)
-     ON CONFLICT (user_wallet) DO NOTHING
+     ON CONFLICT DO NOTHING
      RETURNING deposit_address`,
-    [userWallet, address, enc],
+    [owner, address, enc],
   );
   if (inserted.rows[0]) {
     return { depositAddress: inserted.rows[0].deposit_address, isNew: true };
@@ -179,100 +194,213 @@ export async function getOrCreateDepositAddress(
 
   // A concurrent request stored an address first. Return the stored address,
   // never the freshly generated address whose key was discarded.
-  const { rows: raced } = await pool.query<{ deposit_address: string }>(
-    "SELECT deposit_address FROM evm_deposit_addresses WHERE user_wallet = $1",
-    [userWallet],
-  );
-  if (raced[0]) {
-    return { depositAddress: raced[0].deposit_address, isNew: false };
-  }
+  const raced = await findDepositAddress(owner);
+  if (raced) return { depositAddress: raced, isNew: false };
   throw new Error("Failed to load the EVM deposit address after creation.");
+}
+
+async function findDepositAddress(owner: string): Promise<string | null> {
+  const { rows } = await pool.query<{ deposit_address: string }>(
+    "SELECT deposit_address FROM evm_deposit_addresses WHERE lower(user_wallet) = $1",
+    [owner],
+  );
+  if (rows.length > 1) {
+    throw new Error("Duplicate EVM deposit addresses for this wallet; reconcile before use.");
+  }
+  return rows[0]?.deposit_address ?? null;
 }
 
 /** Returns just the deposit address (null if not yet provisioned). */
 export async function getDepositAddress(
   userWallet: string,
 ): Promise<string | null> {
-  await ensureTable();
-  const { rows } = await pool.query<{ deposit_address: string }>(
-    "SELECT deposit_address FROM evm_deposit_addresses WHERE user_wallet = $1",
-    [userWallet],
-  );
-  return rows[0]?.deposit_address ?? null;
+  const owner = canonicalEvmWallet(userWallet);
+  await assertDepositSchema();
+  return findDepositAddress(owner);
 }
 
-/** Returns true if this tx has already been credited. */
+/** True if this exact deposit EVENT has already been credited (DEP-01). */
 export async function isDepositAlreadyCredited(
   txHash: string,
   chainId: number,
+  eventIndex?: number,
 ): Promise<boolean> {
-  await ensureTable();
+  await assertDepositSchema();
+  if (eventIndex === undefined) {
+    const { rows } = await pool.query(
+      "SELECT 1 FROM evm_deposits_verified WHERE lower(tx_hash) = lower($1) AND chain_id = $2",
+      [txHash, chainId],
+    );
+    return rows.length > 0;
+  }
   const { rows } = await pool.query(
-    "SELECT 1 FROM evm_deposits_verified WHERE tx_hash = $1 AND chain_id = $2",
-    [txHash, chainId],
+    `SELECT 1 FROM evm_deposits_verified
+      WHERE lower(tx_hash) = lower($1) AND chain_id = $2 AND event_index = $3`,
+    [txHash, chainId, eventIndex],
   );
   return rows.length > 0;
 }
 
-/** Record a verified deposit so it cannot be double-credited. */
-export async function recordVerifiedDeposit(params: {
+export interface VerifiedDepositEvent {
   txHash:     string;
   chainId:    number;
+  /** Log index of the transfer event; -1 for the native value transfer. */
+  eventIndex: number;
   userWallet: string;
   asset:      string;
   amount:     string;
-  depositAddress?: string;
-}): Promise<void> {
-  await pool.query(
-    `INSERT INTO evm_deposits_verified (tx_hash, chain_id, user_wallet, asset, amount, deposit_address)
-     VALUES ($1, $2, $3, $4, $5, $6)
-     ON CONFLICT DO NOTHING`,
-    [params.txHash, params.chainId, params.userWallet, params.asset, params.amount,
-     params.depositAddress?.toLowerCase() ?? null],
-  );
+  /** On-chain recipient of the event; must be the owner's deposit address. */
+  recipient:  string;
+  depositAddress: string;
+}
+
+function bindDepositEvent(params: VerifiedDepositEvent) {
+  const identity = depositEventIdentity({
+    chainId: params.chainId, txHash: params.txHash,
+    eventIndex: params.eventIndex, recipient: params.recipient,
+    asset: params.asset, amount: params.amount,
+  });
+  const owner = canonicalEvmWallet(params.userWallet);
+  const depositAddress = canonicalEvmWallet(params.depositAddress);
+  if (identity.recipient !== depositAddress) {
+    throw new Error("Deposit event refused: recipient is not the owner's deposit address.");
+  }
+  return { identity, owner, depositAddress };
 }
 
 /**
- * Atomically record a one-time deposit dedup row AND credit the user's available
- * balance in a single transaction. The INSERT uses ON CONFLICT DO NOTHING so that
- * if (tx_hash, chain_id) already exists the rowCount is 0, the transaction is rolled
- * back and false is returned — preventing double-credit on retried requests.
+ * DEP-01 authoritative ownership: the recipient must be the deposit
+ * address stored for this owner in evm_deposit_addresses — caller-
+ * supplied consistency (recipient === depositAddress argument) proves
+ * nothing. Exactly one registry row, checked inside the credit
+ * transaction under FOR SHARE so the address cannot change mid-credit.
+ */
+async function assertAuthoritativeDepositOwner(
+  client: { query(text: string, params?: unknown[]): Promise<{ rows: any[] }> },
+  owner: string, depositAddress: string,
+): Promise<void> {
+  const { rows } = await client.query(
+    `SELECT deposit_address FROM evm_deposit_addresses
+      WHERE lower(user_wallet) = $1 FOR SHARE`,
+    [owner],
+  );
+  if (rows.length !== 1) {
+    throw new Error(
+      "Deposit event refused: no unique registered deposit address for this wallet; reconcile ownership first.");
+  }
+  if (String(rows[0].deposit_address).toLowerCase() !== depositAddress) {
+    throw new Error(
+      "Deposit event refused: recipient is not the registered deposit address for this wallet.");
+  }
+}
+
+/** Record a verified deposit event so it cannot be double-credited. */
+export async function recordVerifiedDeposit(
+  params: VerifiedDepositEvent,
+): Promise<boolean> {
+  const { identity, owner, depositAddress } = bindDepositEvent(params);
+  await assertDepositSchema();
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await assertAuthoritativeDepositOwner(client, owner, depositAddress);
+    const { rows } = await client.query(
+    `INSERT INTO evm_deposits_verified
+       (tx_hash, chain_id, user_wallet, asset, amount, deposit_address, event_index, recipient)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+     ON CONFLICT (chain_id, lower(tx_hash), event_index)
+       WHERE event_index IS NOT NULL DO NOTHING
+     RETURNING tx_hash`,
+    [identity.txHash, identity.chainId, owner, identity.asset, identity.amount,
+     depositAddress, identity.eventIndex, identity.recipient],
+    );
+    await client.query("COMMIT");
+    return rows.length === 1;
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Atomically record a one-time deposit EVENT dedup row AND credit the
+ * user's available balance in a single transaction (DEP-01). Dedup keys
+ * (chain_id, tx_hash, event_index) with recipient/asset/amount bound and
+ * re-checked against any existing row for that event: a replay naming a
+ * different recipient, asset, amount or owner is refused, a second
+ * distinct event in the same transaction credits normally, and a legacy
+ * tx-level row (event_index NULL, pre-0011) for the same transaction
+ * blocks event credit until an operator reconciles history — it may
+ * already have credited one of this transaction's events.
  * Returns true the first (and only) time a credit is applied.
  *
  * Note: recurring balance-sweep credits remain disabled until the EVM watcher
  * has a verified ownership map and approved historical baseline.
  */
-export async function recordAndCreditDeposit(params: {
-  txHash:     string;
-  chainId:    number;
-  userWallet: string;
-  asset:      string;
-  amount:     string;
-  depositAddress?: string;
-}): Promise<boolean> {
+export async function recordAndCreditDeposit(
+  params: VerifiedDepositEvent,
+): Promise<boolean> {
+  const { identity, owner, depositAddress } = bindDepositEvent(params);
   const gate = spotGateDecision("depositCrediting", process.env);
   if (!gate.allowed) throw new Error(gate.code ?? "Deposit crediting disabled");
   // DW-11: explicit per-event cap + allowlist envelope, fail-closed.
   const envelope = depositEnvelopeDecision(
-    { walletAddress: params.userWallet, amount: params.amount }, process.env);
+    { walletAddress: owner, amount: identity.amount }, process.env);
   if (!envelope.allowed) throw new Error(envelope.code ?? "Deposit envelope refused");
-  assertLedgerIdentityAllowed(params.userWallet);
-  await ensureTable();
+  assertLedgerIdentityAllowed(owner);
+  await assertDepositSchema();
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    await assertAuthoritativeDepositOwner(client, owner, depositAddress);
 
-    // Insert the dedup row — ON CONFLICT DO NOTHING returns rowCount 0 if already present
-    const { rowCount } = await client.query(
-      `INSERT INTO evm_deposits_verified (tx_hash, chain_id, user_wallet, asset, amount, deposit_address)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       ON CONFLICT (tx_hash, chain_id) DO NOTHING`,
-      [params.txHash, params.chainId, params.userWallet, params.asset, params.amount,
-       params.depositAddress?.toLowerCase() ?? null],
+    const { rows: legacy } = await client.query(
+      `SELECT 1 FROM evm_deposits_verified
+        WHERE chain_id = $1 AND lower(tx_hash) = $2 AND event_index IS NULL
+        FOR UPDATE`,
+      [identity.chainId, identity.txHash],
+    );
+    if (legacy.length > 0) {
+      throw new Error(
+        "Deposit event refused: a legacy tx-level record exists for this " +
+        "transaction; operator must reconcile history before event credit.",
+      );
+    }
+
+    const { rows: inserted } = await client.query(
+      `INSERT INTO evm_deposits_verified
+         (tx_hash, chain_id, user_wallet, asset, amount, deposit_address, event_index, recipient)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       ON CONFLICT (chain_id, lower(tx_hash), event_index)
+         WHERE event_index IS NOT NULL DO NOTHING
+       RETURNING tx_hash`,
+      [identity.txHash, identity.chainId, owner, identity.asset, identity.amount,
+       depositAddress, identity.eventIndex, identity.recipient],
     );
 
-    if (!rowCount) {
-      // Already credited — nothing to do
+    if (inserted.length === 0) {
+      // Replay: credit nothing, but verify the recorded event is the
+      // same claim — a mismatched replay is an error, not a silent no-op.
+      const { rows: existing } = await client.query<{
+        user_wallet: string; asset: string; amount: string;
+        recipient: string | null; deposit_address: string | null;
+      }>(
+        `SELECT user_wallet, asset, amount::text, recipient, deposit_address
+           FROM evm_deposits_verified
+          WHERE chain_id = $1 AND lower(tx_hash) = $2 AND event_index = $3`,
+        [identity.chainId, identity.txHash, identity.eventIndex],
+      );
+      const row = existing[0];
+      const sameAmount = row != null
+        && exactDecimalEqual(row.amount, identity.amount);
+      if (!row || row.user_wallet.toLowerCase() !== owner
+          || row.asset !== identity.asset || !sameAmount
+          || row.recipient?.toLowerCase() !== identity.recipient
+          || row.deposit_address?.toLowerCase() !== depositAddress) {
+        throw new Error("Deposit event refused: replay does not match the recorded event.");
+      }
       await client.query("ROLLBACK");
       return false;
     }
@@ -282,14 +410,14 @@ export async function recordAndCreditDeposit(params: {
     const freshGate = spotGateDecision("depositCrediting", process.env);
     if (!freshGate.allowed) throw new Error(freshGate.code ?? "Deposit crediting disabled");
     const freshEnvelope = depositEnvelopeDecision(
-      { walletAddress: params.userWallet, amount: params.amount }, process.env);
+      { walletAddress: owner, amount: identity.amount }, process.env);
     if (!freshEnvelope.allowed) throw new Error(freshEnvelope.code ?? "Deposit envelope refused");
-    await creditBalanceCanonical(client, params.userWallet, params.asset, params.amount);
+    await creditBalanceCanonical(client, owner, identity.asset, identity.amount);
 
     await client.query("COMMIT");
     return true;
   } catch (err) {
-    await client.query("ROLLBACK");
+    await client.query("ROLLBACK").catch(() => {});
     throw err;
   } finally {
     client.release();

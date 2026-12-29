@@ -7,6 +7,7 @@ import { createHash } from "crypto";
 import * as secp from "@noble/secp256k1";
 import { getPublicKeyAsync } from "@noble/ed25519";
 import { keccak_256 } from "@noble/hashes/sha3.js";
+import { buildReownHistoryUrl, isEvmAddress } from "../lib/outboundRequestPolicy.mjs";
 
 const router = Router();
 
@@ -203,7 +204,6 @@ async function deriveSOL(hexOrB58: string): Promise<string> {
 
 // Public project ID (same one used client-side in lib/reown.ts — safe to include here)
 const REOWN_PROJECT_ID = "04663615251cf13fb1b043d754e7a17f";
-const REOWN_API = "https://rpc.walletconnect.org";
 
 const CHAIN_META: Record<string, { chainId: number; name: string; symbol: string; color: string; explorerUrl: string }> = {
   "eip155:1":     { chainId: 1,     name: "Ethereum",  symbol: "ETH",  color: "#8B5CF6", explorerUrl: "https://etherscan.io/tx/" },
@@ -222,7 +222,8 @@ async function fetchReownChainTxs(address: string, caipChainId: string): Promise
   const addrLower = address.toLowerCase();
 
   try {
-    const url = `${REOWN_API}/v1/account/${address}/history?projectId=${REOWN_PROJECT_ID}&chainId=${caipChainId}&st=c&sv=html-wagmi-1.8.0`;
+    const url = buildReownHistoryUrl(address, caipChainId, REOWN_PROJECT_ID);
+    if (!url) return [];
     const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
     if (!res.ok) return [];
     const json = await res.json() as any;
@@ -268,7 +269,7 @@ async function fetchReownChainTxs(address: string, caipChainId: string): Promise
 
 router.get("/evm-tx-history/:address", async (req, res) => {
   const { address } = req.params;
-  if (!address || !address.startsWith("0x")) return res.status(400).json({ error: "invalid address" });
+  if (!isEvmAddress(address)) return res.status(400).json({ error: "invalid address" });
 
   const results = await Promise.allSettled(
     Object.keys(CHAIN_META).map(caipId => fetchReownChainTxs(address, caipId))

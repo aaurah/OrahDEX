@@ -211,7 +211,7 @@ export async function applyEvmDeltaCredit(
       await client.query(
         `INSERT INTO evm_deposits_verified (tx_hash, chain_id, user_wallet, asset, amount, deposit_address)
          VALUES ($1, $2, $3, $4, $5, $6)
-         ON CONFLICT (tx_hash, chain_id) DO NOTHING`,
+         ON CONFLICT (tx_hash, chain_id) WHERE event_index IS NULL DO NOTHING`,
         [seededKey, params.chainId, ownerWallet, params.asset, weiToDecimalString(0n), params.address.toLowerCase()],
       );
     }
@@ -220,7 +220,7 @@ export async function applyEvmDeltaCredit(
     const inserted = await client.query(
       `INSERT INTO evm_deposits_verified (tx_hash, chain_id, user_wallet, asset, amount, deposit_address)
        VALUES ($1, $2, $3, $4, $5, $6)
-       ON CONFLICT (tx_hash, chain_id) DO NOTHING
+       ON CONFLICT (tx_hash, chain_id) WHERE event_index IS NULL DO NOTHING
        RETURNING tx_hash`,
       [sweepKey, params.chainId, ownerWallet, params.asset, weiToDecimalString(initialBaselineWei), params.address.toLowerCase()],
     );

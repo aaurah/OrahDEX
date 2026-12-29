@@ -211,7 +211,7 @@ test("DW02 processor rechecks before every broadcast path", () => {
 test("DW03 deposit credit rechecks inside transaction", () => {
   const s = src("lib/depositAddresses.ts");
   assert.ok(s.indexOf("freshGate") > s.indexOf('client.query("BEGIN")'));
-  assert.ok(s.indexOf("freshGate") < s.indexOf("creditBalanceCanonical(client, params.userWallet"));
+  assert.ok(s.indexOf("freshGate") < s.indexOf("creditBalanceCanonical(client, owner"));
 });
 test("DW08 watchers recheck before credit mutation", () => {
   for (const f of ["lib/bsvDepositWatcher.ts", "lib/evmDepositWatcher.ts"]) {

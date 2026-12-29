@@ -6,6 +6,7 @@ import vm from "node:vm";
 import { readFile } from "node:fs/promises";
 import ts from "typescript";
 import * as viem from "viem";
+import { settlementTransitionDecision } from "../src/lib/escrowDwR2.mjs";
 
 const compile = source => ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -27,11 +28,16 @@ function settlementLockDependencies(state = { locked: false, calls: [] }) {
   return {
     calls: state.calls,
     "./escrowRelayerGuard.mjs": { decideNonceAllocation },
+    "./escrowDwR2.mjs": { settlementTransitionDecision },
     "@workspace/db": {
       pool: {
         async query(sql) {
           state.calls.push(sql);
+          if (sql.includes("to_regclass('evm_settlement_submissions')")) {
+            return { rows: [{ table_ok: true, column_count: 7, index_ok: true }] };
+          }
           if (sql.includes("INSERT INTO evm_settlement_submissions")) return { rows: [{ settlement_id: "x" }] };
+          if (sql.includes("UPDATE evm_settlement_submissions")) return { rows: [{ settlement_id: "x", status: "submitted" }] };
           if (sql.includes("evm_settlement_submissions")) return { rows: [] };
           throw new Error(`Unexpected settlement-journal SQL: ${sql}`);
         },

@@ -43,6 +43,9 @@ export const withdrawalAttemptsTable = pgTable("withdrawal_attempts", {
   amount:        numeric("amount", { precision: 36, scale: 18 }).notNull(),
   state:         varchar("state", { length: 32 }).notNull().default("reserved"),
   txid:          varchar("txid", { length: 255 }),
+  // WD-01 (migration 0011): durable worker claim lease on reserved attempts.
+  claimedBy:     text("claimed_by"),
+  claimExpiresAt: timestamp("claim_expires_at", { withTimezone: true }),
   reservedAt:    timestamp("reserved_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt:     timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [

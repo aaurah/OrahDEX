@@ -14,8 +14,7 @@
  */
 
 import { logger } from "./logger.js";
-
-const SX_BASE = "https://api.stealthex.io/api/v2";
+import { buildStealthExUrl, stealthExPathSegment } from "./outboundRequestPolicy.mjs";
 const API_KEY = process.env.STEALTHEX_API_KEY ?? "";
 
 export function isStealthExConfigured(): boolean {
@@ -32,15 +31,8 @@ async function sxRequest(
     return { ok: false, status: 0, data: { error: "STEALTHEX_API_KEY not configured" } };
   }
 
-  const qs = new URLSearchParams({ api_key: API_KEY });
-  if (extraParams) {
-    for (const [k, v] of Object.entries(extraParams)) qs.set(k, String(v));
-  }
-  const url = `${SX_BASE}${path}?${qs.toString()}`;
-
-  // SSRF guard: verify the constructed URL starts with the hardcoded API base.
-  // This prevents path-traversal or injection if `path` were ever tainted.
-  if (!url.startsWith(SX_BASE + "/")) {
+  const url = buildStealthExUrl(path, API_KEY, extraParams);
+  if (!url) {
     return { ok: false, status: 0, data: { error: "Invalid request path" } };
   }
 
@@ -74,7 +66,10 @@ export async function getSxMinAmount(
   to: string,
 ): Promise<number | null> {
   try {
-    const { ok, data } = await sxRequest(`/range/${from.toLowerCase()}/${to.toLowerCase()}`);
+    const fromSegment = stealthExPathSegment(from);
+    const toSegment = stealthExPathSegment(to);
+    if (!fromSegment || !toSegment) return null;
+    const { ok, data } = await sxRequest(`/range/${fromSegment}/${toSegment}`);
     if (!ok || !data || typeof data !== "object") return null;
     const d = data as Record<string, unknown>;
     const min = parseFloat(String(d.min_amount ?? "")) || 0;
@@ -94,9 +89,12 @@ export async function quoteFromSX(
   amount: number,
 ): Promise<SxQuoteResult | null> {
   try {
+    const fromSegment = stealthExPathSegment(from);
+    const toSegment = stealthExPathSegment(to);
+    if (!fromSegment || !toSegment) return null;
     const [minResult, quoteResult] = await Promise.all([
       getSxMinAmount(from, to),
-      sxRequest(`/estimate/${from.toLowerCase()}/${to.toLowerCase()}`, "GET", undefined, {
+      sxRequest(`/estimate/${fromSegment}/${toSegment}`, "GET", undefined, {
         amount,
       }),
     ]);
@@ -178,7 +176,9 @@ export async function getSXExchange(id: string): Promise<{
   status: string;
   txTo:   string | null;
 } | null> {
-  const { ok, data } = await sxRequest(`/exchange/${id}`);
+  const idSegment = stealthExPathSegment(id);
+  if (!idSegment) return null;
+  const { ok, data } = await sxRequest(`/exchange/${idSegment}`);
   if (!ok || !data || typeof data !== "object") return null;
   const d = data as Record<string, unknown>;
   return {

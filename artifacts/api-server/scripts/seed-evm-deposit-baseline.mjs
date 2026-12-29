@@ -135,7 +135,7 @@ export async function seedEvmDepositBaseline({
     const inserted = await client.query(
       `INSERT INTO evm_deposits_verified (tx_hash, chain_id, user_wallet, asset, amount, deposit_address)
        VALUES ($1, $2, $3, $4, $5, $6)
-       ON CONFLICT (tx_hash, chain_id) DO NOTHING
+       ON CONFLICT (tx_hash, chain_id) WHERE event_index IS NULL DO NOTHING
        RETURNING tx_hash`,
       [seed.seededKey, seed.chainId, owners[0].user_wallet, seed.asset, seed.baseline, seed.address],
     );
