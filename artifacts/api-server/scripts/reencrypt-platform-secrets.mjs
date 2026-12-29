@@ -134,7 +134,7 @@ export function tryDecryptPlatformSecretValue(settingKey, value, secret) {
   ]) {
     try {
       const decipher = createDecipheriv(
-        "aes-256-gcm", derived(), Buffer.from(ivText, "base64url"),
+        "aes-256-gcm", derived(), Buffer.from(ivText, "base64url"), { authTagLength: 16 },
       );
       decipher.setAAD(Buffer.from(`${ENVELOPE_PREFIX}:${purpose}:${keyId}`, "utf8"));
       decipher.setAuthTag(Buffer.from(tagText, "base64url"));

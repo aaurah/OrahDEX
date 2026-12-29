@@ -128,7 +128,7 @@ export function decryptServerSecret(
       () => deriveLegacyPurposeKey(key.secret, purpose),
     ]) {
       try {
-        const decipher = createDecipheriv("aes-256-gcm", derived(), iv);
+        const decipher = createDecipheriv("aes-256-gcm", derived(), iv, { authTagLength: 16 });
         decipher.setAAD(aad(purpose, keyId));
         decipher.setAuthTag(tag);
         return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");

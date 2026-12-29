@@ -16,18 +16,29 @@ export function baselineSecurityHeaders() {
 
 /** Shared headers win, but HSTS/CSP/nosniff can never be dropped by config. */
 export function mergeSecurityHeaders(shared) {
-  const merged = { ...baselineSecurityHeaders() };
+  const merged = new Map(Object.entries(baselineSecurityHeaders()));
   if (shared && typeof shared === "object") {
     for (const [name, value] of Object.entries(shared)) {
-      if (typeof value === "string" && value.trim()) merged[name] = value;
+      if (typeof value === "string" && value.trim()) merged.set(name, value);
     }
   }
-  if (!merged["Strict-Transport-Security"]) merged["Strict-Transport-Security"] = HSTS_HEADER;
-  if (!merged["Content-Security-Policy"]) {
-    merged["Content-Security-Policy"] = baselineSecurityHeaders()["Content-Security-Policy"];
+  if (!merged.get("Strict-Transport-Security")) merged.set("Strict-Transport-Security", HSTS_HEADER);
+  if (!merged.get("Content-Security-Policy")) {
+    merged.set("Content-Security-Policy", baselineSecurityHeaders()["Content-Security-Policy"]);
   }
-  merged["X-Content-Type-Options"] = "nosniff";
-  return merged;
+  merged.set("X-Content-Type-Options", "nosniff");
+  return Object.fromEntries(merged);
+}
+
+function isSafeHost(host) {
+  if (typeof host !== "string" || !host || host.length > 253) return false;
+  const [name, port, ...rest] = host.split(":");
+  if (rest.length > 0 || !name) return false;
+  if (port !== undefined && (!/^\d{1,5}$/.test(port) || Number(port) > 65535)) return false;
+  return name.split(".").every((label) =>
+    label.length > 0 && label.length <= 63
+    && [...label].every((ch) => /[A-Za-z0-9-]/.test(ch))
+    && !label.startsWith("-") && !label.endsWith("-"));
 }
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "[::1]", "localhost"]);
@@ -54,8 +65,7 @@ export function httpsEnforcementDecision(input = {}) {
       && LOOPBACK_HOSTS.has(String(remoteAddress ?? ""))) {
     return { action: "allow", probe: true };
   }
-  if ((verb === "GET" || verb === "HEAD")
-      && typeof host === "string" && /^[A-Za-z0-9.-]+(?::\d{1,5})?$/.test(host)) {
+  if ((verb === "GET" || verb === "HEAD") && isSafeHost(host)) {
     return { action: "redirect", location: `https://${host}${String(url).startsWith("/") ? url : "/"}` };
   }
   return { action: "reject", status: 426 };

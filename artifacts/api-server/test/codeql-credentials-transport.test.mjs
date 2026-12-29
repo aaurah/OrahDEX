@@ -19,7 +19,14 @@ import {
   tryDecryptPlatformSecretValue,
 } from "../scripts/reencrypt-platform-secrets.mjs";
 
-const read = (rel) => readFile(new URL(rel, import.meta.url), "utf8");
+const SOURCES = new Map([
+  ["lightning", () => readFile(new URL("../src/lib/lightningClient.ts", import.meta.url), "utf8")],
+  ["bsv", () => readFile(new URL("../src/lib/bsvWalletCrypto.mjs", import.meta.url), "utf8")],
+  ["admin", () => readFile(new URL("../src/routes/admin.ts", import.meta.url), "utf8")],
+  ["index", () => readFile(new URL("../src/routes/index.ts", import.meta.url), "utf8")],
+  ["app", () => readFile(new URL("../src/app.ts", import.meta.url), "utf8")],
+]);
+const read = (key) => SOURCES.get(key)();
 
 test("LND transport refuses unverified TLS and non-HTTPS credential endpoints", () => {
   assert.equal(lndTransportDecision({}).ok, false);
@@ -130,17 +137,17 @@ test("platform-secret re-encryption script matches the HKDF envelope", () => {
 });
 
 test("source guards: no unverified TLS or plain credential hashing remains", async () => {
-  const lightning = await read("../src/lib/lightningClient.ts");
+  const lightning = await read("lightning");
   assert.equal(lightning.includes("rejectUnauthorized: false"), false);
   assert.match(lightning, /rejectUnauthorized: true/);
-  const bsv = await read("../src/lib/bsvWalletCrypto.mjs");
+  const bsv = await read("bsv");
   assert.equal(bsv.includes("keyIdForSecret"), false);
-  for (const rel of ["../src/routes/admin.ts", "../src/routes/index.ts"]) {
+  for (const rel of ["admin", "index"]) {
     const source = await read(rel);
     assert.equal(/createHash\("sha256"\)\.update\((password|suppliedSecret|validPassword|expectedPassword|webhookSecret)\)/.test(source), false, rel);
     assert.match(source, /credentialEquals/);
   }
-  const app = await read("../src/app.ts");
+  const app = await read("app");
   assert.match(app, /httpsEnforcementDecision/);
   assert.match(app, /mergeSecurityHeaders/);
 });
