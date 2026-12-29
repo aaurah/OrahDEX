@@ -92,16 +92,43 @@ export function providerSwapPreflight(env = {}) {
     validation: validationFor(name, env),
   }));
   const byName = Object.fromEntries(entries.map((e) => [e.name, e]));
+  // PS-RV01: readyToEnable means EVERY flip prerequisite is in place —
+  // missing allowlists/keys/kill-release block, not just invalid values.
+  // A present key alone, or an empty env, is never "ready".
+  const blockers = [];
+  const exec = byName.PROVIDER_SWAP_EXECUTION_ENABLED.validation;
+  if (exec === "invalid_fail_closed") blockers.push("PROVIDER_SWAP_EXECUTION_ENABLED:invalid_fail_closed");
+  if (byName.TRADING_KILL_SWITCH.validation !== "valid_released")
+    blockers.push(`TRADING_KILL_SWITCH:${byName.TRADING_KILL_SWITCH.validation}`);
+  for (const name of ["PROVIDER_SWAP_WALLET_ALLOWLIST", "PROVIDER_SWAP_ROUTE_ALLOWLIST"])
+    if (byName[name].validation !== "valid") blockers.push(`${name}:${byName[name].validation}`);
+  for (const name of ["PROVIDER_SWAP_MAX_ORDER_USD", "PROVIDER_SWAP_MAX_DAILY_USD"])
+    if (!["valid", "missing_default_applies"].includes(byName[name].validation))
+      blockers.push(`${name}:${byName[name].validation}`);
+  if (byName.BUILD_COMMIT_SHA.validation !== "valid")
+    blockers.push(`BUILD_COMMIT_SHA:${byName.BUILD_COMMIT_SHA.validation}`);
+  // Every venue named in the route allowlist must have its key name(s)
+  // present; ChangeNOW DB fallback cannot be verified here, so it blocks.
+  const routeRaw = present(env, "PROVIDER_SWAP_ROUTE_ALLOWLIST")
+    ? env.PROVIDER_SWAP_ROUTE_ALLOWLIST : "";
+  const venues = new Set(routeRaw.split(",").map((x) => x.trim().split(":")[0]).filter(Boolean));
+  if (venues.has("simpleswap") && !byName.SIMPLESWAP_API_KEY.present)
+    blockers.push("SIMPLESWAP_API_KEY:missing_for_allowlisted_venue");
+  if (venues.has("changenow") && changeNowKeySource(env) === "db_fallback")
+    blockers.push("CHANGENOW_API_KEY:missing_for_allowlisted_venue_db_fallback_unverified");
+  if (venues.has("changelly")) {
+    if (!byName.CHANGELLY_API_KEY.present)
+      blockers.push("CHANGELLY_API_KEY:missing_for_allowlisted_venue");
+    if (!byName.CHANGELLY_PRIVATE_KEY.present)
+      blockers.push("CHANGELLY_PRIVATE_KEY:missing_for_allowlisted_venue");
+  }
   return {
     entries,
     changeNowKeySource: changeNowKeySource(env),
-    executionEnabled: byName.PROVIDER_SWAP_EXECUTION_ENABLED.validation === "valid_enabled",
+    executionEnabled: exec === "valid_enabled",
     killSwitchHalted: byName.TRADING_KILL_SWITCH.validation !== "valid_released",
-    // Ready only when every execution prerequisite validates; a present
-    // key alone never authorises creation.
-    readyToEnable: entries.every((e) =>
-      !["invalid_fail_closed", "invalid_fail_closed_halted", "invalid_denies_all", "invalid"]
-        .includes(e.validation)),
+    readyToEnable: blockers.length === 0,
+    blockers,
     note: "Names/presence/validation only — no values. Provider-supported route is not execution authorisation.",
   };
 }
@@ -115,18 +142,57 @@ export const PROVIDER_SWAP_JOURNAL_COLUMNS = Object.freeze([
   "provider_error", "owner_wallet", "amount_usd", "created_at", "updated_at",
 ]);
 
-/** Read-only schema diagnostic over an information_schema column list.
- *  Never creates or alters anything; missing table/columns just report. */
-export function providerSwapJournalSchemaDiagnostic(columns) {
-  const found = new Set((Array.isArray(columns) ? columns : [])
-    .map((c) => String(c ?? "").toLowerCase()));
+/** Expected information_schema data_type per journal column (0004/0005/0008). */
+export const PROVIDER_SWAP_JOURNAL_COLUMN_TYPES = Object.freeze({
+  idempotency_key: "text", fingerprint: "text", state: "text", venue: "text",
+  coin_from: "text", network_from: "text", coin_to: "text", network_to: "text",
+  amount: "numeric", estimated_output: "numeric", accepted_output: "numeric",
+  min_received: "numeric", quote_expires_at: "timestamp without time zone",
+  recipient: "text", refund_address: "text", provider_id: "text",
+  deposit_address: "text", deposit_extra_id: "text", provider_error: "text",
+  owner_wallet: "text", amount_usd: "numeric",
+  created_at: "timestamp without time zone",
+  updated_at: "timestamp without time zone",
+});
+
+/** Read-only schema diagnostic over information_schema rows for the
+ *  CURRENT schema. Accepts column-name strings or {column_name, data_type}
+ *  rows; typed rows are type-checked. `indexes` (optional) is a list of
+ *  {indexname, indexdef} — the unique idempotency index must be verified
+ *  before schemaReady when index info is supplied. Never creates/alters. */
+export function providerSwapJournalSchemaDiagnostic(columns, indexes) {
+  const rows = (Array.isArray(columns) ? columns : []).map((c) =>
+    typeof c === "string"
+      ? { name: c.toLowerCase(), type: null }
+      : { name: String(c?.column_name ?? "").toLowerCase(),
+          type: c?.data_type ? String(c.data_type).toLowerCase() : null });
+  const found = new Map(rows.filter((r) => r.name).map((r) => [r.name, r.type]));
   const missingColumns = PROVIDER_SWAP_JOURNAL_COLUMNS.filter((c) => !found.has(c));
+  const typeMismatches = PROVIDER_SWAP_JOURNAL_COLUMNS
+    .filter((c) => found.get(c) && found.get(c) !== PROVIDER_SWAP_JOURNAL_COLUMN_TYPES[c])
+    .map((c) => `${c}:${found.get(c)}!=${PROVIDER_SWAP_JOURNAL_COLUMN_TYPES[c]}`);
+  const typesVerified = PROVIDER_SWAP_JOURNAL_COLUMNS
+    .every((c) => found.get(c) === PROVIDER_SWAP_JOURNAL_COLUMN_TYPES[c]);
+  let indexVerified = null;
+  if (Array.isArray(indexes)) {
+    indexVerified = indexes.some((i) =>
+      /create unique index/i.test(String(i?.indexdef ?? "")) &&
+      /\(\s*"?idempotency_key"?\s*\)/.test(String(i?.indexdef ?? "")));
+  }
   return {
     table: "provider_swap_intents",
+    status: found.size > 0 ? "ok" : "table_missing",
     tablePresent: found.size > 0,
     expectedColumns: [...PROVIDER_SWAP_JOURNAL_COLUMNS],
     missingColumns,
-    schemaReady: found.size > 0 && missingColumns.length === 0,
+    typeMismatches,
+    typesVerified,
+    indexVerified,
+    // PS-RV02: ready requires positive evidence — typed columns matching
+    // AND the unique idempotency index verified. Name-only lists, a
+    // missing table, or an unavailable diagnostic are never "ready".
+    schemaReady: found.size > 0 && missingColumns.length === 0 &&
+      typesVerified && indexVerified === true,
     readOnly: true,
     note: "Diagnostic only — no table is created or modified by this check.",
   };

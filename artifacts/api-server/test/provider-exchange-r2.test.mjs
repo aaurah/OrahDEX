@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import {
   providerSwapPreflight, providerSwapJournalSchemaDiagnostic,
   changeNowKeySource, PROVIDER_SWAP_PREFLIGHT_NAMES,
-  PROVIDER_SWAP_JOURNAL_COLUMNS,
+  PROVIDER_SWAP_JOURNAL_COLUMNS, PROVIDER_SWAP_JOURNAL_COLUMN_TYPES,
 } from "../src/lib/providerSwapPreflight.mjs";
 import {
   createJournalProviderSwapStore, createProviderSwapAdapters,
@@ -138,8 +138,25 @@ test("PS-03 schema diagnostic read-only; concurrent reservation single-winner", 
   assert.equal(missing.schemaReady, false);
   assert.equal(missing.readOnly, true);
   assert.deepEqual(missing.missingColumns, [...PROVIDER_SWAP_JOURNAL_COLUMNS]);
-  const ready = providerSwapJournalSchemaDiagnostic([...PROVIDER_SWAP_JOURNAL_COLUMNS]);
+  // PS-RV02: name-only evidence is never ready; typed + unique index is.
+  const nameOnly = providerSwapJournalSchemaDiagnostic([...PROVIDER_SWAP_JOURNAL_COLUMNS]);
+  assert.equal(nameOnly.schemaReady, false);
+  assert.equal(nameOnly.typesVerified, false);
+  const typedRows = PROVIDER_SWAP_JOURNAL_COLUMNS.map((c) => ({
+    column_name: c, data_type: PROVIDER_SWAP_JOURNAL_COLUMN_TYPES[c] }));
+  const uniq = [{ indexname: "provider_swap_intents_idempotency_idx",
+    indexdef: "CREATE UNIQUE INDEX provider_swap_intents_idempotency_idx ON public.provider_swap_intents USING btree (idempotency_key)" }];
+  const ready = providerSwapJournalSchemaDiagnostic(typedRows, uniq);
   assert.equal(ready.schemaReady, true);
+  assert.equal(ready.typesVerified, true);
+  assert.equal(ready.indexVerified, true);
+  const wrongType = providerSwapJournalSchemaDiagnostic(
+    typedRows.map((r) => r.column_name === "amount" ? { ...r, data_type: "text" } : r), uniq);
+  assert.equal(wrongType.schemaReady, false);
+  assert.ok(wrongType.typeMismatches.some((m) => m.startsWith("amount:")));
+  const noIndex = providerSwapJournalSchemaDiagnostic(typedRows, []);
+  assert.equal(noIndex.schemaReady, false);
+  assert.equal(noIndex.indexVerified, false);
   const partial = providerSwapJournalSchemaDiagnostic(
     PROVIDER_SWAP_JOURNAL_COLUMNS.filter((c) => c !== "accepted_output"));
   assert.deepEqual(partial.missingColumns, ["accepted_output"]);
@@ -216,4 +233,44 @@ test("PS-05/PS-07 pairs wording and deposit disclosure gating anchors", () => {
   assert.ok(le.includes("result.duplicate !== true"));
   assert.ok(le.includes("fundingAllowed ? intent.depositAddress : null"));
   assert.ok(le.includes("fresh_provider_status_required"));
+});
+
+test("PS-RV01 readyToEnable requires every flip prerequisite", () => {
+  assert.equal(providerSwapPreflight({}).readyToEnable, false);
+  assert.equal(providerSwapPreflight({ SIMPLESWAP_API_KEY: "x" }).readyToEnable, false);
+  const full = {
+    PROVIDER_SWAP_EXECUTION_ENABLED: "false", TRADING_KILL_SWITCH: "false",
+    PROVIDER_SWAP_WALLET_ALLOWLIST: EVM,
+    PROVIDER_SWAP_ROUTE_ALLOWLIST: "simpleswap:ETH/ETH>USDT/ERC20",
+    SIMPLESWAP_API_KEY: "x", BUILD_COMMIT_SHA: "61f55deed0232882349102f943d9a52f1d3b103e",
+  };
+  assert.equal(providerSwapPreflight(full).readyToEnable, true);
+  assert.deepEqual(providerSwapPreflight(full).blockers, []);
+  for (const drop of ["TRADING_KILL_SWITCH", "PROVIDER_SWAP_WALLET_ALLOWLIST",
+      "PROVIDER_SWAP_ROUTE_ALLOWLIST", "SIMPLESWAP_API_KEY", "BUILD_COMMIT_SHA"]) {
+    const env = { ...full }; delete env[drop];
+    const out = providerSwapPreflight(env);
+    assert.equal(out.readyToEnable, false, drop);
+    assert.ok(out.blockers.length >= 1, drop);
+  }
+  // Allowlisted ChangeNOW without env key (DB fallback unverified) blocks.
+  const cn = providerSwapPreflight({ ...full,
+    PROVIDER_SWAP_ROUTE_ALLOWLIST: "changenow:ETH/ETH>USDT/ERC20" });
+  assert.equal(cn.readyToEnable, false);
+  assert.ok(cn.blockers.some((b) => b.startsWith("CHANGENOW_API_KEY:")));
+  // Changelly needs both key names.
+  const cl = providerSwapPreflight({ ...full, CHANGELLY_API_KEY: "x",
+    PROVIDER_SWAP_ROUTE_ALLOWLIST: "changelly:ETH/ETH>USDT/ERC20" });
+  assert.equal(cl.readyToEnable, false);
+  assert.ok(cl.blockers.some((b) => b.startsWith("CHANGELLY_PRIVATE_KEY:")));
+});
+
+test("PS-RV02/EX-RV01 admin diagnostic + readiness sequence guards", () => {
+  const admin = read("../src/routes/admin.ts");
+  assert.ok(admin.includes("table_schema = current_schema()"));
+  assert.ok(admin.includes('status: "unavailable"'));
+  assert.ok(admin.includes("journalSchema.schemaReady === true"));
+  const panel = readFileSync(new URL(
+    "../../bsv-dex/src/components/LetsExchangePanel.tsx", import.meta.url), "utf8");
+  assert.ok(panel.includes("mine === seq"));
 });

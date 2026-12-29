@@ -2434,12 +2434,16 @@ export function LetsExchangePanel({
   const [showHistory, setShowHistory] = useState(false);
   useEffect(() => {
     let cancelled = false;
+    // EX-RV01: only the latest revalidation may apply — a slow older
+    // response must never resurrect readiness after a newer check.
+    let seq = 0;
     const revalidate = () => {
+      const mine = ++seq;
       // EX-02: stale readiness never survives returning to the page.
       setExecutionReady(false);
       void checkProviderSwapReadiness((url, init) => fetch(url, init), API)
-        .then(r => { if (!cancelled) setExecutionReady(r.ready); })
-        .catch(() => { if (!cancelled) setExecutionReady(false); });
+        .then(r => { if (!cancelled && mine === seq) setExecutionReady(r.ready); })
+        .catch(() => { if (!cancelled && mine === seq) setExecutionReady(false); });
     };
     revalidate();
     const onVisibility = () => { if (document.visibilityState === "visible") revalidate(); };

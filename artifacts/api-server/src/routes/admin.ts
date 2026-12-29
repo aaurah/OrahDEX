@@ -2914,17 +2914,36 @@ router.get("/provider-swap/preflight", requireAdminToken, async (_req, res) => {
   try {
     const { providerSwapPreflight, providerSwapJournalSchemaDiagnostic } =
       await import("../lib/providerSwapPreflight.mjs");
-    let columns: string[] = [];
+    // PS-RV02: current schema only, typed columns + unique-index evidence;
+    // a DB error reports "unavailable", never a false missing/ready state.
+    let journalSchema: Record<string, unknown>;
     try {
-      const { rows } = await pool.query<{ column_name: string }>(
-        "SELECT column_name FROM information_schema.columns WHERE table_name = 'provider_swap_intents'",
+      const { rows } = await pool.query<{ column_name: string; data_type: string }>(
+        "SELECT column_name, data_type FROM information_schema.columns " +
+        "WHERE table_schema = current_schema() AND table_name = 'provider_swap_intents'",
       );
-      columns = rows.map((r) => r.column_name);
-    } catch { columns = []; }
+      const { rows: indexes } = await pool.query<{ indexname: string; indexdef: string }>(
+        "SELECT indexname, indexdef FROM pg_indexes " +
+        "WHERE schemaname = current_schema() AND tablename = 'provider_swap_intents'",
+      );
+      journalSchema = providerSwapJournalSchemaDiagnostic(rows, indexes);
+    } catch {
+      journalSchema = {
+        table: "provider_swap_intents", status: "unavailable",
+        tablePresent: false, missingColumns: [], typeMismatches: [],
+        typesVerified: false, indexVerified: false, schemaReady: false,
+        readOnly: true,
+        note: "Diagnostic unavailable — schema state unknown, not ready.",
+      };
+    }
+    const preflight = providerSwapPreflight(process.env);
     res.setHeader("Cache-Control", "no-store");
     res.json({
-      preflight: providerSwapPreflight(process.env),
-      journalSchema: providerSwapJournalSchemaDiagnostic(columns),
+      preflight,
+      journalSchema,
+      // Combined flip readiness: env prerequisites AND journal schema.
+      readyToEnable: preflight.readyToEnable === true &&
+        journalSchema.schemaReady === true,
     });
   } catch {
     res.status(500).json({ error: "Provider-swap preflight unavailable" });
