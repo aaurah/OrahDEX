@@ -405,6 +405,7 @@ export function BridgeAggPanel({ walletAddress }: { walletAddress?: string }) {
   const [buildTxError, setBuildTxError] = useState<string | null>(null);
   const [quoteAttempted, setQuoteAttempted] = useState(false);
   const [showQuoteDetails, setShowQuoteDetails] = useState(false);
+  const [providerStatus, setProviderStatus] = useState<{ configured: boolean; reason: string } | null>(null);
 
   // Execute state
   const [executing,      setExecuting]      = useState(false);
@@ -520,7 +521,11 @@ export function BridgeAggPanel({ walletAddress }: { walletAddress?: string }) {
     fromChain?.id ?? null,
   );
   const fromTokenBal = fromToken
-    ? (evmBals.find(t => t.symbol.toUpperCase() === fromToken.symbol.toUpperCase())?.amount ?? 0)
+    ? (evmBals.find(t => fromToken.isNative
+        ? !!t.isNative && (t.chainId === undefined || t.chainId === fromChain?.id)
+        : t.contractAddress?.toLowerCase() === fromToken.address.toLowerCase()
+          && t.decimals === fromToken.decimals
+          && (t.chainId === undefined || t.chainId === fromChain?.id))?.amount ?? 0)
     : 0;
 
   // Load chains on mount
@@ -528,6 +533,7 @@ export function BridgeAggPanel({ walletAddress }: { walletAddress?: string }) {
     fetch(`${API_BASE}/bridge-agg/chains`)
       .then(r => r.json())
       .then(d => {
+        setProviderStatus(d.providerStatus ?? null);
         setChains(d.chains ?? []);
         if (d.chains?.length >= 2) {
           setFromChain(d.chains[0]);
@@ -660,7 +666,11 @@ export function BridgeAggPanel({ walletAddress }: { walletAddress?: string }) {
     setBuiltTx(null);
     setReviewAccepted(false);
     setBuildTxError(null);
+    setShowQuoteDetails(false);
   }, [effectiveWallet]);
+
+  useEffect(() => { setShowQuoteDetails(false); },
+    [amount, fromChain?.id, toChain?.id, fromToken?.address, toToken?.address, selectedQuote?.providerId]);
 
   // Swap chains — tokens are reset by the useEffect that fires on chain change
   function swapChains() {
@@ -684,6 +694,7 @@ export function BridgeAggPanel({ walletAddress }: { walletAddress?: string }) {
       {!BRIDGE_TRANSACTION_EXECUTION_ENABLED && (
         <p className="rounded-xl border border-amber-400/20 bg-amber-500/5 px-3 py-2 text-xs text-amber-200" role="status">
           Bridge quotes are display-only. Building or signing bridge transactions is unavailable.
+          {providerStatus && !providerStatus.configured ? ` ${providerStatus.reason}` : ""}
         </p>
       )}
 

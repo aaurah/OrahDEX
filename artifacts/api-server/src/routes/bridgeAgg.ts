@@ -101,8 +101,28 @@ function fromWei(wei: string, decimals: number): string {
 
 // ── Routes ────────────────────────────────────────────────────────────────────
 
+export function bridgeProviderStatus(env: NodeJS.ProcessEnv = process.env) {
+  // Names/presence only — never the value. Missing key means Socket
+  // quotes are unavailable; there is no bundled/demo fallback key.
+  const configured = Boolean(env.SOCKET_API_KEY?.trim());
+  return {
+    provider: "socket",
+    configured,
+    quoteAvailable: configured,
+    executionAvailable: false,
+    executionStatus: "quote_only",
+    reason: configured
+      ? "Socket bridge quotes are display-only; transaction building and signing are disabled."
+      : "Bridge quotes unavailable: SOCKET_API_KEY is not configured on the server.",
+  };
+}
+
+router.get("/status", (_req: Request, res: Response) => {
+  res.json(bridgeProviderStatus());
+});
+
 router.get("/chains", (_req: Request, res: Response) => {
-  res.json({ chains: BRIDGE_CHAINS });
+  res.json({ chains: BRIDGE_CHAINS, providerStatus: bridgeProviderStatus() });
 });
 
 router.get("/tokens/:chainId", (req: Request, res: Response) => {
@@ -165,6 +185,7 @@ router.post("/quote", async (req: Request, res: Response) => {
     }));
 
     res.json({
+      providerStatus: bridgeProviderStatus(),
       providerError,
       quotes: readable,
       executionStatus: "quote_only",

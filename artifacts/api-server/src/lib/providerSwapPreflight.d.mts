@@ -12,6 +12,10 @@ export function providerSwapPreflight(env?: Record<string, string | undefined>):
   executionEnabled: boolean;
   configurationReady: boolean;
   killSwitchHalted: boolean;
+  envReadyToEnable: boolean;
+  schemaVerified: boolean;
+  flipReady: boolean;
+  readyToEnableScope: string;
   readyToEnable: boolean;
   blockers: string[];
   note: string;

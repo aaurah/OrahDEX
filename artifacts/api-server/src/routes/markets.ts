@@ -212,7 +212,10 @@ router.get("/markets", async (req, res) => {
   } else if (rawCategory === "external") {
     types = ["letsexchange"];
   } else if (rawType) {
-    types = rawType.split(",").map(t => t.trim().toLowerCase()).filter(Boolean);
+    // Bound/allowlist the filter: arbitrary type strings otherwise create
+    // unbounded cache keys and DB predicates for rows that cannot exist.
+    const allowedTypes = new Set(["spot", "futures", "simpleswap", "letsexchange", "catalog"]);
+    types = [...new Set(rawType.split(",").map(t => t.trim().toLowerCase()).filter(t => allowedTypes.has(t)))].slice(0, 5);
   }
 
   // Optional pagination — used by the staged-load on the frontend so the
@@ -229,14 +232,18 @@ router.get("/markets", async (req, res) => {
   // MKT-PERF-01: bounded payload always — default 100, hard max 500.
   // Unbounded pricedOnly shipped 21k rows / 22 MB to phones.
   const { limit, offset } = parseMarketPagination(req.query as Record<string, unknown>);
-  // Optional post-filter by quote asset(s). Applied to the in-memory sorted list
-  // so it never triggers an extra DB query or pollutes the base cache.
+  // Optional quote-asset filter, pushed into the DB predicate and cache
+  // key below so filtered requests never load the full market list.
   const quoteFilter: Set<string> | null = rawQuoteAssets
-    ? new Set(rawQuoteAssets.split(",").map(q => q.trim().toUpperCase()).filter(Boolean))
+    ? new Set(rawQuoteAssets.split(",").map(q => q.trim().toUpperCase())
+        .filter(q => /^[A-Z0-9._-]{1,32}$/.test(q)).slice(0, 16))
     : null;
+  const quoteFilterList = quoteFilter ? [...quoteFilter].sort() : [];
 
-  const baseKey  = types.length ? `filtered:${types.sort().join(",")}` : "all";
-  const cacheKey = baseKey; // we cache the full sorted list once and slice from it
+  const baseKey  = types.length ? `filtered:${[...types].sort().join(",")}` : "all";
+  // MKT-PERF-01B: quote-filtered requests load/cache only that subset
+  // (predicate pushed to DB below), never the full 21k-row list first.
+  const cacheKey = quoteFilterList.length ? `${baseKey}:quote:${quoteFilterList.join(",")}` : baseKey;
 
   const applyFilters = (full: any[]) => {
     const priced = pricedOnly ? full.filter(m => Number(m.lastPrice) > 0) : full;
@@ -272,9 +279,11 @@ router.get("/markets", async (req, res) => {
     // BASE is a network name, not an asset ticker: Base's native asset is ETH.
     // Do not list synthetic spot pairs quoted in BASE as if they were tradeable.
     const invalidBaseQuote = or(ne(marketsTable.type, "spot"), ne(marketsTable.quoteAsset, "BASE"));
-    const conditions = types.length
-      ? and(eq(marketsTable.enabled, true), bigExclude, invalidBaseQuote, inArray(marketsTable.type, types))
-      : and(eq(marketsTable.enabled, true), bigExclude, invalidBaseQuote);
+    const conditions = and(
+      eq(marketsTable.enabled, true), bigExclude, invalidBaseQuote,
+      ...(types.length ? [inArray(marketsTable.type, types)] : []),
+      ...(quoteFilterList.length ? [inArray(marketsTable.quoteAsset, quoteFilterList)] : []),
+    );
 
     const markets = await selectMarketsWhere(conditions);
 

@@ -2933,6 +2933,12 @@ router.get("/provider-swap/preflight", requireAdminToken, async (_req, res) => {
       preflight,
       journalSchema,
       // Combined flip readiness: env prerequisites AND journal schema.
+      // configurationReady here is the combined form; the nested
+      // preflight.configurationReady is env-only (PS-RV01B).
+      configurationReady: preflight.configurationReady === true &&
+        journalSchema.schemaReady === true,
+      flipReady: preflight.readyToEnable === true &&
+        journalSchema.schemaReady === true,
       readyToEnable: preflight.readyToEnable === true &&
         journalSchema.schemaReady === true,
     });

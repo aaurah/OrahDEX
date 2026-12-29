@@ -145,6 +145,14 @@ export function providerSwapPreflight(env = {}) {
     // Neither is execution authorisation.
     configurationReady: blockers.every((b) => b.startsWith("TRADING_KILL_SWITCH:")),
     killSwitchHalted: bn("TRADING_KILL_SWITCH").validation !== "valid_released",
+    // PS-RV01B: this module verifies env names only. It cannot verify the
+    // journal schema, live venue behaviour or operator drills, so its
+    // ready flag is env-scoped and flipReady is always false here. The
+    // admin route combines env + schema evidence for the combined flag.
+    envReadyToEnable: blockers.length === 0,
+    schemaVerified: false,
+    flipReady: false,
+    readyToEnableScope: "env_only",
     readyToEnable: blockers.length === 0,
     blockers,
     note: "Names/presence/validation only — no values. Provider-supported route is not execution authorisation.",

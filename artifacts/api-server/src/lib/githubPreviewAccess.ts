@@ -25,7 +25,7 @@ const previewCors = cors({
   methods: ["GET", "HEAD", "OPTIONS"],
   credentials: false,
   allowedHeaders: ["Content-Type"],
-  exposedHeaders: ["X-Candle-Source"],
+  exposedHeaders: ["X-Candle-Source", "X-Total-Count", "X-Limit", "X-Offset"],
 });
 
 /** Shared GitHub Pages origin: expose only public discovery, never sessions,

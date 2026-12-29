@@ -654,6 +654,7 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, initialFromNetw
 
   useEffect(() => {
     setSelectedVenue(null);
+    setQuoteOnlyNotice(false);
   }, [fromCoin?.symbol, fromCoin?.network, fromCoin?.provider, fromCoin?.tokenAddress, toCoin?.symbol, toCoin?.network, toCoin?.provider, toCoin?.tokenAddress, amount, forceVenue]);
 
   // Live rate fetch using correct API fields
@@ -1154,7 +1155,7 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, initialFromNetw
                     type="button"
                     key={venue}
                     disabled={!canSelect}
-                    onClick={() => setSelectedVenue(quote.venue)}
+                    onClick={() => { setSelectedVenue(quote.venue); setQuoteOnlyNotice(false); }}
                     className={cn(
                       "w-full flex items-center justify-between gap-3 rounded-xl border px-3 py-2 text-left transition-colors",
                       !canSelect && "opacity-45 cursor-not-allowed border-border/30",
