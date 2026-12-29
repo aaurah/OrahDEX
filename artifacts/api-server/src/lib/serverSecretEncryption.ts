@@ -2,6 +2,7 @@ import {
   createCipheriv,
   createDecipheriv,
   createHash,
+  hkdfSync,
   randomBytes,
 } from "node:crypto";
 
@@ -20,11 +21,10 @@ export function loadServerEncryptionKeys(
   const values = [env[currentName], env[nextName]]
     .map(value => value?.trim() ?? "")
     .filter(Boolean);
-  const keys = values.map(secret => ({
-    secret,
-    id: createHash("sha256").update(secret, "utf8").digest("hex").slice(0, 16),
-  }));
-  if (new Set(keys.map(key => key.id)).size !== keys.length) {
+  // Slot IDs only: never derive an identifier from key material (a stored
+  // hash of a human-chosen secret would be offline-guessing material).
+  const keys = values.map((secret, index) => ({ secret, id: `slot-${index}` }));
+  if (new Set(values).size !== values.length) {
     throw new Error("Current and staged encryption keys must be different.");
   }
   return keys;
@@ -39,10 +39,27 @@ export function loadCurrentServerEncryptionKey(
   return loadServerEncryptionKeys(currentName, nextName, env).slice(0, 1);
 }
 
-function derivePurposeKey(secret: string, purpose: string): Buffer {
+function assertKeyLength(secret: string): void {
   if (Buffer.byteLength(secret, "utf8") < 32) {
     throw new Error("Encryption keys must contain at least 32 bytes.");
   }
+}
+
+/** Current derivation: HKDF-SHA256, per-envelope random salt, purpose info. */
+function derivePurposeKey(secret: string, purpose: string, salt: Buffer): Buffer {
+  assertKeyLength(secret);
+  return Buffer.from(hkdfSync(
+    "sha256",
+    Buffer.from(secret, "utf8"),
+    salt,
+    Buffer.from(`orahdex-server-secret-v3\0${purpose}`, "utf8"),
+    32,
+  ));
+}
+
+/** Pre-HKDF derivation, retained only to decrypt existing ora2 envelopes. */
+function deriveLegacyPurposeKey(secret: string, purpose: string): Buffer {
+  assertKeyLength(secret);
   return createHash("sha256")
     .update("orahdex-server-secret-v2\0", "utf8")
     .update(purpose, "utf8")
@@ -66,7 +83,7 @@ export function encryptServerSecret(
   // Random per-envelope ID: the envelope must not expose a hash of the key
   // material (a human-chosen secret would be open to offline guessing).
   const envelopeKeyId = randomBytes(8).toString("hex");
-  const cipher = createCipheriv("aes-256-gcm", derivePurposeKey(current.secret, purpose), iv);
+  const cipher = createCipheriv("aes-256-gcm", derivePurposeKey(current.secret, purpose, Buffer.from(envelopeKeyId, "hex")), iv);
   cipher.setAAD(aad(purpose, envelopeKeyId));
   const encrypted = Buffer.concat([
     cipher.update(plaintext, "utf8"),
@@ -104,17 +121,20 @@ export function decryptServerSecret(
   // The envelope ID is random, so try each configured key. Authenticated
   // decryption fails closed for every key that does not match.
   for (const key of keys) {
-    try {
-      const decipher = createDecipheriv(
-        "aes-256-gcm",
-        derivePurposeKey(key.secret, purpose),
-        iv,
-      );
-      decipher.setAAD(aad(purpose, keyId));
-      decipher.setAuthTag(tag);
-      return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
-    } catch {
-      // Try the next configured key.
+    // HKDF (current) first, then the legacy SHA-256 derivation so envelopes
+    // written before this change stay readable during rotation.
+    for (const derived of [
+      () => derivePurposeKey(key.secret, purpose, Buffer.from(keyId, "hex")),
+      () => deriveLegacyPurposeKey(key.secret, purpose),
+    ]) {
+      try {
+        const decipher = createDecipheriv("aes-256-gcm", derived(), iv, { authTagLength: 16 });
+        decipher.setAAD(aad(purpose, keyId));
+        decipher.setAuthTag(tag);
+        return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
+      } catch {
+        // Try the next derivation / configured key.
+      }
     }
   }
   throw new Error(`Required encryption key for ${purpose} is not configured.`);

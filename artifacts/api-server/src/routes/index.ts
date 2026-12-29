@@ -123,6 +123,7 @@ import {
 } from "../lib/personalApiKeys.js";
 import rateLimit from "express-rate-limit";
 import crypto from "node:crypto";
+import { credentialEquals } from "../lib/credentialCompare.mjs";
 import { fetchPublicJson } from "../lib/safePublicFetch.js";
 import externalDepthRouter from "./externalDepth";
 import leEstimateShimRouter from "./leEstimateShim";
@@ -1145,13 +1146,7 @@ router.post("/webhook/email-inbound", inboundEmailLimiter, async (req, res) => {
       res.status(503).json({ error: "Inbound email webhook is not configured." });
       return;
     }
-    if (
-      typeof suppliedSecret !== "string" ||
-      !crypto.timingSafeEqual(
-        crypto.createHash("sha256").update(suppliedSecret).digest(),
-        crypto.createHash("sha256").update(webhookSecret).digest(),
-      )
-    ) {
+    if (!credentialEquals(suppliedSecret, webhookSecret)) {
       res.status(401).json({ error: "Invalid inbound email webhook authorization." });
       return;
     }

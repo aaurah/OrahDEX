@@ -92,7 +92,7 @@ test("read-only BSV audit reports marker variants, key mismatches, duplicates, a
   assert.equal(report.counts.missingEncryptedKeys, 1);
   assert.equal(report.counts.failedCurrentSecretVerification, 3);
   assert.equal(report.counts.verificationFailureReasons["decrypted key does not match BSV address"], 1);
-  assert.equal(report.counts.verificationFailureReasons["ciphertext key id differs from current secret"], 1);
+  assert.equal(report.counts.verificationFailureReasons["decryption failed with current secret"], 1);
   assert.equal(report.counts.verificationFailureReasons["malformed ciphertext"], 1);
   assert.equal(report.counts.duplicateBsvAddresses, 1);
   assert.equal(report.counts.duplicateEvmOwners, 2);

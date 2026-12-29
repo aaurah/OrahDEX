@@ -1,6 +1,5 @@
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
-import { createHash } from "node:crypto";
 import {
   decryptBsvWalletKey,
   privateKeyMatchesBsvAddress,
@@ -46,11 +45,8 @@ function classifyWalletRow(row, currentSecret) {
       !/^(?:[0-9a-f]{2})+$/i.test(parts[5] ?? "")
     ) return "malformed ciphertext";
 
-    const currentKeyId = createHash("sha256")
-      .update(currentSecret.trim(), "utf8")
-      .digest("hex")
-      .slice(0, 16);
-    if (parts[1].toLowerCase() !== currentKeyId) return "ciphertext key id differs from current secret";
+    // keyId is a random per-envelope ID (not a secret hash); the decryption
+    // check below is the authoritative current-secret verification.
   } else {
     const parts = encryptedKey.split(":");
     if (
