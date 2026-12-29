@@ -682,10 +682,19 @@ test("third-party paymail fetches pin public DNS results and reject redirects/pr
 });
 
 test("email and payment webhooks fail closed without verification secrets", async () => {
-  const [routesSrc, webhookSrc] = await Promise.all([read(routesIndexPath), read(webhookHandlersPath)]);
+  const credentialComparePath = path.join(__dirname, "..", "src", "lib", "credentialCompare.mjs");
+  const [routesSrc, webhookSrc, compareSrc] = await Promise.all([
+    read(routesIndexPath),
+    read(webhookHandlersPath),
+    read(credentialComparePath),
+  ]);
   assert.match(routesSrc, /EMAIL_INBOUND_WEBHOOK_SECRET/);
   assert.match(routesSrc, /if \(!webhookSecret\)/);
-  assert.match(routesSrc, /typeof suppliedSecret !== "string"/);
+  // Supplied secret is compared via the shared constant-time helper, which
+  // itself fails closed on non-string/empty input (no plain hash compare).
+  assert.match(routesSrc, /if \(!credentialEquals\(suppliedSecret, webhookSecret\)\)/);
+  assert.match(compareSrc, /typeof presented !== "string" \|\| typeof expected !== "string"\) return false/);
+  assert.match(compareSrc, /if \(!presented \|\| !expected\) return false/);
   assert.match(webhookSrc, /STRIPE_WEBHOOK_SECRET is required/);
   assert.doesNotMatch(webhookSrc, /NODE_ENV !== "production"[\s\S]{0,160}fulfillOrder/);
 });
