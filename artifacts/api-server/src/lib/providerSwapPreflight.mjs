@@ -30,19 +30,31 @@ export const PROVIDER_SWAP_PREFLIGHT_NAMES = Object.freeze([
  *  key (or "db_fallback"), never the value. */
 export const CHANGENOW_KEY_NAMES = Object.freeze(
   ["CHANGENOW_API_KEY", "CHANGENOW_API", "Changenow_API"]);
+// Scanner triage (9352-9356): env is read through a Map keyed by the
+// fixed name lists above — no dynamic object-index sink, and a hostile
+// env object cannot smuggle prototype keys into the diagnostic.
+const envMap = (env) => new Map(Object.entries(env ?? {}));
+const envGet = (map, name) => {
+  const v = map.get(name);
+  return typeof v === "string" ? v : undefined;
+};
 export function changeNowKeySource(env = {}) {
+  const map = envMap(env);
   for (const name of CHANGENOW_KEY_NAMES) {
-    if (typeof env?.[name] === "string" && env[name].trim()) return name;
+    const v = envGet(map, name);
+    if (v && v.trim()) return name;
   }
   return "db_fallback";
 }
 
-const present = (env, name) =>
-  typeof env?.[name] === "string" && env[name].trim().length > 0;
+const present = (map, name) => {
+  const v = envGet(map, name);
+  return typeof v === "string" && v.trim().length > 0;
+};
 
-function validationFor(name, env) {
-  const raw = env?.[name];
-  const isPresent = present(env, name);
+function validationFor(name, map) {
+  const raw = envGet(map, name);
+  const isPresent = present(map, name);
   switch (name) {
     case "PROVIDER_SWAP_EXECUTION_ENABLED":
       if (!isPresent) return "missing_default_off";
@@ -86,47 +98,49 @@ function validationFor(name, env) {
 
 /** Names-only preflight. Safe to log/return to an authenticated admin. */
 export function providerSwapPreflight(env = {}) {
+  const map = envMap(env);
   const entries = PROVIDER_SWAP_PREFLIGHT_NAMES.map((name) => ({
     name,
-    present: present(env, name),
-    validation: validationFor(name, env),
+    present: present(map, name),
+    validation: validationFor(name, map),
   }));
-  const byName = Object.fromEntries(entries.map((e) => [e.name, e]));
+  const byName = new Map(entries.map((e) => [e.name, e]));
+  const bn = (n) => byName.get(n);
   // PS-RV01: readyToEnable means EVERY flip prerequisite is in place —
   // missing allowlists/keys/kill-release block, not just invalid values.
   // A present key alone, or an empty env, is never "ready".
   const blockers = [];
-  const exec = byName.PROVIDER_SWAP_EXECUTION_ENABLED.validation;
+  const exec = bn("PROVIDER_SWAP_EXECUTION_ENABLED").validation;
   if (exec === "invalid_fail_closed") blockers.push("PROVIDER_SWAP_EXECUTION_ENABLED:invalid_fail_closed");
-  if (byName.TRADING_KILL_SWITCH.validation !== "valid_released")
-    blockers.push(`TRADING_KILL_SWITCH:${byName.TRADING_KILL_SWITCH.validation}`);
+  if (bn("TRADING_KILL_SWITCH").validation !== "valid_released")
+    blockers.push(`TRADING_KILL_SWITCH:${bn("TRADING_KILL_SWITCH").validation}`);
   for (const name of ["PROVIDER_SWAP_WALLET_ALLOWLIST", "PROVIDER_SWAP_ROUTE_ALLOWLIST"])
-    if (byName[name].validation !== "valid") blockers.push(`${name}:${byName[name].validation}`);
+    if (bn(name).validation !== "valid") blockers.push(`${name}:${bn(name).validation}`);
   for (const name of ["PROVIDER_SWAP_MAX_ORDER_USD", "PROVIDER_SWAP_MAX_DAILY_USD"])
-    if (!["valid", "missing_default_applies"].includes(byName[name].validation))
-      blockers.push(`${name}:${byName[name].validation}`);
-  if (byName.BUILD_COMMIT_SHA.validation !== "valid")
-    blockers.push(`BUILD_COMMIT_SHA:${byName.BUILD_COMMIT_SHA.validation}`);
+    if (!["valid", "missing_default_applies"].includes(bn(name).validation))
+      blockers.push(`${name}:${bn(name).validation}`);
+  if (bn("BUILD_COMMIT_SHA").validation !== "valid")
+    blockers.push(`BUILD_COMMIT_SHA:${bn("BUILD_COMMIT_SHA").validation}`);
   // Every venue named in the route allowlist must have its key name(s)
   // present; ChangeNOW DB fallback cannot be verified here, so it blocks.
-  const routeRaw = present(env, "PROVIDER_SWAP_ROUTE_ALLOWLIST")
-    ? env.PROVIDER_SWAP_ROUTE_ALLOWLIST : "";
+  const routeRaw = present(map, "PROVIDER_SWAP_ROUTE_ALLOWLIST")
+    ? envGet(map, "PROVIDER_SWAP_ROUTE_ALLOWLIST") : "";
   const venues = new Set(routeRaw.split(",").map((x) => x.trim().split(":")[0]).filter(Boolean));
-  if (venues.has("simpleswap") && !byName.SIMPLESWAP_API_KEY.present)
+  if (venues.has("simpleswap") && !bn("SIMPLESWAP_API_KEY").present)
     blockers.push("SIMPLESWAP_API_KEY:missing_for_allowlisted_venue");
   if (venues.has("changenow") && changeNowKeySource(env) === "db_fallback")
     blockers.push("CHANGENOW_API_KEY:missing_for_allowlisted_venue_db_fallback_unverified");
   if (venues.has("changelly")) {
-    if (!byName.CHANGELLY_API_KEY.present)
+    if (!bn("CHANGELLY_API_KEY").present)
       blockers.push("CHANGELLY_API_KEY:missing_for_allowlisted_venue");
-    if (!byName.CHANGELLY_PRIVATE_KEY.present)
+    if (!bn("CHANGELLY_PRIVATE_KEY").present)
       blockers.push("CHANGELLY_PRIVATE_KEY:missing_for_allowlisted_venue");
   }
   return {
     entries,
     changeNowKeySource: changeNowKeySource(env),
     executionEnabled: exec === "valid_enabled",
-    killSwitchHalted: byName.TRADING_KILL_SWITCH.validation !== "valid_released",
+    killSwitchHalted: bn("TRADING_KILL_SWITCH").validation !== "valid_released",
     readyToEnable: blockers.length === 0,
     blockers,
     note: "Names/presence/validation only — no values. Provider-supported route is not execution authorisation.",

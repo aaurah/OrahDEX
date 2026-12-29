@@ -36,7 +36,15 @@ const envelope = { valuation: {
   PROVIDER_SWAP_MAX_ORDER_USD: "25", PROVIDER_SWAP_MAX_DAILY_USD: "50",
 } };
 const openGate = { allowed: true };
-const read = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8");
+// Scanner triage (9357): literal paths only, no dynamic file read.
+const READ_FILES = new Map(Object.entries({
+  "../src/lib/changenow.ts": () => readFileSync(new URL("../src/lib/changenow.ts", import.meta.url), "utf8"),
+  "../src/lib/metaRouter.ts": () => readFileSync(new URL("../src/lib/metaRouter.ts", import.meta.url), "utf8"),
+  "../src/routes/admin.ts": () => readFileSync(new URL("../src/routes/admin.ts", import.meta.url), "utf8"),
+  "../src/routes/letsexchange.ts": () => readFileSync(new URL("../src/routes/letsexchange.ts", import.meta.url), "utf8"),
+  "../src/routes/swap.ts": () => readFileSync(new URL("../src/routes/swap.ts", import.meta.url), "utf8"),
+}));
+const read = (rel) => READ_FILES.get(rel)();
 
 function fakeExecutor() {
   const rows = new Map();
