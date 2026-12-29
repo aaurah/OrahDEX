@@ -133,15 +133,15 @@ router.get("/options/contracts", async (req, res) => {
     });
 
     // Build a spot-price cache for each symbol we encounter
-    const spotCache: Record<string, number | null> = {};
+    const spotCache = new Map<string, number | null>();
     for (const c of filtered) {
-      if (!(c.underlyingSymbol in spotCache)) {
-        spotCache[c.underlyingSymbol] = await getSpotPrice(c.underlyingSymbol);
+      if (!spotCache.has(c.underlyingSymbol)) {
+        spotCache.set(c.underlyingSymbol, await getSpotPrice(c.underlyingSymbol));
       }
     }
 
     const result = filtered.map((c) => {
-      const spot = spotCache[c.underlyingSymbol];
+      const spot = spotCache.get(c.underlyingSymbol);
       if (!spot) return formatContract(c);
       const tte = getTimeToExpiry(c.expiry);
       const greeks = blackScholes({
@@ -458,23 +458,23 @@ router.get("/options/positions", async (req, res) => {
 
     // Fetch all contracts for these positions
     const contractIds = [...new Set(positions.map((p) => p.contractId))];
-    const contracts: Record<string, typeof optionsContractsTable.$inferSelect> = {};
+    const contracts = new Map<string, typeof optionsContractsTable.$inferSelect>();
     for (const cid of contractIds) {
       const cidStr = cid as string;
       const [c] = await db.select().from(optionsContractsTable).where(eq(optionsContractsTable.id, cidStr));
-      if (c) contracts[cidStr] = c;
+      if (c) contracts.set(cidStr, c);
     }
 
-    const spotCache: Record<string, number | null> = {};
+    const spotCache = new Map<string, number | null>();
     const result = await Promise.all(
       positions.map(async (pos) => {
-        const contract = contracts[pos.contractId];
+        const contract = contracts.get(pos.contractId);
         if (!contract) return null;
 
-        if (!(contract.underlyingSymbol in spotCache)) {
-          spotCache[contract.underlyingSymbol] = await getSpotPrice(contract.underlyingSymbol);
+        if (!spotCache.has(contract.underlyingSymbol)) {
+          spotCache.set(contract.underlyingSymbol, await getSpotPrice(contract.underlyingSymbol));
         }
-        const spot = spotCache[contract.underlyingSymbol];
+        const spot = spotCache.get(contract.underlyingSymbol);
         const tte  = getTimeToExpiry(contract.expiry);
 
         let currentPremium = pos.currentPremium ? parseFloat(pos.currentPremium) : 0;
@@ -772,17 +772,17 @@ router.get("/options/chain/:symbol", async (req, res) => {
     const spot = await getSpotPrice(symbol);
 
     // Group by expiry
-    const byExpiry: Record<string, {
+    const byExpiry = new Map<string, {
       expiry: string;
       calls: ReturnType<typeof formatContract>[];
       puts:  ReturnType<typeof formatContract>[];
-    }> = {};
+    }>();
 
     for (const c of contracts) {
       const expiryKey = c.expiry.toISOString();
 
-      if (!byExpiry[expiryKey]) {
-        byExpiry[expiryKey] = { expiry: expiryKey, calls: [], puts: [] };
+      if (!byExpiry.has(expiryKey)) {
+        byExpiry.set(expiryKey, { expiry: expiryKey, calls: [], puts: [] });
       }
 
       let greeks: ReturnType<typeof blackScholes> | undefined;
@@ -800,16 +800,16 @@ router.get("/options/chain/:symbol", async (req, res) => {
 
       const formatted = formatContract(c, greeks);
       if (c.optionType === "call") {
-        byExpiry[expiryKey]!.calls.push(formatted);
+        byExpiry.get(expiryKey)!.calls.push(formatted);
       } else {
-        byExpiry[expiryKey]!.puts.push(formatted);
+        byExpiry.get(expiryKey)!.puts.push(formatted);
       }
     }
 
     res.json({
       symbol,
       spotPrice: spot ?? null,
-      expirations: Object.values(byExpiry).sort((a, b) =>
+      expirations: [...byExpiry.values()].sort((a, b) =>
         new Date(a.expiry).getTime() - new Date(b.expiry).getTime(),
       ),
     });
