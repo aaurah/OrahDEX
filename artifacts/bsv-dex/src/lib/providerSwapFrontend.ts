@@ -715,7 +715,4 @@ export function providerSwapErrorMessage(status: number, data: any): string {
 }
 
 export const PROVIDER_SWAP_DISCLOSURE =
-  "Provider swap unavailable: LetsExchange ceased operations on 1 Oct 2026 and is closed, so it is not a live venue. " +
-  "Swap stays gated off until a replacement provider is wired and re-audited. When enabled, a custodial third-party " +
-  "provider receives your deposit at its deposit address, not wallet-to-wallet. A8 is not provider-supported — " +
-  "trade A8/ETH on the Trade tab. Pilot caps $25/order and $50/day, allowlisted wallets only.";
+  "A8/ETH: use the Trade tab. Pilot caps $25/order, $50/day, allowlisted wallets only.";
