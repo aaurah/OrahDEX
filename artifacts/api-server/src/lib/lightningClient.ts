@@ -11,17 +11,23 @@
  * Configuration (environment variables):
  *   LND_REST_URL        - e.g. https://localhost:8080
  *   LND_MACAROON        - hex-encoded admin macaroon for auth
- *   LND_TLS_SKIP_VERIFY - "true" to skip TLS cert verification (for self-signed)
+ *   LND_TLS_CA_CERT     - PEM CA certificate to pin a self-signed LND cert.
+ *                         Verification is always on; LND_TLS_SKIP_VERIFY=true
+ *                         is refused (macaroon must never cross unverified TLS).
  */
 
 import https from "node:https";
 import { logger } from "./logger.js";
+import { lndTransportDecision } from "./transportSecurity.mjs";
 
 // ── Config helpers ─────────────────────────────────────────────────────────────
 
-const LND_REST_URL  = process.env.LND_REST_URL?.replace(/\/$/, "") ?? "";
 const LND_MACAROON  = process.env.LND_MACAROON ?? "";
-const TLS_SKIP = process.env.LND_TLS_SKIP_VERIFY === "true" && process.env.NODE_ENV !== "production";
+const transport = lndTransportDecision(process.env);
+const LND_REST_URL = transport.ok ? transport.baseUrl : "";
+if (!transport.ok && transport.reason !== "not_configured") {
+  logger.warn({ reason: transport.reason }, "lightningClient: LND transport configuration refused");
+}
 
 // ── Public types ───────────────────────────────────────────────────────────────
 
@@ -50,9 +56,11 @@ async function lndFetch(
 ): Promise<{ ok: boolean; status: number; body: unknown }> {
   const { method = "GET", body, timeoutMs = 15_000 } = options;
 
-  const agent = TLS_SKIP
-    ? new https.Agent({ rejectUnauthorized: false })
-    : undefined;
+  if (!transport.ok) throw new Error("LND_TRANSPORT_CONFIG_INVALID");
+  const agent = new https.Agent({
+    rejectUnauthorized: true,
+    ...(transport.caCert ? { ca: transport.caCert } : {}),
+  });
 
   const ctrl    = new AbortController();
   const timer   = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -68,7 +76,7 @@ async function lndFetch(
       signal: ctrl.signal,
       // @ts-ignore — native fetch in Node 18+ accepts `agent` for https
       dispatcher: undefined,
-      ...(agent ? { agent } : {}),
+      ...({ agent } as Record<string, unknown>),
     });
 
     let json: unknown;
@@ -84,7 +92,7 @@ async function lndFetch(
 
 /** Returns true if the required LND env vars are set. */
 export function isLndConfigured(): boolean {
-  return Boolean(LND_REST_URL && LND_MACAROON);
+  return Boolean(transport.ok && LND_REST_URL && LND_MACAROON);
 }
 
 /**

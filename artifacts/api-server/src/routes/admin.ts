@@ -1,6 +1,7 @@
 import { spotGateDecision } from "../lib/spotTradingFlags.mjs";
 import { Router } from "express";
 import crypto from "node:crypto";
+import { credentialEquals } from "../lib/credentialCompare.mjs";
 import { BoundedMap } from "../lib/boundedMap.js";
 import { AdminWalletChallengeStore } from "../lib/adminWalletChallengeStore.js";
 import { db, pool } from "@workspace/db";
@@ -268,10 +269,7 @@ router.post("/auth", async (req, res) => {
   const emailMatch    = typeof email === "string" && email.trim().toLowerCase() === validEmail.trim().toLowerCase();
   // Compare fixed-length digests so timingSafeEqual does not throw when a
   // rejected password has a different byte length.
-  const passwordMatch = typeof password === "string" && password.length > 0 && crypto.timingSafeEqual(
-    crypto.createHash("sha256").update(password).digest(),
-    crypto.createHash("sha256").update(validPassword).digest(),
-  );
+  const passwordMatch = credentialEquals(password, validPassword);
   if (!emailMatch || !passwordMatch) {
     recordAuthFailure(req);
     res.status(401).json({ error: "Invalid email or password." });
@@ -584,10 +582,7 @@ router.post("/auth/revoke-all", requireAdminToken, async (req, res) => {
     return;
   }
   const password = typeof body.password === "string" ? body.password : "";
-  const passwordOk = password.length > 0 && crypto.timingSafeEqual(
-    crypto.createHash("sha256").update(password).digest(),
-    crypto.createHash("sha256").update(expectedPassword).digest(),
-  );
+  const passwordOk = credentialEquals(password, expectedPassword);
   if (!passwordOk) {
     res.status(401).json({ error: "Re-enter the admin password to revoke sessions." });
     return;
@@ -637,11 +632,7 @@ router.put("/wallet-whitelist", requireAdminToken, async (req, res) => {
       totpCode?: string;
     };
     const expectedPassword = process.env.ADMIN_PASSWORD;
-    const passwordOk = typeof password === "string" && !!expectedPassword &&
-      crypto.timingSafeEqual(
-        crypto.createHash("sha256").update(password).digest(),
-        crypto.createHash("sha256").update(expectedPassword).digest(),
-      );
+    const passwordOk = credentialEquals(password, expectedPassword);
     if (!passwordOk) {
       res.status(401).json({ error: "Re-enter the admin password to change wallet sign-in access." });
       return;

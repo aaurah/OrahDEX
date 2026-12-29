@@ -47,8 +47,10 @@ function decryptWithDerivedKey(stored, key) {
   return Buffer.concat([decipher.update(encrypted), decipher.final()]).toString("utf8");
 }
 
-function keyIdForSecret(secret) {
-  return createHash("sha256").update(secret.trim(), "utf8").digest("hex").slice(0, 16);
+function randomKeyId() {
+  // Random per-envelope ID: a hash of the secret in stored ciphertext would
+  // be offline-guessing material for a human-chosen secret.
+  return randomBytes(8).toString("hex");
 }
 
 function deriveVersionedKey(secret, salt) {
@@ -58,7 +60,7 @@ function deriveVersionedKey(secret, salt) {
 }
 
 function encryptVersioned(plaintext, secret) {
-  const keyId = keyIdForSecret(secret);
+  const keyId = randomKeyId();
   const salt = randomBytes(32);
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", deriveVersionedKey(secret, salt), iv);
@@ -79,7 +81,7 @@ function decryptVersioned(stored, secret) {
   if (
     version !== "bsv2" ||
     !keyId || !saltHex || !ivHex || !tagHex || !encryptedHex || extra.length > 0 ||
-    keyId !== keyIdForSecret(secret) ||
+    !/^[0-9a-f]{16}$/i.test(keyId) ||
     !/^[0-9a-f]{64}$/i.test(saltHex) ||
     !/^[0-9a-f]{24}$/i.test(ivHex) ||
     !/^[0-9a-f]{32}$/i.test(tagHex) ||

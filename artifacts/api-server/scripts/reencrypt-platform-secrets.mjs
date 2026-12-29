@@ -16,7 +16,7 @@
  */
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from "node:crypto";
 import { createOperatorPgPool } from "./postgresPool.mjs";
 import {
   readBsvDatabaseIdentity,
@@ -80,10 +80,23 @@ export const PLATFORM_SECRET_ALLOWLIST = [
 
 const ENVELOPE_PREFIX = "ora2";
 
-function derivePurposeKey(secret, purpose) {
+function assertKeyLength(secret) {
   if (Buffer.byteLength(secret, "utf8") < 32) {
     throw new Error("Encryption keys must contain at least 32 bytes.");
   }
+}
+
+// Must match serverSecretEncryption.ts: HKDF writes, legacy SHA-256 decrypt.
+function derivePurposeKey(secret, purpose, salt) {
+  assertKeyLength(secret);
+  return Buffer.from(hkdfSync(
+    "sha256", Buffer.from(secret, "utf8"), salt,
+    Buffer.from(`orahdex-server-secret-v3\0${purpose}`, "utf8"), 32,
+  ));
+}
+
+function deriveLegacyPurposeKey(secret, purpose) {
+  assertKeyLength(secret);
   return createHash("sha256")
     .update("orahdex-server-secret-v2\0", "utf8")
     .update(purpose, "utf8")
@@ -96,7 +109,7 @@ export function encryptPlatformSecretValue(settingKey, plaintext, currentSecret)
   const purpose = `platform-setting:${settingKey}`;
   const iv = randomBytes(12);
   const envelopeKeyId = randomBytes(8).toString("hex");
-  const cipher = createCipheriv("aes-256-gcm", derivePurposeKey(currentSecret, purpose), iv);
+  const cipher = createCipheriv("aes-256-gcm", derivePurposeKey(currentSecret, purpose, Buffer.from(envelopeKeyId, "hex")), iv);
   cipher.setAAD(Buffer.from(`${ENVELOPE_PREFIX}:${purpose}:${envelopeKeyId}`, "utf8"));
   const encrypted = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
   return [
@@ -115,21 +128,25 @@ export function tryDecryptPlatformSecretValue(settingKey, value, secret) {
     version !== ENVELOPE_PREFIX || !keyId || !ivText || !tagText || !encryptedText
     || extra.length > 0 || !/^[0-9a-f]{16}$/.test(keyId)
   ) return null;
-  try {
-    const decipher = createDecipheriv(
-      "aes-256-gcm",
-      derivePurposeKey(secret, purpose),
-      Buffer.from(ivText, "base64url"),
-    );
-    decipher.setAAD(Buffer.from(`${ENVELOPE_PREFIX}:${purpose}:${keyId}`, "utf8"));
-    decipher.setAuthTag(Buffer.from(tagText, "base64url"));
-    return Buffer.concat([
-      decipher.update(Buffer.from(encryptedText, "base64url")),
-      decipher.final(),
-    ]).toString("utf8");
-  } catch {
-    return null;
+  for (const derived of [
+    () => derivePurposeKey(secret, purpose, Buffer.from(keyId, "hex")),
+    () => deriveLegacyPurposeKey(secret, purpose),
+  ]) {
+    try {
+      const decipher = createDecipheriv(
+        "aes-256-gcm", derived(), Buffer.from(ivText, "base64url"),
+      );
+      decipher.setAAD(Buffer.from(`${ENVELOPE_PREFIX}:${purpose}:${keyId}`, "utf8"));
+      decipher.setAuthTag(Buffer.from(tagText, "base64url"));
+      return Buffer.concat([
+        decipher.update(Buffer.from(encryptedText, "base64url")),
+        decipher.final(),
+      ]).toString("utf8");
+    } catch {
+      // Try the legacy derivation.
+    }
   }
+  return null;
 }
 
 /** Status only; never returns or logs secret material. */

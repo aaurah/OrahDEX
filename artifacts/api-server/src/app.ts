@@ -17,6 +17,7 @@ import { docsRouter, rpcRouter } from "./routes/docs.js";
 import quicknodeRouter from "./routes/quicknode.js";
 import { isSlowPost, mergeServerTiming, slowPostLogFields } from "./lib/requestTiming.mjs";
 import { buildIdentity } from "./lib/auditGaps.mjs";
+import { httpsEnforcementDecision, mergeSecurityHeaders } from "./lib/transportSecurity.mjs";
 import { logger } from "./lib/logger";
 import { startPriceUpdater } from "./lib/priceUpdater.js";
 import { startHlWebSocket } from "./lib/hyperliquidWs.js";
@@ -362,8 +363,31 @@ function assertWebhookMiddlewareOrder(order: string[]): void {
 // One hop by default (Replit router). The supervised production entry adds
 // its loopback health proxy in front and sets TRUST_PROXY_HOPS=2 so req.ip
 // (rate limiting) still resolves to the real client, not the proxy.
-const trustProxyHops = Number(process.env.TRUST_PROXY_HOPS ?? "1");
-app.set("trust proxy", Number.isSafeInteger(trustProxyHops) && trustProxyHops >= 0 && trustProxyHops <= 5 ? trustProxyHops : 1);
+const trustProxyHopsRaw = Number(process.env.TRUST_PROXY_HOPS ?? "1");
+const trustProxyHops = Number.isSafeInteger(trustProxyHopsRaw) && trustProxyHopsRaw >= 0 && trustProxyHopsRaw <= 5 ? trustProxyHopsRaw : 1;
+app.set("trust proxy", trustProxyHops);
+
+/* Production HTTPS enforcement: credential-bearing requests must never be
+ * served over plain HTTP. X-Forwarded-Proto is honoured only with declared
+ * trusted proxy hops; loopback health probes stay reachable. */
+app.use((req, res, next) => {
+  const decision = httpsEnforcementDecision({
+    nodeEnv: process.env.NODE_ENV,
+    protocol: (req.socket as { encrypted?: boolean } | undefined)?.encrypted ? "https" : "http",
+    forwardedProto: typeof req.headers["x-forwarded-proto"] === "string" ? req.headers["x-forwarded-proto"] : undefined,
+    trustProxyHops,
+    method: req.method,
+    host: req.headers.host,
+    url: req.originalUrl,
+    remoteAddress: req.socket?.remoteAddress,
+  });
+  if (decision.action === "redirect") { res.redirect(308, decision.location); return; }
+  if (decision.action === "reject") {
+    res.status(decision.status).json({ error: "HTTPS required." });
+    return;
+  }
+  next();
+});
 
 /* Stage timing: Server-Timing app;dur + slow non-GET log (path only, no
  * query/body/headers) so POST latency can be split edge/proxy vs app. */
@@ -400,14 +424,11 @@ try {
   ) as Record<string, string>;
 } catch (err) {
   logger.warn({ err }, "security-headers.json could not be loaded; using baseline headers");
-  sharedSecurityHeaders = {
-    "X-Content-Type-Options": "nosniff",
-    "X-Frame-Options": "DENY",
-    "Referrer-Policy": "strict-origin-when-cross-origin",
-  };
+  sharedSecurityHeaders = {};
 }
+const effectiveSecurityHeaders = mergeSecurityHeaders(sharedSecurityHeaders);
 app.use((_req, res, next) => {
-  for (const [name, value] of Object.entries(sharedSecurityHeaders)) res.setHeader(name, value);
+  for (const [name, value] of Object.entries(effectiveSecurityHeaders)) res.setHeader(name, value);
   next();
 });
 
