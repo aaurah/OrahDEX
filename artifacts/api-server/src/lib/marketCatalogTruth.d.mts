@@ -25,7 +25,7 @@ export function marketPriceProvenance(input?: {
 export function marketReadiness(input?: {
   type?: string | null; pinned?: boolean; enabled?: boolean; virtual?: boolean;
 }): Record<string, unknown> & {
-  catalogListed: boolean; configured: boolean; enabled: boolean;
+  catalogListed: boolean; configured: boolean;
   identityVerified: boolean; providerRouteVerified: boolean;
   providerCandidate: boolean; nativeTrading: boolean;
   externalRouting: boolean; executable: boolean;

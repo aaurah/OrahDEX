@@ -54,8 +54,8 @@ function stableStringify(value) {
   if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
   if (value instanceof Date) return JSON.stringify(value.toISOString());
   if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
-  const keys = Object.keys(value).sort();
-  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(value[k])}`).join(",")}}`;
+  const entries = Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`).join(",")}}`;
 }
 
 /**
@@ -133,7 +133,6 @@ export function marketReadiness({ type = null, pinned = false, enabled = true, v
   return {
     catalogListed: true,
     configured: enabled === true,
-    enabled: enabled === true,
     identityVerified: false,
     providerRouteVerified: false,
     providerCandidate: type === "simpleswap",
