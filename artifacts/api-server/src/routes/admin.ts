@@ -53,7 +53,7 @@ import { processWithdrawal, normalizeWithdrawalAmount, dwMinConfirmations } from
 import { withdrawalEnvelopeDecision } from "../lib/dwPolicy.mjs";
 import {
   lockAndDailyWithdrawalUsage, reserveWithdrawalAttempt,
-  makeBroadcastGuard, markAttemptState, applyProcessResult,
+  executeClaimedWithdrawal,
 } from "../lib/withdrawalAttempts.js";
 import { normalizeLedgerAddress, normalizeLedgerAmount } from "../lib/ledger.js";
 import { requirePrivilegedLedgerPolicy } from "../lib/privilegedLedgerPolicy.mjs";
@@ -129,10 +129,13 @@ function hashPersonalMessage(message: string): Uint8Array {
 
 function recoverEthAddress(message: string, sigHex: string): string {
   const sigStr = sigHex.startsWith("0x") ? sigHex.slice(2) : sigHex;
-  if (sigStr.length !== 130) throw new Error("Invalid signature length");
+  // AUTH-R10: Buffer.from(hex) silently truncates non-hex input; require
+  // exact hex and a canonical recovery id instead of coercing garbage.
+  if (!/^[0-9a-fA-F]{130}$/.test(sigStr)) throw new Error("Invalid signature length");
   const rBytes = Buffer.from(sigStr.slice(0, 64), "hex");
   const sBytes = Buffer.from(sigStr.slice(64, 128), "hex");
   const v = parseInt(sigStr.slice(128, 130), 16);
+  if (v !== 0 && v !== 1 && v !== 27 && v !== 28) throw new Error("Invalid signature recovery id");
   const recovery = v >= 27 ? v - 27 : v;
   const msgHash = hashPersonalMessage(message);
 
@@ -158,7 +161,12 @@ const pendingNonces = new AdminWalletChallengeStore();
 const pendingTotpChallenges = new BoundedMap<string, {
   expiresAt: number;
   session: AdminSessionClaims;
+  /** AUTH-R10: bound to the IP that passed the first factor, with a
+   * per-challenge attempt cap (IP rate limits alone are distributable). */
+  clientIp: string;
+  attempts: number;
 }>(10_000);
+const MAX_TOTP_CHALLENGE_ATTEMPTS = 5;
 setInterval(() => {
   const now = Date.now();
   pendingNonces.sweep(now);
@@ -279,6 +287,8 @@ router.post("/auth", async (req, res) => {
     pendingTotpChallenges.set(challengeId, {
       expiresAt: Date.now() + 5 * 60 * 1000,
       session: { principal: validEmail.trim().toLowerCase(), role: "owner", permissions: ["*"] },
+      clientIp: getClientIp(req),
+      attempts: 0,
     });
     res.setHeader("Cache-Control", "no-store");
     res.json({ success: true, requiresTotp: true, twoFaEnabled: true, challengeId });
@@ -308,7 +318,7 @@ router.post("/auth/totp", async (req, res) => {
     return;
   }
   const challenge = typeof challengeId === "string" ? pendingTotpChallenges.get(challengeId) : undefined;
-  if (!challenge || challenge.expiresAt < Date.now()) {
+  if (!challenge || challenge.expiresAt < Date.now() || challenge.clientIp !== getClientIp(req)) {
     if (challengeId) pendingTotpChallenges.delete(challengeId);
     recordAuthFailure(req);
     res.status(401).json({ error: "Your sign-in challenge expired. Enter your password again." });
@@ -333,6 +343,10 @@ router.post("/auth/totp", async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     res.json({ success: true });
   } else {
+    challenge.attempts += 1;
+    if (challenge.attempts >= MAX_TOTP_CHALLENGE_ATTEMPTS) {
+      pendingTotpChallenges.delete(challengeId!);
+    }
     recordAuthFailure(req);
     res.status(401).json({ error: "Incorrect code. Try again." });
   }
@@ -439,7 +453,7 @@ router.post("/auth/wallet-challenge", (req, res) => {
   const ts      = new Date().toISOString();
   const message = `Sign in to OrahDEX Admin Panel\n\nNonce: ${nonce}\nTimestamp: ${ts}\n\nThis request will not trigger a blockchain transaction.`;
   try {
-    pendingNonces.issue(address, nonce, message, Date.now() + 5 * 60 * 1000);
+    pendingNonces.issue(address, nonce, message, Date.now() + 5 * 60 * 1000, getClientIp(req));
   } catch {
     res.status(429).json({ error: "Too many active sign-in challenges. Use an existing challenge or wait for expiry." });
     return;
@@ -459,7 +473,7 @@ router.post("/auth/wallet", async (req, res) => {
     res.status(400).json({ error: "address and signature are required" });
     return;
   }
-  const candidates = pendingNonces.forWallet(address);
+  const candidates = pendingNonces.forWallet(address, getClientIp(req));
   if (candidates.length === 0) {
     recordAuthFailure(req);
     res.status(401).json({ error: "Challenge expired or not found. Request a new one." });
@@ -520,6 +534,8 @@ router.post("/auth/wallet", async (req, res) => {
     pendingTotpChallenges.set(challengeId, {
       expiresAt: Date.now() + 5 * 60 * 1000,
       session,
+      clientIp: getClientIp(req),
+      attempts: 0,
     });
     res.setHeader("Cache-Control", "no-store");
     res.json({ success: true, requiresTotp: true, twoFaEnabled: true, challengeId, address });
@@ -4186,35 +4202,22 @@ router.post("/retry-pending-withdrawals", requireAdminToken, async (req, res) =>
         claimClient.release();
       }
 
-      try {
-        const result = await processWithdrawal({
-          asset: row.asset, amount: normalizedAmount.amount,
-          network: row.network, recipient: row.recipient,
-          guard: makeBroadcastGuard(pool as any, attemptId!),
-        });
-        // DW-R03: completed only on confirmed server evidence.
-        const applied = await applyProcessResult(pool as any, {
-          id: row.id, attemptId: attemptId!,
-          row: { network: row.network, asset: row.asset, amount: normalizedAmount.amount, recipient: row.recipient },
-          result, minConfirmations: dwMinConfirmations(row.network),
-          completedNote: "Auto-retried by admin; confirmed evidence verified",
-        });
-        if (applied.status === "completed") {
-          succeeded++;
-          results.push({ id: row.id, status: "completed", txid: result.txid });
-        } else {
-          failed++;
-          results.push({ id: row.id, status: applied.status, txid: result.txid, error: applied.note });
-        }
-      } catch (err: any) {
-        await pool.query(
-          `UPDATE withdrawal_requests SET status = 'processing', note = $1
-           WHERE id = $2 AND status = 'processing'`,
-          [`Retry outcome is uncertain; verify the chain before retrying or refunding. ${(err?.message ?? "Retry failed").toString().slice(0, 200)}`, row.id],
-        ).catch(() => {});
-        await markAttemptState(pool as any, attemptId!, "broadcasting").catch(() => {});
+      // WD-01/INT-01: bulk retry goes through the same claim-bound
+      // execution as creation/single-retry/resume — no sibling path may
+      // broadcast an attempt another worker has claimed.
+      const outcome = await executeClaimedWithdrawal(pool as any, {
+        id: row.id, attemptId: attemptId!, walletAddress: row.wallet_address,
+        row: { network: row.network, asset: row.asset, amount: normalizedAmount.amount, recipient: row.recipient },
+        completedNote: "Auto-retried by admin; confirmed evidence verified",
+      }, `admin-bulk-${process.pid}`, {
+        process: processWithdrawal, minConfirmations: dwMinConfirmations,
+      }).catch((err: any) => ({ outcome: "uncertain" as const, status: "processing", txid: undefined, note: String(err?.message ?? err) }));
+      if (outcome.status === "completed") {
+        succeeded++;
+        results.push({ id: row.id, status: "completed", txid: outcome.txid });
+      } else {
         failed++;
-        results.push({ id: row.id, status: "processing", error: "On-chain reconciliation required before retry." });
+        results.push({ id: row.id, status: outcome.status ?? "processing", txid: outcome.txid, error: outcome.note });
       }
     }
 

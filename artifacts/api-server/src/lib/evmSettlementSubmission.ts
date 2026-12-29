@@ -1,5 +1,6 @@
 import { pool } from "@workspace/db";
 import { decideNonceAllocation } from "./escrowRelayerGuard.mjs";
+import { settlementTransitionDecision } from "./escrowDwR2.mjs";
 
 // Serialize nonce preparation through broadcast, not the confirmation wait.
 let tail: Promise<unknown> = Promise.resolve();
@@ -44,22 +45,44 @@ export async function serializedSettlementSubmission<T>(submit: () => Promise<T>
 // Withheld (signed, deliberately not broadcast after a policy/proof abort)
 // blocks until operator reconciliation, so its nonce is never silently
 // reused under a retained orders.txid proof.
+//
+// REL-02: the journal schema is owned by versioned migrations (0007,
+// re-asserted by 0011_escrow_dw_r2). Runtime code NEVER creates it; it
+// verifies the expected table/columns/index exist and fails closed
+// before any relayer operation if the migration has not been applied.
 let journalReady: Promise<void> | null = null;
-export function ensureSettlementSubmissionJournal(): Promise<void> {
-  journalReady ??= pool.query(`
-    CREATE TABLE IF NOT EXISTS evm_settlement_submissions (
-      settlement_id text PRIMARY KEY,
-      tx_hash text NOT NULL UNIQUE,
-      relayer_address text NOT NULL,
-      nonce bigint NOT NULL,
-      status text NOT NULL,
-      created_at timestamptz NOT NULL DEFAULT now(),
-      updated_at timestamptz NOT NULL DEFAULT now()
-    )`).then(() => pool.query(
-      `CREATE INDEX IF NOT EXISTS evm_settlement_submissions_relayer_status_idx
-       ON evm_settlement_submissions (lower(relayer_address), status)`,
-    )).then(() => undefined).catch((error) => { journalReady = null; throw error; });
+export function ensureSettlementSubmissionJournal(
+  database: { query(text: string, params?: unknown[]): Promise<{ rows: any[] }> } = pool as any,
+): Promise<void> {
+  // Cache only the default-pool verification; injected databases (tests)
+  // are verified on every call.
+  if (database !== (pool as any)) return verifySettlementSubmissionJournal(database);
+  journalReady ??= verifySettlementSubmissionJournal(database)
+    .catch((error) => { journalReady = null; throw error; });
   return journalReady;
+}
+
+export async function verifySettlementSubmissionJournal(
+  database: { query(text: string, params?: unknown[]): Promise<{ rows: any[] }> },
+): Promise<void> {
+  const { rows } = await database.query(
+    `SELECT
+       to_regclass('evm_settlement_submissions') IS NOT NULL AS table_ok,
+       (SELECT count(*) FROM information_schema.columns
+         WHERE table_name = 'evm_settlement_submissions'
+           AND column_name IN ('settlement_id','tx_hash','relayer_address',
+                               'nonce','status','created_at','updated_at')) AS column_count,
+       EXISTS (SELECT 1 FROM pg_indexes
+         WHERE tablename = 'evm_settlement_submissions'
+           AND indexname = 'evm_settlement_submissions_relayer_status_idx') AS index_ok`,
+  );
+  const row = rows[0] ?? {};
+  if (!row.table_ok || Number(row.column_count) !== 7 || !row.index_ok) {
+    throw new Error(
+      "Settlement submission journal schema missing or incomplete; " +
+      "apply migrations 0007/0011 before relayer operation (fail closed).",
+    );
+  }
 }
 
 export async function recordSignedSettlement(p: {
@@ -77,14 +100,35 @@ export async function recordSignedSettlement(p: {
   }
 }
 
+/**
+ * REL-01: a status mark must land on exactly the expected row in a
+ * legal predecessor state. Missing rows, duplicate marks and stale /
+ * concurrent transitions are rejected loudly instead of silently
+ * updating zero rows (or overwriting a terminal state). Callers that
+ * swallow this error stay fail-closed: the journal row keeps its
+ * blocking signed_unknown/submitted/withheld state.
+ */
 export async function markSettlementSubmission(
   settlementId: string, status: "submitted" | "withheld" | "confirmed" | "reverted" | "superseded",
+  database: { query(text: string, params?: unknown[]): Promise<{ rows: any[] }> } = pool as any,
 ): Promise<void> {
-  await ensureSettlementSubmissionJournal();
-  await pool.query(
-    "UPDATE evm_settlement_submissions SET status=$2, updated_at=now() WHERE settlement_id=$1",
-    [settlementId.toLowerCase(), status],
+  const decision = settlementTransitionDecision(null, status);
+  if (!decision.allowed) {
+    throw new Error(`Settlement submission transition refused (${decision.code}).`);
+  }
+  await ensureSettlementSubmissionJournal(database);
+  const { rows } = await database.query(
+    `UPDATE evm_settlement_submissions SET status=$2, updated_at=now()
+      WHERE settlement_id=$1 AND status = ANY($3::text[])
+      RETURNING settlement_id, status`,
+    [settlementId.toLowerCase(), status, decision.allowedFrom],
   );
+  if (rows.length !== 1) {
+    throw new Error(
+      `Settlement submission transition to '${status}' did not apply to exactly one ` +
+      "expected row (missing, duplicate, stale or concurrent transition); refusing.",
+    );
+  }
 }
 
 export type SettlementTxFinality =
@@ -124,12 +168,16 @@ export async function assertRelayerNonceClear(p: {
     rows: checked, chainPendingNonce: await p.chainPendingNonce(),
   });
   for (const nonce of decision.clear) {
-    await pool.query(
+    const cleared = await pool.query(
       `UPDATE evm_settlement_submissions SET status=$3, updated_at=now()
        WHERE lower(relayer_address)=lower($1) AND nonce=$2
-         AND status IN ('signed_unknown','submitted','withheld')`,
+         AND status IN ('signed_unknown','submitted','withheld')
+       RETURNING settlement_id`,
       [p.relayerAddress, nonce, decision.clearStates[nonce] ?? "confirmed"],
     );
+    if (cleared.rows.length !== 1) {
+      throw new Error("Settlement journal clear did not apply to exactly one row; refusing nonce allocation.");
+    }
   }
   if (!decision.allowed) throw new Error(decision.reason ?? "Relayer nonce outcome unknown.");
 }

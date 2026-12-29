@@ -10,6 +10,7 @@ import * as spotTradingFlags from "../src/lib/spotTradingFlags.mjs";
 import * as dwPolicy from "../src/lib/dwPolicy.mjs";
 import * as privilegedLedgerPolicy from "../src/lib/privilegedLedgerPolicy.mjs";
 import * as unverifiedMoneyPaths from "../src/lib/unverifiedMoneyPaths.mjs";
+import * as escrowDwR2 from "../src/lib/escrowDwR2.mjs";
 
 const nodeRequire = createRequire(import.meta.url);
 const compile = source => ts.transpileModule(source, {
@@ -45,6 +46,7 @@ async function load(relativePath, dependencies, globals = {}) {
         insertPrivilegedLedgerAudit: async () => { throw new Error("DB_REACHED"); },
       };
       if (name.endsWith("unverifiedMoneyPaths.mjs")) return unverifiedMoneyPaths;
+      if (name.endsWith("escrowDwR2.mjs")) return escrowDwR2;
       if (name.endsWith("canonicalCredit.js")) return {
         creditBalanceCanonical: async () => { throw new Error("DB_REACHED"); },
         ensureBalanceCanonical: async () => { throw new Error("DB_REACHED"); },
@@ -92,8 +94,13 @@ function response() {
 test("financial-action challenges bind a canonical exact action and are single-use", async () => {
   const stored = new Map();
   const pool = {
+    async connect() {
+      return { query: (sql, params) => pool.query(sql, params), release() {} };
+    },
     async query(sql, params = []) {
-      if (sql.startsWith("DELETE FROM platform_settings") && sql.includes("key LIKE")) return { rows: [] };
+      if (["BEGIN", "COMMIT", "ROLLBACK"].includes(sql) || sql.includes("pg_advisory_xact_lock")) return { rows: [] };
+      if (sql.includes("COUNT(*)")) return { rows: [{ count: String(stored.size) }] };
+      if (sql.startsWith("DELETE FROM platform_settings") && sql.includes("starts_with")) return { rows: [] };
       if (sql.startsWith("INSERT INTO platform_settings")) {
         stored.set(params[0], params[1]);
         return { rows: [] };
@@ -361,10 +368,8 @@ test("withdrawal asset/network mismatches fail before signature checks or balanc
     "../lib/withdrawalAttempts.js": {
       lockAndDailyWithdrawalUsage: async () => { throw new Error("unexpected attempt-journal access for rejected asset/network"); },
       reserveWithdrawalAttempt: async () => { throw new Error("unexpected attempt-journal access for rejected asset/network"); },
-      makeBroadcastGuard() { throw new Error("unexpected attempt-journal access for rejected asset/network"); },
-      markAttemptState: async () => { throw new Error("unexpected attempt-journal access for rejected asset/network"); },
+      executeClaimedWithdrawal: async () => { throw new Error("unexpected attempt-journal access for rejected asset/network"); },
       serverReconciliation: async () => { throw new Error("unexpected attempt-journal access for rejected asset/network"); },
-      applyProcessResult: async () => { throw new Error("unexpected attempt-journal access for rejected asset/network"); },
     },
     "../lib/money.js": {
       parseUnits() { throw new Error("unexpected amount parsing for rejected asset/network"); },
@@ -387,6 +392,7 @@ test("withdrawal asset/network mismatches fail before signature checks or balanc
     },
     "../lib/walletRequestAuth.js": { verifyWalletRequestProof() {} },
     "../lib/boundedMap.js": { BoundedMap: class extends Map { constructor(_limit) { super(); } } },
+    "../lib/escrowDwR2.mjs": { WITHDRAWAL_RECORDED_MESSAGE: "Withdrawal request recorded." },
   }, { process: { env: { WITHDRAWALS_ENABLED: "true", TRADING_KILL_SWITCH: "false" } } });
   const res = response();
   await harness.routes.get("POST /withdrawals")({

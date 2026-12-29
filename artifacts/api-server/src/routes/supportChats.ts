@@ -27,6 +27,12 @@ const createChatLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
 });
+const pollLimiter = rateLimit({
+  windowMs: 60_000,
+  limit: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+});
 const customerMessageLimiter = rateLimit({
   windowMs: 60_000,
   limit: 20,
@@ -99,6 +105,7 @@ async function getCustomerConversation(req: Request, res: Response) {
 }
 
 router.post("/support/chats", createChatLimiter, async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   try {
     let sessionInput: SupportWalletSessionInput;
     try {
@@ -120,6 +127,7 @@ router.post("/support/chats", createChatLimiter, async (req, res) => {
 });
 
 router.post("/support/chats/anonymous", createChatLimiter, async (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   try {
     const session = await createConversation("anonymous", "Guest");
     res.status(201).json(session);
@@ -129,7 +137,8 @@ router.post("/support/chats/anonymous", createChatLimiter, async (_req, res) => 
   }
 });
 
-router.get("/support/chats/:id/messages", async (req, res) => {
+router.get("/support/chats/:id/messages", pollLimiter, async (req, res) => {
+  res.setHeader("Cache-Control", "private, no-store");
   try {
     const conversation = await getCustomerConversation(req, res);
     if (!conversation) return;
@@ -153,6 +162,7 @@ router.get("/support/chats/:id/messages", async (req, res) => {
 });
 
 router.post("/support/chats/:id/messages", customerMessageLimiter, async (req, res) => {
+  res.setHeader("Cache-Control", "private, no-store");
   try {
     const conversation = await getCustomerConversation(req, res);
     if (!conversation) return;
@@ -172,6 +182,9 @@ router.post("/support/chats/:id/messages", customerMessageLimiter, async (req, r
 
     const message = await db.transaction(async tx => {
       await tx.execute(sql`SELECT id FROM ${supportChatConversationsTable} WHERE id = ${conversation.id} FOR UPDATE`);
+      const counted = await tx.execute(sql`SELECT count(*)::int AS n FROM ${supportChatMessagesTable} WHERE conversation_id = ${conversation.id}`);
+      const rows: any[] = Array.isArray(counted) ? counted : (counted as any)?.rows ?? [];
+      if (Number(rows[0]?.n ?? 0) >= 1000) throw Object.assign(new Error("Support conversation message limit reached"), { status: 429 });
       const [inserted] = await tx.insert(supportChatMessagesTable).values({
         conversationId: conversation.id,
         senderRole: "customer",
@@ -193,6 +206,7 @@ router.post("/support/chats/:id/messages", customerMessageLimiter, async (req, r
 
     res.status(201).json({ message });
   } catch (err: any) {
+    if (err?.status === 429) { res.status(429).json({ error: err.message }); return; }
     logger.error({ err: err?.message }, "Failed to save customer support message");
     res.status(500).json({ error: "Could not send support message" });
   }

@@ -3,6 +3,10 @@ export interface AdminWalletChallenge {
   nonce: string;
   message: string;
   expiresAt: number;
+  /** AUTH-R10: IP that requested the challenge; verification must come
+   * from the same IP so a phished/relayed signature cannot be redeemed
+   * from the attacker's network. */
+  clientIp?: string;
 }
 
 const DEFAULT_MAX_ENTRIES = 10_000;
@@ -22,7 +26,7 @@ export class AdminWalletChallengeStore {
     this.#maxPerWallet = maxPerWallet;
   }
 
-  issue(walletAddress: string, nonce: string, message: string, expiresAt: number): void {
+  issue(walletAddress: string, nonce: string, message: string, expiresAt: number, clientIp?: string): void {
     this.sweep();
     const wallet = walletAddress.toLowerCase();
     if (!/^0x[0-9a-f]{40}$/.test(wallet) || !nonce || !message || !Number.isFinite(expiresAt)) {
@@ -36,13 +40,15 @@ export class AdminWalletChallengeStore {
     if (this.#entries.size >= this.#maxEntries) {
       throw new Error("Admin wallet challenge capacity is full. Try again after active challenges expire.");
     }
-    this.#entries.set(nonce, { walletAddress: wallet, nonce, message, expiresAt });
+    this.#entries.set(nonce, { walletAddress: wallet, nonce, message, expiresAt, ...(clientIp ? { clientIp } : {}) });
   }
 
-  forWallet(walletAddress: string): Array<[string, AdminWalletChallenge]> {
+  forWallet(walletAddress: string, clientIp?: string): Array<[string, AdminWalletChallenge]> {
     this.sweep();
     const wallet = walletAddress.toLowerCase();
-    return [...this.#entries.entries()].filter(([, entry]) => entry.walletAddress === wallet);
+    return [...this.#entries.entries()].filter(([, entry]) =>
+      entry.walletAddress === wallet &&
+      (entry.clientIp === undefined || entry.clientIp === clientIp));
   }
 
   consume(nonce: string, walletAddress: string): boolean {

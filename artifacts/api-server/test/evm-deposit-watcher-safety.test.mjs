@@ -8,6 +8,7 @@ import * as reservedLedgerIdentity from "../src/lib/reservedLedgerIdentity.mjs";
 import * as moneyPathState from "../src/lib/moneyPathState.mjs";
 import * as spotTradingFlags from "../src/lib/spotTradingFlags.mjs";
 import * as dwPolicy from "../src/lib/dwPolicy.mjs";
+import * as escrowDwR2 from "../src/lib/escrowDwR2.mjs";
 
 const nodeRequire = createRequire(import.meta.url);
 const compile = (source) => ts.transpileModule(source, {
@@ -94,6 +95,7 @@ async function loadDepositAddressHelpers() {
       if (name === "./canonicalCredit.js") return { creditBalanceCanonical: async () => {} };
       if (name === "./spotTradingFlags.mjs") return spotTradingFlags;
       if (name === "./dwPolicy.mjs") return dwPolicy;
+      if (name === "./escrowDwR2.mjs") return escrowDwR2;
       return nodeRequire(name);
     },
   });
@@ -644,7 +646,7 @@ test("a misbound deposit row whose key does not control the address cannot credi
 
  test("direct canonical deposit helper refuses credit before any DB access while crediting is off", async () => {
   const helpers = await loadDepositAddressHelpers();
-  await assert.rejects(helpers.recordAndCreditDeposit({ txHash:"0x" + "a".repeat(64), chainId:1, userWallet:USER_A,asset:"ETH",amount:"1" }), /DEPOSIT_CREDITING_DISABLED/);
+  await assert.rejects(helpers.recordAndCreditDeposit({ txHash:"0x" + "a".repeat(64), chainId:1, eventIndex:-1, userWallet:USER_A,asset:"ETH",amount:"1", recipient:ADDRESS, depositAddress:ADDRESS }), /DEPOSIT_CREDITING_DISABLED/);
 });
 
 test("asset-scoped seed credits only its own asset; different asset legacy key is not reused", async () => {

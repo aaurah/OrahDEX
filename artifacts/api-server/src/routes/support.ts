@@ -2,7 +2,8 @@ import { Router } from "express";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { db } from "@workspace/db";
 import { supportTicketsTable, supportFaqsTable, platformSettingsTable } from "@workspace/db/schema";
-import { eq, desc, asc } from "drizzle-orm";
+import { eq, desc, asc, inArray } from "drizzle-orm";
+import rateLimit from "express-rate-limit";
 import { logger } from "../lib/logger.js";
 import { sendMail } from "../lib/mailer.js";
 import { notifyNewTicket, sendTestNotification } from "../lib/notifier.js";
@@ -52,19 +53,40 @@ function publicTicket<T extends { accessTokenHash?: unknown }>(ticket: T) {
 }
 
 const router = Router();
+const contactLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 5, standardHeaders: true, legacyHeaders: false });
+const ticketReadLimiter = rateLimit({ windowMs: 60_000, limit: 30, standardHeaders: true, legacyHeaders: false });
+const SUPPORT_CATEGORIES = new Set(["general","account","trading","deposit","withdrawal","technical","billing","security","other"]);
+const TICKET_STATUSES = new Set(["open","in_progress","replied","closed"]);
+const TICKET_PRIORITIES = new Set(["low","normal","high","urgent"]);
+function boundedText(v: unknown, max: number): string | null {
+  if (typeof v !== "string") return null;
+  const t = v.trim();
+  return t.length > 0 && t.length <= max ? t : null;
+}
+function singleLine(v: string): string { return v.replace(/[\r\n\u0000-\u001f\u007f]+/g, " ").trim(); }
+function validTicketId(v: string): number | null {
+  if (!/^[1-9]\d{0,14}$/.test(v)) return null;
+  const n = Number(v); return Number.isSafeInteger(n) ? n : null;
+}
 // Defense in depth: admin support routes do not depend on mount order.
 router.use("/admin/support", requireAdminToken);
 
 /* ── PUBLIC: Submit contact form ticket ────────────────────────────────────── */
-router.post("/support/contact", async (req, res) => {
+router.post("/support/contact", contactLimiter, async (req, res) => {
   try {
-    const { name, email, subject, category = "general", message } = req.body ?? {};
-    if (!name?.trim() || !email?.trim() || !subject?.trim() || !message?.trim()) {
-      res.status(400).json({ error: "name, email, subject and message are required" });
+    const body = req.body ?? {};
+    const name = boundedText(body.name, 100);
+    const email = boundedText(body.email, 254);
+    const subjectRaw = boundedText(body.subject, 200);
+    const message = boundedText(body.message, 5000);
+    const category = body.category === undefined ? "general" : body.category;
+    if (!name || !email || !subjectRaw || !message || typeof category !== "string" || !SUPPORT_CATEGORIES.has(category)) {
+      res.status(400).json({ error: "Valid name, email, subject, category and message are required" });
       return;
     }
+    const subject = singleLine(subjectRaw);
     const emailRx = /^[^\s@]+@[^\s@.]+\.[^\s@.]+$/;
-    if (!emailRx.test(email)) {
+    if (!emailRx.test(email) || /[\r\n]/.test(email)) {
       res.status(400).json({ error: "Invalid email address" });
       return;
     }
@@ -72,18 +94,20 @@ router.post("/support/contact", async (req, res) => {
     const accessToken = `st1_${randomBytes(32).toString("base64url")}`;
     const [ticket] = await db.insert(supportTicketsTable).values({
       accessTokenHash: supportTicketTokenHash(accessToken),
-      name: name.trim(),
-      email: email.trim().toLowerCase(),
-      subject: subject.trim(),
+      name: singleLine(name),
+      email: email.toLowerCase(),
+      subject,
       category,
-      message: message.trim(),
+      message,
       status: "open",
       priority: "normal",
     }).returning();
 
-    const settings = await db.select().from(platformSettingsTable);
+    const settings = await db.select().from(platformSettingsTable)
+      .where(inArray(platformSettingsTable.key, ["support_email", "contact_email"]));
     const get = (k: string) => settings.find(r => r.key === k)?.value ?? "";
-    const supportEmail = get("support_email") || get("contact_email") || "support@orahdex.com";
+    const configuredEmail = get("support_email") || get("contact_email");
+    const supportEmail = /^[^\s@\r\n]+@[^\s@.]+\.[^\s@.]+$/.test(configuredEmail) ? configuredEmail : "support@orahdex.com";
 
     try {
       await sendMail({
@@ -128,11 +152,11 @@ router.post("/support/contact", async (req, res) => {
 });
 
 /* ── OWNER: Get a single ticket — requires its capability token ─────────── */
-router.get("/support/tickets/:id", async (req, res) => {
+router.get("/support/tickets/:id", ticketReadLimiter, async (req, res) => {
   res.setHeader("Cache-Control", "private, no-store");
   try {
-    if (!/^[1-9]\d*$/.test(req.params.id)) { res.status(404).json({ error: "Ticket not found" }); return; }
-    const id = parseInt(req.params.id, 10);
+    const id = validTicketId(String(req.params.id));
+    if (id === null) { res.status(404).json({ error: "Ticket not found" }); return; }
     const auth = req.headers.authorization;
     const token = req.headers["x-support-ticket-token"]
       ?? (typeof auth === "string" && auth.startsWith("Bearer ") ? auth.slice(7) : undefined);
@@ -163,8 +187,9 @@ router.get("/support/faqs", async (_req, res) => {
 /* ── ADMIN: Get all tickets ─────────────────────────────────────────────────── */
 router.get("/admin/support/tickets", async (req, res) => {
   try {
+    res.setHeader("Cache-Control", "private, no-store");
     const tickets = await db.select().from(supportTicketsTable)
-      .orderBy(desc(supportTicketsTable.createdAt));
+      .orderBy(desc(supportTicketsTable.createdAt)).limit(200);
     res.json(tickets.map(publicTicket));
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });
@@ -174,8 +199,14 @@ router.get("/admin/support/tickets", async (req, res) => {
 /* ── ADMIN: Update ticket (status, reply) ──────────────────────────────────── */
 router.patch("/admin/support/tickets/:id", async (req, res) => {
   try {
-    const id = parseInt(req.params.id, 10);
+    const id = validTicketId(String(req.params.id));
+    if (id === null) { res.status(404).json({ error: "Ticket not found" }); return; }
     const { status, priority, adminReply } = req.body ?? {};
+    if ((status !== undefined && !TICKET_STATUSES.has(status))
+      || (priority !== undefined && !TICKET_PRIORITIES.has(priority))
+      || (adminReply !== undefined && (typeof adminReply !== "string" || adminReply.length > 5000))) {
+      res.status(400).json({ error: "Invalid status, priority or reply" }); return;
+    }
     const updates: any = { updatedAt: new Date() };
     if (status) updates.status = status;
     if (priority) updates.priority = priority;
@@ -199,7 +230,7 @@ router.patch("/admin/support/tickets/:id", async (req, res) => {
         await sendMail({
           from: supportEmail,
           to: ticket.email,
-          subject: `Re: [Ticket #${ticket.id}] ${ticket.subject}`,
+          subject: singleLine(`Re: [Ticket #${ticket.id}] ${ticket.subject}`),
           text: `Hi ${ticket.name},\n\n${adminReply}\n\nBest regards,\n${siteName} Support Team\n${supportEmail}`,
           html: `<p>Hi ${escapeHtml(ticket.name)},</p><p>${escapeHtml(adminReply).replace(/\n/g, "<br>")}</p><p>Best regards,<br><strong>${escapeHtml(siteName)} Support Team</strong></p>`,
         });
@@ -217,7 +248,8 @@ router.patch("/admin/support/tickets/:id", async (req, res) => {
 /* ── ADMIN: Delete ticket ───────────────────────────────────────────────────── */
 router.delete("/admin/support/tickets/:id", async (req, res) => {
   try {
-    const id = parseInt(req.params.id, 10);
+    const id = validTicketId(String(req.params.id));
+    if (id === null) { res.status(404).json({ error: "Ticket not found" }); return; }
     await db.delete(supportTicketsTable).where(eq(supportTicketsTable.id, id));
     res.json({ success: true });
   } catch (err: any) {
@@ -239,14 +271,18 @@ router.get("/admin/support/faqs", async (_req, res) => {
 /* ── ADMIN: Create FAQ ──────────────────────────────────────────────────────── */
 router.post("/admin/support/faqs", async (req, res) => {
   try {
-    const { question, answer, category = "general", isPublished = true } = req.body ?? {};
-    if (!question?.trim() || !answer?.trim()) {
+    const body = req.body ?? {};
+    const question = boundedText(body.question, 500);
+    const answer = boundedText(body.answer, 5000);
+    const category = body.category === undefined ? "general" : body.category;
+    const isPublished = body.isPublished === undefined ? true : body.isPublished;
+    if (!question || !answer || typeof category !== "string" || category.length > 64 || typeof isPublished !== "boolean") {
       res.status(400).json({ error: "question and answer are required" });
       return;
     }
     const [faq] = await db.insert(supportFaqsTable).values({
-      question: question.trim(),
-      answer: answer.trim(),
+      question,
+      answer,
       category,
       isPublished,
     }).returning();
@@ -259,8 +295,15 @@ router.post("/admin/support/faqs", async (req, res) => {
 /* ── ADMIN: Update FAQ ──────────────────────────────────────────────────────── */
 router.put("/admin/support/faqs/:id", async (req, res) => {
   try {
-    const id = parseInt(req.params.id, 10);
+    const id = validTicketId(String(req.params.id));
+    if (id === null) { res.status(404).json({ error: "FAQ not found" }); return; }
     const { question, answer, category, isPublished } = req.body ?? {};
+    if ((question !== undefined && !boundedText(question, 500))
+      || (answer !== undefined && !boundedText(answer, 5000))
+      || (category !== undefined && (typeof category !== "string" || category.length > 64))
+      || (isPublished !== undefined && typeof isPublished !== "boolean")) {
+      res.status(400).json({ error: "Invalid FAQ fields" }); return;
+    }
     const updates: any = { updatedAt: new Date() };
     if (question !== undefined) updates.question = question;
     if (answer !== undefined) updates.answer = answer;
@@ -277,7 +320,8 @@ router.put("/admin/support/faqs/:id", async (req, res) => {
 /* ── ADMIN: Delete FAQ ──────────────────────────────────────────────────────── */
 router.delete("/admin/support/faqs/:id", async (req, res) => {
   try {
-    const id = parseInt(req.params.id, 10);
+    const id = validTicketId(String(req.params.id));
+    if (id === null) { res.status(404).json({ error: "FAQ not found" }); return; }
     await db.delete(supportFaqsTable).where(eq(supportFaqsTable.id, id));
     res.json({ success: true });
   } catch (err: any) {
@@ -335,6 +379,17 @@ router.post("/admin/support/settings", requireAdminToken, async (req, res) => {
     ];
     for (const key of allowed) {
       if (body[key] !== undefined) {
+        if (typeof body[key] !== "string" || body[key].length > 2048) {
+          res.status(400).json({ error: `Invalid value for ${key}` }); return;
+        }
+        if ((key === "support_telegram_url" || key === "support_discord_url") && body[key].trim()) {
+          let ok = false;
+          try { const u = new URL(body[key].trim()); ok = u.protocol === "https:" && !u.username && !u.password; } catch { ok = false; }
+          if (!ok) { res.status(400).json({ error: `${key} must be an https URL` }); return; }
+        }
+        if (key.startsWith("support_email") && body[key].trim() && !/^[^\s@\r\n]+@[^\s@.]+\.[^\s@.]+$/.test(body[key].trim())) {
+          res.status(400).json({ error: `${key} must be a valid email` }); return;
+        }
         if (SUPPORT_SECRET_KEYS.has(key) && String(body[key]).trim().length === 0) continue;
         const value = SUPPORT_SECRET_KEYS.has(key)
           ? encryptPlatformSecret(key, String(body[key]).trim())

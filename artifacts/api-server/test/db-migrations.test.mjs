@@ -23,6 +23,7 @@ test("DB-01: journal exactly matches SQL files on disk", async () => {
     "0008_provider_swap_accepted_output",
     "0009_dw_residual_journals",
     "0010_market_price_provenance",
+    "0011_escrow_dw_r2",
   ]);
 });
 

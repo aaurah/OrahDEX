@@ -15,6 +15,7 @@ function createProof({ challenge = CHALLENGE, flags = 0x05, origin = ORIGIN, sig
     type: "webauthn.get",
     challenge,
     origin,
+    crossOrigin: false,
   }));
   const authenticatorData = Buffer.concat([
     createHash("sha256").update(RP_ID).digest(),
@@ -101,6 +102,7 @@ function createRsaProof(modulusLength) {
     type: "webauthn.get",
     challenge: CHALLENGE,
     origin: ORIGIN,
+    crossOrigin: false,
   }));
   const authenticatorData = Buffer.concat([
     createHash("sha256").update(RP_ID).digest(),

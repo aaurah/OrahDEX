@@ -56,6 +56,8 @@ import { startErrorWatcher } from "./lib/errorWatcher.js";
 import { pool } from "@workspace/db";
 import { BoundedMap } from "./lib/boundedMap.js";
 import { startSettlementRecovery } from "./lib/evmSettlementRecovery.js";
+import { resumeReservedWithdrawals } from "./lib/withdrawalAttempts.js";
+import { processWithdrawal, dwMinConfirmations } from "./lib/withdrawalProcessor.js";
 import { discoverConfirmedSettlements } from "./lib/evmSettlementDiscovery.js";
 import { invalidateMarketOrderCaches } from "./routes/markets.js";
 import { getAllowedOrigins, STANDARD_CORS_ALLOWED_HEADERS } from "./lib/corsOrigins.js";
@@ -891,6 +893,21 @@ startErrorWatcher();
 if (process.env.NODE_ENV === "production") {
   startSettlementRecovery(logger, invalidateMarketOrderCaches,
     () => discoverConfirmedSettlements(invalidateMarketOrderCaches));
+  // WD-01: durable withdrawal resume. No-ops while withdrawals are
+  // gated off; when enabled, reserved (never-transmitted) attempts left
+  // by a restart are claimed and processed, broadcasting/broadcast
+  // attempts are left for on-chain reconciliation, never rebroadcast.
+  {
+    const workerId = `resume-${process.pid}`;
+    const tick = () => void resumeReservedWithdrawals(pool as any, workerId, {
+      process: processWithdrawal, minConfirmations: dwMinConfirmations,
+    }).then((r) => {
+      if (r.resumed || r.unresolved) logger.info(r, "withdrawal resume tick");
+    }).catch((err: Error) => logger.warn(
+      { reason: String(err?.message).slice(0, 250) }, "withdrawal resume unavailable"));
+    setInterval(tick, 60_000).unref();
+    setTimeout(tick, 20_000).unref();
+  }
 }
 
 // ── Process-level crash guards ────────────────────────────────────────────────

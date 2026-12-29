@@ -9,7 +9,7 @@ import {
 } from "../src/lib/passkeyChallengeBinding.ts";
 
 const backup = {
-  credentialId: "credential-1",
+  credentialId: "credential-id-0001",
   encryptedKey: "prf2:encrypted",
   iv: "iv-1",
   address: "0x1111111111111111111111111111111111111111",
@@ -34,7 +34,7 @@ test("a purpose-bound challenge accepts only its exact operation and payload", (
 
 test("challenge payloads reject unsupported fields and malformed transfer key data", () => {
   assert.throws(
-    () => passkeyChallengePayloadHash("restore", { credentialId: "credential-1", address: "unexpected" }),
+    () => passkeyChallengePayloadHash("restore", { credentialId: "credential-id-0001", address: "unexpected" }),
     /unsupported fields/,
   );
   assert.throws(
@@ -75,8 +75,8 @@ test("transfer request parsing validates bounded request shape before authorizat
     algorithm: -7,
     challengeId: "challenge-1",
     assertion: {
-      id: "credential-1",
-      rawId: "credential-1",
+      id: "credential-id-0001",
+      rawId: "credential-id-0001",
       clientDataJSON: "client-data",
       authenticatorData: "authenticator-data",
       signature: "signature",

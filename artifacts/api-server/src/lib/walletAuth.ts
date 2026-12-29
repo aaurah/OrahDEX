@@ -44,6 +44,30 @@ function timingSafeStringEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
 }
 
+/**
+ * WAL05: every value interpolated into a signing prompt must be a
+ * single bounded line. A newline/control character in an amount,
+ * recipient, pool or target would let a crafted challenge display
+ * fake authorization lines above the real ones.
+ */
+export function assertChallengeField(value: unknown, field: string, maxLength = 256): string {
+  if (
+    typeof value !== "string" || value.length === 0 || value.length > maxLength ||
+    /[\u0000-\u001f\u007f]/.test(value)
+  ) {
+    throw new Error(`Wallet challenge ${field} is invalid.`);
+  }
+  return value;
+}
+
+function assertChallengeFields(fields: Record<string, unknown>): void {
+  for (const [field, value] of Object.entries(fields)) {
+    if (value !== undefined && value !== null && value !== "") {
+      assertChallengeField(String(value), field);
+    }
+  }
+}
+
 // ── EVM personal_sign recovery ────────────────────────────────────────────────
 
 function hashPersonalMessage(message: string): Uint8Array {
@@ -52,13 +76,27 @@ function hashPersonalMessage(message: string): Uint8Array {
   return keccak_256(buf);
 }
 
+const SECP256K1_N = BigInt("0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141");
+
 export function recoverEthAddress(message: string, sigHex: string): string {
+  if (typeof sigHex !== "string") throw new Error("Invalid signature length");
   const sigStr = sigHex.startsWith("0x") ? sigHex.slice(2) : sigHex;
-  if (sigStr.length !== 130) throw new Error("Invalid signature length");
+  // WAL01: Buffer.from(hex) silently truncates non-hex input, arbitrary
+  // v values alias recovery ids, and high-s signatures are malleable
+  // duplicates of the same authorization.
+  if (!/^[0-9a-fA-F]{130}$/.test(sigStr)) throw new Error("Invalid signature length");
 
   const rBytes = Buffer.from(sigStr.slice(0, 64), "hex");
   const sBytes = Buffer.from(sigStr.slice(64, 128), "hex");
+  const r = BigInt("0x" + sigStr.slice(0, 64));
+  const sigS = BigInt("0x" + sigStr.slice(64, 128));
+  if (r === 0n || r >= SECP256K1_N || sigS === 0n || sigS > SECP256K1_N / 2n) {
+    throw new Error("Invalid signature scalar");
+  }
   const v      = parseInt(sigStr.slice(128, 130), 16);
+  if (v !== 0 && v !== 1 && v !== 27 && v !== 28) {
+    throw new Error("Invalid signature recovery id");
+  }
   const recovery = v >= 27 ? v - 27 : v;
 
   const msgHash = hashPersonalMessage(message);
@@ -122,6 +160,7 @@ export interface WithdrawChallengeFields {
 }
 
 function normalizeWithdrawFields(fields: WithdrawChallengeFields): WithdrawChallengeFields {
+  assertChallengeFields({ ...fields });
   const account = String(fields.account ?? "").trim();
   return {
     account:   /^0x[0-9a-fA-F]{40}$/.test(account) ? account.toLowerCase() : account,
@@ -141,6 +180,8 @@ export function buildWithdrawChallengeMessage(
   timestamp: string,
 ): string {
   const f = normalizeWithdrawFields(fields);
+  assertChallengeField(walletAddress, "walletAddress");
+  assertChallengeField(title, "title", 64);
   return (
     `Authorize OrahDEX ${title}\n\n` +
     `Account: ${f.account}\n` +
@@ -291,6 +332,7 @@ export function issueBsvDepositChallenge(
   bsvSignerAddress: string,
   txHash: string,
 ): { nonce: string; message: string } {
+  assertChallengeFields({ creditWalletAddress, bsvSignerAddress, txHash });
   const nonce = crypto.randomBytes(16).toString("hex");
   const key = `bsv-deposit:${creditWalletAddress.toLowerCase()}:${txHash.toLowerCase()}`;
   const message =
@@ -341,16 +383,33 @@ export function verifyBsvMessageSignature(
   signatureBase64: string,
 ): void {
   const msgHash = hashBitcoinMessage(message);
+  // WAL02: canonical base64 only (Buffer tolerates whitespace, missing
+  // padding and ignored characters), and the header byte must be in
+  // the compact-signature range instead of aliasing via & 0x03.
+  if (
+    typeof signatureBase64 !== "string" ||
+    !/^[A-Za-z0-9+/]{87}=$/.test(signatureBase64)
+  ) {
+    throw new Error("Invalid BSV signature format (expected 65-byte base64)");
+  }
   const sigBuf  = Buffer.from(signatureBase64, "base64");
-  if (sigBuf.length !== 65) {
+  if (sigBuf.length !== 65 || sigBuf.toString("base64") !== signatureBase64) {
     throw new Error("Invalid BSV signature format (expected 65-byte base64)");
   }
 
   const headerByte = sigBuf[0];
   // Bitcoin compact sig: header byte encodes recovery + compression flag.
   // Header range: 27–30 (uncompressed), 31–34 (compressed).
+  if (headerByte < 27 || headerByte > 34) {
+    throw new Error("Invalid BSV signature header");
+  }
   const isCompressed = headerByte >= 31;
-  const recovery     = (headerByte - (isCompressed ? 31 : 27)) & 0x03;
+  const recovery     = headerByte - (isCompressed ? 31 : 27);
+  const sigR = BigInt("0x" + sigBuf.subarray(1, 33).toString("hex"));
+  const sigS = BigInt("0x" + sigBuf.subarray(33, 65).toString("hex"));
+  if (sigR === 0n || sigR >= SECP256K1_N || sigS === 0n || sigS > SECP256K1_N / 2n) {
+    throw new Error("Invalid BSV signature scalar");
+  }
 
   const rBytes = sigBuf.subarray(1, 33);
   const sBytes = sigBuf.subarray(33, 65);
@@ -488,12 +547,27 @@ export function verifySolanaSignature(
     throw new Error("Invalid Solana public key length (expected 32 bytes)");
   }
 
-  // Accept both hex and base64 encoding
+  // WAL03: canonical hex or canonical base64 only; small-order public
+  // keys are rejected because Ed25519 verification against them can be
+  // forged without the private key under cofactored equations.
+  try {
+    if (ed.Point.fromHex(pubKeyBytes).isSmallOrder()) {
+      throw new Error("Invalid Solana public key");
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message === "Invalid Solana public key") throw err;
+    throw new Error("Invalid Solana public key");
+  }
   let sigBytes: Uint8Array;
   if (/^[0-9a-fA-F]{128}$/.test(signatureHexOrBase64)) {
     sigBytes = Buffer.from(signatureHexOrBase64, "hex");
-  } else {
+  } else if (/^[A-Za-z0-9+/]{86}==$/.test(signatureHexOrBase64)) {
     sigBytes = Buffer.from(signatureHexOrBase64, "base64");
+    if (Buffer.from(sigBytes).toString("base64") !== signatureHexOrBase64) {
+      throw new Error("Invalid Solana signature length (expected 64 bytes)");
+    }
+  } else {
+    throw new Error("Invalid Solana signature length (expected 64 bytes)");
   }
   if (sigBytes.length !== 64) {
     throw new Error("Invalid Solana signature length (expected 64 bytes)");
@@ -520,7 +594,10 @@ export function verifyWalletMessageSignature(
     verifyEvmSignature(walletAddress, message, signature);
     return;
   }
-  if (BSV_NET.addressRegex.test(walletAddress)) {
+  // WAL04: a Solana base58 key can match the BSV address shape. Only
+  // dispatch to BSV when the base58check checksum and version actually
+  // validate; otherwise fall through to Solana verification.
+  if (BSV_NET.addressRegex.test(walletAddress) && isValidBsvBase58Check(walletAddress)) {
     verifyBsvMessageSignature(walletAddress, message, signature);
     return;
   }
@@ -529,6 +606,21 @@ export function verifyWalletMessageSignature(
     return;
   }
   throw new Error("Unsupported wallet address for signed access.");
+}
+
+export function isValidBsvBase58Check(address: string): boolean {
+  try {
+    const decoded = base58Decode(address);
+    if (decoded.length !== 25 || decoded[0] !== BSV_NET.p2pkhVersion) return false;
+    const payload = decoded.subarray(0, 21);
+    const checksum = crypto.createHash("sha256")
+      .update(crypto.createHash("sha256").update(payload).digest())
+      .digest()
+      .subarray(0, 4);
+    return crypto.timingSafeEqual(decoded.subarray(21), checksum);
+  } catch {
+    return false;
+  }
 }
 
 function base58Decode(str: string): Buffer {
@@ -540,6 +632,9 @@ function base58Decode(str: string): Buffer {
   }
   let leadingZeros = 0;
   for (const c of str) { if (c === "1") leadingZeros++; else break; }
+  // WAL03: "111...1" is leading zero bytes only; the old code appended
+  // an extra 0x00 for n === 0 and rejected valid leading-zero keys.
+  if (n === 0n) return Buffer.alloc(leadingZeros);
   const hex = n.toString(16);
   const buf = Buffer.from(hex.length % 2 ? "0" + hex : hex, "hex");
   return Buffer.concat([Buffer.alloc(leadingZeros), buf]);
@@ -579,6 +674,7 @@ export function issueExchangeChallenge(params: {
   assetOut:      string;
   amountIn:      string;
 }): { nonce: string; message: string } {
+  assertChallengeFields({ ...params });
   const nonce   = crypto.randomBytes(16).toString("hex");
   const message = buildExchangeAuthMessage({
     walletAddress: params.walletAddress,
@@ -691,6 +787,7 @@ export function issueLiquidityChallenge(params: {
   assetB?:       string;
   positionId?:   number;
 }): { nonce: string; message: string } {
+  assertChallengeFields({ ...params });
   const nonce   = crypto.randomBytes(16).toString("hex");
   const ts      = new Date().toISOString();
   const amountA = params.action === "add" ? params.amountA ?? "" : "";
@@ -867,6 +964,7 @@ export function issueP2PChallenge(params: {
   action:        "post" | "fill" | "cancel";
   target:        string;
 }): { nonce: string; message: string } {
+  assertChallengeFields({ ...params });
   const nonce = crypto.randomBytes(16).toString("hex");
   const ts    = new Date().toISOString();
   const message =
@@ -1043,6 +1141,7 @@ export function issueTradeChallenge(params: {
   amount:        string;
   asset:         string;
 }): { nonce: string; message: string } {
+  assertChallengeFields({ ...params });
   const nonce = crypto.randomBytes(16).toString("hex");
   const ts    = new Date().toISOString();
   const message =
@@ -1119,6 +1218,7 @@ export function issueCreatorProfileChallenge(params: {
   /** Canonical context from creatorProfileContext.mjs — required (B4). */
   context: unknown;
 }): { nonce: string; message: string } {
+  assertChallengeField(params.walletAddress, "walletAddress");
   const nonce = crypto.randomBytes(16).toString("hex");
   const ts = new Date().toISOString();
   const contextHash = socialContextHash(params.context);
@@ -1188,12 +1288,45 @@ setInterval(() => {
 }, CREATOR_PROFILE_NONCE_TTL_MS).unref();
 
 export function canonicalSocialContext(context: unknown): string {
-  if (context === null || typeof context !== "object") return JSON.stringify(context) ?? "null";
-  if (Array.isArray(context)) return `[${context.map(canonicalSocialContext).join(",")}]`;
-  const entries = Object.entries(context as Record<string, unknown>)
-    .filter(([, v]) => v !== undefined)
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalSocialContext(v)}`).join(",")}}`;
+  // WAL08: strict canonical form. The old version collapsed undefined,
+  // NaN and Infinity to null/omitted, so distinct contexts could hash
+  // identically; circular or oversized contexts are refused outright.
+  const seen = new Set<object>();
+  const encode = (value: unknown, depth: number): string => {
+    if (depth > 8) throw new Error("Social challenge context is too deeply nested.");
+    if (value === null) return "null";
+    if (typeof value === "string" || typeof value === "boolean") {
+      return JSON.stringify(value);
+    }
+    if (typeof value === "number") {
+      if (!Number.isFinite(value)) throw new Error("Social challenge context is invalid.");
+      return JSON.stringify(value);
+    }
+    if (Array.isArray(value)) {
+      if (seen.has(value)) throw new Error("Social challenge context is invalid.");
+      seen.add(value);
+      const encoded = `[${value.map((item) => encode(item, depth + 1)).join(",")}]`;
+      seen.delete(value);
+      return encoded;
+    }
+    if (typeof value === "object") {
+      if (seen.has(value)) throw new Error("Social challenge context is invalid.");
+      seen.add(value);
+      const entries = Object.entries(value as Record<string, unknown>)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+      const encoded = `{${entries
+        .map(([k, v]) => `${JSON.stringify(k)}:${encode(v, depth + 1)}`)
+        .join(",")}}`;
+      seen.delete(value);
+      return encoded;
+    }
+    throw new Error("Social challenge context is invalid.");
+  };
+  const canonical = encode(context, 0);
+  if (canonical.length > 16_384) {
+    throw new Error("Social challenge context is too large.");
+  }
+  return canonical;
 }
 
 function socialContextHash(context: unknown): string {
@@ -1205,6 +1338,7 @@ export function issueSocialMutationChallenge(params: {
   action: SocialMutationAction;
   context: unknown;
 }): { nonce: string; message: string } {
+  assertChallengeField(params.walletAddress, "walletAddress");
   const nonce = crypto.randomBytes(16).toString("hex");
   const ts = new Date().toISOString();
   const contextHash = socialContextHash(params.context);
@@ -1275,11 +1409,21 @@ setInterval(() => {
  * Check whether an order nonce has already been consumed for `walletAddress`.
  * Returns true if the (address, nonce) pair is in the consumed set.
  */
+const MAX_CONSUMED_NONCES_PER_WALLET = 1_000;
+
 export function isOrderNonceConsumed(walletAddress: string, nonce: string): boolean {
   const addr    = walletAddress.toLowerCase();
   const entries = consumedOrderNonces.get(addr);
   if (!entries) return false;
-  return entries.some(e => e.nonce === nonce);
+  // WAL07: expired entries no longer block (the order expiry check and
+  // the DB unique index remain the replay backstops).
+  const now = Date.now();
+  const alive = entries.filter(e => e.expiresAt > now);
+  if (alive.length !== entries.length) {
+    if (alive.length === 0) consumedOrderNonces.delete(addr);
+    else consumedOrderNonces.set(addr, alive);
+  }
+  return alive.some(e => e.nonce === nonce);
 }
 
 /**
@@ -1294,9 +1438,20 @@ export function recordConsumedOrderNonce(
   expiryUnixSec:  number,
 ): void {
   const addr   = walletAddress.toLowerCase();
-  const list   = consumedOrderNonces.get(addr) ?? [];
-  list.push({ nonce, expiresAt: expiryUnixSec * 1_000 });
-  consumedOrderNonces.set(addr, list);
+  // WAL07: bound retention and per-wallet growth; a far-future or
+  // non-finite expiry must not pin entries forever. The DB unique
+  // index on (wallet, nonce) remains authoritative after pruning.
+  const now = Date.now();
+  const maxExpiry = now + 30 * 24 * 60 * 60 * 1_000;
+  const requested = expiryUnixSec * 1_000;
+  const expiresAt = Number.isFinite(requested)
+    ? Math.min(Math.max(requested, now), maxExpiry)
+    : now;
+  const list = (consumedOrderNonces.get(addr) ?? []).filter(e => e.expiresAt > now);
+  if (!list.some(e => e.nonce === nonce)) {
+    list.push({ nonce, expiresAt });
+  }
+  consumedOrderNonces.set(addr, list.slice(-MAX_CONSUMED_NONCES_PER_WALLET));
 }
 
 // ── Canonical auth message builders ──────────────────────────────────────────
@@ -1394,6 +1549,7 @@ export function issueBsvOrderChallenge(params: {
   nonce:         string;
   expiry:        string;
 }): { nonce: string; message: string } {
+  assertChallengeFields({ ...params });
   // Always generate the nonce server-side to prevent nonce-grinding attacks.
   // Any client-provided nonce is intentionally ignored.
   const nonce   = crypto.randomBytes(16).toString("hex");
@@ -1490,6 +1646,7 @@ export function issueSolOrderChallenge(params: {
   nonce:         string;
   expiry:        string;
 }): { nonce: string; message: string } {
+  assertChallengeFields({ ...params });
   // Always generate the nonce server-side to prevent nonce-grinding attacks.
   const nonce   = crypto.randomBytes(16).toString("hex");
   const message = buildOrderAuthMessage({
@@ -1604,6 +1761,10 @@ export function issueStakeChallenge(params: {
   amount:        string;
   lockDays:      number;
 }): { nonce: string; message: string } {
+  assertChallengeFields({ ...params });
+  if (!Number.isSafeInteger(params.lockDays) || params.lockDays < 1) {
+    throw new Error("Wallet challenge lockDays is invalid.");
+  }
   const nonce   = crypto.randomBytes(16).toString("hex");
   const ts      = new Date().toISOString();
   const message =
@@ -1643,6 +1804,8 @@ export function verifyStakeSignature(params: {
   nonce:         string;
   signature:     string;
   coin:          string;
+  /** WAL06: the signed amount must match the submitted amount. */
+  amount:        string;
   lockDays:      number;
 }): void {
   const stored = takeWalletChallenge(stakeNonces, params.nonce, params.walletAddress);
@@ -1664,6 +1827,12 @@ export function verifyStakeSignature(params: {
   }
   if (String(stored.lockDays) !== String(params.lockDays)) {
     throw new Error("Staking lock period mismatch. Request a fresh challenge.");
+  }
+  const storedAmount = Number(stored.amount);
+  const submittedAmount = Number(params.amount);
+  if (!Number.isFinite(storedAmount) || !Number.isFinite(submittedAmount) ||
+      storedAmount <= 0 || storedAmount !== submittedAmount) {
+    throw new Error("Staking amount mismatch. Request a fresh challenge.");
   }
 
   verifyEvmSignature(params.walletAddress, stored.message, params.signature);

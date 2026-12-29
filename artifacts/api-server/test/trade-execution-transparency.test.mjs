@@ -343,7 +343,10 @@ test("MOCK: durable wallet challenges are single-use and bound to the execution 
   const challenges = new Map();
   const auth = await load("../src/lib/walletRequestAuth.ts", {
     "node:crypto": crypto,
-    "@workspace/db": { pool: { async query(sql, params) {
+    "@workspace/db": { pool: {
+      async connect() { return { query: (sql, params) => this.query(sql, params), release() {} }; },
+      async query(sql, params) {
+      if (sql.includes("COUNT(*)")) return { rows: [{ count: String(challenges.size) }] };
       if (sql.includes("INSERT INTO platform_settings")) challenges.set(params[0], params[1]);
       if (sql.includes("RETURNING value")) {
         const value = challenges.get(params[0]); challenges.delete(params[0]);

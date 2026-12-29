@@ -56,7 +56,11 @@ async function linkHandCashReceivingAddress(handle: string) {
   );
   if (!response.ok) return;
   const result = await response.json().catch(() => ({}));
-  if (typeof result.address !== "string" || !result.address) return;
+  if (typeof result.address !== "string" ||
+      !/^[13][a-km-zA-HJ-NP-Z1-9]{25,39}$/.test(result.address)) return;
+  // HC-R05: never link a resolved address for a different handle.
+  if (typeof result.handle !== "string" ||
+      result.handle.toLowerCase() !== handle.toLowerCase()) return;
 
   const wallet = useWalletStore.getState();
   wallet.setInternalBsvAddress(result.address);
@@ -481,9 +485,46 @@ function Router() {
     const params = new URLSearchParams(window.location.search);
     const hcToken = params.get("authToken");
     if (!hcToken) return;
+    // HC-01: accept the callback only when it echoes the exact
+    // single-use state this browser generated for this connect
+    // attempt within the last 10 minutes. An unsolicited or replayed
+    // ?authToken= link must not connect/link someone else's account.
+    // The pending record is consumed before any check, so it can
+    // never be reused; future timestamps are rejected.
+    const pendingRaw = localStorage.getItem("orahdex-handcash-pending");
+    localStorage.removeItem("orahdex-handcash-pending");
+    let pending: { state?: unknown; issuedAt?: unknown } | null = null;
+    try { pending = pendingRaw ? JSON.parse(pendingRaw) : null; } catch { pending = null; }
+    // HC-02: a legacy plain-timestamp pending marker (pre-state
+    // builds) parses as a number, has no state, and is rejected —
+    // there is no legacy fallback resolver for callback binding.
+    const callbackState = params.get("state");
+    const now = Date.now();
+    const stateBound =
+      !!pending &&
+      typeof pending.state === "string" &&
+      /^[A-Za-z0-9_-]{43,64}$/.test(pending.state) &&
+      typeof pending.issuedAt === "number" &&
+      Number.isFinite(pending.issuedAt) &&
+      pending.issuedAt <= now + 60 * 1000 &&
+      now - pending.issuedAt <= 10 * 60 * 1000 &&
+      callbackState === pending.state;
+    if (!stateBound) {
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete("authToken");
+      cleanUrl.searchParams.delete("state");
+      window.history.replaceState({}, "", cleanUrl.toString());
+      toast({
+        title: "HandCash connection ignored",
+        description: "Start the HandCash connection from the wallet menu so we can verify it was you.",
+        variant: "destructive",
+      });
+      return;
+    }
     // Remove the credential before any API call or navigation can expose it.
     const callbackUrl = new URL(window.location.href);
     callbackUrl.searchParams.delete("authToken");
+    callbackUrl.searchParams.delete("state");
     window.history.replaceState({}, "", callbackUrl.toString());
 
     (async () => {

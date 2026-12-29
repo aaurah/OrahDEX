@@ -6,7 +6,7 @@ export interface HandCashProfile {
   handle:      string;
   displayName: string;
   avatarUrl:   string | null;
-  paymail:     string;
+  paymail:     string | null;
 }
 
 interface HandCashState {
@@ -44,9 +44,18 @@ export const useHandCashStore = create<HandCashState>()(
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ authToken }),
           });
-          if (!res.ok) { set({ balance: null }); return; }
+          if (!res.ok) {
+            if (get().authToken !== authToken) return;
+            // A rejected token is dead: drop it instead of restoring a
+            // stale HandCash session on every load.
+            if (res.status === 401 || res.status === 403) get().disconnect();
+            else set({ balance: null });
+            return;
+          }
           const data = await res.json();
-          if (get().authToken === authToken) set({ balance: data.bsv ?? null });
+          if (get().authToken === authToken) {
+            set({ balance: typeof data.bsv === "number" && Number.isFinite(data.bsv) ? data.bsv : null });
+          }
         } catch { if (get().authToken === authToken) set({ balance: null }); }
       },
     }),

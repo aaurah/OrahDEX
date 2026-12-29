@@ -1189,13 +1189,30 @@ export function WalletChooserDialog() {
     setHcConnecting(true);
     setHcError(null);
     try {
-      const res = await fetch(`${API_BASE}/handcash/auth-url`);
+      // HC-01: unpredictable single-use OAuth state binding this
+      // browser to this exact HandCash connect attempt.
+      const stateBytes = new Uint8Array(32);
+      crypto.getRandomValues(stateBytes);
+      const handCashState = btoa(String.fromCharCode(...stateBytes))
+        .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+      const res = await fetch(`${API_BASE}/handcash/auth-url?state=${encodeURIComponent(handCashState)}`);
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         setHcError(data.error ?? "HandCash is not configured. Add HANDCASH_APP_ID and HANDCASH_APP_SECRET to the server env.");
         return;
       }
       const { url } = await res.json();
+      // HC-R02/R06: only follow https HandCash redirects, and record
+      // that THIS browser initiated the connect so the OAuth callback
+      // cannot be injected by another site (login CSRF).
+      let parsedUrl: URL;
+      try { parsedUrl = new URL(url); } catch { throw new Error("bad auth url"); }
+      if (parsedUrl.protocol !== "https:" ||
+          !(parsedUrl.hostname === "handcash.io" || parsedUrl.hostname.endsWith(".handcash.io"))) {
+        setHcError("HandCash returned an unexpected authorization URL.");
+        return;
+      }
+      localStorage.setItem("orahdex-handcash-pending", JSON.stringify({ state: handCashState, issuedAt: Date.now() }));
       if (handCashLinkOnly) {
         localStorage.setItem("orahdex-handcash-link-only", "1");
       } else {
@@ -1527,7 +1544,7 @@ export function WalletChooserDialog() {
                   </div>
 
                   <p className="text-[11px] text-muted-foreground leading-relaxed">
-                    Your HandCash wallet is connected. You can now send BSV to any <span className="text-foreground font-mono">$handle</span> from the Withdraw panel, or accept BSV payments to your paymail address <span className="text-foreground font-mono">{hcProfile.paymail}</span>.
+                    Your HandCash wallet is connected. You can now send BSV to any <span className="text-foreground font-mono">$handle</span> from the Withdraw panel, or accept BSV payments to {hcProfile.paymail ? <>your paymail address <span className="text-foreground font-mono">{hcProfile.paymail}</span></> : <>your HandCash handle</>}.
                   </p>
 
                   <Button
