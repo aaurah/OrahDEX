@@ -1094,7 +1094,7 @@ function ExchangePairPicker({
 
   useEffect(() => {
     let alive = true;
-    fetch(`${API_BASE}/markets?pricedOnly=true`, { cache: "no-store" })
+    fetch(`${API_BASE}/markets?pricedOnly=true&compact=1&limit=500`, { cache: "no-store" })
       .then(async response => {
         if (!response.ok) throw new Error("Market list unavailable");
         return response.json();

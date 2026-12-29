@@ -12,6 +12,7 @@ import { pickUsdPrice, withTimeout } from "../lib/catalogUsdSync.mjs";
 import { getCatalogStatus, triggerCatalogSync } from "../lib/catalogSync.js";
 import { catalogStats } from "../lib/auditGaps.mjs";
 import { createHash, timingSafeEqual } from "node:crypto";
+import { parseMarketPagination } from "../lib/marketCatalogTruth.mjs";
 import type { NextFunction, Request, Response } from "express";
 
 /**
@@ -58,18 +59,30 @@ router.post("/catalog/sync", requireCatalogSyncToken, async (_req, res) => {
 });
 
 router.get("/catalog/coins", async (req, res) => {
-  const search = String(req.query.search ?? "").trim().toUpperCase();
-  const limit  = Math.min(parseInt(String(req.query.limit ?? "50"), 10) || 50, 200);
+  const search = String(req.query.search ?? "").trim().toUpperCase().slice(0, 64);
+  const { limit, offset } = parseMarketPagination(
+    req.query as Record<string, unknown>, { defaultLimit: 50, maxLimit: 200 });
   try {
     const cols = `asset_id AS "assetId", provider_ticker AS "providerTicker",
       contract_address AS "contractAddress", identity_status AS "identityStatus",
       settlement_verified AS "settlementVerified",
       symbol, name, network, network_name, image, has_extra_id, min_amount, max_amount`;
+    const count = search
+      ? await pool.query(`SELECT COUNT(*)::int AS n FROM coin_catalog_v2
+                          WHERE symbol LIKE $1 OR upper(name) LIKE $1`, [`${search}%`])
+      : await pool.query(`SELECT COUNT(*)::int AS n FROM coin_catalog_v2`);
     const r = search
       ? await pool.query(`SELECT ${cols} FROM coin_catalog_v2
-                          WHERE symbol LIKE $1 OR upper(name) LIKE $1 ORDER BY symbol, asset_id LIMIT $2`, [`${search}%`, limit])
-      : await pool.query(`SELECT ${cols} FROM coin_catalog_v2 ORDER BY symbol, asset_id LIMIT $1`, [limit]);
-    res.json(r.rows);
+                          WHERE symbol LIKE $1 OR upper(name) LIKE $1 ORDER BY symbol, asset_id LIMIT $2 OFFSET $3`, [`${search}%`, limit, offset])
+      : await pool.query(`SELECT ${cols} FROM coin_catalog_v2 ORDER BY symbol, asset_id LIMIT $1 OFFSET $2`, [limit, offset]);
+    // MKT-01: total before slicing; rows are listing-only, never verified.
+    res.setHeader("X-Total-Count", String(count.rows[0]?.n ?? 0));
+    res.setHeader("X-Limit", String(limit));
+    res.setHeader("X-Offset", String(offset));
+    res.json(r.rows.map((row: Record<string, unknown>) => ({
+      ...row, catalogListed: true, identityVerified: false,
+      providerRouteVerified: false, executionReady: false,
+    })));
   } catch { res.status(500).json({ error: "coin search failed" }); }
 });
 
@@ -77,8 +90,9 @@ router.get("/catalog/pairs", async (req, res) => {
   const base   = String(req.query.base ?? "").trim().toUpperCase();
   const quote  = String(req.query.quote ?? "").trim().toUpperCase();
   const search = String(req.query.search ?? "").trim().toUpperCase();
-  const limit  = Math.min(parseInt(String(req.query.limit ?? "500"), 10) || 500, 5000);
-  const offset = Math.max(parseInt(String(req.query.offset ?? "0"), 10) || 0, 0);
+  // MKT-PERF-01: was max 5000 rows; bounded default 100 / max 500.
+  const { limit, offset } = parseMarketPagination(
+    req.query as Record<string, unknown>, { defaultLimit: 100, maxLimit: 500 });
   if (!base && !quote && !search) return res.status(400).json({ error: "provide base=, quote=, or search=" });
 
   const market = await withTimeout(fetchMarketUsdPrices(), 4_000, "USD reference fetch")
@@ -95,6 +109,8 @@ router.get("/catalog/pairs", async (req, res) => {
     if (base)   { where = `WHERE base = $1`;  args = [base]; }
     else if (quote) { where = `WHERE quote = $1`; args = [quote]; }
     else        { where = `WHERE base LIKE $1 OR quote LIKE $1`; args = [search]; }
+    const count = await pool.query(
+      `SELECT COUNT(*)::int AS n FROM pair_matrix_v2 ${where}`, args);
     const r = await pool.query(
       `SELECT base_asset_id, base, base_network, quote_asset_id, quote,
               classification, executable, identity_verified, settlement_verified
@@ -107,6 +123,8 @@ router.get("/catalog/pairs", async (req, res) => {
         baseAssetId: row.base_asset_id, baseNetwork: row.base_network,
         quoteAssetId: row.quote_asset_id,
         classification: row.classification ?? "generated_candidate",
+        catalogListed: true, providerRouteVerified: false, executionReady: false,
+        executionReason: "generated_candidate_route_not_verified",
         executable: false, identityVerified: false, settlementVerified: false,
         lastPrice: baseRef && quoteRef ? +(baseRef.price / quoteRef.price) : null,
         priceReference: baseRef && quoteRef ? {
@@ -123,6 +141,9 @@ router.get("/catalog/pairs", async (req, res) => {
         priceChangePercent24h: null, volume: null,
       };
     });
+    res.setHeader("X-Total-Count", String(count.rows[0]?.n ?? 0));
+    res.setHeader("X-Limit", String(limit));
+    res.setHeader("X-Offset", String(offset));
     res.json(rows);
   } catch { res.status(500).json({ error: "pair query failed" }); }
 });

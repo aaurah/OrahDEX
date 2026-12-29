@@ -25,5 +25,14 @@ export function toCompactMarket(m) {
     low24h: sig(row.low24h),
     ...(row.marketCap ? { marketCap: num(row.marketCap) } : {}),
     type: row.type,
+    // MKT-02/04: provenance + readiness travel with the price so a
+    // compact row can never present a reference price as observed or
+    // a listing as tradable. Defaults are fail-closed.
+    ...(row.priceSource ? { priceSource: row.priceSource } : {}),
+    priceObserved: row.priceObserved === true,
+    ...(row.priceObservedAt ? { priceObservedAt: row.priceObservedAt } : {}),
+    priceReferenceOnly: row.priceReferenceOnly !== false,
+    nativeTrading: row.nativeTrading === true,
+    executionReady: row.executionReady === true,
   };
 }

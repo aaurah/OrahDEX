@@ -220,7 +220,7 @@ function useLivePrices() {
   return useQuery<Record<string, MarketRow>>({
     queryKey: ["portfolio-mobile-prices"],
     queryFn: async () => {
-      const res = await fetch(`${BASE}/api/markets?pricedOnly=true&compact=1`);
+      const res = await fetch(`${BASE}/api/markets?pricedOnly=true&compact=1&quoteAssets=USDT&limit=500`);
       if (!res.ok) throw new Error("price fetch failed");
       const rows: MarketRow[] = await res.json();
       // Only use USDT-quoted pairs so non-USDT cross rates don't corrupt prices

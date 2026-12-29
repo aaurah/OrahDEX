@@ -473,7 +473,7 @@ export function MobileMarketSelector({ open, onClose, currentSymbol, defaultCat,
   } = useQuery({
     queryKey: ["markets"],
     queryFn: async () => {
-      const r = await fetch(`${API_BASE}/markets?pricedOnly=true`);
+      const r = await fetch(`${API_BASE}/markets?pricedOnly=true&compact=1&limit=500`);
       if (!r.ok) throw new Error("Failed");
       return r.json();
     },

@@ -141,7 +141,8 @@ export const TOKEN_REGISTRY: Record<number, Record<string, TokenInfo>> = {
   // ─── Polygon ─────────────────────────────────────────────────────────────────
   137: {
     USDT:   { address: "0xc2132d05d31c914a87c6611c10748aeb04b58e8f", decimals: 6  },
-    USDC:   { address: "0x2791bca1f2de4661ed88a30c99a7a9449aa84174", decimals: 6  },
+    // Native Polygon USDC; bridged USDC.e is a distinct contract/identity.
+    USDC:   { address: "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359", decimals: 6  },
     "USDC.E":{ address: "0x2791bca1f2de4661ed88a30c99a7a9449aa84174", decimals: 6  },
     USDCE:  { address: "0x2791bca1f2de4661ed88a30c99a7a9449aa84174", decimals: 6  },
     DAI:    { address: "0x8f3cf7ad23cd3cadbd9735aff958023239c6a063", decimals: 18 },
@@ -154,7 +155,8 @@ export const TOKEN_REGISTRY: Record<number, Record<string, TokenInfo>> = {
     SUSHI:  { address: "0x0b3f868e0be5597d5db7feb59e1cadbb0fdda50a", decimals: 18 },
     CRV:    { address: "0x172370d5cd63279efa6d502dab29171933a610af", decimals: 18 },
     BAL:    { address: "0x9a71012b13ca4d3d0cdc72a177df3ef03b0e76a3", decimals: 18 },
-    GHO:    { address: "0x0000000000000000000000000000000000000000", decimals: 18 },
+    // GHO intentionally absent: a zero-address entry must never resolve
+    // as a token identity (TOK-01). Add only with a verified contract.
     SAND:   { address: "0xbbba073c31bf03b8acf7c28ef0738decf3695683", decimals: 18 },
     MANA:   { address: "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4", decimals: 18 },
     AXS:    { address: "0x61bdd9c7d4df4bf47a4508c0c8245505f2af5b7b", decimals: 18 },
@@ -284,11 +286,19 @@ export const NATIVE_SYMBOLS: Record<number, string> = {
  * @param symbol   - Asset symbol (case-insensitive)
  * @returns TokenInfo if the asset is a known ERC-20, null otherwise
  */
+const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 export function getTokenInfo(chainId: number, symbol: string): TokenInfo | null {
   const upper = symbol.toUpperCase();
   // Native assets are not in TOKEN_REGISTRY
   if (NATIVE_SYMBOLS[chainId] === upper) return null;
-  return TOKEN_REGISTRY[chainId]?.[upper] ?? null;
+  const info = TOKEN_REGISTRY[chainId]?.[upper] ?? null;
+  // Fail closed on malformed registry data: zero/invalid address or
+  // out-of-range decimals is not a token identity (TOK-01/RPC-01).
+  if (!info) return null;
+  if (!/^0x[0-9a-fA-F]{40}$/.test(info.address)) return null;
+  if (info.address.toLowerCase() === ZERO_ADDRESS) return null;
+  if (!Number.isInteger(info.decimals) || info.decimals < 0 || info.decimals > 36) return null;
+  return info;
 }
 
 /**
