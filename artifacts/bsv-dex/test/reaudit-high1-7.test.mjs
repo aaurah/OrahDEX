@@ -30,13 +30,16 @@ test("H2 history reachable after reload, one store, no deposit in Exchange list"
   assert.match(exchange, /status may be stale/);
 });
 
-test("H3 stale/quote-only/retired/expired quotes invalid, no venue substitution", () => {
+test("H3 stale/retired/expired invalid; quote-only valid not executable, no venue substitution", () => {
   assert.equal(evaluateQuoteValidity({ amount: "10", best_venue: "simpleswap", stale: true }).valid, false);
   assert.equal(evaluateQuoteValidity({ amount: "10", best_venue: "letsexchange" }).valid, false);
-  assert.equal(evaluateQuoteValidity({ amount: "10", venue_quotes: [
+  const quoteOnly = evaluateQuoteValidity({ amount: "10", venue_quotes: [
     { venue: "stealthex", output: "11", canExecute: false },
     { venue: "simpleswap", output: "10", canExecute: false },
-  ] }).valid, false);
+  ] });
+  assert.equal(quoteOnly.valid, true);
+  assert.equal(quoteOnly.executable, false);
+  assert.equal(quoteOnly.activeQuote.venue, "stealthex");
   assert.equal(evaluateQuoteValidity({ amount: "10", best_venue: "simpleswap",
     rate_id_expired_at: String(Math.floor(Date.now() / 1000) - 5) }).valid, false);
   const quotes = { amount: "10", venue_quotes: [

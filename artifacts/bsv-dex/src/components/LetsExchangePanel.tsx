@@ -902,7 +902,7 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, initialFromNetw
   // panel is genuinely quote-only and never enters the address /
   // signing / deposit flow.
   const hasValidQuote = Boolean(fromCoin && toCoin && numAmt && numAmt > 0 && estimateValid && !estLoading && !belowMin && !aboveMax);
-  const canCreateExchange = hasValidQuote && executionReady;
+  const canCreateExchange = hasValidQuote && executionReady && quoteValidity.executable;
   const canContinue = hasValidQuote;
 
   return (
@@ -1064,11 +1064,11 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, initialFromNetw
                 const isBest = bestVenue === q.venue;
                 const isActive = activeVenue === q.venue;
                 return (
-                  <button key={q.venue} type="button" disabled={!q.canExecute}
+                  <button key={q.venue} type="button" disabled={!(parseFloat(q.output) > 0) || q.venue === "letsexchange"}
                     onClick={() => setSelectedVenue(isActive ? null : q.venue)}
                     className={cn(
                       "flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-[11px] transition-all text-left",
-                      !q.canExecute && "opacity-40 cursor-not-allowed",
+                      !(parseFloat(q.output) > 0) && "opacity-40 cursor-not-allowed",
                       isActive ? "border-emerald-500/40 bg-emerald-500/10" : "border-border/40 bg-muted/20 hover:border-border/70"
                     )}>
                     <span className={cn("font-semibold shrink-0", VENUE_COLORS[q.venue] ?? "text-muted-foreground")}>{VENUE_LABELS[q.venue] ?? q.venue}</span>
@@ -1141,7 +1141,7 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, initialFromNetw
                   );
                 }
                 const output = parseFloat(quote.output);
-                const canSelect = quote.canExecute && Number.isFinite(output) && output > 0;
+                const canSelect = quote.venue !== "letsexchange" && Number.isFinite(output) && output > 0;
                 const isBest = quote.venue === bestOutputQuote?.venue;
                 const isSelected = quote.venue === activeQuote?.venue;
                 const limitText = quote.minAmount
@@ -1174,6 +1174,9 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, initialFromNetw
                       {!canSelect && (
                         <span className="text-[9px] text-muted-foreground truncate">{limitText}</span>
                       )}
+                      {canSelect && !quote.canExecute && (
+                        <span className="text-[9px] text-amber-400 truncate">Quote only</span>
+                      )}
                     </span>
                     <span className={cn("shrink-0 text-xs font-mono tabular-nums", canSelect ? "text-foreground" : "text-muted-foreground")}>
                       {canSelect ? `≈${fmtNum(output, 8)} ${toCoin.symbol}` : "Unavailable"}
@@ -1202,10 +1205,13 @@ function StepAmount({ coins, onContinue, initialFrom, initialTo, initialFromNetw
       )}
 
       {/* ── Quote / swap button (EX-01/EX-02) ── */}
-      {quoteOnlyNotice && !executionReady && hasValidQuote && (
-        <p className="text-[11px] leading-relaxed text-amber-300 px-1">
-          Quote available for comparison. Provider execution is currently disabled.
-        </p>
+      {quoteOnlyNotice && !canCreateExchange && hasValidQuote && fromCoin && toCoin && activeEstimate && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2.5 text-[11px] leading-relaxed text-amber-200 space-y-1" role="status">
+          <p className="font-semibold">Quote details · execution unavailable</p>
+          <p>{amount} {fromCoin.symbol} ({fromCoin.networkName ?? fromCoin.network}) → ≈{fmtNum(activeEstimate.amount, 8)} {toCoin.symbol} ({toCoin.networkName ?? toCoin.network}) via {VENUE_LABELS[activeEstimate.best_venue ?? ""] ?? activeEstimate.best_venue ?? "provider"}.</p>
+          <p>Rate: 1 {fromCoin.symbol} ≈ {fmtNum(activeEstimate.rate, 8)} {toCoin.symbol}{minAmt !== null ? ` · Min ${fmtNum(minAmt, 8)} ${fromCoin.symbol}` : ""}{providerMaxAmt !== null ? ` · Max ${fmtNum(providerMaxAmt, 8)} ${fromCoin.symbol}` : ""}. Estimates can change.</p>
+          <p>Provider execution is currently disabled, so no exchange was created, no deposit address is shown and no signature was requested. Do not send funds.</p>
+        </div>
       )}
         <button type="button" disabled={!canContinue}
           onClick={() => {

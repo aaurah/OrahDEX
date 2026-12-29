@@ -42,48 +42,58 @@ function positiveOutput(value) {
 }
 
 /**
- * A quote is valid only when an executable venue actually quoted it.
- * Stale estimates, retired/quote-only venues, all-canExecute=false
- * comparisons and expired fixed-rate references are comparison
- * evidence at most — never a reviewable/creatable exchange.
+ * Quote validity is separate from executability. While provider
+ * execution is gated the server correctly returns canExecute:false
+ * on every comparison row; that quote is still a valid, reviewable
+ * quote (fresh, positive output, known venue) — it just cannot
+ * create an exchange. Stale/expired estimates and the retired
+ * LetsExchange venue are never valid. `executable` additionally
+ * requires canExecute===true on an executable venue, and creation
+ * still requires the server readiness gate on top of that.
  */
+export const QUOTE_PROVIDER_VENUES = new Set([
+  "simpleswap", "changenow", "changelly", "stealthex", "swapzone",
+]);
+
+function quoteExecutable(q) {
+  return q?.canExecute === true
+    && EXECUTABLE_PROVIDER_VENUES.has(String(q?.venue).toLowerCase());
+}
+
 export function evaluateQuoteValidity(estimate, { selectedVenue = null, nowMs = Date.now() } = {}) {
-  if (!estimate || typeof estimate !== "object") return { valid: false, reason: "no-estimate", activeQuote: null };
-  if (estimate.stale === true) return { valid: false, reason: "stale-estimate", activeQuote: null };
+  const invalid = reason => ({ valid: false, executable: false, reason, activeQuote: null });
+  if (!estimate || typeof estimate !== "object") return invalid("no-estimate");
+  if (estimate.stale === true) return invalid("stale-estimate");
   const expiresAt = estimate.rate_id_expired_at ? Number(estimate.rate_id_expired_at) * 1000 : null;
   if (expiresAt !== null && Number.isFinite(expiresAt) && expiresAt <= nowMs) {
-    return { valid: false, reason: "quote-expired", activeQuote: null };
+    return invalid("quote-expired");
   }
   const quotes = Array.isArray(estimate.venue_quotes) ? estimate.venue_quotes : [];
   if (quotes.length > 0) {
-    const executable = quotes.filter(q =>
-      q && q.canExecute === true && EXECUTABLE_PROVIDER_VENUES.has(String(q.venue).toLowerCase())
+    const quotable = quotes.filter(q =>
+      q && QUOTE_PROVIDER_VENUES.has(String(q.venue).toLowerCase())
       && positiveOutput(q.output));
     if (selectedVenue) {
       // No silent venue substitution when the chosen venue stops
-      // being executable on refresh.
-      const chosen = executable.find(q => q.venue === selectedVenue) ?? null;
+      // quoting on refresh.
+      const chosen = quotable.find(q => q.venue === selectedVenue) ?? null;
       return chosen
-        ? { valid: true, reason: "executable-quote", activeQuote: chosen }
-        : { valid: false, reason: "selected-venue-not-executable", activeQuote: null };
+        ? { valid: true, executable: quoteExecutable(chosen), reason: quoteExecutable(chosen) ? "executable-quote" : "quote-only", activeQuote: chosen }
+        : invalid("selected-venue-not-quoted");
     }
-    const best = [...executable].sort((a, b) => Number(b.output) - Number(a.output))[0] ?? null;
+    const best = [...quotable].sort((a, b) => Number(b.output) - Number(a.output))[0] ?? null;
     return best
-      ? { valid: true, reason: "executable-quote", activeQuote: best }
-      : { valid: false, reason: "no-executable-quote", activeQuote: null };
+      ? { valid: true, executable: quoteExecutable(best), reason: quoteExecutable(best) ? "executable-quote" : "quote-only", activeQuote: best }
+      : invalid("no-quote");
   }
-  // No comparison rows: the headline estimate itself must name an
-  // executable venue and a positive output.
+  // No comparison rows: the headline estimate itself must name a
+  // known (non-retired) venue and a positive output.
   const venue = String(estimate.best_venue ?? "").toLowerCase();
-  if (!EXECUTABLE_PROVIDER_VENUES.has(venue)) {
-    return { valid: false, reason: "venue-not-executable", activeQuote: null };
-  }
-  if (selectedVenue && selectedVenue !== venue) {
-    return { valid: false, reason: "selected-venue-not-executable", activeQuote: null };
-  }
-  return positiveOutput(estimate.amount)
-    ? { valid: true, reason: "executable-quote", activeQuote: null }
-    : { valid: false, reason: "no-positive-output", activeQuote: null };
+  if (!QUOTE_PROVIDER_VENUES.has(venue)) return invalid("venue-not-quotable");
+  if (selectedVenue && selectedVenue !== venue) return invalid("selected-venue-not-quoted");
+  if (!positiveOutput(estimate.amount)) return invalid("no-positive-output");
+  const executable = estimate.canExecute === true && EXECUTABLE_PROVIDER_VENUES.has(venue);
+  return { valid: true, executable, reason: executable ? "executable-quote" : "quote-only", activeQuote: null };
 }
 
 function coinIdentityKey(coin) {

@@ -2,8 +2,9 @@
  * SocketBridgeProvider — real bridge quotes via Socket (socket.tech) v2 API.
  *
  * Socket aggregates Across V2, Stargate, Hop, Connext, cBridge, and many more.
- * A public demo API key is included as a fallback; set SOCKET_API_KEY in env
- * to use a production key with higher rate limits.
+ * The API key comes only from the SOCKET_API_KEY environment variable
+ * (name only here, never a value in source). Without it the provider
+ * reports unavailable instead of using any bundled/demo key.
  *
  * Docs: https://docs.socket.tech/socket-api/v2
  */
@@ -13,11 +14,16 @@ import { logger } from "../lib/logger.js";
 import { createHash } from "node:crypto";
 
 const SOCKET_API_BASE = "https://api.socket.tech/v2";
-const SOCKET_API_KEY  = process.env["SOCKET_API_KEY"] ?? "72a5b4b0-e727-48be-8aa1-5da9d62fe635";
+function socketApiKey(): string | null {
+  const key = process.env.SOCKET_API_KEY?.trim();
+  return key ? key : null;
+}
 const TIMEOUT_MS      = 12_000;
 
 function socketHeaders() {
-  return { "API-KEY": SOCKET_API_KEY, "Content-Type": "application/json" };
+  const key = socketApiKey();
+  if (!key) throw new Error("Bridge quotes unavailable: SOCKET_API_KEY is not configured on the server.");
+  return { "API-KEY": key, "Content-Type": "application/json" };
 }
 
 interface SocketProtocol {
