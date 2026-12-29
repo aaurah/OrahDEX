@@ -111,13 +111,12 @@ function isAddrLikeSymbol(s?: string) {
   const t = s.trim();
   return t.length === 0 || /^[0-9A-F]{4,8}$/.test(t);
 }
-const MIN_ADDRESS_LIKE_LENGTH = 24;
 function isAddressLike(value: string) {
   const v = value.trim();
   if (!v) return false;
   if (v.includes("…")) return true;
   if (v.startsWith("0x")) return true;
-  return new RegExp(`^[A-Za-z0-9]{${MIN_ADDRESS_LIKE_LENGTH},}$`).test(v);
+  return v.length <= 128 && /^[A-Za-z0-9]{24,128}$/.test(v);
 }
 function commentHandle(comment: Comment) {
   const displayName = comment.display_name?.trim();

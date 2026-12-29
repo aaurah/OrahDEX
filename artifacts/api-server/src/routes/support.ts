@@ -55,6 +55,16 @@ function publicTicket<T extends { accessTokenHash?: unknown }>(ticket: T) {
 const router = Router();
 const contactLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 5, standardHeaders: true, legacyHeaders: false });
 const ticketReadLimiter = rateLimit({ windowMs: 60_000, limit: 30, standardHeaders: true, legacyHeaders: false });
+const faqReadLimiter = rateLimit({ windowMs: 60_000, limit: 60, standardHeaders: true, legacyHeaders: false });
+// Bounded pagination: public FAQ reads can never return an unbounded set.
+export function boundedFaqPage(query: Record<string, unknown>): { limit: number; offset: number } {
+  const rawLimit = Number(query.limit);
+  const rawOffset = Number(query.offset);
+  return {
+    limit: Number.isSafeInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 200) : 100,
+    offset: Number.isSafeInteger(rawOffset) && rawOffset > 0 ? Math.min(rawOffset, 10_000) : 0,
+  };
+}
 const SUPPORT_CATEGORIES = new Set(["general","account","trading","deposit","withdrawal","technical","billing","security","other"]);
 const TICKET_STATUSES = new Set(["open","in_progress","replied","closed"]);
 const TICKET_PRIORITIES = new Set(["low","normal","high","urgent"]);
@@ -173,11 +183,13 @@ router.get("/support/tickets/:id", ticketReadLimiter, async (req, res) => {
 });
 
 /* ── PUBLIC: Get published FAQs ────────────────────────────────────────────── */
-router.get("/support/faqs", async (_req, res) => {
+router.get("/support/faqs", faqReadLimiter, async (req, res) => {
   try {
+    const { limit, offset } = boundedFaqPage(req.query as Record<string, unknown>);
     const faqs = await db.select().from(supportFaqsTable)
       .where(eq(supportFaqsTable.isPublished, true))
-      .orderBy(asc(supportFaqsTable.order), asc(supportFaqsTable.id));
+      .orderBy(asc(supportFaqsTable.order), asc(supportFaqsTable.id))
+      .limit(limit).offset(offset);
     res.json(faqs);
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });
@@ -261,7 +273,8 @@ router.delete("/admin/support/tickets/:id", async (req, res) => {
 router.get("/admin/support/faqs", async (_req, res) => {
   try {
     const faqs = await db.select().from(supportFaqsTable)
-      .orderBy(asc(supportFaqsTable.order), asc(supportFaqsTable.id));
+      .orderBy(asc(supportFaqsTable.order), asc(supportFaqsTable.id))
+      .limit(500);
     res.json(faqs);
   } catch (err: any) {
     res.status(500).json({ error: "Internal server error" });

@@ -38,9 +38,8 @@ const ASSET_NETWORKS: Record<string, string> = {
   INJ: "Injective",
 };
 
-const BASE58 = "1-9A-HJ-NP-Za-km-z";
-
 function hasValidAddressFormat(asset: string, address: string): boolean {
+  if (typeof address !== "string" || address.length === 0 || address.length > 128) return false;
   switch (asset) {
     case "BTC":
       return /^(bc1[a-z0-9]{11,87}|[13][1-9A-HJ-NP-Za-km-z]{25,34})$/i.test(address);
@@ -54,15 +53,15 @@ function hasValidAddressFormat(asset: string, address: string): boolean {
     case "OP":
       return /^0x[a-fA-F0-9]{40}$/.test(address);
     case "SOL":
-      return new RegExp(`^[${BASE58}]{32,44}$`).test(address);
+      return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address);
     case "XRP":
-      return new RegExp(`^r[${BASE58}]{24,34}$`).test(address);
+      return /^r[1-9A-HJ-NP-Za-km-z]{24,34}$/.test(address);
     case "ADA":
       return /^addr1[a-z0-9]{20,100}$/.test(address);
     case "DOGE":
-      return new RegExp(`^[D9][${BASE58}]{25,34}$`).test(address);
+      return /^[D9][1-9A-HJ-NP-Za-km-z]{25,34}$/.test(address);
     case "DOT":
-      return new RegExp(`^[${BASE58}]{47,49}$`).test(address);
+      return /^[1-9A-HJ-NP-Za-km-z]{47,49}$/.test(address);
     case "ATOM":
       return /^cosmos1[a-z0-9]{20,60}$/.test(address);
     case "LTC":

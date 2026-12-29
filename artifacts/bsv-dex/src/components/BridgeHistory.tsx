@@ -8,9 +8,18 @@ import { API_BASE } from "@/lib/api";
 import { useWalletStore } from "@/store/useWalletStore";
 import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
 import {
+
   providerSwapIntentStatusUrl, providerSwapStatusProofContext,
   PROVIDER_SWAP_STATUS_UNAVAILABLE, evaluateHistoricalProviderSwapDeposit,
 } from "@/lib/providerSwapFrontend";
+
+// Explorer links come from API payloads: https only, never javascript:/data:.
+function safeHttpsUrl(value: string | null | undefined): string {
+  try {
+    const url = new URL(String(value ?? ""));
+    return url.protocol === "https:" ? url.toString() : "#";
+  } catch { return "#"; }
+}
 
 const LS_KEY = "le_swap_history";
 
@@ -193,7 +202,7 @@ function Row({ entry, liveStatus, connectedOwner, onRemove, onRefreshStatus, ref
             <div className="grid grid-cols-2 gap-2">
               {hashIn && (
                 <a
-                  href={hashIn.link || `#`}
+                  href={safeHttpsUrl(hashIn.link)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="text-[11px] text-primary hover:underline flex items-center gap-1 truncate"
@@ -204,7 +213,7 @@ function Row({ entry, liveStatus, connectedOwner, onRemove, onRefreshStatus, ref
               )}
               {hashOut && (
                 <a
-                  href={hashOut.link || `#`}
+                  href={safeHttpsUrl(hashOut.link)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="text-[11px] text-primary hover:underline flex items-center gap-1 truncate"

@@ -31,24 +31,25 @@ const PAYMENT_METHODS = Object.freeze({
   google: "google_pay",
 });
 
-const BASE58 = "1-9A-HJ-NP-Za-km-z";
 
 function validAddress(type, address) {
+  // Length cap before any regex work (ReDoS / oversized-input guard).
+  if (typeof address !== "string" || address.length === 0 || address.length > 128) return false;
   switch (type) {
     case "evm":
       return /^0x[a-fA-F0-9]{40}$/.test(address);
     case "bitcoin":
       return /^(bc1[a-z0-9]{11,87}|[13][1-9A-HJ-NP-Za-km-z]{25,34})$/i.test(address);
     case "solana":
-      return new RegExp(`^[${BASE58}]{32,44}$`).test(address);
+      return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address);
     case "xrp":
-      return new RegExp(`^r[${BASE58}]{24,34}$`).test(address);
+      return /^r[1-9A-HJ-NP-Za-km-z]{24,34}$/.test(address);
     case "cardano":
       return /^addr1[a-z0-9]{20,100}$/.test(address);
     case "dogecoin":
-      return new RegExp(`^[D9][${BASE58}]{25,34}$`).test(address);
+      return /^[D9][1-9A-HJ-NP-Za-km-z]{25,34}$/.test(address);
     case "polkadot":
-      return new RegExp(`^[${BASE58}]{47,49}$`).test(address);
+      return /^[1-9A-HJ-NP-Za-km-z]{47,49}$/.test(address);
     case "cosmos":
       return /^cosmos1[a-z0-9]{20,60}$/.test(address);
     case "cosmos-injective":
