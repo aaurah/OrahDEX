@@ -2355,18 +2355,26 @@ export function Swap() {
   const fromTokenBalance = useMemo(() => {
     if (!onChainBalances.length) return null;
     const match = onChainBalances.find(b =>
-      fromToken.isNative ? !!b.isNative : b.symbol.toUpperCase() === fromToken.symbol.toUpperCase()
+      fromToken.isNative
+        ? !!b.isNative && (b.chainId === undefined || b.chainId === chainId)
+        : b.contractAddress?.toLowerCase() === fromToken.address.toLowerCase()
+          && b.decimals === fromToken.decimals
+          && (b.chainId === undefined || b.chainId === chainId)
     );
     return match ? match.amount : null;
-  }, [onChainBalances, fromToken]);
+  }, [onChainBalances, fromToken, chainId]);
 
   const toTokenBalance = useMemo(() => {
     if (!onChainBalances.length) return null;
     const match = onChainBalances.find(b =>
-      toToken.isNative ? !!b.isNative : b.symbol.toUpperCase() === toToken.symbol.toUpperCase()
+      toToken.isNative
+        ? !!b.isNative && (b.chainId === undefined || b.chainId === chainId)
+        : b.contractAddress?.toLowerCase() === toToken.address.toLowerCase()
+          && b.decimals === toToken.decimals
+          && (b.chainId === undefined || b.chainId === chainId)
     );
     return match ? match.amount : null;
-  }, [onChainBalances, toToken]);
+  }, [onChainBalances, toToken, chainId]);
 
   const handleMax = () => {
     if (fromTokenBalance == null) return;
@@ -2397,6 +2405,9 @@ export function Swap() {
     setQuote(null);
     setAmountIn("");
   }, [chainId]);
+
+  useEffect(() => { setDexDetails(false); },
+    [chainId, fromToken.address, toToken.address, amountIn, dexProtocol, slippage]);
 
   // Sync chainId with connected wallet when possible
   useEffect(() => {
@@ -2572,7 +2583,7 @@ export function Swap() {
     ? { amountOut: selectedProtocolQuote.amountOut, fee: selectedProtocolQuote.fee ?? 0 }
     : null;
   const amountOut    = displayQuote ? formatUnits(displayQuote.amountOut, toToken.decimals) : "";
-  const rateDisplay  = quote && amountIn ? `1 ${fromToken.symbol} ≈ ${(parseFloat(amountOut) / parseFloat(amountIn)).toFixed(6)} ${toToken.symbol}` : null;
+  const rateDisplay  = displayQuote && amountIn && parseFloat(amountIn) > 0 ? `1 ${fromToken.symbol} ≈ ${(parseFloat(amountOut) / parseFloat(amountIn)).toFixed(6)} ${toToken.symbol}` : null;
   const explorerUrl  = txHash ? `${chainConfig.explorer}${txHash}` : null;
 
   return (

@@ -504,7 +504,7 @@ const _allowedOrigins = getAllowedOrigins(process.env);
 app.use(githubPreviewAccess);
 
 const standardCors = cors({
-  exposedHeaders: ["X-Candle-Source"],
+  exposedHeaders: ["X-Candle-Source", "X-Total-Count", "X-Limit", "X-Offset"],
   origin: _allowedOrigins.filter(origin => origin !== GITHUB_PREVIEW_ORIGIN),
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   allowedHeaders: [...STANDARD_CORS_ALLOWED_HEADERS],

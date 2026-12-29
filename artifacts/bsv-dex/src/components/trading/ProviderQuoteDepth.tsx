@@ -44,6 +44,7 @@ interface QuoteDepthResponse {
   quotes: QuoteRow[];
   failures: Array<{ providerId: string; reason: string; sampleAmountAtomic?: string; minAmountAtomic?: string; maxAmountAtomic?: string }>;
   executionStatus: "disabled";
+  quoteJournal?: { status: string; actionable: false; note: string };
   bookSeparation: string;
   quoteDepthType: string;
   liveExecutionEnabled: false;
@@ -222,7 +223,7 @@ export function ProviderQuoteDepth({
           <ShieldAlert size={14} className="mt-0.5 shrink-0 text-blue-300" />
           <span>
             Quotes are kept separate from the native escrow order book. Provider execution is disabled here;
-            no provider order or wallet transaction is created.
+            no provider order or wallet transaction is created. Quote samples may be recorded for audit only.
           </span>
         </div>
 
@@ -287,6 +288,10 @@ export function ProviderQuoteDepth({
 
         {!loading && !hasRequested && !amountMessage && (
           <p className="text-xs text-muted-foreground">Compare live provider quotes for this amount.</p>
+        )}
+
+        {response?.quoteJournal?.status === "unavailable" && (
+          <p className="text-xs text-amber-300/80" role="status">{response.quoteJournal.note}</p>
         )}
 
         {!loading && response && quoteRows.length === 0 && (

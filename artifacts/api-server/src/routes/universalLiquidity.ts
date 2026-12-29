@@ -50,6 +50,14 @@ router.post("/universal-liquidity/quote-depth", quoteLimiter, async (req, res) =
 
   try {
     const result = await getProviderQuoteDepth({ fromAssetId, toAssetId, amountInAtomic });
+    // Compare-quotes is a read-only sample: journaling is audit evidence,
+    // never an order/deposit, and a journal outage must not hide valid
+    // quote-only samples or imply they became actionable.
+    let quoteJournal: { status: string; actionable: false; note: string } = {
+      status: "recorded", actionable: false,
+      note: "Quote samples may be recorded for audit. No provider order, deposit or wallet transaction was created.",
+    };
+    try {
     await Promise.all(result.quotes.map((quote) => pool.query(
       `INSERT INTO universal_liquidity_quotes
         (quote_id, provider_id, from_asset_id, to_asset_id, from_amount_atomic,
@@ -69,18 +77,21 @@ router.post("/universal-liquidity/quote-depth", quoteLimiter, async (req, res) =
         JSON.stringify(quote),
       ],
     )));
+    } catch {
+      quoteJournal = {
+        status: "unavailable", actionable: false,
+        note: "Quote journal unavailable; samples are display-only and not actionable. No provider order, deposit or wallet transaction was created.",
+      };
+    }
     res.json({
       ...result,
+      quoteJournal,
       quoteDepthType: "provider_amount_samples",
       orderbookIncluded: false,
       liveExecutionEnabled: false,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Quote request could not be validated.";
-    if (/database|relation|connection|timeout|pool/i.test(message)) {
-      res.status(503).json({ error: "Quote journal is unavailable; no actionable quote was returned." });
-      return;
-    }
     res.status(400).json({ error: message });
   }
 });

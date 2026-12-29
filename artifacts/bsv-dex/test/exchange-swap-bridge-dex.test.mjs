@@ -55,3 +55,16 @@ test("dex aggregator path, RPC vs liquidity, protocol truth", () => {
   assert.match(swap, /another protocol's quote is not substituted/);
   assert.match(swap, /View quote details · DEX execution unavailable/);
 });
+
+test("details reset and exact balance identity", () => {
+  const depth = readFileSync(new URL("../src/components/trading/ProviderQuoteDepth.tsx", import.meta.url), "utf8");
+  assert.match(panel, /setQuoteOnlyNotice\(false\)/);
+  assert.match(bridge, /setShowQuoteDetails\(false\)/);
+  assert.match(bridge, /providerStatus\.configured/);
+  assert.match(bridge, /contractAddress\?\.toLowerCase\(\) === fromToken\.address\.toLowerCase\(\)/);
+  assert.match(swap, /setDexDetails\(false\)/);
+  assert.match(swap, /contractAddress\?\.toLowerCase\(\) === fromToken\.address\.toLowerCase\(\)/);
+  assert.match(swap, /displayQuote && amountIn/);
+  assert.match(depth, /Quote samples may be recorded for audit only/);
+  assert.match(depth, /quoteJournal\?\.status === "unavailable"/);
+});
