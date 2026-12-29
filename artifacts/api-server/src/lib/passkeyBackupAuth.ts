@@ -60,11 +60,12 @@ export async function issuePasskeyBackupChallenge(
     await client.query("BEGIN");
     // Serialize issuers so the count-then-insert cap cannot be raced past.
     await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", ["pk_ch:issue"]);
+    // starts_with, not LIKE: "_" is a LIKE wildcard (PK-R08).
     await client.query(
-      "DELETE FROM platform_settings WHERE key LIKE 'pk_ch:%' AND updated_at < NOW() - INTERVAL '5 minutes'",
+      "DELETE FROM platform_settings WHERE starts_with(key, 'pk_ch:') AND updated_at < NOW() - INTERVAL '5 minutes'",
     );
     const { rows } = await client.query<{ count: string }>(
-      "SELECT COUNT(*)::text AS count FROM platform_settings WHERE key LIKE 'pk_ch:%'",
+      "SELECT COUNT(*)::text AS count FROM platform_settings WHERE starts_with(key, 'pk_ch:')",
     );
     if (Number(rows[0]?.count ?? 0) >= MAX_OUTSTANDING_PASSKEY_CHALLENGES) {
       throw new Error("Too many passkey challenges outstanding. Try again later.");
@@ -98,15 +99,23 @@ async function consumePasskeyBackupChallenge(
     [`pk_ch:${challengeId}`],
   );
   if (!rows[0]) throw new Error("Passkey backup challenge expired or already used.");
-  const data = JSON.parse(rows[0].value) as {
+  let data: {
     challenge?: string;
     expiresAt?: number;
     purpose?: unknown;
     payloadHash?: unknown;
   };
+  try {
+    data = JSON.parse(rows[0].value) as typeof data;
+  } catch {
+    throw new Error("Passkey backup challenge expired. Retry the operation.");
+  }
   if (
+    !data || typeof data !== "object" ||
     typeof data.challenge !== "string" ||
+    !/^[A-Za-z0-9_-]{40,48}$/.test(data.challenge) ||
     typeof data.expiresAt !== "number" ||
+    !Number.isFinite(data.expiresAt) ||
     Date.now() > data.expiresAt
   ) {
     throw new Error("Passkey backup challenge expired. Retry the operation.");
@@ -166,7 +175,7 @@ export async function recordPasskeySignCount(
   if (!Number.isSafeInteger(signCount) || signCount < 0 || signCount > 0xffff_ffff) {
     throw new Error("Passkey authenticator sign count is invalid.");
   }
-  if (!credentialId || credentialId.length > 512) {
+  if (!/^[A-Za-z0-9_-]{16,512}$/.test(credentialId)) {
     throw new Error("Passkey credential ID is invalid.");
   }
   const fingerprint = createHash("sha256")
@@ -196,6 +205,56 @@ export async function recordPasskeySignCount(
        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
       [settingKey, String(signCount)],
     );
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * PK-R05: record the attestation sign count as the baseline for this
+ * credential+key, so a later assertion must advance past the count the
+ * authenticator reported at creation. Idempotent and never lowers an
+ * existing counter: re-registration (or a squatter's fabricated
+ * attestation for a different key, which keys its own counter row)
+ * cannot roll the legitimate counter back.
+ */
+export async function recordPasskeyRegistrationSignCount(
+  credentialId: string,
+  key: { publicKeySpki: string; algorithm: number },
+  signCount: number,
+): Promise<void> {
+  if (!Number.isSafeInteger(signCount) || signCount < 0 || signCount > 0xffff_ffff) {
+    throw new Error("Passkey authenticator sign count is invalid.");
+  }
+  if (!/^[A-Za-z0-9_-]{16,512}$/.test(credentialId)) {
+    throw new Error("Passkey credential ID is invalid.");
+  }
+  if (signCount === 0) return;
+  const fingerprint = createHash("sha256")
+    .update(`${key.algorithm}:${key.publicKeySpki}`, "utf8")
+    .digest("hex");
+  const settingKey = `pk_ctr:${credentialId}:${fingerprint}`;
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [settingKey]);
+    const { rows } = await client.query<{ value: string }>(
+      "SELECT value FROM platform_settings WHERE key = $1",
+      [settingKey],
+    );
+    const previous = rows[0] ? Number(rows[0].value) : 0;
+    if (!Number.isSafeInteger(previous) || previous < signCount) {
+      await client.query(
+        `INSERT INTO platform_settings (key, value, updated_at)
+         VALUES ($1, $2, NOW())
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+        [settingKey, String(signCount)],
+      );
+    }
     await client.query("COMMIT");
   } catch (err) {
     await client.query("ROLLBACK").catch(() => undefined);

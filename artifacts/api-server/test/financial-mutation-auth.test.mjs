@@ -92,8 +92,13 @@ function response() {
 test("financial-action challenges bind a canonical exact action and are single-use", async () => {
   const stored = new Map();
   const pool = {
+    async connect() {
+      return { query: (sql, params) => pool.query(sql, params), release() {} };
+    },
     async query(sql, params = []) {
-      if (sql.startsWith("DELETE FROM platform_settings") && sql.includes("key LIKE")) return { rows: [] };
+      if (["BEGIN", "COMMIT", "ROLLBACK"].includes(sql) || sql.includes("pg_advisory_xact_lock")) return { rows: [] };
+      if (sql.includes("COUNT(*)")) return { rows: [{ count: String(stored.size) }] };
+      if (sql.startsWith("DELETE FROM platform_settings") && sql.includes("starts_with")) return { rows: [] };
       if (sql.startsWith("INSERT INTO platform_settings")) {
         stored.set(params[0], params[1]);
         return { rows: [] };

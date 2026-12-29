@@ -337,6 +337,7 @@ router.post("/staking/stake", async (req, res) => {
         nonce:         String(nonce),
         signature:     String(signature),
         coin:          coinMeta.symbol,
+        amount:        String(amt),
         lockDays:      days,
       });
     } catch (err: any) {

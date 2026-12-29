@@ -12,6 +12,7 @@ Disallow: /portfolio
 Disallow: /portfolio/
 Disallow: /api/
 Disallow: /api
+Disallow: /support/thread/
 
 # Allow all major crawlers full access to public content
 User-agent: Googlebot
@@ -33,12 +34,33 @@ Crawl-delay: 1
 
 User-agent: Twitterbot
 Allow: /
+Disallow: /admin/
+Disallow: /admin
+Disallow: /wallet
+Disallow: /settings
+Disallow: /portfolio
+Disallow: /api/
+Disallow: /support/thread/
 
 User-agent: facebookexternalhit
 Allow: /
+Disallow: /admin/
+Disallow: /admin
+Disallow: /wallet
+Disallow: /settings
+Disallow: /portfolio
+Disallow: /api/
+Disallow: /support/thread/
 
 User-agent: LinkedInBot
 Allow: /
+Disallow: /admin/
+Disallow: /admin
+Disallow: /wallet
+Disallow: /settings
+Disallow: /portfolio
+Disallow: /api/
+Disallow: /support/thread/
 
 # Sitemap
 Sitemap: https://orahdex.com/sitemap.xml

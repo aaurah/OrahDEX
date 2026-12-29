@@ -16,11 +16,42 @@ export interface PasskeyBackupProof {
   assertion: PasskeyBackupAssertion;
 }
 
-function decodeBase64Url(value: unknown, field: string): Buffer {
-  if (typeof value !== "string" || !/^[A-Za-z0-9_-]+$/.test(value)) {
+function decodeBase64Url(value: unknown, field: string, maxLength = 8192): Buffer {
+  // PK-R06: bounded, canonical base64url only. Buffer.from silently
+  // tolerates non-canonical trailing bits, so re-encode and compare.
+  if (
+    typeof value !== "string" || value.length === 0 || value.length > maxLength ||
+    !/^[A-Za-z0-9_-]+$/.test(value)
+  ) {
     throw new Error(`Invalid passkey assertion ${field}.`);
   }
-  return Buffer.from(value, "base64url");
+  const decoded = Buffer.from(value, "base64url");
+  if (decoded.toString("base64url") !== value) {
+    throw new Error(`Invalid passkey assertion ${field}.`);
+  }
+  return decoded;
+}
+
+function parseClientData(bytes: Buffer, kind: "assertion" | "registration"): {
+  type?: string; challenge?: string; origin?: string; crossOrigin?: boolean;
+} {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(bytes.toString("utf8"));
+  } catch {
+    throw new Error(`Passkey ${kind} client data is invalid.`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`Passkey ${kind} client data is invalid.`);
+  }
+  // PK-01 (Copilot PR190): crossOrigin is optional in WebAuthn
+  // clientDataJSON. Absent or false is same-origin; an explicit true
+  // (cross-origin iframe ceremony) or a non-boolean value is rejected.
+  const crossOrigin = (parsed as { crossOrigin?: unknown }).crossOrigin;
+  if (crossOrigin !== undefined && typeof crossOrigin !== "boolean") {
+    throw new Error(`Passkey ${kind} client data is invalid.`);
+  }
+  return parsed as { type?: string; challenge?: string; origin?: string; crossOrigin?: boolean };
 }
 
 /**
@@ -103,6 +134,17 @@ function parsePublicKey(spkiText: string, algorithm: number): KeyObject {
   ) {
     throw new Error("RSA passkey keys must be at least 2048 bits.");
   }
+  if (algorithm === -257) {
+    // PK-R06: a small/even exponent (notably e=1) makes signatures
+    // forgeable regardless of modulus size.
+    const jwk = key.export({ format: "jwk" }) as { e?: string };
+    const exponent = jwk.e ? Buffer.from(jwk.e, "base64url") : Buffer.alloc(0);
+    const last = exponent[exponent.length - 1] ?? 0;
+    if (exponent.length === 0 || exponent.length > 8 || last % 2 === 0 ||
+        (exponent.length === 1 && last < 3)) {
+      throw new Error("RSA passkey exponent is invalid.");
+    }
+  }
   return key;
 }
 
@@ -124,12 +166,7 @@ export function verifyPasskeyAssertionSignature(
   }
 
   const clientDataBytes = decodeBase64Url(assertion.clientDataJSON, "client data");
-  const clientData = JSON.parse(clientDataBytes.toString("utf8")) as {
-    type?: string;
-    challenge?: string;
-    origin?: string;
-    crossOrigin?: boolean;
-  };
+  const clientData = parseClientData(clientDataBytes, "assertion");
   if (
     clientData.type !== "webauthn.get" ||
     clientData.challenge !== expectedChallenge ||
@@ -152,6 +189,19 @@ export function verifyPasskeyAssertionSignature(
   const signCount = authenticatorData.readUInt32BE(33);
   if ((flags & 0x01) === 0 || (flags & 0x04) === 0) {
     throw new Error("Passkey user verification is required.");
+  }
+  // PK-R06: attested credential data never belongs in an assertion, and
+  // trailing bytes are only a CBOR extensions map when ED (0x80) is set.
+  if ((flags & 0x40) !== 0) {
+    throw new Error("Passkey authenticator data is invalid.");
+  }
+  if (authenticatorData.length !== 37) {
+    if ((flags & 0x80) === 0) throw new Error("Passkey authenticator data is invalid.");
+    const extOffset = { pos: 37 };
+    const extensions = decodeCbor(authenticatorData, extOffset);
+    if (!(extensions instanceof Map) || extOffset.pos !== authenticatorData.length) {
+      throw new Error("Passkey authenticator data is invalid.");
+    }
   }
 
   const keyMaterial = expectedPublicKey ?? (
@@ -205,6 +255,11 @@ function decodeCbor(buf: Buffer, offset: { pos: number }, depth = 0): CborValue 
     length = Number(big);
   } else throw new Error("Invalid passkey attestation encoding.");
   if (length === undefined || Number.isNaN(length)) throw new Error("Invalid passkey attestation encoding.");
+  // PK-R06: shortest-form lengths only (canonical CBOR).
+  if ((info === 24 && length < 24) || (info === 25 && length < 256) ||
+      (info === 26 && length < 65_536) || (info === 27 && length < 4_294_967_296)) {
+    throw new Error("Invalid passkey attestation encoding.");
+  }
 
   switch (major) {
     case 0: return length;
@@ -233,6 +288,7 @@ function decodeCbor(buf: Buffer, offset: { pos: number }, depth = 0): CborValue 
         if (typeof key !== "number" && typeof key !== "string") {
           throw new Error("Invalid passkey attestation encoding.");
         }
+        if (map.has(key)) throw new Error("Invalid passkey attestation encoding.");
         map.set(key, decodeCbor(buf, offset, depth + 1));
       }
       return map;
@@ -250,6 +306,10 @@ function decodeCbor(buf: Buffer, offset: { pos: number }, depth = 0): CborValue 
 function coseKeyToSpki(cose: Map<number | string, CborValue>): { publicKeySpki: string; algorithm: number } {
   const kty = cose.get(1);
   const alg = cose.get(3);
+  const allowedParams = kty === 2 ? [1, 2, 3, -1, -2, -3] : kty === 3 ? [1, 2, 3, -1, -2] : [];
+  if ([...cose.keys()].some((key) => typeof key !== "number" || !allowedParams.includes(key))) {
+    throw new Error("Invalid passkey public key.");
+  }
   if (kty === 2 && alg === -7) {
     // EC2 P-256: -1 curve, -2 x, -3 y
     if (cose.get(-1) !== 1) throw new Error("Passkey public key is not a P-256 key.");
@@ -268,7 +328,8 @@ function coseKeyToSpki(cose: Map<number | string, CborValue>): { publicKeySpki: 
   if (kty === 3 && alg === -257) {
     const n = cose.get(-1);
     const e = cose.get(-2);
-    if (!Buffer.isBuffer(n) || n.length < 256 || !Buffer.isBuffer(e) || e.length === 0 || e.length > 8) {
+    if (!Buffer.isBuffer(n) || n.length < 256 || !Buffer.isBuffer(e) || e.length === 0 || e.length > 8 ||
+        e[e.length - 1]! % 2 === 0 || (e.length === 1 && e[0]! < 3)) {
       throw new Error("Invalid passkey public key.");
     }
     const key = createPublicKey({
@@ -315,15 +376,13 @@ export function verifyPasskeyAttestation(
     throw new Error("Passkey credential did not match the registration.");
   }
   const clientDataBytes = decodeBase64Url(attestation.clientDataJSON, "client data");
-  const clientData = JSON.parse(clientDataBytes.toString("utf8")) as {
-    type?: string; challenge?: string; origin?: string; crossOrigin?: boolean;
-  };
+  const clientData = parseClientData(clientDataBytes, "registration");
   if (clientData.type !== "webauthn.create" || clientData.challenge !== expectedChallenge || clientData.crossOrigin === true) {
     throw new Error("Passkey registration challenge is invalid.");
   }
   const origin = validatePasskeyOrigin(clientData.origin, requestOrigin, allowedOrigins, "registration");
 
-  const attestationObject = decodeBase64Url(attestation.attestationObject, "attestation");
+  const attestationObject = decodeBase64Url(attestation.attestationObject, "attestation", 21_846);
   if (attestationObject.length > 16_384) throw new Error("Passkey attestation is too large.");
   const offset = { pos: 0 };
   const decoded = decodeCbor(attestationObject, offset);
@@ -364,9 +423,17 @@ export function verifyPasskeyAttestation(
   const coseOffset = { pos: credentialIdEnd };
   const cose = decodeCbor(authData, coseOffset);
   if (!(cose instanceof Map)) throw new Error("Invalid passkey public key.");
-  // Trailing bytes may only be a CBOR extensions map when ED flag (0x80) is set.
-  if ((flags & 0x80) === 0 && coseOffset.pos !== authData.length) {
-    throw new Error("Passkey attestation data is invalid.");
+  // Trailing bytes may only be a CBOR extensions map when ED flag (0x80)
+  // is set, and then they must parse as exactly one map (PK-R06).
+  if ((flags & 0x80) === 0) {
+    if (coseOffset.pos !== authData.length) {
+      throw new Error("Passkey attestation data is invalid.");
+    }
+  } else {
+    const extensions = decodeCbor(authData, coseOffset);
+    if (!(extensions instanceof Map) || coseOffset.pos !== authData.length) {
+      throw new Error("Passkey attestation data is invalid.");
+    }
   }
   return { ...coseKeyToSpki(cose), signCount: authData.readUInt32BE(33) };
 }

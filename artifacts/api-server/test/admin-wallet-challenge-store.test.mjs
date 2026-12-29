@@ -37,7 +37,7 @@ test("expired admin wallet challenges are pruned and cannot be consumed", () => 
 
 test("admin wallet login verifies against the matched nonce and consumes that nonce", async () => {
   const source = await readFile(new URL("../src/routes/admin.ts", import.meta.url), "utf8");
-  assert.match(source, /pendingNonces\.forWallet\(address\)/);
+  assert.match(source, /pendingNonces\.forWallet\(address, getClientIp\(req\)\)/);
   assert.match(source, /pendingNonces\.consume\(matchedNonce, address\)/);
   assert.doesNotMatch(source, /pendingNonces\.set\(address\.toLowerCase\(\)/);
 });

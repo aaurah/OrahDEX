@@ -80,7 +80,7 @@ function registrationFixture() {
       id: credentialId,
       rawId: credentialId,
       clientDataJSON: Buffer.from(JSON.stringify({
-        type: "webauthn.create", challenge: CHALLENGE, origin: "https://orahdex.com",
+        type: "webauthn.create", challenge: CHALLENGE, origin: "https://orahdex.com", crossOrigin: false,
       })).toString("base64url"),
       attestationObject: cbor(new Map([
         ["fmt", "none"],
@@ -166,7 +166,7 @@ test("R17-4 squatter register+backup churn cannot evict the owner's backup", () 
   assert.equal(reRegistered.added, false);
   assert.equal(mergePasskeyBackupEntry(entries, backupEntry(owner, 999_999)).added, false);
   const clientDataJSON = Buffer.from(JSON.stringify({
-    type: "webauthn.get", challenge: CHALLENGE, origin: "https://orahdex.com",
+    type: "webauthn.get", challenge: CHALLENGE, origin: "https://orahdex.com", crossOrigin: false,
   }));
   const authenticatorData = Buffer.concat([
     createHash("sha256").update("orahdex.com").digest(),
@@ -296,6 +296,6 @@ test("R17-4 challenge storage is capped with expiry cleanup", () => {
   const src = readFileSync(new URL("../src/lib/passkeyBackupAuth.ts", import.meta.url), "utf8");
   assert.match(src, /MAX_OUTSTANDING_PASSKEY_CHALLENGES = 5_000/);
   assert.match(src, /pg_advisory_xact_lock\(hashtext\(\$1\)\)", \["pk_ch:issue"\]/);
-  assert.match(src, /DELETE FROM platform_settings WHERE key LIKE 'pk_ch:%' AND updated_at < NOW\(\) - INTERVAL '5 minutes'/);
+  assert.match(src, /DELETE FROM platform_settings WHERE starts_with\(key, 'pk_ch:'\) AND updated_at < NOW\(\) - INTERVAL '5 minutes'/);
   assert.match(src, />= MAX_OUTSTANDING_PASSKEY_CHALLENGES/);
 });
