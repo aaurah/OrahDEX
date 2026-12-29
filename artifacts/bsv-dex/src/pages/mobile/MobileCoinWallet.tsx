@@ -981,7 +981,7 @@ export function MobileCoinWallet({ coin }: Props) {
                 <div className="bg-[#1a3a5c] rounded-2xl p-4 flex gap-3">
                   <Info className="w-4 h-4 text-[#4A9EF5] shrink-0 mt-0.5" />
                   <p className="text-xs text-white/70 leading-relaxed">
-                    OrahDEX will never ask you to send funds off the platform. If you have received communication that you're unsure of, please contact support which is available 24/7.
+                    OrahDEX will never ask you to send funds off the platform. If you have received communication that you're unsure of, please contact support; response times depend on availability.
                   </p>
                 </div>
 

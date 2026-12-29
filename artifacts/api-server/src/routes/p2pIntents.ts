@@ -386,12 +386,23 @@ router.post("/p2p/intents", async (req, res) => {
     }).returning();
 
     logger.info({ intentId, addr, tokenIn, tokenOut }, "P2P intent posted");
-    res.status(201).json(intent);
+    res.status(201).json(publicIntent(intent));
   } catch (err: any) {
     logger.error({ err: err?.message }, "POST /p2p/intents failed");
     res.status(500).json({ error: "Failed to post intent" });
   }
 });
+
+
+// Explicit public projection: stored signature/internal fields never leave.
+function publicIntent(intent: Record<string, unknown>) {
+  const { intentId, makerAddress, tokenIn, tokenOut, amountIn, minAmountOut,
+    price, fiat, paymentMethods, terms, status, expiresAt, createdAt, updatedAt } = intent as any;
+  return { intentId, makerAddress, tokenIn, tokenOut, amountIn, minAmountOut,
+    price, fiat, paymentMethods, terms, status, expiresAt, createdAt, updatedAt,
+    fillable: false, fundsEscrowed: false, settlementAvailable: false,
+    settlementStatus: "off-chain-intent-only" };
+}
 
 // ── GET /api/p2p/intents ─────────────────────────────────────────────────────
 router.get("/p2p/intents", async (req, res) => {
@@ -432,13 +443,7 @@ router.get("/p2p/intents", async (req, res) => {
 
     res.set("Cache-Control", "no-store");
     res.json({
-      intents: intents.map(intent => ({
-        ...intent,
-        fillable: false,
-        fundsEscrowed: false,
-        settlementAvailable: false,
-        settlementStatus: "off-chain-intent-only",
-      })),
+      intents: intents.map(publicIntent),
       total: intents.length,
     });
   } catch (err: any) {
@@ -456,13 +461,7 @@ router.get("/p2p/intents/:id", async (req, res) => {
       .where(eq(p2pIntentsTable.intentId, id));
 
     if (!intent) { res.status(404).json({ error: "Intent not found" }); return; }
-    res.json({
-      ...intent,
-      fillable: false,
-      fundsEscrowed: false,
-      settlementAvailable: false,
-      settlementStatus: "off-chain-intent-only",
-    });
+    res.json(publicIntent(intent));
   } catch (err: any) {
     res.status(500).json({ error: "Failed to fetch intent" });
   }
@@ -575,7 +574,7 @@ router.post("/p2p/intents/:id/fill", async (req, res) => {
     }
 
     logger.info({ id, takerAddress, amountOut }, "P2P intent filled");
-    res.json({ success: true, intent: updated[0] });
+    res.json({ success: true, intent: updated[0] ? publicIntent(updated[0]) : null });
   } catch (err: any) {
     logger.error({ err: err?.message }, "POST /p2p/intents/:id/fill failed");
     res.status(500).json({ error: "Fill failed" });

@@ -63,7 +63,7 @@ export default function TradeScreen() {
   return (
     <View style={[styles.container, { backgroundColor: C.background }]}>
       <TouchableOpacity testID="open-live-trading" accessibilityRole="button" onPress={() => void openTrading(displaySymbol).catch(() => Alert.alert("Trading unavailable", "Please reconnect and retry."))} style={{ paddingHorizontal: 20, paddingTop: Platform.OS === "web" ? 67 : insets.top, paddingBottom: 12, backgroundColor: C.card }}>
-        <Text style={{ color: C.primary, fontWeight: "600" }}>Preview data only · Open live trading</Text>
+        <Text style={{ color: C.primary, fontWeight: "600" }}>SIMULATED preview data — not real prices, book or trades · Open live trading</Text>
         <Text style={{ color: C.textSecondary, fontSize: 12 }}>Orders and wallet signatures run on the secure OrahDEX website. This preview does not place orders.</Text>
       </TouchableOpacity>
       {/* Header */}

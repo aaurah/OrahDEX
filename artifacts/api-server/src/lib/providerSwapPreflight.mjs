@@ -140,6 +140,10 @@ export function providerSwapPreflight(env = {}) {
     entries,
     changeNowKeySource: changeNowKeySource(env),
     executionEnabled: exec === "valid_enabled",
+    // configurationReady: config complete, independent of kill/execution
+    // switches. readyToEnable additionally requires kill released.
+    // Neither is execution authorisation.
+    configurationReady: blockers.every((b) => b.startsWith("TRADING_KILL_SWITCH:")),
     killSwitchHalted: bn("TRADING_KILL_SWITCH").validation !== "valid_released",
     readyToEnable: blockers.length === 0,
     blockers,

@@ -1,1 +1,1 @@
-export function credentialEquals(presented: unknown, expected: unknown): boolean;
+export function credentialEquals(presented: unknown, expected: unknown): Promise<boolean>;

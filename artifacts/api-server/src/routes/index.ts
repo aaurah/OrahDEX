@@ -1146,7 +1146,7 @@ router.post("/webhook/email-inbound", inboundEmailLimiter, async (req, res) => {
       res.status(503).json({ error: "Inbound email webhook is not configured." });
       return;
     }
-    if (!credentialEquals(suppliedSecret, webhookSecret)) {
+    if (!(await credentialEquals(suppliedSecret, webhookSecret))) {
       res.status(401).json({ error: "Invalid inbound email webhook authorization." });
       return;
     }

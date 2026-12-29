@@ -145,7 +145,7 @@ export function SupportThread({ ticketId }: Props) {
                 <div>
                   <p className="text-sm font-semibold text-yellow-400">Awaiting reply</p>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                    Our support team typically responds within 24 hours. This page auto-refreshes every 30 seconds.
+                    Response times depend on support availability; no response-time guarantee. This page auto-refreshes every 30 seconds.
                   </p>
                   <p className="text-[10px] text-muted-foreground/50 mt-2">
                     Last checked {relTime(new Date(lastChecked).toISOString())}

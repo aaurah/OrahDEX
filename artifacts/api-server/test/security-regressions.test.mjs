@@ -234,7 +234,7 @@ test("admin session revocation requires re-authentication and clears persisted t
 
   assert.ok(route, "bulk admin session revocation route exists");
   assert.match(route, /REVOKE_ALL_ADMIN_SESSIONS/);
-  assert.match(route, /credentialEquals\(password, expectedPassword\)/);
+  assert.match(route, /await credentialEquals\(password, expectedPassword\)/);
   assert.match(route, /consumeAdminTotpCode/);
   assert.match(route, /await revokeAllAdminTokens\(\)/);
   assert.match(authSrc, /export async function revokeAllAdminTokens/);
@@ -363,7 +363,7 @@ test("admin setup guide masks stored credentials while showing configured status
 test("admin password comparison is safe for unequal input lengths", async () => {
   const src = await read(adminRoutesPath);
 
-  assert.match(src, /credentialEquals\(password, validPassword\)/);
+  assert.match(src, /await credentialEquals\(password, validPassword\)/);
   assert.doesNotMatch(src, /createHash\("sha256"\)\.update\(password\)/);
   assert.match(src, /typeof email === "string" && email\.trim\(\)/);
 });
@@ -692,7 +692,7 @@ test("email and payment webhooks fail closed without verification secrets", asyn
   assert.match(routesSrc, /if \(!webhookSecret\)/);
   // Supplied secret is compared via the shared constant-time helper, which
   // itself fails closed on non-string/empty input (no plain hash compare).
-  assert.match(routesSrc, /if \(!credentialEquals\(suppliedSecret, webhookSecret\)\)/);
+  assert.match(routesSrc, /if \(!\(await credentialEquals\(suppliedSecret, webhookSecret\)\)\)/);
   assert.match(compareSrc, /typeof presented !== "string" \|\| typeof expected !== "string"\) return false/);
   assert.match(compareSrc, /if \(!presented \|\| !expected\) return false/);
   assert.match(webhookSrc, /STRIPE_WEBHOOK_SECRET is required/);
