@@ -98,3 +98,13 @@ test("CAT canonical identity, virtual non-executable, PS ready semantics, MKT bo
   assert.match(rel, /evm_settlement_submissions.*nonce.*bigint/s);
   assert.match(rel, /evm_settlement_submissions_relayer_status_idx/);
 });
+
+test("AUTH/PK/HC/WAL/Reown + MOB guards present (device acceptance operator)", () => {
+  const admin = read("../src/routes/admin.ts");
+  assert.match(admin, /revokeAllAdminTokens/);
+  assert.match(admin, /canAdminSessionAccess/);
+  const panel = read("../../bsv-dex/src/components/LetsExchangePanel.tsx");
+  assert.match(panel, /senderMatchesOwner/);
+  const hc = read("../src/routes/handcash.ts");
+  assert.doesNotMatch(hc, /fabricated|placeholder.*paymail/i);
+});
