@@ -52,7 +52,8 @@ test("public keys are read-only and minute limits reset at UTC minute boundaries
 });
 
 test("admin access uses server roles, bounded permissions, and owner-only routes", () => {
-  const analyst = { principal: "wallet:0xabc", role: "analyst", permissions: ["orders", "owner:manage"] };
+  const analyst = { principal: "wallet:0xabc", role: "analyst", permissions: ["orders"] };
+  const forgedAnalyst = { principal: "wallet:0xabc", role: "analyst", permissions: ["orders", "owner:manage"] };
   const admin = { principal: "wallet:0xdef", role: "admin", permissions: ["orders"] };
   const owner = { principal: "root@example.test", role: "owner", permissions: ["*"] };
   assert.deepEqual(permissionsForAdminRecord("analyst", ["orders", "owner:manage", "unknown"]), ["orders"]);
@@ -64,6 +65,10 @@ test("admin access uses server roles, bounded permissions, and owner-only routes
   assert.equal(ADMIN_SESSION_TTL_MS, 8 * 60 * 60 * 1000);
   assert.equal(canAdminSessionAccess(analyst, "orders"), true);
   assert.equal(canAdminSessionAccess(analyst, "orders:write"), false);
+  // A non-owner claim carrying an out-of-set permission is malformed and
+  // fails closed entirely, even for permissions it also legitimately lists.
+  assert.equal(canAdminSessionAccess(forgedAnalyst, "orders"), false);
+  assert.equal(canAdminSessionAccess(forgedAnalyst, "owner:manage"), false);
   assert.equal(canAdminSessionAccess(admin, "orders:write"), true);
   assert.equal(canAdminSessionAccess(admin, "users"), false);
   assert.equal(canAdminSessionAccess(owner, "owner:manage"), true);

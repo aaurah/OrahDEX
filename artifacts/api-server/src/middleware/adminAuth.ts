@@ -277,6 +277,17 @@ function adminRelativePath(req: Request): string {
 
 export async function requireAdminToken(req: Request, res: Response, next: NextFunction): Promise<void> {
   if (verifiedAdminRequests.has(req)) {
+    // Token already verified for this request, but mount stripping can make
+    // the same request classify differently at a later layer (e.g. an
+    // /admin gate seeing "/support/settings" vs a nested router seeing
+    // "/settings"). Re-check the role policy for the path as classified
+    // here instead of inheriting the earlier layer's decision blindly.
+    const session = req.adminSession;
+    const requiredPermission = requiredAdminPermission(req.method, adminRelativePath(req));
+    if (!session || !canAdminSessionAccess(session, requiredPermission)) {
+      res.status(403).json({ error: "Your administrator role does not allow this action." });
+      return;
+    }
     next();
     return;
   }

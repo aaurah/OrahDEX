@@ -9,9 +9,17 @@ const PUBLIC_ADMIN_AUTH_ROUTES = new Set([
   "POST /auth/wallet",
 ]);
 
+// Manual trailing-slash strip: a /\/+$/ regex over a user-controlled path
+// is polynomial on long slash runs (CodeQL js/polynomial-redos).
+function stripTrailingSlashes(value) {
+  let end = value.length;
+  while (end > 0 && value[end - 1] === "/") end -= 1;
+  return value.slice(0, end);
+}
+
 export function isPublicAdminAuthRoute(method, path) {
   const normalizedMethod = String(method ?? "").toUpperCase();
-  const normalizedPath = String(path ?? "/").toLowerCase().replace(/\/+$/, "") || "/";
+  const normalizedPath = stripTrailingSlashes(String(path ?? "/").toLowerCase()) || "/";
   return PUBLIC_ADMIN_AUTH_ROUTES.has(`${normalizedMethod} ${normalizedPath}`);
 }
 
@@ -48,6 +56,14 @@ const OWNER_ONLY_PATHS = [
   /^\/contracts\/(?:deploy|registry)(?:\/|$)/,
   /^\/chains(?:\/|$)/,
   /^\/bsv-intents\/[^/]+\/force-expire$/,
+  // Sibling routers mounted under /admin (adminDiagnostics, cex, aws) and
+  // /admin/* handlers in otherwise-public routers (stripe, support,
+  // treasury, withdrawals). These were previously owner-only only via the
+  // unknown-path default; pin them explicitly so a future prefix rule can
+  // never silently widen them to a lesser role.
+  /^\/(?:diagnostics|alerts|repair|exchange-repair)(?:\/|$)/,
+  /^\/(?:cex-accounts|aws|stripe-orders|support)(?:\/|$)/,
+  /^\/(?:withdrawals|hot-wallet-status|balance-adjust|provider-swap)(?:\/|$)/,
 ];
 
 export function isAdminSessionUnexpired(expiresAt, now = Date.now()) {
@@ -76,38 +92,61 @@ export function permissionsForAdminRecord(role, selected) {
   return [...picked].filter((permission) => allowed.has(permission));
 }
 
+// Segment-boundary prefix match: "/users" covers "/users" and "/users/123"
+// but never "/users-export" or "/users2". A bare startsWith() let a future
+// sibling route inherit a lesser role's permission by name alone.
+function underSegment(normalizedPath, segment) {
+  return normalizedPath === segment || normalizedPath.startsWith(`${segment}/`);
+}
+
 export function requiredAdminPermission(method, path) {
-  const normalizedPath = path.toLowerCase().replace(/\/+$/, "") || "/";
-  const upperMethod = method.toUpperCase();
+  const normalizedPath = stripTrailingSlashes(String(path ?? "/").toLowerCase()) || "/";
+  const upperMethod = String(method ?? "").toUpperCase();
   const safeMethod = ["GET", "HEAD", "OPTIONS"].includes(upperMethod);
+
+  // Ambiguous path shapes (dot segments, empty segments, backslashes,
+  // encoded separators) can be normalized differently by proxies, Express
+  // routing and this policy. Fail closed to owner instead of classifying
+  // them by a prefix the handler may not actually match.
+  if (
+    normalizedPath.includes("\\") ||
+    normalizedPath.includes("//") ||
+    normalizedPath.includes("%2f") ||
+    normalizedPath.includes("%5c") ||
+    normalizedPath.includes("%2e") ||
+    normalizedPath.split("/").some((segment) => segment === "." || segment === "..")
+  ) return "owner:manage";
 
   if (OWNER_ONLY_PATHS.some((pattern) => pattern.test(normalizedPath))) return "owner:manage";
   // Minting private API keys and rewriting routing profiles are privileged:
   // a developer "api" grant must not be able to do either. Writes require
   // owner, or an admin holding the api permission.
-  if (normalizedPath === "/api-config" || normalizedPath.startsWith("/api-config/")) return "api:admin";
-  if (!safeMethod && (normalizedPath.startsWith("/api-keys") || normalizedPath.startsWith("/routing-profiles"))) {
+  if (underSegment(normalizedPath, "/api-config")) return "api:admin";
+  if (!safeMethod && (underSegment(normalizedPath, "/api-keys") || underSegment(normalizedPath, "/routing-profiles"))) {
     return "api:admin";
   }
   if (normalizedPath === "/auth/logout" || normalizedPath === "/auth/session") return "admin:read";
 
   let permission = null;
-  if (normalizedPath.startsWith("/users") || normalizedPath.startsWith("/wallet-detail")) permission = "users";
-  else if (normalizedPath.startsWith("/pairs") || normalizedPath.startsWith("/markets")) permission = "pairs";
-  else if (normalizedPath.startsWith("/orders") || normalizedPath.startsWith("/bsv-intents")) permission = "orders";
-  else if (normalizedPath.startsWith("/contracts") || normalizedPath.startsWith("/chains")) permission = "contracts";
+  if (underSegment(normalizedPath, "/users") || underSegment(normalizedPath, "/wallet-detail")) permission = "users";
+  else if (underSegment(normalizedPath, "/pairs") || underSegment(normalizedPath, "/markets")) permission = "pairs";
+  else if (underSegment(normalizedPath, "/orders") || underSegment(normalizedPath, "/bsv-intents")) permission = "orders";
+  else if (underSegment(normalizedPath, "/contracts") || underSegment(normalizedPath, "/chains")) permission = "contracts";
   else if (
-    normalizedPath.startsWith("/api-keys") ||
-    normalizedPath.startsWith("/api-config") ||
-    normalizedPath.startsWith("/routing-profiles")
+    underSegment(normalizedPath, "/api-keys") ||
+    underSegment(normalizedPath, "/api-config") ||
+    underSegment(normalizedPath, "/routing-profiles")
   ) permission = "api";
   else if (
-    normalizedPath.includes("history") ||
-    normalizedPath.startsWith("/ledger-audit") ||
-    normalizedPath.startsWith("/ledger-stats") ||
-    normalizedPath.startsWith("/profits") ||
-    normalizedPath.startsWith("/le-income") ||
-    normalizedPath.startsWith("/mint-burn-log")
+    // Exact known history report routes only: "/finance-history" is a
+    // report, "/x-history/delete" must not inherit reports access by name.
+    underSegment(normalizedPath, "/finance-history") ||
+    underSegment(normalizedPath, "/history") ||
+    underSegment(normalizedPath, "/ledger-audit") ||
+    underSegment(normalizedPath, "/ledger-stats") ||
+    underSegment(normalizedPath, "/profits") ||
+    underSegment(normalizedPath, "/le-income") ||
+    underSegment(normalizedPath, "/mint-burn-log")
   ) permission = "reports";
 
   if (!permission) return "owner:manage";
@@ -115,7 +154,16 @@ export function requiredAdminPermission(method, path) {
 }
 
 export function canAdminSessionAccess(claims, requiredPermission) {
+  // Fail closed on malformed claims: an unknown role or a permission list
+  // containing anything outside the supported set must never satisfy a
+  // check by substring/array coincidence.
+  if (!isAdminSessionClaims(claims)) return false;
+  if (typeof requiredPermission !== "string" || requiredPermission.length === 0) return false;
+  // Owner sessions carry permissions ["*"] by construction; every other
+  // role's permissions are bounded to the supported record set at issuance,
+  // so anything outside it is a malformed/forged claim and fails closed.
   if (claims.role === "owner") return true;
+  if (!claims.permissions.every((permission) => ADMIN_RECORD_PERMISSIONS.includes(permission))) return false;
   if (requiredPermission === "admin:read") return true;
   if (requiredPermission === "owner:manage") return false;
   if (requiredPermission === "api:admin") {

@@ -523,8 +523,10 @@ test("manual sweep mode defaults to dry-run and treasury execution is owner-only
   assert.equal(resolveTreasurySweepMode(false, true), "execute");
   assert.equal(resolveTreasurySweepMode(true, true), "invalid");
   assert.equal(requiredAdminPermission("POST", "/treasury/sweep"), "owner:manage");
-  assert.equal(canAdminSessionAccess({ role: "admin", permissions: [] }, "owner:manage"), false);
-  assert.equal(canAdminSessionAccess({ role: "owner", permissions: [] }, "owner:manage"), true);
+  assert.equal(canAdminSessionAccess({ principal: "a", role: "admin", permissions: [] }, "owner:manage"), false);
+  assert.equal(canAdminSessionAccess({ principal: "o", role: "owner", permissions: ["*"] }, "owner:manage"), true);
+  // Malformed claims (no principal) fail closed even with an owner role.
+  assert.equal(canAdminSessionAccess({ role: "owner", permissions: [] }, "owner:manage"), false);
 });
 
 test("PostgreSQL persistence locks and claims only selected fee rows", () => {
