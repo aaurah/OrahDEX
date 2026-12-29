@@ -556,10 +556,11 @@ router.get("/markets/catalog", async (req, res) => {
     "NOT (type = 'spot' AND quote_asset = 'BASE')",
   ];
 
+  let qParamIndex = 0;
   if (rawQ) {
     params.push(`${rawQ}%`);
-    const n = params.length;
-    where.push(`(symbol ILIKE $${n} OR base_asset ILIKE $${n} OR quote_asset ILIKE $${n})`);
+    qParamIndex = params.length;
+    where.push(`(symbol ILIKE $${qParamIndex} OR base_asset ILIKE $${qParamIndex} OR quote_asset ILIKE $${qParamIndex})`);
   }
   if (quote) {
     params.push(quote);
@@ -655,8 +656,8 @@ router.get("/markets/catalog", async (req, res) => {
            FROM markets
           WHERE ${whereSql}
           ORDER BY
-            ${rawQ ? `CASE WHEN base_asset = $${params.findIndex(v => v === `${rawQ}%`) + 1}::text THEN 0
-                           WHEN quote_asset = $${params.findIndex(v => v === `${rawQ}%`) + 1}::text THEN 1
+            ${qParamIndex > 0 ? `CASE WHEN base_asset || '%' = $${qParamIndex}::text THEN 0
+                           WHEN quote_asset || '%' = $${qParamIndex}::text THEN 1
                            ELSE 2 END,` : ""}
             CASE
               WHEN type IN ('spot','futures') THEN 0
@@ -668,15 +669,15 @@ router.get("/markets/catalog", async (req, res) => {
             (last_price::numeric > 0) DESC,
             volume_24h::numeric DESC,
             symbol ASC
-          LIMIT ${limit} OFFSET ${offset}`,
+          LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
         `SELECT symbol, base_asset, quote_asset, last_price,
                 price_change_percent_24h, volume_24h, high_24h, low_24h,
                 market_cap, type, pinned, enabled
            FROM markets
           WHERE ${whereSql}
           ORDER BY
-            ${rawQ ? `CASE WHEN base_asset = $${params.findIndex(v => v === `${rawQ}%`) + 1}::text THEN 0
-                           WHEN quote_asset = $${params.findIndex(v => v === `${rawQ}%`) + 1}::text THEN 1
+            ${qParamIndex > 0 ? `CASE WHEN base_asset || '%' = $${qParamIndex}::text THEN 0
+                           WHEN quote_asset || '%' = $${qParamIndex}::text THEN 1
                            ELSE 2 END,` : ""}
             CASE
               WHEN type IN ('spot','futures') THEN 0
@@ -688,8 +689,8 @@ router.get("/markets/catalog", async (req, res) => {
             (last_price::numeric > 0) DESC,
             volume_24h::numeric DESC,
             symbol ASC
-          LIMIT ${limit} OFFSET ${offset}`,
-        params,
+          LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        [...params, limit, offset],
       ),
     ]);
 
