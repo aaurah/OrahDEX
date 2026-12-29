@@ -12,14 +12,23 @@ export function providerSwapPreflight(env?: Record<string, string | undefined>):
   executionEnabled: boolean;
   killSwitchHalted: boolean;
   readyToEnable: boolean;
+  blockers: string[];
   note: string;
 };
 export const PROVIDER_SWAP_JOURNAL_COLUMNS: readonly string[];
-export function providerSwapJournalSchemaDiagnostic(columns: unknown): {
+export const PROVIDER_SWAP_JOURNAL_COLUMN_TYPES: Readonly<Record<string, string>>;
+export function providerSwapJournalSchemaDiagnostic(
+  columns: unknown,
+  indexes?: unknown,
+): {
   table: string;
+  status: string;
   tablePresent: boolean;
   expectedColumns: string[];
   missingColumns: string[];
+  typeMismatches: string[];
+  typesVerified: boolean;
+  indexVerified: boolean | null;
   schemaReady: boolean;
   readOnly: boolean;
   note: string;
