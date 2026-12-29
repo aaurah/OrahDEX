@@ -21,6 +21,10 @@ import { fetchExecutedCandleRanges, mergeExecutedCandleRanges } from "../lib/exe
 import { aggregateExactOrderbookLevels } from "../lib/orderMatchingAmounts.js";
 import { getOrderbookChartTicker } from "../lib/orderbookChartSource.js";
 import { toCompactMarket } from "../lib/compactMarket.mjs";
+import {
+  parseMarketPagination, paginateWithTotal, marketsETagFor,
+  marketPriceProvenance, marketReadiness, isMissingColumnError,
+} from "../lib/marketCatalogTruth.mjs";
 
 const router: IRouter = Router();
 
@@ -61,17 +65,60 @@ export function invalidateMarketOrderCaches(rawSymbol: string): void {
   tickerCache.delete(symbol);
 }
 
-// ETag store for markets — maps cacheKey → weak ETag string
-const marketsETag = new BoundedMap<string, string>(100);
-function makeETag(data: any[]): string {
-  // Fast hash: XOR of length + spot-check a few records
-  let h = data.length * 2654435761;
-  for (let i = 0; i < Math.min(data.length, 20); i++) {
-    const p = Math.floor(i * data.length / 20);
-    h ^= (data[p].lastPrice * 1e6) | 0;
-    h = (h >>> 16) ^ (h * 0x45d9f3b | 0);
+// MKT-03: ETags are strong hashes of the exact displayed slice + total
+// (marketCatalogTruth.marketsETagFor) — no spot-check weak ETag that can
+// 304 after a displayed field changed.
+//
+// Schema compatibility: preview/older DBs may not have migration 0010
+// price-provenance columns yet. Selecting them unconditionally 500s the
+// whole markets list there; fall back to the pre-0010 column set and
+// label provenance unknown/reference-only instead.
+const MARKET_BASE_COLUMNS = {
+  symbol: marketsTable.symbol, baseAsset: marketsTable.baseAsset,
+  quoteAsset: marketsTable.quoteAsset, lastPrice: marketsTable.lastPrice,
+  priceChange24h: marketsTable.priceChange24h,
+  priceChangePercent24h: marketsTable.priceChangePercent24h,
+  volume24h: marketsTable.volume24h, high24h: marketsTable.high24h,
+  low24h: marketsTable.low24h, marketCap: marketsTable.marketCap,
+  status: marketsTable.status, type: marketsTable.type,
+  enabled: marketsTable.enabled, pinned: marketsTable.pinned,
+  minOrderSize: marketsTable.minOrderSize, maxOrderSize: marketsTable.maxOrderSize,
+  tickSize: marketsTable.tickSize, makerFee: marketsTable.makerFee,
+  takerFee: marketsTable.takerFee,
+};
+async function selectMarketsWhere(conditions: any): Promise<any[]> {
+  try {
+    return await withDbRetry(() => db.select({
+      ...MARKET_BASE_COLUMNS,
+      priceSource: marketsTable.priceSource,
+      priceObserved: marketsTable.priceObserved,
+      priceObservedAt: marketsTable.priceObservedAt,
+    }).from(marketsTable).where(conditions));
+  } catch (err) {
+    if (!isMissingColumnError(err)) throw err;
+    const rows = await withDbRetry(() =>
+      db.select(MARKET_BASE_COLUMNS).from(marketsTable).where(conditions));
+    return rows.map((r: any) => ({ ...r, priceSource: null, priceObserved: false, priceObservedAt: null }));
   }
-  return `"m${(h >>> 0).toString(36)}"`;
+}
+async function selectMarketBySymbol(symbol: string): Promise<any | undefined> {
+  const rows = await selectMarketsWhere(eq(marketsTable.symbol, symbol));
+  return rows[0];
+}
+/** Raw-SQL variant: try provenance columns, fall back pre-0010. */
+async function queryMarketsRaw<T extends Record<string, any>>(
+  withProvenanceSql: string, withoutProvenanceSql: string, params: unknown[],
+): Promise<T[]> {
+  try {
+    const r = await withDbRetry(() => pool.query<T>(withProvenanceSql, params as any[]));
+    return r.rows;
+  } catch (err) {
+    if (!isMissingColumnError(err)) throw err;
+    const r = await withDbRetry(() => pool.query<T>(withoutProvenanceSql, params as any[]));
+    return r.rows.map((row) => ({
+      ...row, price_source: null, price_observed: false, price_observed_at: null,
+    }));
+  }
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -173,16 +220,15 @@ router.get("/markets", async (req, res) => {
   // remaining ~35 000 stream in afterwards. The full sorted list is built
   // and cached once; ?limit / ?offset just slice it. Order is stable:
   //   pinned DESC, hasPrice DESC, volume24h DESC.
-  const rawLimit      = req.query.limit       as string | undefined;
-  const rawOffset     = req.query.offset      as string | undefined;
   const rawQuoteAssets = req.query.quoteAssets as string | undefined;
   const pricedOnly = req.query.pricedOnly === "true";
   // compact=1 — list-view fields only. Full rows are ~330 B; compact ~130 B.
   // The markets list never reads fees/tick/min/max/status, and shipping them
   // for 67k rows made the payload 22 MB and hung phones parsing it.
   const compact = req.query.compact === "true" || req.query.compact === "1";
-  const limit     = rawLimit  ? Math.max(1, Math.min(50_000, parseInt(rawLimit,  10) || 0)) : null;
-  const offset    = rawOffset ? Math.max(0,                  parseInt(rawOffset, 10) || 0)  : 0;
+  // MKT-PERF-01: bounded payload always — default 100, hard max 500.
+  // Unbounded pricedOnly shipped 21k rows / 22 MB to phones.
+  const { limit, offset } = parseMarketPagination(req.query as Record<string, unknown>);
   // Optional post-filter by quote asset(s). Applied to the in-memory sorted list
   // so it never triggers an extra DB query or pollutes the base cache.
   const quoteFilter: Set<string> | null = rawQuoteAssets
@@ -195,29 +241,24 @@ router.get("/markets", async (req, res) => {
   const applyFilters = (full: any[]) => {
     const priced = pricedOnly ? full.filter(m => Number(m.lastPrice) > 0) : full;
     const filtered = quoteFilter ? priced.filter(m => quoteFilter.has(m.quoteAsset)) : priced;
-    const sliced = limit == null ? filtered : filtered.slice(offset, offset + limit);
-    return compact ? sliced.map(toCompactMarket) : sliced;
+    // MKT-01: total is counted before slicing, cached and uncached alike.
+    const page = paginateWithTotal(filtered, { limit, offset });
+    return { ...page, items: compact ? page.items.map(toCompactMarket) : page.items };
+  };
+  const sendPage = (page: ReturnType<typeof applyFilters>) => {
+    const variant = `${offset}:${limit}:${pricedOnly ? "priced" : "all"}:${compact ? "compact" : "full"}:${[...(quoteFilter ?? [])].sort().join(",")}`;
+    const etag = marketsETagFor(page.items, { total: page.total, variant });
+    res.setHeader("ETag", etag);
+    res.setHeader("X-Total-Count", String(page.total));
+    res.setHeader("X-Limit", String(limit));
+    res.setHeader("X-Offset", String(offset));
+    res.setHeader("Cache-Control", "public, max-age=15, stale-while-revalidate=30");
+    if (req.headers["if-none-match"] === etag) { res.status(304).end(); return; }
+    res.json(page.items);
   };
 
   const cached = marketsCache.get(cacheKey);
-  if (cached) {
-    const out  = applyFilters(cached);
-    const etag = (marketsETag.get(cacheKey) ?? "").replace(
-      /"$/,
-      `:${offset}:${limit ?? "*"}:${pricedOnly ? "priced" : "all"}:${compact ? "compact" : "full"}:${[...(quoteFilter ?? [])].sort().join(",")}"`,
-    );
-    if (etag) {
-      res.setHeader("ETag", etag);
-      if (req.headers["if-none-match"] === etag) {
-        res.status(304).end();
-        return;
-      }
-    }
-    res.setHeader("X-Total-Count", String(out.length));
-    res.setHeader("Cache-Control", "public, max-age=15, stale-while-revalidate=30");
-    res.json(out);
-    return;
-  }
+  if (cached) { sendPage(applyFilters(cached)); return; }
 
   try {
     // A cache miss can coincide with several clients refreshing after a wallet
@@ -235,7 +276,7 @@ router.get("/markets", async (req, res) => {
       ? and(eq(marketsTable.enabled, true), bigExclude, invalidBaseQuote, inArray(marketsTable.type, types))
       : and(eq(marketsTable.enabled, true), bigExclude, invalidBaseQuote);
 
-    const markets = await withDbRetry(() => db.select().from(marketsTable).where(conditions));
+    const markets = await selectMarketsWhere(conditions);
 
     let liveCoinPrices: Record<string, { usd?: number }> = {};
     try {
@@ -252,12 +293,25 @@ router.get("/markets", async (req, res) => {
 
     const result = markets.map((m) => {
       const storedPrice = parseFloat(m.lastPrice);
-      const marketReferencePrice = m.type === "simpleswap" || m.type === "letsexchange"
-        ? resolveCrossPrice(m.symbol, 0, liveCoinPrices, directPairPrices)
-        : 0;
-      const lastPrice = (m.type === "simpleswap" || m.type === "letsexchange") && marketReferencePrice > 0
-        ? marketReferencePrice
-        : resolveCrossPrice(m.symbol, storedPrice, liveCoinPrices, directPairPrices);
+      const isProviderType = m.type === "simpleswap" || m.type === "letsexchange";
+      const reference = isProviderType
+        ? resolveCrossPriceWithProvenance(m.symbol, 0, liveCoinPrices, directPairPrices)
+        : null;
+      const resolved = reference && reference.price > 0
+        ? reference
+        : resolveCrossPriceWithProvenance(m.symbol, storedPrice, liveCoinPrices, directPairPrices);
+      const lastPrice = resolved.price;
+      const provenance = marketPriceProvenance({
+        lastPrice, storedPrice,
+        priceSource: m.priceSource ?? null,
+        priceObserved: m.priceObserved === true,
+        priceObservedAt: m.priceObservedAt ?? null,
+        // Provider-type rows display a symbol-keyed reference even when a
+        // stored price exists; never dress it as observed (PRC-01).
+        derivedSource: isProviderType && reference && reference.price > 0
+          ? (resolved.derivedSource ?? "symbol-cross-reference")
+          : resolved.derivedSource,
+      });
       return {
         symbol:                m.symbol,
         baseAsset:             m.baseAsset,
@@ -278,6 +332,8 @@ router.get("/markets", async (req, res) => {
         tickSize:              parseFloat(m.tickSize),
         makerFee:              parseFloat(m.makerFee),
         takerFee:              parseFloat(m.takerFee),
+        ...provenance,
+        ...marketReadiness({ type: m.type, pinned: m.pinned, enabled: m.enabled }),
       };
     });
 
@@ -309,29 +365,12 @@ router.get("/markets", async (req, res) => {
       return (b.volume24h || 0) - (a.volume24h || 0);
     });
 
-    const etag = makeETag(result);
     // Never cache an empty startup response. Market seeders run asynchronously
     // after boot, so caching [] here hides newly inserted markets for 60 seconds.
-    if (result.length > 0) {
-      marketsCache.set(cacheKey, result);
-      marketsETag.set(cacheKey, etag);
-    }
+    if (result.length > 0) marketsCache.set(cacheKey, result);
     return result;
     });
-    const etag = marketsETag.get(cacheKey) ?? makeETag(result);
-    const out = applyFilters(result);
-    const sliceEtag = etag.replace(
-      /"$/,
-      `:${offset}:${limit ?? "*"}:${pricedOnly ? "priced" : "all"}:${compact ? "compact" : "full"}:${[...(quoteFilter ?? [])].sort().join(",")}"`,
-    );
-    res.setHeader("ETag", sliceEtag);
-    res.setHeader("Cache-Control", "public, max-age=15, stale-while-revalidate=30");
-    res.setHeader("X-Total-Count", String(out.length));
-    if (req.headers["if-none-match"] === sliceEtag) {
-      res.status(304).end();
-      return;
-    }
-    res.json(out);
+    sendPage(applyFilters(result));
   } catch (err) {
     req.log.error({ err }, "Failed to get markets");
     res.status(500).json({ error: "Internal server error" });
@@ -366,9 +405,8 @@ router.get("/markets/count", async (_req, res) => {
  * ?offset=0   pagination offset
  */
 router.get("/markets/search", async (req, res) => {
-  const rawQ   = ((req.query.q  as string) ?? "").trim().toUpperCase();
-  const limit  = Math.min(500, Math.max(1, parseInt((req.query.limit  as string) ?? "100", 10) || 100));
-  const offset = Math.max(0, parseInt((req.query.offset as string) ?? "0", 10) || 0);
+  const rawQ   = ((req.query.q  as string) ?? "").trim().toUpperCase().slice(0, 64);
+  const { limit, offset } = parseMarketPagination(req.query as Record<string, unknown>);
 
   if (!rawQ) {
     res.status(400).json({ error: "q parameter is required" });
@@ -376,8 +414,18 @@ router.get("/markets/search", async (req, res) => {
   }
 
   try {
-    const rows = await withDbRetry(() =>
-      db.select({
+    const searchWhere = and(
+        eq(marketsTable.enabled, true),
+        or(ne(marketsTable.type, "spot"), ne(marketsTable.quoteAsset, "BASE")),
+        sql`(${marketsTable.baseAsset} = ${rawQ} OR ${marketsTable.quoteAsset} = ${rawQ}
+             OR ${marketsTable.baseAsset} ILIKE ${rawQ + "%"}
+             OR ${marketsTable.quoteAsset} ILIKE ${rawQ + "%"})`,
+      );
+    // MKT-01: filtered total before LIMIT/OFFSET.
+    const [countRow] = await withDbRetry(() =>
+      db.select({ total: sql<number>`count(*)::int` }).from(marketsTable).where(searchWhere));
+    const total = Number(countRow?.total ?? 0);
+    const searchColumns = (withProvenance: boolean) => ({
         symbol:                marketsTable.symbol,
         baseAsset:             marketsTable.baseAsset,
         quoteAsset:            marketsTable.quoteAsset,
@@ -386,15 +434,17 @@ router.get("/markets/search", async (req, res) => {
         volume24h:             marketsTable.volume24h,
         type:                  marketsTable.type,
         pinned:                marketsTable.pinned,
-      })
+        enabled:               marketsTable.enabled,
+        ...(withProvenance ? {
+          priceSource: marketsTable.priceSource,
+          priceObserved: marketsTable.priceObserved,
+          priceObservedAt: marketsTable.priceObservedAt,
+        } : {}),
+      });
+    const runSearch = (withProvenance: boolean) => withDbRetry(() =>
+      db.select(searchColumns(withProvenance) as any)
       .from(marketsTable)
-      .where(and(
-        eq(marketsTable.enabled, true),
-        or(ne(marketsTable.type, "spot"), ne(marketsTable.quoteAsset, "BASE")),
-        sql`(${marketsTable.baseAsset} = ${rawQ} OR ${marketsTable.quoteAsset} = ${rawQ}
-             OR ${marketsTable.baseAsset} ILIKE ${rawQ + "%"}
-             OR ${marketsTable.quoteAsset} ILIKE ${rawQ + "%"})`,
-      ))
+      .where(searchWhere)
       .orderBy(
         // Exact-base match first, then exact-quote, then prefix
         sql`CASE
@@ -415,6 +465,14 @@ router.get("/markets/search", async (req, res) => {
       .limit(limit)
       .offset(offset)
     );
+    let rows: any[];
+    try { rows = await runSearch(true); }
+    catch (err) {
+      if (!isMissingColumnError(err)) throw err;
+      rows = (await runSearch(false)).map((r: any) => ({
+        ...r, priceSource: null, priceObserved: false, priceObservedAt: null,
+      }));
+    }
 
     let liveCoinPrices: Record<string, { usd?: number }> = {};
     try {
@@ -429,17 +487,31 @@ router.get("/markets/search", async (req, res) => {
       logger.warn({ err }, "Direct market prices unavailable for market search");
     }
 
-    const result = rows.map(m => ({
-      symbol:                m.symbol,
-      baseAsset:             m.baseAsset,
-      quoteAsset:            m.quoteAsset,
-      lastPrice:             resolveCrossPrice(m.symbol, parseFloat(m.lastPrice), liveCoinPrices, directPairPrices),
-      priceChangePercent24h: parseFloat(m.priceChangePercent24h),
-      volume24h:             parseFloat(m.volume24h),
-      type:                  m.type,
-    }));
+    const result = rows.map(m => {
+      const storedPrice = parseFloat(m.lastPrice);
+      const resolved = resolveCrossPriceWithProvenance(m.symbol, storedPrice, liveCoinPrices, directPairPrices);
+      return {
+        symbol:                m.symbol,
+        baseAsset:             m.baseAsset,
+        quoteAsset:            m.quoteAsset,
+        lastPrice:             resolved.price,
+        priceChangePercent24h: parseFloat(m.priceChangePercent24h),
+        volume24h:             parseFloat(m.volume24h),
+        type:                  m.type,
+        ...marketPriceProvenance({
+          lastPrice: resolved.price, storedPrice,
+          priceSource: m.priceSource ?? null,
+          priceObserved: m.priceObserved === true,
+          priceObservedAt: m.priceObservedAt ?? null,
+          derivedSource: resolved.derivedSource,
+        }),
+        ...marketReadiness({ type: m.type, pinned: m.pinned, enabled: m.enabled }),
+      };
+    });
 
-    res.setHeader("X-Total-Count", String(result.length));
+    res.setHeader("X-Total-Count", String(total));
+    res.setHeader("X-Limit", String(limit));
+    res.setHeader("X-Offset", String(offset));
     res.json(result);
   } catch (err) {
     req.log.error({ err }, "markets/search failed");
@@ -464,8 +536,8 @@ router.get("/markets/catalog", async (req, res) => {
   const scope  = req.query.scope === "default" ? "default" : "all";
   const rawQ   = ((req.query.q as string) ?? "").trim().toUpperCase().slice(0, 64);
   const quote  = ((req.query.quote as string) ?? "").trim().toUpperCase().slice(0, 32);
-  const limit  = Math.min(200, Math.max(1, parseInt((req.query.limit as string) ?? "100", 10) || 100));
-  const offset = Math.max(0, parseInt((req.query.offset as string) ?? "0", 10) || 0);
+  const { limit, offset } = parseMarketPagination(
+    req.query as Record<string, unknown>, { defaultLimit: 100, maxLimit: 200 });
 
   const allowedTypes = new Set(["spot", "futures", "letsexchange", "simpleswap", "catalog"]);
   const requestedTypes = ((req.query.sources as string) ?? "")
@@ -501,39 +573,44 @@ router.get("/markets/catalog", async (req, res) => {
       const virtual = await getVirtualCatalogPage({ q: rawQ, quote, limit, offset });
       const symbols = virtual.items.map(item => item.symbol);
       const overlayTypes = types.filter(type => type !== "catalog");
-      const overlays = new Map<string, {
-        symbol: string; base_asset: string; quote_asset: string; last_price: string;
-        price_change_percent_24h: string; volume_24h: string; high_24h: string;
-        low_24h: string; market_cap: string | null; type: string; pinned: boolean;
-      }>();
-
+      const overlays = new Map<string, any>();
       if (symbols.length > 0 && overlayTypes.length > 0) {
-        const result = await withDbRetry(() => pool.query<{
-          symbol: string; base_asset: string; quote_asset: string; last_price: string;
-          price_change_percent_24h: string; volume_24h: string; high_24h: string;
-          low_24h: string; market_cap: string | null; type: string; pinned: boolean;
-        }>(
+        const rows = await queryMarketsRaw<any>(
           `SELECT symbol, base_asset, quote_asset, last_price,
                   price_change_percent_24h, volume_24h, high_24h, low_24h,
-                  market_cap, type, pinned
+                  market_cap, type, pinned, enabled,
+                  price_source, price_observed, price_observed_at
+             FROM markets
+            WHERE enabled = true
+              AND symbol = ANY($1::text[])
+              AND type = ANY($2::text[])`,
+          `SELECT symbol, base_asset, quote_asset, last_price,
+                  price_change_percent_24h, volume_24h, high_24h, low_24h,
+                  market_cap, type, pinned, enabled
              FROM markets
             WHERE enabled = true
               AND symbol = ANY($1::text[])
               AND type = ANY($2::text[])`,
           [symbols, overlayTypes],
-        ));
-        for (const row of result.rows) overlays.set(row.symbol, row);
+        );
+        for (const row of rows) overlays.set(row.symbol, row);
       }
 
       const liveCoinPrices = await fetchMarketUsdPrices().catch(() => ({}));
       const items = virtual.items.map(pair => {
         const real = overlays.get(pair.symbol);
         const type = real?.type ?? "catalog";
+        const storedPrice = real ? parseFloat(real.last_price) : 0;
+        // CAT-01/02: virtual pair identity is symbol-only; its price is a
+        // symbol-keyed reference and the route is not verified, even when
+        // a real overlay row shares the symbol.
+        const resolved = resolveCrossPriceWithProvenance(pair.symbol, 0, liveCoinPrices);
+        const lastPrice = resolved.price;
         return {
           symbol: pair.symbol,
           baseAsset: pair.baseAsset,
           quoteAsset: pair.quoteAsset,
-          lastPrice: resolveCrossPrice(pair.symbol, real ? parseFloat(real.last_price) : 0, liveCoinPrices),
+          lastPrice,
           priceChangePercent24h: real ? parseFloat(real.price_change_percent_24h) || 0 : 0,
           volume24h: real ? parseFloat(real.volume_24h) || 0 : 0,
           high24h: real ? parseFloat(real.high_24h) || 0 : 0,
@@ -541,11 +618,14 @@ router.get("/markets/catalog", async (req, res) => {
           marketCap: real?.market_cap ? parseFloat(real.market_cap) : undefined,
           type,
           sources: real ? [real.type, "catalog"] : ["catalog"],
-          // High-7: catalog overlay never implies native trading;
-          // only a pinned internal spot row does. Closed LetsExchange
-          // rows are not external routing either.
+          ...marketPriceProvenance({
+            lastPrice, storedPrice: 0,
+            derivedSource: lastPrice > 0 ? (resolved.derivedSource ?? "symbol-cross-reference") : null,
+          }),
+          // High-7 + CAT-03: overlay never implies native trading or a
+          // verified provider route; only pinned spot is nativeTrading.
+          ...marketReadiness({ type, pinned: real?.pinned === true, enabled: real?.enabled ?? true, virtual: true }),
           nativeTrading: type === "spot" && real?.pinned === true,
-          externalRouting: type === "simpleswap",
         };
       });
 
@@ -567,22 +647,31 @@ router.get("/markets/catalog", async (req, res) => {
         `SELECT count(*)::text AS total FROM markets WHERE ${whereSql}`,
         params,
       )),
-      withDbRetry(() => pool.query<{
-        symbol: string;
-        base_asset: string;
-        quote_asset: string;
-        last_price: string;
-        price_change_percent_24h: string;
-        volume_24h: string;
-        high_24h: string;
-        low_24h: string;
-        market_cap: string | null;
-        type: string;
-        pinned: boolean;
-      }>(
+      queryMarketsRaw<any>(
         `SELECT symbol, base_asset, quote_asset, last_price,
                 price_change_percent_24h, volume_24h, high_24h, low_24h,
-                market_cap, type, pinned
+                market_cap, type, pinned, enabled,
+                price_source, price_observed, price_observed_at
+           FROM markets
+          WHERE ${whereSql}
+          ORDER BY
+            ${rawQ ? `CASE WHEN base_asset = $${params.findIndex(v => v === `${rawQ}%`) + 1}::text THEN 0
+                           WHEN quote_asset = $${params.findIndex(v => v === `${rawQ}%`) + 1}::text THEN 1
+                           ELSE 2 END,` : ""}
+            CASE
+              WHEN type IN ('spot','futures') THEN 0
+              WHEN type = 'simpleswap' THEN 1
+              WHEN type = 'letsexchange' THEN 2
+              ELSE 3
+            END,
+            pinned DESC,
+            (last_price::numeric > 0) DESC,
+            volume_24h::numeric DESC,
+            symbol ASC
+          LIMIT ${limit} OFFSET ${offset}`,
+        `SELECT symbol, base_asset, quote_asset, last_price,
+                price_change_percent_24h, volume_24h, high_24h, low_24h,
+                market_cap, type, pinned, enabled
            FROM markets
           WHERE ${whereSql}
           ORDER BY
@@ -601,26 +690,37 @@ router.get("/markets/catalog", async (req, res) => {
             symbol ASC
           LIMIT ${limit} OFFSET ${offset}`,
         params,
-      )),
+      ),
     ]);
 
     const total = Number(countResult.rows[0]?.total ?? 0);
     const liveCoinPrices = await fetchMarketUsdPrices().catch(() => ({}));
-    const items = rowsResult.rows.map(m => ({
-      symbol: m.symbol,
-      baseAsset: m.base_asset,
-      quoteAsset: m.quote_asset,
-      lastPrice: resolveCrossPrice(m.symbol, parseFloat(m.last_price), liveCoinPrices),
-      priceChangePercent24h: parseFloat(m.price_change_percent_24h) || 0,
-      volume24h: parseFloat(m.volume_24h) || 0,
-      high24h: parseFloat(m.high_24h) || 0,
-      low24h: parseFloat(m.low_24h) || 0,
-      marketCap: m.market_cap ? parseFloat(m.market_cap) : undefined,
-      type: m.type,
-      sources: [m.type],
-      nativeTrading: m.type === "spot" && m.pinned === true,
-      externalRouting: m.type === "simpleswap",
-    }));
+    const items = rowsResult.map(m => {
+      const storedPrice = parseFloat(m.last_price);
+      const resolved = resolveCrossPriceWithProvenance(m.symbol, storedPrice, liveCoinPrices);
+      return {
+        symbol: m.symbol,
+        baseAsset: m.base_asset,
+        quoteAsset: m.quote_asset,
+        lastPrice: resolved.price,
+        priceChangePercent24h: parseFloat(m.price_change_percent_24h) || 0,
+        volume24h: parseFloat(m.volume_24h) || 0,
+        high24h: parseFloat(m.high_24h) || 0,
+        low24h: parseFloat(m.low_24h) || 0,
+        marketCap: m.market_cap ? parseFloat(m.market_cap) : undefined,
+        type: m.type,
+        sources: [m.type],
+        ...marketPriceProvenance({
+          lastPrice: resolved.price, storedPrice,
+          priceSource: m.price_source ?? null,
+          priceObserved: m.price_observed === true,
+          priceObservedAt: m.price_observed_at ?? null,
+          derivedSource: resolved.derivedSource,
+        }),
+        ...marketReadiness({ type: m.type, pinned: m.pinned, enabled: m.enabled }),
+        nativeTrading: m.type === "spot" && m.pinned === true,
+      };
+    });
 
     res.setHeader("Cache-Control", "public, max-age=15");
     res.json({
@@ -639,15 +739,19 @@ router.get("/markets/catalog", async (req, res) => {
 router.get("/markets/:symbol", async (req, res) => {
   try {
     const symbol = normSymbol(req.params.symbol);
-    const [market] = await db.select().from(marketsTable).where(eq(marketsTable.symbol, symbol));
+    const market = await selectMarketBySymbol(symbol);
     if (!market) { res.status(404).json({ error: "Market not found" }); return; }
-    let lastPrice = await resolveLiveCrossPrice(market.symbol, parseFloat(market.lastPrice));
+    const storedPrice = parseFloat(market.lastPrice);
+    let lastPrice = await resolveLiveCrossPrice(market.symbol, storedPrice);
+    let derivedSource: string | null =
+      lastPrice > 0 && lastPrice !== storedPrice ? "symbol-cross-reference" : null;
     const orderbookPrice = await resolveOrderbookPrice(market.symbol);
     if (orderbookPrice > 0) {
       lastPrice = orderbookPrice;
+      derivedSource = "orahdex-orderbook-midpoint";
     } else if (market.type === "simpleswap" || market.type === "letsexchange") {
       const reference = await resolveSimpleSwapReference(market.symbol).catch(() => null);
-      if (reference) lastPrice = reference.lastPrice;
+      if (reference) { lastPrice = reference.lastPrice; derivedSource = reference.source; }
     }
     res.json({
       symbol:               market.symbol,
@@ -667,6 +771,14 @@ router.get("/markets/:symbol", async (req, res) => {
       tickSize:             parseFloat(market.tickSize),
       makerFee:             parseFloat(market.makerFee),
       takerFee:             parseFloat(market.takerFee),
+      ...marketPriceProvenance({
+        lastPrice, storedPrice,
+        priceSource: market.priceSource ?? null,
+        priceObserved: market.priceObserved === true,
+        priceObservedAt: market.priceObservedAt ?? null,
+        derivedSource,
+      }),
+      ...marketReadiness({ type: market.type, pinned: market.pinned, enabled: market.enabled }),
     });
   } catch (err) {
     req.log.error({ err }, "Failed to get market");
@@ -682,21 +794,47 @@ function usdStable(q: string) {
   return ["USDT","USDC","USD","BUSD","TUSD","USDD","DAI","FDUSD"].includes(q.toUpperCase());
 }
 
+/**
+ * Cross-price with provenance (PRC-01). Stored price passes through
+ * (caller decides observed from DB provenance); every derived value is
+ * labelled reference-only: direct-pair and live-USD crosses are
+ * symbol-keyed, FALLBACK_PRICES are static, stable-quote $1 is nominal.
+ * A derived price never becomes "observed" by being displayed.
+ */
+function resolveCrossPriceWithProvenance(
+  symbol: string,
+  dbPrice: number,
+  liveCoinPrices: Record<string, { usd?: number }> = {},
+  directPairPrices: Record<string, number> = {},
+): { price: number; derivedSource: string | null } {
+  if (dbPrice > 0) return { price: dbPrice, derivedSource: null };
+  const directPrice = directPairPrices[symbol.toUpperCase()];
+  if (directPrice && directPrice > 0) {
+    return { price: directPrice, derivedSource: "direct-pair-reference" };
+  }
+  const [base, quote] = symbol.split("/");
+  if (!base || !quote) return { price: 0, derivedSource: null };
+  const baseLive = liveCoinPrices[base]?.usd;
+  const quoteLive = liveCoinPrices[quote]?.usd;
+  const baseUsd  = baseLive ?? FALLBACK_PRICES[base] ?? 0;
+  const quoteUsd = usdStable(quote) ? 1 : (quoteLive ?? FALLBACK_PRICES[quote] ?? 0);
+  if (baseUsd > 0 && quoteUsd > 0) {
+    const usedFallback = baseLive == null || (!usdStable(quote) && quoteLive == null);
+    return {
+      price: baseUsd / quoteUsd,
+      derivedSource: usedFallback ? "static-fallback-seed" : "symbol-cross-reference",
+    };
+  }
+  return { price: 0, derivedSource: null };
+}
+
 function resolveCrossPrice(
   symbol: string,
   dbPrice: number,
   liveCoinPrices: Record<string, { usd?: number }> = {},
   directPairPrices: Record<string, number> = {},
 ): number {
-  if (dbPrice > 0) return dbPrice;
-  const directPrice = directPairPrices[symbol.toUpperCase()];
-  if (directPrice && directPrice > 0) return directPrice;
-  const [base, quote] = symbol.split("/");
-  if (!base || !quote) return 0;
-  const baseUsd  = liveCoinPrices[base]?.usd ?? FALLBACK_PRICES[base] ?? 0;
-  const quoteUsd = usdStable(quote) ? 1 : (liveCoinPrices[quote]?.usd ?? FALLBACK_PRICES[quote] ?? 0);
-  if (baseUsd > 0 && quoteUsd > 0) return baseUsd / quoteUsd;
-  return 0;
+  return resolveCrossPriceWithProvenance(symbol, dbPrice, liveCoinPrices, directPairPrices).price;
 }
 
 async function resolveLiveCrossPrice(symbol: string, dbPrice: number): Promise<number> {
@@ -812,9 +950,7 @@ router.get("/markets/:symbol/ticker", async (req, res) => {
     // Wrap DB lookup so a transient DB failure falls through to FALLBACK_PRICES
     let market: (typeof marketsTable.$inferSelect) | undefined;
     try {
-      [market] = await withDbRetry(() =>
-        db.select().from(marketsTable).where(eq(marketsTable.symbol, symbol))
-      );
+      market = await selectMarketBySymbol(symbol);
     } catch (dbErr) {
       logger.warn({ err: dbErr, symbol }, "markets: DB lookup failed, using FALLBACK_PRICES");
       market = undefined;
@@ -966,8 +1102,7 @@ router.get("/markets/:symbol/history", async (req, res) => {
 
     let price = 0;
     try {
-      const [market] = await db.select().from(marketsTable)
-        .where(eq(marketsTable.symbol, symbol)).limit(1);
+      const market = await selectMarketBySymbol(symbol);
       price = market?.lastPrice ? parseFloat(market.lastPrice) : 0;
       price = await resolveLiveCrossPrice(symbol, price);
     } catch (_) {
@@ -1025,7 +1160,7 @@ router.get("/markets/:symbol/candles", async (req, res) => {
     // Wrap DB lookup so a transient DB failure falls through to FALLBACK_PRICES
     let market: (typeof marketsTable.$inferSelect) | undefined;
     try {
-      [market] = await db.select().from(marketsTable).where(eq(marketsTable.symbol, symbol));
+      market = await selectMarketBySymbol(symbol);
     } catch (dbErr) {
       logger.warn({ err: dbErr, symbol }, "markets: DB lookup failed, using FALLBACK_PRICES");
       market = undefined;
@@ -1083,9 +1218,7 @@ router.get("/markets/:symbol/orderbook", async (req, res) => {
     // Fetch market price (fast single-row lookup — fall through on DB failure)
     let market: (typeof marketsTable.$inferSelect) | undefined;
     try {
-      [market] = await withDbRetry(() =>
-        db.select().from(marketsTable).where(eq(marketsTable.symbol, symbol))
-      );
+      market = await selectMarketBySymbol(symbol);
     } catch (dbErr) {
       logger.warn({ err: dbErr, symbol }, "markets: DB lookup failed, using FALLBACK_PRICES");
       market = undefined;
@@ -1153,7 +1286,7 @@ router.get("/markets/:symbol/trades", async (req, res) => {
     // A failed market lookup must not be replaced with invented trade history.
     let market: (typeof marketsTable.$inferSelect) | undefined;
     try {
-      [market] = await db.select().from(marketsTable).where(eq(marketsTable.symbol, symbol));
+      market = await selectMarketBySymbol(symbol);
     } catch (dbErr) {
       logger.warn({ err: dbErr, symbol }, "markets: DB lookup failed, using FALLBACK_PRICES");
       market = undefined;

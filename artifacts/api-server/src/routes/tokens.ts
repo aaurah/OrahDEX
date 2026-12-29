@@ -14,6 +14,7 @@ import { logger } from "../lib/logger.js";
 import { listOfficialCoins, OFFICIAL_COINS_DISCLAIMER } from "../lib/officialCoins.mjs";
 import { ZORA_SWAP_ROUTING_ENABLED } from "../lib/zoraSwap.mjs";
 import { tokenAssetId, canonicalContractAddress } from "../lib/catalogUsdSync.mjs";
+import { parseMarketPagination } from "../lib/marketCatalogTruth.mjs";
 
 const router = Router();
 const TRUSTED_LOGO_HOSTS = new Set([
@@ -170,8 +171,9 @@ router.get("/tokens/metadata/:symbol", async (req, res) => {
 
 /* ── GET /api/tokens ─────────────────────────────────────────────────────── */
 router.get("/tokens", async (req, res) => {
-  const page  = Math.max(1, parseInt(req.query.page  as string) || 1);
-  const limit = Math.min(200, parseInt(req.query.limit as string) || 100);
+  const page  = Math.max(1, Math.min(10000, parseInt(req.query.page  as string) || 1));
+  const { limit } = parseMarketPagination(
+    req.query as Record<string, unknown>, { defaultLimit: 100, maxLimit: 200 });
   const q     = (req.query.q as string ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
 
   try {
@@ -179,6 +181,8 @@ router.get("/tokens", async (req, res) => {
     const params: any[] = [];
     let where = "";
     if (q) { params.push(`${q}%`); where = `WHERE symbol LIKE $1`; }
+    const count = await pool.query<{ n: number }>(
+      `SELECT COUNT(*)::int AS n FROM github_tokens ${where}`, params);
     params.push(limit, offset);
 
     const { rows } = await pool.query<{
@@ -194,8 +198,9 @@ router.get("/tokens", async (req, res) => {
       params,
     );
 
+    res.setHeader("X-Total-Count", String(count.rows[0]?.n ?? 0));
     res.json({
-      page, limit,
+      page, limit, total: count.rows[0]?.n ?? 0,
       tokens: rows.map(r => ({
         assetId:  tokenAssetId(r.chain_id, r.address),
         symbol:   r.symbol,
@@ -205,6 +210,8 @@ router.get("/tokens", async (req, res) => {
         address:  canonicalContractAddress(null, r.address),
         decimals: r.decimals,
         identityStatus: "chain_contract_unverified",
+        identityVerified: false, catalogListed: true,
+        providerRouteVerified: false, executionReady: false,
         settlementVerified: false,
       })),
     });

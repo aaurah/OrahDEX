@@ -18,7 +18,12 @@ test("compact market keeps list fields, drops trading-config fields", () => {
   assert.equal(c.type, "simpleswap");
   for (const k of ["makerFee","takerFee","tickSize","minOrderSize","maxOrderSize","status","enabled","pinned","priceChange24h"])
     assert.equal(k in c, false, k);
-  assert.ok(JSON.stringify(c).length < JSON.stringify(full).length * 0.6);
+  // Provenance/readiness fields are mandatory (MKT-02/04); payload is
+  // bounded server-side to <=500 rows instead of by stripping truth.
+  assert.ok(JSON.stringify(c).length < JSON.stringify(full).length);
+  assert.equal(c.priceObserved, false);
+  assert.equal(c.priceReferenceOnly, true);
+  assert.equal(c.executionReady, false);
 });
 
 test("compact market rounds percent/volume, keeps marketCap only when present", () => {

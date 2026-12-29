@@ -2,7 +2,9 @@ import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { API_BASE } from "@/lib/api";
 
-const PRIORITY_LIMIT = 1000;
+const PRIORITY_LIMIT = 500;
+const PAGE_LIMIT = 500;
+const MAX_STAGED_ROWS = 2000;
 
 let priorityCache: any[] | null = null;
 let priorityPromise: Promise<any[]> | null = null;
@@ -13,6 +15,28 @@ async function fetchMarkets(query: string): Promise<any[]> {
   });
   if (!r.ok) throw new Error(`markets ${r.status}`);
   return (await r.json()) as any[];
+}
+
+/**
+ * Bounded staged load (MKT-PERF-01): server caps each page at 500 rows
+ * and reports the filtered total in X-Total-Count. Page through at most
+ * MAX_STAGED_ROWS priority rows; the full catalog is reached via the
+ * paginated search/catalog endpoints, never one unbounded payload.
+ */
+async function fetchPricedMarkets(): Promise<any[]> {
+  const rows: any[] = [];
+  for (let offset = 0; offset < MAX_STAGED_ROWS; offset += PAGE_LIMIT) {
+    const r = await fetch(
+      `${API_BASE}/markets?pricedOnly=true&compact=1&limit=${PAGE_LIMIT}&offset=${offset}`,
+      { headers: { Accept: "application/json" } },
+    );
+    if (!r.ok) throw new Error(`markets ${r.status}`);
+    const page = (await r.json()) as any[];
+    rows.push(...page);
+    const total = Number(r.headers.get("X-Total-Count")) || rows.length;
+    if (page.length < PAGE_LIMIT || rows.length >= total) break;
+  }
+  return rows;
 }
 
 async function fetchPriority(): Promise<any[]> {
@@ -33,11 +57,10 @@ async function fetchPriority(): Promise<any[]> {
 /**
  * Staged markets loader — lightning edition.
  *
- * Stage 1 — `/api/markets?pricedOnly&compact&limit=1000` for first paint.
- * Stage 2 — every *priced* pair, compact fields only (~22k rows, ~2.9 MB raw
- *           / ~250 KB brotli), swapped in transparently. All tabs keep their
- *           full priced lists (A8/ETH stays on the ETH tab); unpriced rows
- *           were filtered out by every consumer anyway.
+ * Stage 1 — `/api/markets?pricedOnly&compact&limit=500` for first paint.
+ * Stage 2 — up to 2,000 priority priced pairs in bounded 500-row pages,
+ *           swapped in transparently. The remaining catalog is reached
+ *           via paginated search/catalog, not an unbounded download.
  *
  * Previously stage 2 downloaded the full 67,715-row catalogue (22 MB JSON)
  * every 30 s and re-parsed it on the phone — that hung /markets. Responses
@@ -47,7 +70,7 @@ async function fetchPriority(): Promise<any[]> {
 export function useStagedMarkets(opts?: { query?: { refetchInterval?: number; staleTime?: number } }) {
   const full = useQuery({
     queryKey: ["markets", "priced-compact"],
-    queryFn: () => fetchMarkets("pricedOnly=true&compact=1"),
+    queryFn: () => fetchPricedMarkets(),
     refetchInterval: opts?.query?.refetchInterval ?? 60_000,
     staleTime: opts?.query?.staleTime ?? 25_000,
   });
