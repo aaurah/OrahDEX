@@ -283,6 +283,7 @@ test("public legacy BSV HTLC status routes omit spend material and retain safe s
       INTENT_MIN_SAT: 10_000,
       INTENT_DEFAULT_LOCKTIME_BLOCKS: 144,
     },
+    "../lib/walletReadAccess.js": { requireWalletReadProof: () => true },
     "./bsvChainMonitor.js": { getBsvChainStatus: async () => ({ blockHeight: 1_000_000 }) },
     "../lib/bsvChainMonitor.js": { getBsvChainStatus: async () => ({ blockHeight: 1_000_000 }) },
     "../lib/bsvNetworkConfig.js": {
@@ -322,8 +323,8 @@ test("public legacy BSV HTLC status routes omit spend material and retain safe s
   try {
     const responses = [
       await read("/api/bsv-intent?userAddress=user-bsv-address"),
-      await read("/api/bsv-intent/intent-1"),
-      await read("/api/swaps/intent-1"),
+      await read("/api/bsv-intent/intent-1?userAddress=user-bsv-address"),
+      await read("/api/swaps/intent-1?userAddress=user-bsv-address"),
       await read("/api/bridge/htlc/lock-1"),
     ];
     for (const response of responses) assert.equal(response.status, 200);

@@ -259,7 +259,8 @@ test("options, prediction, and CopyVault mutations are hard-disabled before auth
     },
     "../lib/financialActionAuth.js": unauthorizedFinancialProof(),
     "../middleware/adminAuth.js": { requireAdminToken() {} },
-  });
+    "../lib/walletReadAccess.js": { requireWalletReadProof: () => true },
+    });
 
   const optionsOrder = response();
   await optionsHarness.routes.get("POST /options/order")({
@@ -291,7 +292,8 @@ test("options, prediction, and CopyVault mutations are hard-disabled before auth
     "../lib/logger.js": { logger },
     "../lib/priceUpdater.js": { FALLBACK_PRICES: {} },
     "../lib/financialActionAuth.js": unauthorizedFinancialProof(),
-  });
+    "../lib/walletReadAccess.js": { requireWalletReadProof: () => true },
+    });
   for (const [path, body, code] of [
     ["POST /prediction/bet", {
       roundId: "round-1", symbol: "BSV-USDT", wallet: "0x1111111111111111111111111111111111111111",
