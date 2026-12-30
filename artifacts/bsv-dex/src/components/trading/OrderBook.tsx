@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from "react";
 import { OrderBook as OrderBookType } from '@workspace/api-client-react';
-import { formatPrice, formatVolume } from '@/lib/utils';
+import { formatPrice, formatVolume, formatFixed } from '@/lib/utils';
 import { cn } from '@/lib/utils';
 import type { Trade } from '@workspace/api-client-react';
 import { CheckCircle2 } from "lucide-react";
@@ -96,8 +96,8 @@ export function OrderBook({
   const quote = parts[1] ?? "USDT";
 
   const maxTotal = Math.max(
-    ...data.bids.map(b => b.total),
-    ...data.asks.map(a => a.total),
+    ...data.bids.map(b => Number.isFinite(b.total) ? b.total : 0),
+    ...data.asks.map(a => Number.isFinite(a.total) ? a.total : 0),
     1,
   );
 
@@ -189,7 +189,7 @@ export function OrderBook({
                       ? (t.side === "buy" ? "text-green-400" : "text-red-400")
                       : (t.side === "buy" ? "text-buy" : "text-sell")
                   )}>{formatPrice(t.price)}</span>
-                  <span className="text-[10px] text-foreground">{t.quantity.toFixed(3)}</span>
+                  <span className="text-[10px] text-foreground">{formatFixed(t.quantity, 3)}</span>
                   <span className="text-[10px] text-muted-foreground">{new Date(t.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</span>
                 </div>
               ))
@@ -239,7 +239,7 @@ export function OrderBook({
                     >
                       <div className="absolute right-0 top-0 h-full bg-sell/12 transition-all duration-300" style={{ width: `${pct}%` }} />
                       <span className={cn("flex-1 text-[10px] relative z-10", highContrastPrices ? "text-red-400" : "text-sell")}>{exactAsk.priceExact ?? formatPrice(ask.price, 2)}</span>
-                      <span className="w-16 text-right text-foreground text-[10px] relative z-10">{exactAsk.quantityExact ?? ask.quantity.toFixed(3)}</span>
+                      <span className="w-16 text-right text-foreground text-[10px] relative z-10">{exactAsk.quantityExact ?? formatFixed(ask.quantity, 3)}</span>
                       <span className="w-16 text-right text-muted-foreground text-[10px] relative z-10">{formatVolume(ask.total)}</span>
                     </div>
                   );
@@ -303,7 +303,7 @@ export function OrderBook({
                     >
                       <div className="absolute right-0 top-0 h-full bg-buy/12 transition-all duration-300" style={{ width: `${pct}%` }} />
                       <span className={cn("flex-1 text-[10px] relative z-10", highContrastPrices ? "text-green-400" : "text-buy")}>{exactBid.priceExact ?? formatPrice(bid.price, 2)}</span>
-                      <span className="w-16 text-right text-foreground text-[10px] relative z-10">{exactBid.quantityExact ?? bid.quantity.toFixed(3)}</span>
+                      <span className="w-16 text-right text-foreground text-[10px] relative z-10">{exactBid.quantityExact ?? formatFixed(bid.quantity, 3)}</span>
                       <span className="w-16 text-right text-muted-foreground text-[10px] relative z-10">{formatVolume(bid.total)}</span>
                     </div>
                   );

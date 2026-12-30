@@ -13,7 +13,7 @@ import { OrderBook } from "@/components/trading/OrderBook";
 import type { ExternalFlash } from "@/components/trading/OrderBook";
 import { OrderForm } from "@/components/trading/OrderForm";
 import { TradingRouteReadiness } from "@/components/trading/TradingRouteReadiness";
-import { formatPrice, formatPercent, cn, formatVolume, marketMatchesQuery } from "@/lib/utils";
+import { formatPrice, formatPercent, formatFixed, toFiniteNumber, cn, formatVolume, marketMatchesQuery } from "@/lib/utils";
 import { useWalletStore } from "@/store/useWalletStore";
 import { useToast } from "@/hooks/use-toast";
 import { useEscrow } from "@/hooks/useEscrow";
@@ -363,13 +363,25 @@ export function SpotTrading() {
     return null;
   }, [base, basePrices]);
 
-  const _genTicker = { symbol, lastPrice: 0, priceChange: 0, priceChangePercent: 0,
-    priceChangePercent24h: 0, highPrice: 0, lowPrice: 0, volume: 0, quoteVolume: 0 };
-  const ticker     = (apiTicker?.lastPrice && apiTicker.lastPrice > 0 ? apiTicker : null)
-    ?? (catalogPrice
-      ? { ..._genTicker, lastPrice: catalogPrice.price,
-          priceChangePercent: catalogPrice.chg, priceChangePercent24h: catalogPrice.chg }
-      : _genTicker);
+  // A8/ETH pilot ticker rows may omit volume/change/high/low (empty book,
+  // loading). Normalise every field: missing stays null and renders "—",
+  // never a fabricated 0 and never a .toFixed crash on undefined/null.
+  const _apiLast = toFiniteNumber((apiTicker as any)?.lastPrice);
+  const ticker = {
+    symbol,
+    lastPrice: _apiLast !== null && _apiLast > 0 ? _apiLast : (catalogPrice?.price ?? 0),
+    priceChange: toFiniteNumber((apiTicker as any)?.priceChange),
+    priceChangePercent: _apiLast !== null && _apiLast > 0
+      ? toFiniteNumber((apiTicker as any)?.priceChangePercent ?? (apiTicker as any)?.priceChangePercent24h)
+      : toFiniteNumber(catalogPrice?.chg),
+    priceChangePercent24h: _apiLast !== null && _apiLast > 0
+      ? toFiniteNumber((apiTicker as any)?.priceChangePercent24h ?? (apiTicker as any)?.priceChangePercent)
+      : toFiniteNumber(catalogPrice?.chg),
+    highPrice: toFiniteNumber((apiTicker as any)?.highPrice),
+    lowPrice: toFiniteNumber((apiTicker as any)?.lowPrice),
+    volume: toFiniteNumber((apiTicker as any)?.volume),
+    quoteVolume: toFiniteNumber((apiTicker as any)?.quoteVolume),
+  };
   const isPositive = (ticker.priceChangePercent ?? 0) >= 0;
 
   /* ── Cross-rate: USD equivalent of the quoted price ── */
@@ -401,7 +413,7 @@ export function SpotTrading() {
     "url": `https://orahdex.com/trade/${rawSymbol}`
   }), [base, quote, rawSymbol]);
 
-  const priceSign = ticker.priceChangePercent >= 0 ? "▲" : "▼";
+  const priceSign = (ticker.priceChangePercent ?? 0) >= 0 ? "▲" : "▼";
   useSEO({
     title: `${priceSign} ${formatPrice(ticker.lastPrice)} | ${base}/${quote}`,
     description: rawSymbol === "A8-ETH" ? "Restricted A8/ETH wallet-to-wallet orderbook pilot for allowlisted wallets with caps. Check readiness before placing an order." : `View ${base}/${quote} market reference, chart and orderbook information on OrahDEX. Trading availability varies by pair; only enabled pilot pairs can place orders.`,
@@ -847,7 +859,7 @@ export function SpotTrading() {
                           "w-14 text-right text-[10px] font-bold tabular-nums",
                           isUp ? "text-buy" : "text-sell"
                         )}>
-                          {isExternal && m.priceChangePercent24h === 0 ? "—" : `${isUp ? "+" : ""}${m.priceChangePercent24h.toFixed(2)}%`}
+                          {isExternal && m.priceChangePercent24h === 0 ? "—" : Number.isFinite(m.priceChangePercent24h) ? `${isUp ? "+" : ""}${formatFixed(m.priceChangePercent24h, 2)}%` : "—"}
                         </span>
                       </Link>
                     );
@@ -985,8 +997,8 @@ export function SpotTrading() {
                         {m.lastPrice > 0 ? formatPrice(m.lastPrice) : "—"}
                       </div>
                       <div className={cn("text-[8px] font-bold tabular-nums", isUp ? "text-buy" : "text-sell")}>
-                        {m.priceChangePercent24h !== 0
-                          ? `${isUp ? "+" : ""}${m.priceChangePercent24h.toFixed(1)}%`
+                        {Number.isFinite(m.priceChangePercent24h) && m.priceChangePercent24h !== 0
+                          ? `${isUp ? "+" : ""}${formatFixed(m.priceChangePercent24h, 1)}%`
                           : "—"}
                       </div>
                     </div>
