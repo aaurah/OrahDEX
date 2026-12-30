@@ -27,7 +27,7 @@ export const PROVIDER_SWAP_PREFLIGHT_NAMES = Object.freeze([
 
 /** CFG-CN-01 precedence: CHANGENOW_API_KEY > CHANGENOW_API > legacy
  *  Changenow_API > DB fallback. Returns the NAME that would supply the
- *  key (or "db_fallback"), never the value. */
+ *  key (or "missing"; DB fallback removed, PS-ENV-02), never the value. */
 export const CHANGENOW_KEY_NAMES = Object.freeze(
   ["CHANGENOW_API_KEY", "CHANGENOW_API", "Changenow_API"]);
 // Scanner triage (9352-9356): env is read through a Map keyed by the
@@ -44,7 +44,7 @@ export function changeNowKeySource(env = {}) {
     const v = envGet(map, name);
     if (v && v.trim()) return name;
   }
-  return "db_fallback";
+  return "missing";
 }
 
 const present = (map, name) => {
@@ -122,14 +122,14 @@ export function providerSwapPreflight(env = {}) {
   if (bn("BUILD_COMMIT_SHA").validation !== "valid")
     blockers.push(`BUILD_COMMIT_SHA:${bn("BUILD_COMMIT_SHA").validation}`);
   // Every venue named in the route allowlist must have its key name(s)
-  // present; ChangeNOW DB fallback cannot be verified here, so it blocks.
+  // present in env; there is no DB credential fallback (PS-ENV-02).
   const routeRaw = present(map, "PROVIDER_SWAP_ROUTE_ALLOWLIST")
     ? envGet(map, "PROVIDER_SWAP_ROUTE_ALLOWLIST") : "";
   const venues = new Set(routeRaw.split(",").map((x) => x.trim().split(":")[0]).filter(Boolean));
   if (venues.has("simpleswap") && !bn("SIMPLESWAP_API_KEY").present)
     blockers.push("SIMPLESWAP_API_KEY:missing_for_allowlisted_venue");
-  if (venues.has("changenow") && changeNowKeySource(env) === "db_fallback")
-    blockers.push("CHANGENOW_API_KEY:missing_for_allowlisted_venue_db_fallback_unverified");
+  if (venues.has("changenow") && changeNowKeySource(env) === "missing")
+    blockers.push("CHANGENOW_API_KEY:missing_for_allowlisted_venue");
   if (venues.has("changelly")) {
     if (!bn("CHANGELLY_API_KEY").present)
       blockers.push("CHANGELLY_API_KEY:missing_for_allowlisted_venue");

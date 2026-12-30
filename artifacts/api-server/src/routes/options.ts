@@ -15,6 +15,7 @@ import { blackScholes, getTimeToExpiry } from "../lib/optionsPricing.js";
 import { parseUnits, formatUnits, mulPriceQty } from "../lib/money.js";
 import { requireFinancialActionProof } from "../lib/financialActionAuth.js";
 import { requireAdminToken } from "../middleware/adminAuth.js";
+import { requireWalletReadProof } from "../lib/walletReadAccess.js";
 import {
   assertUnverifiedMoneyPathDisabled,
   rejectLegacyRefundIfUnevidenced,
@@ -440,6 +441,7 @@ router.get("/options/positions", async (req, res) => {
       res.status(400).json({ error: "walletAddress is required" });
       return;
     }
+    if (!requireWalletReadProof(req, res, walletAddress)) return;
 
     const positions = await db
       .select()

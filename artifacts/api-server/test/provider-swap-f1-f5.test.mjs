@@ -53,14 +53,23 @@ const run = (over = {}) => executeProviderSwapIntent({
 
 test("F2/F1 gate: default OFF, kill beats flip, middleware latent routes never revive", () => {
   assert.equal(providerSwapExecutionDecision({}).allowed, false);
-  assert.equal(providerSwapExecutionDecision({ PROVIDER_SWAP_EXECUTION_ENABLED: "true", TRADING_KILL_SWITCH: "false" }).allowed, true);
+  assert.equal(providerSwapExecutionDecision({ PROVIDER_SWAP_EXECUTION_ENABLED: "true", TRADING_KILL_SWITCH: "false" }).allowed, false); // PS-ENV preflight/env mandatory
+  assert.equal(providerSwapExecutionDecision({ PROVIDER_SWAP_EXECUTION_ENABLED: "true", TRADING_KILL_SWITCH: "false",
+      NODE_ENV: "production", BUILD_COMMIT_SHA: "82edc81",
+      PROVIDER_SWAP_WALLET_ALLOWLIST: "0x1111111111111111111111111111111111111111",
+      PROVIDER_SWAP_ROUTE_ALLOWLIST: "simpleswap:ETH/ETH>USDT/ERC20",
+      SIMPLESWAP_API_KEY: "present-name-only" }).allowed, true);
   assert.equal(providerSwapExecutionDecision({ PROVIDER_SWAP_EXECUTION_ENABLED: "true", TRADING_KILL_SWITCH: "true" }).code, "SPOT_KILL_SWITCH_ACTIVE");
   const mw = (env) => spotReadinessGate(() => env);
   const drive = (gate, path) => { let status = null, nexted = false;
     gate({ method: "POST", path, body: {} },
       { status(c) { status = c; return { json: () => {} }; } }, () => { nexted = true; });
     return { status, nexted }; };
-  const flip = { PROVIDER_SWAP_EXECUTION_ENABLED: "true", TRADING_KILL_SWITCH: "false" };
+  const flip = { PROVIDER_SWAP_EXECUTION_ENABLED: "true", TRADING_KILL_SWITCH: "false",
+    NODE_ENV: "production", BUILD_COMMIT_SHA: "82edc81",
+    PROVIDER_SWAP_WALLET_ALLOWLIST: "0x1111111111111111111111111111111111111111",
+    PROVIDER_SWAP_ROUTE_ALLOWLIST: "simpleswap:ETH/ETH>USDT/ERC20",
+    SIMPLESWAP_API_KEY: "present-name-only" };
   assert.deepEqual(drive(mw(flip), "/provider-swap/exchange"), { status: null, nexted: true });
   for (const p of ["/swap/execute", "/buy/execute", "/external-swap/execute", "/SWAP//execute"]) {
     assert.equal(drive(mw(flip), p).status, 503, p);
