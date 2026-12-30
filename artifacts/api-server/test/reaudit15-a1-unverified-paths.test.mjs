@@ -312,6 +312,7 @@ test("handlers refuse A1 mutations before auth proof or DB access (no nonce burn
     },
     "../lib/financialActionAuth.js": proofSpy,
     "../middleware/adminAuth.js": { requireAdminToken() {} },
+    "../lib/walletReadAccess.js": { requireWalletReadProof: () => true },
   });
   cases.push(
     [options, "POST /options/order",
@@ -329,6 +330,7 @@ test("handlers refuse A1 mutations before auth proof or DB access (no nonce burn
     "../lib/logger.js": { logger },
     "../lib/priceUpdater.js": { FALLBACK_PRICES: {} },
     "../lib/financialActionAuth.js": proofSpy,
+    "../lib/walletReadAccess.js": { requireWalletReadProof: () => true },
   });
   cases.push(
     [prediction, "POST /prediction/bet",

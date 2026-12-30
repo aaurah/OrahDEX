@@ -155,7 +155,7 @@ router.get("/balances/:asset", async (req, res) => {
     const { rows } = await pool.query<{ available: string; locked: string }>(
       `SELECT available, locked
          FROM user_balances
-        WHERE LOWER(wallet_address) = LOWER($1) AND asset_symbol = $2`,
+        WHERE (CASE WHEN $1 ~ '^0x[0-9a-fA-F]{40}$' THEN LOWER(wallet_address) = LOWER($1) ELSE wallet_address = $1 END) AND asset_symbol = $2`,
       [walletAddress, asset],
     );
     const row = rows[0] ?? { available: "0", locked: "0" };
