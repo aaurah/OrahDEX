@@ -2,6 +2,7 @@ import { Router, type IRouter } from "express";
 import { pool } from "@workspace/db";
 import { logger } from "../lib/logger.js";
 import { randomUUID } from "node:crypto";
+import { requireWalletReadProof } from "../lib/walletReadAccess.js";
 
 const router: IRouter = Router();
 
@@ -372,6 +373,7 @@ router.post("/orders/iceberg", async (req, res) => {
 
 router.get("/orders/advanced", async (req, res) => {
   const walletAddress = req.query.walletAddress as string | undefined;
+  if (!requireWalletReadProof(req, res, String(walletAddress ?? ""))) return;
   if (!walletAddress) {
     res.status(400).json({ error: "walletAddress query parameter is required" });
     return;

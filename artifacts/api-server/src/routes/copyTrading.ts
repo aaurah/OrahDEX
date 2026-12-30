@@ -16,6 +16,7 @@ import { canAdminSessionAccess, requiredAdminPermission } from "../middleware/ad
 import { requireFinancialActionProof } from "../lib/financialActionAuth.js";
 import { timingSafeEqual } from "node:crypto";
 import { rejectUnverifiedMoneyPath } from "../lib/unverifiedMoneyPaths.mjs";
+import { requireWalletReadProof } from "../lib/walletReadAccess.js";
 
 // OrahDEX takes 10% of the vault manager's performance fee as platform revenue
 const PLATFORM_COPY_FEE_SHARE = 0.10;
@@ -67,7 +68,7 @@ router.get("/copy/vaults/:id", async (req, res) => {
       .select()
       .from(copyVaultsTable)
       .where(eq(copyVaultsTable.id, req.params.id));
-    if (!vault) { res.status(404).json({ error: "Vault not found" }); return; }
+    if (!vault || !vault.isPublic) { res.status(404).json({ error: "Vault not found" }); return; }
 
     const trades = await db
       .select()
@@ -428,6 +429,7 @@ router.post("/copy/vaults/:id/withdraw", async (req, res) => {
 router.get("/copy/my-positions", async (req, res) => {
   try {
     const { walletAddress } = req.query as { walletAddress?: string };
+  if (!requireWalletReadProof(req, res, String(walletAddress ?? ""))) return;
     if (!walletAddress) {
       res.status(400).json({ error: "walletAddress required" });
       return;

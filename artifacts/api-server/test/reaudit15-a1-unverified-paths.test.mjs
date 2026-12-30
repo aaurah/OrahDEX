@@ -192,6 +192,10 @@ async function load(relativePath, dependencies) {
         creatorProfileDeleteContext: () => ({}),
         creatorProfileContextError: () => null,
       };
+      if (name.endsWith("walletReadAccess.js")) return {
+        requireWalletReadProof: () => false,
+        requireAnyWalletReadProof: () => false,
+      };
       if (name.endsWith("socialMutationAuth.js")) return {
         requireSocialMutationAuth: () => false,
         handleSocialChallenge: () => {},

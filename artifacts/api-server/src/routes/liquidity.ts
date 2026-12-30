@@ -26,6 +26,7 @@ import {
 } from "../lib/walletAuth.js";
 import { pool } from "@workspace/db";
 import { rejectLegacyRefundIfUnevidenced, rejectUnverifiedMoneyPath } from "../lib/unverifiedMoneyPaths.mjs";
+import { requireWalletReadProof } from "../lib/walletReadAccess.js";
 
 const router: IRouter = Router();
 
@@ -107,6 +108,7 @@ router.post("/liquidity/challenge", (req, res) => {
 // ── GET /liquidity ─────────────────────────────────────────────────────────────
 router.get("/liquidity", async (req, res) => {
   const walletAddress = req.query.walletAddress as string;
+  if (!requireWalletReadProof(req, res, String(walletAddress ?? ""))) return;
   if (!walletAddress) {
     res.status(400).json({ error: "walletAddress is required" });
     return;

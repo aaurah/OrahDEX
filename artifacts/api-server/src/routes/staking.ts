@@ -23,6 +23,7 @@ import { eq, and } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
 import { issueStakeChallenge, verifyStakeSignature } from "../lib/walletAuth.js";
 import crypto from "node:crypto";
+import { requireWalletReadProof } from "../lib/walletReadAccess.js";
 
 const router: IRouter = Router();
 const STAKING_DISABLED = {
@@ -243,6 +244,7 @@ router.get("/staking/providers", (req, res) => {
 // ── GET /api/staking/positions ────────────────────────────────────────────────
 router.get("/staking/positions", async (req, res) => {
   const walletAddress = typeof req.query.walletAddress === "string" ? req.query.walletAddress.toLowerCase() : null;
+  if (!requireWalletReadProof(req, res, String(walletAddress ?? ""))) return;
   if (!walletAddress) { res.status(400).json({ error: "walletAddress required" }); return; }
   try {
     const positions = await db

@@ -184,6 +184,7 @@ router.post("/keeper/register", async (req, res) => {
 router.get("/keeper/relayer-events", async (req, res) => {
   try {
     const address = (req.query.address as string | undefined)?.toLowerCase();
+    if (!address || !requireWalletReadProof(req, res, address)) return;
     const limit   = Math.min(200, parseInt((req.query.limit as string) ?? "50", 10) || 50);
 
     // Auto-register confirmed Relayer keepers for push notifications
@@ -259,8 +260,6 @@ router.get("/keeper/:address", async (req, res) => {
         active:      false,
         roles:       [],
         ...tierInfo,
-        lpPositionCount: lpCount,
-        totalEarningsUsdt,
       });
       return;
     }
@@ -276,8 +275,6 @@ router.get("/keeper/:address", async (req, res) => {
       registeredAt:  keeper.registeredAt,
       updatedAt:     keeper.updatedAt,
       ...tierInfo,
-      lpPositionCount: lpCount,
-      totalEarningsUsdt,
     });
   } catch (err: any) {
     logger.error({ err: err?.message }, "GET /keeper/:address failed");
