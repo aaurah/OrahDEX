@@ -8,6 +8,7 @@ import ts from "typescript";
 import * as unverified from "../src/lib/unverifiedMoneyPaths.mjs";
 import * as reservedLedgerIdentity from "../src/lib/reservedLedgerIdentity.mjs";
 import { moneyPathStates } from "../src/lib/moneyPathState.mjs";
+import * as catalogIdentity from "../src/lib/catalogIdentity.mjs";
 
 const {
   UNVERIFIED_MONEY_PATHS,
@@ -180,6 +181,7 @@ async function load(relativePath, dependencies) {
     require(name) {
       if (name in dependencies) return dependencies[name];
       if (name.endsWith("unverifiedMoneyPaths.mjs")) return unverified;
+      if (name.endsWith("catalogIdentity.mjs")) return catalogIdentity;
       if (name.endsWith("reservedLedgerIdentity.mjs")) return reservedLedgerIdentity;
       if (name.endsWith("canonicalCredit.js")) return {
         creditBalanceCanonical: async () => { throw new Error("DB_REACHED"); },
