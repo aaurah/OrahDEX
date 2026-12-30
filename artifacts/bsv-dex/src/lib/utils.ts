@@ -17,8 +17,11 @@ export function formatPrice(price: number | null | undefined, decimals?: number)
     abs >= 0.1   ? 4 :
     abs >= 0.01  ? 4 :
     abs >= 0.001 ? 6 :
-    abs < 0.000001 ? Math.min(16, Math.ceil(-Math.log10(abs)) + 3) : 8
+    abs < 0.000001 ? Math.min(20, Math.ceil(-Math.log10(abs)) + 3) : 8
   );
+  // Below ~1e-18 fixed notation would render a real price as 0.000…0;
+  // scientific notation stays truthful and nonzero.
+  if (decimals === undefined && abs < 1e-18) return price.toExponential(3);
   return new Intl.NumberFormat("en-US", {
     minimumFractionDigits: d,
     maximumFractionDigits: d,
@@ -56,6 +59,8 @@ export function formatPercent(percent: number | null | undefined): string {
   const p = toFiniteNumber(percent);
   if (p === null) return "—";
   const sign = p > 0 ? "+" : "";
+  // Tiny nonzero change must not render as 0.00% / -0.00%.
+  if (p !== 0 && Math.abs(p) < 0.005) return `${sign}${p.toPrecision(2)}%`;
   return `${sign}${p.toFixed(2)}%`;
 }
 
