@@ -61,6 +61,12 @@ export const VERIFIED_EVM_TOKENS = Object.freeze([
 // Batch 1 executable pairs (directional). A8/ETH is orderbook-only, untouched.
 export const PROVIDER_SWAP_BATCH1_PAIRS = Object.freeze(
   ["ETH/USDT", "ETH/USDC", "ETH/DAI", "WBTC/ETH"]);
+/** PS-B1-01: batch-one is a code-owned directional allowlist enforced
+ *  at the execution boundary; env route allowlist can only narrow it. */
+export function isProviderSwapBatch1Pair(coinFrom, coinTo) {
+  return PROVIDER_SWAP_BATCH1_PAIRS.includes(
+    `${String(coinFrom ?? "").toUpperCase()}/${String(coinTo ?? "").toUpperCase()}`);
+}
 export function providerSwapPairClassification() {
   return {
     executablePairs: [...PROVIDER_SWAP_BATCH1_PAIRS],
@@ -350,6 +356,10 @@ export function validateProviderSwapEnvelope({ value, valuation, dailyUsdUsed = 
   }
   if (amountUsd > maxOrder) return fail("PROVIDER_SWAP_ORDER_CAP_EXCEEDED", `Amount exceeds the $${maxOrder} provider-swap order cap.`);
   if (Number(dailyUsdUsed) + amountUsd > maxDaily) return fail("PROVIDER_SWAP_DAILY_CAP_EXCEEDED", `Amount exceeds the $${maxDaily} provider-swap daily cap.`);
+  if (!isProviderSwapBatch1Pair(value.coinFrom, value.coinTo)) {
+    return fail("PROVIDER_SWAP_PAIR_NOT_BATCH1",
+      "This pair is outside the batch-one execution allowlist; quote-only.");
+  }
   return { ok: true, amountUsd, maxOrderUsd: maxOrder, maxDailyUsd: maxDaily,
     usdPrice: valued.priceUsd, usdObservedAt: valued.observedAt, usdSource: valued.source };
 }
@@ -377,6 +387,34 @@ const PROVIDER_TERMINAL_STATUS = Object.freeze({
 export function providerSwapTerminalStateForStatus(status) {
   return PROVIDER_TERMINAL_STATUS[String(status ?? "").trim().toLowerCase()] ?? null;
 }
+const PROVIDER_REFUND_STATUSES = Object.freeze(
+  ["refunded", "refund"]);
+/** PS-PAY-01: provider status alone never settles. terminal_settled
+ *  requires independent payout evidence (payout tx hash, and payout
+ *  amount >= signed minReceived when the venue reports it); refund
+ *  terminal requires refund tx evidence. Missing evidence retains
+ *  exposure and blocks funding via the non-fundable status. */
+export function providerSwapPayoutReconciliation(intent, live) {
+  const status = String(live?.status ?? "").trim().toLowerCase();
+  const mapped = providerSwapTerminalStateForStatus(status);
+  if (!mapped) return { terminalState: null, payoutVerified: false, reason: null };
+  if (mapped === "terminal_failed" && !PROVIDER_REFUND_STATUSES.includes(status)) {
+    return { terminalState: mapped, payoutVerified: false, reason: null };
+  }
+  const tx = live?.txTo ?? live?.payoutHash ?? live?.refundHash ?? null;
+  if (!tx || !String(tx).trim()) {
+    return { terminalState: null, payoutVerified: false,
+      reason: "payout_evidence_missing" };
+  }
+  const payoutAmount = live?.payoutAmount == null ? null : Number(live.payoutAmount);
+  if (mapped === "terminal_settled" && payoutAmount != null
+      && (!(payoutAmount > 0) || payoutAmount < Number(intent?.minReceived ?? 0))) {
+    return { terminalState: null, payoutVerified: false,
+      reason: "payout_below_min_received" };
+  }
+  return { terminalState: mapped, payoutVerified: true, reason: null,
+    payoutTx: String(tx) };
+}
 export const PROVIDER_SWAP_FUNDABLE_STATUSES = Object.freeze(
   ["wait", "waiting", "pending", "new", "awaiting_deposit", "awaiting-deposit"]);
 /** FE-R07/PS-R09: deposit instructions are fundable only on a fresh
@@ -395,12 +433,26 @@ export function providerSwapFundingDecision(intent, providerStatus, now = Date.n
   }
   return { allowed: true, reason: null, expiresAt };
 }
+/** Network-aware address equality: EVM hex is case-insensitive;
+ *  base58/bech32-style addresses (SOL/BTC/…) are case-sensitive, so a
+ *  case-mutated address is a different recipient, never a match. */
+export function providerAddressEqual(a, b, network) {
+  if (a == null || b == null) return false;
+  const x = String(a).trim(), y = String(b).trim();
+  return EVM_NETWORKS.has(String(network ?? "").toUpperCase())
+    ? x.toLowerCase() === y.toLowerCase() : x === y;
+}
 export function sameImmutableIntent(existing, value) {
   if (!existing || !value) return false;
   for (const f of IMMUTABLE_FIELDS) {
     const a = existing[f], b = value[f];
     if (f === "amount") { if (Number(a) !== Number(b)) return false; }
     else if ((f === "assetFrom" || f === "assetTo") && (a == null || b == null)) continue;
+    else if (f === "recipient") {
+      if (!providerAddressEqual(a, b, existing.networkTo ?? value.networkTo)) return false;
+    } else if (f === "refundAddress") {
+      if (!providerAddressEqual(a, b, existing.networkFrom ?? value.networkFrom)) return false;
+    }
     else if (String(a ?? "").toLowerCase() !== String(b ?? "").toLowerCase()) return false;
   }
   // A retry naming a higher floor than the journaled intent is a conflict;
@@ -448,6 +500,11 @@ export async function createProviderSwap({ gate, gateProvider, store, provider, 
   if (!gate?.allowed) {
     return { ok: false, status: 503, code: gate?.code ?? "PROVIDER_SWAP_EXECUTION_DISABLED",
       error: gate?.error ?? "Provider swap execution is disabled.",
+      orderCreated: false, retrySafe: true, intent: null };
+  }
+  if (!isProviderSwapBatch1Pair(value.coinFrom, value.coinTo)) {
+    return { ok: false, status: 403, code: "PROVIDER_SWAP_PAIR_NOT_BATCH1",
+      error: "This pair is outside the batch-one execution allowlist; quote-only.",
       orderCreated: false, retrySafe: true, intent: null };
   }
   const key = value.journalKey;
@@ -549,7 +606,8 @@ export async function createProviderSwap({ gate, gateProvider, store, provider, 
       && eq(b.networkTo, venueNetwork(value.venue, value.coinTo, value.networkTo))
     : (b.networkFrom == null || eq(b.networkFrom, value.networkFrom))
       && (b.networkTo == null || eq(b.networkTo, value.networkTo));
-  const bindingOk = eq(b.recipient, value.recipient) && eq(b.refundAddress, value.refundAddress)
+  const bindingOk = providerAddressEqual(b.recipient, value.recipient, value.networkTo)
+    && providerAddressEqual(b.refundAddress, value.refundAddress, value.networkFrom)
     && pairOk && networkOk
     && b.amountFrom != null && Math.abs(Number(b.amountFrom) - Number(value.amount)) <= Math.max(1e-12, Number(value.amount) * 1e-9);
   if (!created.providerId || !validateProviderAddress(created.depositAddress, value.networkFrom)
@@ -605,7 +663,8 @@ export async function getProviderSwapStatus({ store, provider, idempotencyKey, p
   // PS-R09: a provider-confirmed terminal status closes exposure. If the
   // journal update fails, exposure is retained (fail safe) and funding
   // stays blocked by the non-fundable status.
-  const terminalState = providerSwapTerminalStateForStatus(providerStatus);
+  const reconciliation = providerSwapPayoutReconciliation(intent, live);
+  const terminalState = reconciliation.terminalState;
   let current = intent;
   if (terminalState && !isProviderSwapTerminalState(intent.state)) {
     const patch = { state: terminalState };
@@ -614,6 +673,8 @@ export async function getProviderSwapStatus({ store, provider, idempotencyKey, p
   }
   return { ok: true, status: 200, intent: current, providerStatus,
     terminal: isProviderSwapTerminalState(current.state),
+    payoutVerified: reconciliation.payoutVerified,
+    payoutReason: reconciliation.reason,
     funding: providerSwapFundingDecision(current, providerStatus) };
 }
 
