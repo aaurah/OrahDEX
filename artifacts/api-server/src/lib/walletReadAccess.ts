@@ -103,3 +103,12 @@ export function requireWalletReadProof(
   });
   return false;
 }
+
+export function requireAnyWalletReadProof(req:{query:Record<string,unknown>;headers:Record<string,unknown>},res:{setHeader(k:string,v:string):void;status(c:number):{json(b:unknown):void}},wallets:string[]):boolean{
+ res.setHeader("Cache-Control","private, no-store");
+ const sig=String(req.headers["x-wallet-read-sig"]??req.query.sig??"");
+ const nonce=String(req.headers["x-wallet-read-nonce"]??req.query.nonce??"");
+ const expiresAt=Number(req.headers["x-wallet-read-expires"]??req.query.expiresAt);
+ for(const walletAddress of wallets){for(const scope of ["portfolio","orders"] as const){try{verifyWalletReadProof({walletAddress,scope,nonce,expiresAt,signature:sig});return true;}catch{}}}
+ res.status(401).json({error:"Signed wallet ownership is required to read account data.",code:"WALLET_READ_PROOF_REQUIRED"});return false;
+}

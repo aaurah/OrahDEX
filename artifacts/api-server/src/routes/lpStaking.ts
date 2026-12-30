@@ -17,6 +17,7 @@ import { lpPositionsTable } from "@workspace/db/schema";
 import { eq, and } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
 import crypto from "node:crypto";
+import { requireWalletReadProof } from "../lib/walletReadAccess.js";
 
 const router: IRouter = Router();
 const LP_DISABLED = {
@@ -141,6 +142,7 @@ router.get("/lp/pools", async (_req, res) => {
 // ── GET /api/lp/positions ─────────────────────────────────────────────────────
 router.get("/lp/positions", async (req, res) => {
   const walletAddress = String(req.query.walletAddress ?? "").toLowerCase().trim();
+  if (!requireWalletReadProof(req, res, String(walletAddress ?? ""))) return;
   if (!walletAddress) {
     res.status(400).json({ error: "walletAddress is required" });
     return;
