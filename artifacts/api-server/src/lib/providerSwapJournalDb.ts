@@ -110,7 +110,7 @@ async function createSimpleSwap(args: Record<string, unknown>) {
 
 async function getSimpleSwapStatus(id: string) {
   const live = await getSsExchange(id);
-  return live ? { status: live.status || "unknown" } : null;
+  return live ? { status: live.status || "unknown", txTo: live.txTo ?? null } : null;
 }
 
 async function createChangeNow(args: Record<string, unknown>) {
@@ -157,9 +157,9 @@ async function createChangelly(args: Record<string, unknown>) {
 export const providerSwapAdapters = createProviderSwapAdapters({
   simpleswap: { create: createSimpleSwap, status: getSimpleSwapStatus },
   changenow: { create: createChangeNow,
-    status: async (id: string) => { const l = await getCNExchange(id); return l ? { status: l.status || "unknown" } : null; } },
+    status: async (id: string) => { const l = await getCNExchange(id); return l ? { status: l.status || "unknown", txTo: l.txTo ?? null } : null; } },
   changelly: { create: createChangelly,
-    status: async (id: string) => { const l = await getChangellyExchange(id); return l ? { status: l.status || "unknown" } : null; } },
+    status: async (id: string) => { const l = await getChangellyExchange(id); return l ? { status: l.status || "unknown", txTo: l.txTo ?? null } : null; } },
 });
 
 /** F3 fresh server re-quote per execution venue, exact network/ticker. */

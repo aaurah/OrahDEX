@@ -34,6 +34,8 @@
  * off or the kill switch is on, so users can always unwind.
  */
 
+import { providerSwapPreflight } from "./providerSwapPreflight.mjs";
+
 export const SPOT_FLAG_ENV = {
   trading: "TRADING_ENABLED",
   depositCrediting: "DEPOSIT_CREDITING_ENABLED",
@@ -277,6 +279,24 @@ export function providerSwapExecutionDecision(env = {}) {
   if (env?.[PROVIDER_SWAP_EXECUTION_ENV] !== "true") {
     return { allowed: false, code: "PROVIDER_SWAP_EXECUTION_DISABLED",
       error: "Provider swap execution is disabled.",
+      orderCreated: false, retrySafe: true };
+  }
+  // PS-ENV-01: mandatory environment pin. Venue hosts are production
+  // hosts; a development/test process must never reach them, however
+  // the execution flag is set. Exact "production" only.
+  if (env?.NODE_ENV !== "production") {
+    return { allowed: false, code: "PROVIDER_SWAP_ENVIRONMENT_MISMATCH",
+      error: "Provider swap execution requires the production environment.",
+      orderCreated: false, retrySafe: true };
+  }
+  // PS-ENV-03: preflight is enforced authorisation, not diagnostics.
+  // Any blocker (allowlists, caps, build identity, venue key names for
+  // allowlisted routes) keeps execution closed. Names only, no values.
+  const preflight = providerSwapPreflight(env ?? {});
+  if (!preflight.envReadyToEnable) {
+    return { allowed: false, code: "PROVIDER_SWAP_PREFLIGHT_BLOCKED",
+      error: "Provider swap preflight is incomplete; execution stays disabled.",
+      blockers: preflight.blockers,
       orderCreated: false, retrySafe: true };
   }
   return { allowed: true, code: null, error: null, orderCreated: false, retrySafe: false };

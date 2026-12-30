@@ -212,7 +212,11 @@ export function createProviderSwapAdapters(clients) {
       },
       async status(providerId) {
         const live = await client.status(providerId);
-        return { status: live?.status ?? "unknown" };
+        // PS-PAY-01: payout evidence travels with status; status alone
+        // never settles (see providerSwapPayoutReconciliation).
+        return { status: live?.status ?? "unknown",
+          txTo: live?.txTo ?? live?.payoutHash ?? null,
+          payoutAmount: live?.payoutAmount ?? null };
       },
     };
   }
