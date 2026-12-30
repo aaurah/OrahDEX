@@ -25,6 +25,7 @@ import { db } from "@workspace/db";
 import { evmToBsvSwapsTable } from "@workspace/db/schema";
 import { eq, desc } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
+import { requireWalletReadProof } from "../lib/walletReadAccess.js";
 
 const router = Router();
 const EVM_TO_BSV_INTENTS_ENABLED = false;
@@ -301,13 +302,16 @@ router.post("/evm-to-bsv-intent/:id/fill", async (req, res) => {
 
 router.get("/evm-to-bsv-intent/:id", async (req, res) => {
   const { id } = req.params;
+  const owner = (req.query.userAddress as string | undefined)?.toLowerCase();
+  if (!owner || !EVM_ADDRESS_RE.test(owner)) { res.status(400).json({ error: "userAddress query param required (0x address)" }); return; }
+  if (!requireWalletReadProof(req, res, owner)) return;
   try {
     const [row] = await db
       .select()
       .from(evmToBsvSwapsTable)
       .where(eq(evmToBsvSwapsTable.id, id));
 
-    if (!row) {
+    if (!row || row.userEvmAddress?.toLowerCase() !== owner) {
       res.status(404).json({ error: "Swap not found" });
       return;
     }
@@ -342,6 +346,7 @@ router.get("/evm-to-bsv-intent", async (req, res) => {
     res.status(400).json({ error: "userAddress query param required (0x address)" });
     return;
   }
+  if (!requireWalletReadProof(req, res, userEvmAddress)) return;
   try {
     const rows = await db
       .select()

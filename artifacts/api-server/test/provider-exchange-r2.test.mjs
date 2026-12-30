@@ -131,7 +131,7 @@ test("CFG-CN-01 CHANGENOW_API alias precedence, names only", () => {
   assert.equal(changeNowKeySource({ CHANGENOW_API: "b", Changenow_API: "c" }), "CHANGENOW_API");
   assert.equal(changeNowKeySource({ Changenow_API: "c" }), "Changenow_API");
   assert.equal(changeNowKeySource({ CHANGENOW_API_KEY: "  ", CHANGENOW_API: "b" }), "CHANGENOW_API");
-  assert.equal(changeNowKeySource({}), "db_fallback");
+  assert.equal(changeNowKeySource({}), "missing"); // PS-ENV-02 no DB fallback
   assert.deepEqual(PROVIDER_SWAP_KEY_NAMES.changenow,
     ["CHANGENOW_API_KEY", "CHANGENOW_API", "Changenow_API"]);
   const cn = read("../src/lib/changenow.ts");
@@ -212,8 +212,15 @@ test("PS-04 gate configs: disabled/malformed/apparently-enabled; caps ceiling", 
     { PROVIDER_SWAP_EXECUTION_ENABLED: " true", TRADING_KILL_SWITCH: "false" }]) {
     assert.equal(providerSwapExecutionDecision(env).allowed, false, JSON.stringify(env));
   }
+  // PS-ENV-01/03: enabled+released alone never authorises; production
+  // environment + complete preflight are mandatory.
   assert.equal(providerSwapExecutionDecision(
-    { PROVIDER_SWAP_EXECUTION_ENABLED: "true", TRADING_KILL_SWITCH: "false" }).allowed, true);
+    { PROVIDER_SWAP_EXECUTION_ENABLED: "true", TRADING_KILL_SWITCH: "false" }).allowed, false);
+  assert.equal(providerSwapExecutionDecision({ PROVIDER_SWAP_EXECUTION_ENABLED: "true", TRADING_KILL_SWITCH: "false",
+      NODE_ENV: "production", BUILD_COMMIT_SHA: "82edc81",
+      PROVIDER_SWAP_WALLET_ALLOWLIST: "0x1111111111111111111111111111111111111111",
+      PROVIDER_SWAP_ROUTE_ALLOWLIST: "simpleswap:ETH/ETH>USDT/ERC20",
+      SIMPLESWAP_API_KEY: "present-name-only" }).allowed, true);
   // Independent allowlists: missing denies; caps cannot be raised past 25/50.
   const v = validateProviderSwapRequest(base, NOW).value;
   const noLists = validateProviderSwapEnvelope({

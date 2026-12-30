@@ -6,6 +6,7 @@ import { logger } from "../lib/logger.js";
 import { FALLBACK_PRICES } from "../lib/priceUpdater.js";
 import { requireFinancialActionProof } from "../lib/financialActionAuth.js";
 import { rejectUnverifiedMoneyPath } from "../lib/unverifiedMoneyPaths.mjs";
+import { requireWalletReadProof } from "../lib/walletReadAccess.js";
 
 const router = Router();
 
@@ -592,9 +593,10 @@ router.post("/prediction/claim", async (req, res) => {
 
 router.get("/prediction/history/:wallet", async (req, res) => {
   try {
+    const wallet = req.params.wallet;
+    if (!requireWalletReadProof(req, res, wallet)) return;
     await ensureTables();
 
-    const wallet = req.params.wallet;
     const dbBets = await getWalletBets(wallet);
     const result = dbBets.map(b => {
       const sym = b.symbol;

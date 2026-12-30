@@ -53,6 +53,10 @@ async function load(relativePath, dependencies, globals = {}) {
         creditBalanceCanonical: async () => { throw new Error("DB_REACHED"); },
         ensureBalanceCanonical: async () => { throw new Error("DB_REACHED"); },
       };
+      if (name.endsWith("walletReadAccess.js")) return {
+        requireWalletReadProof: () => false,
+        requireAnyWalletReadProof: () => false,
+      };
       if (name.endsWith("socialMutationAuth.js")) return {
         requireSocialMutationAuth: () => false,
         handleSocialChallenge: () => {},
@@ -261,7 +265,8 @@ test("options, prediction, and CopyVault mutations are hard-disabled before auth
     },
     "../lib/financialActionAuth.js": unauthorizedFinancialProof(),
     "../middleware/adminAuth.js": { requireAdminToken() {} },
-  });
+    "../lib/walletReadAccess.js": { requireWalletReadProof: () => true },
+    });
 
   const optionsOrder = response();
   await optionsHarness.routes.get("POST /options/order")({
@@ -293,7 +298,8 @@ test("options, prediction, and CopyVault mutations are hard-disabled before auth
     "../lib/logger.js": { logger },
     "../lib/priceUpdater.js": { FALLBACK_PRICES: {} },
     "../lib/financialActionAuth.js": unauthorizedFinancialProof(),
-  });
+    "../lib/walletReadAccess.js": { requireWalletReadProof: () => true },
+    });
   for (const [path, body, code] of [
     ["POST /prediction/bet", {
       roundId: "round-1", symbol: "BSV-USDT", wallet: "0x1111111111111111111111111111111111111111",

@@ -37,6 +37,7 @@ import {
   type IntentPayload,
 } from "../lib/bsvIntentSettlement.js";
 import { getBsvChainStatus } from "../lib/bsvChainMonitor.js";
+import { requireWalletReadProof } from "../lib/walletReadAccess.js";
 
 const router = Router();
 const BSV_HTLC_INTENTS_ENABLED = false;
@@ -222,6 +223,7 @@ router.get("/bsv-intent", async (req, res) => {
     if (!userAddress) {
       return res.status(400).json({ error: "Query param ?userAddress= is required" });
     }
+    if (!requireWalletReadProof(req, res, userAddress)) return;
 
     const take = Math.min(parseInt(limit, 10) || 20, 100);
     const rows = await db
@@ -249,12 +251,15 @@ router.get("/bsv-intent", async (req, res) => {
 router.get("/bsv-intent/:id", async (req, res) => {
   try {
     const { id } = req.params;
+    const userAddress = req.query.userAddress as string | undefined;
+    if (!userAddress) return res.status(400).json({ error: "Query param ?userAddress= is required" });
+    if (!requireWalletReadProof(req, res, userAddress)) return;
     const rows = await db
       .select()
       .from(bsvIntentSessionsTable)
       .where(eq(bsvIntentSessionsTable.id, id));
 
-    if (rows.length === 0) return res.status(404).json({ error: "Intent not found" });
+    if (rows.length === 0 || rows[0]!.userAddress !== userAddress) return res.status(404).json({ error: "Intent not found" });
     return res.json(safeIntent(rows[0]!));
   } catch (err) {
     logger.error({ err }, "bsvIntent: get failed");

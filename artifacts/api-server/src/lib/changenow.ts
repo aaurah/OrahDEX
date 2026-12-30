@@ -13,10 +13,6 @@
  */
 
 import { logger } from "./logger.js";
-import { db } from "@workspace/db";
-import { platformSettingsTable } from "@workspace/db/schema";
-import { eq } from "drizzle-orm";
-import { decryptPlatformSecret } from "./platformSecrets.js";
 
 const CN_BASE = "https://api.changenow.io/v2";
 // PS-R10: provider-confirmed expiry only. Parse ISO / epoch-seconds /
@@ -30,32 +26,15 @@ function parseProviderExpiryMs(raw: unknown): number | undefined {
 }
 
 
-/* ── API key resolution: env var → DB (with 60s cache) ─────────────────────
-   Secrets added mid-session may not reach process.env until container
-   restart, so we also check platform_settings.changenow_api_key at runtime. */
-let _cachedKey: string | null = null;
-let _cacheExpiry = 0;
-
+/* ── API key resolution: environment only ────────────────────────────────
+   PS-ENV-02: no database credential fallback. A DB-stored key is not
+   bound to this process environment, so it must never authorise calls
+   to the production ChangeNOW host. Names only; values never logged. */
 async function getApiKey(): Promise<string> {
   // CFG-CN-01 precedence: CHANGENOW_API_KEY > CHANGENOW_API > legacy
-  // Changenow_API > DB fallback. Empty strings fall through.
-  const envKey = [process.env.CHANGENOW_API_KEY, process.env.CHANGENOW_API, process.env.Changenow_API]
+  // Changenow_API. Empty strings fall through; missing = unconfigured.
+  return [process.env.CHANGENOW_API_KEY, process.env.CHANGENOW_API, process.env.Changenow_API]
     .find((v) => typeof v === "string" && v.trim()) ?? "";
-  if (envKey) return envKey;
-
-  const now = Date.now();
-  if (_cachedKey !== null && now < _cacheExpiry) return _cachedKey;
-
-  try {
-    const rows = await db.select()
-      .from(platformSettingsTable)
-      .where(eq(platformSettingsTable.key, "changenow_api_key"));
-    _cachedKey  = decryptPlatformSecret("changenow_api_key", rows[0]?.value ?? "");
-    _cacheExpiry = now + 60_000;
-    return _cachedKey ?? "";
-  } catch {
-    return "";
-  }
 }
 
 export async function isChangeNowConfigured(): Promise<boolean> {
@@ -63,8 +42,7 @@ export async function isChangeNowConfigured(): Promise<boolean> {
 }
 
 export function invalidateCnKeyCache(): void {
-  _cachedKey = null;
-  _cacheExpiry = 0;
+  // Env-only resolution has no cache; kept for admin-route compatibility.
 }
 
 async function cnRequest(

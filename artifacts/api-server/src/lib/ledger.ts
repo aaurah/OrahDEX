@@ -73,9 +73,9 @@ export function normalizeLedgerAddress(addr: unknown): string {
     throw new Error(`Address must be a string, got ${typeof addr}`);
   }
   if (!addr.trim()) throw new Error("Address must not be empty");
-  return addr.startsWith("0x") || addr.startsWith("0X")
-    ? addr.toLowerCase()
-    : addr;
+  // Only a well-formed EVM address is case-insensitive; any other string
+  // (BSV/BTC/Tron/Solana, or malformed 0x…) is case-sensitive identity.
+  return /^0x[0-9a-fA-F]{40}$/.test(addr) ? addr.toLowerCase() : addr;
 }
 
 /**
@@ -171,7 +171,7 @@ export async function getBalances(walletAddress: string): Promise<Balance[]> {
             available,
             locked
      FROM user_balances
-     WHERE LOWER(wallet_address) = LOWER($1)
+     WHERE (CASE WHEN $1 ~ '^0x[0-9a-fA-F]{40}$' THEN LOWER(wallet_address) = LOWER($1) ELSE wallet_address = $1 END)
      ORDER BY asset_symbol`,
     [normalizeLedgerAddress(walletAddress)],
   );
@@ -493,7 +493,7 @@ export async function debitAvailable(
     await client.query("BEGIN");
     const { rows } = await client.query<{ available: string; wallet_address: string }>(
       `SELECT available, wallet_address FROM user_balances
-       WHERE LOWER(wallet_address) = LOWER($1) AND asset_symbol = $2
+       WHERE (CASE WHEN $1 ~ '^0x[0-9a-fA-F]{40}$' THEN LOWER(wallet_address) = LOWER($1) ELSE wallet_address = $1 END) AND asset_symbol = $2
        FOR UPDATE`,
       [walletAddress, asset],
     );
@@ -592,7 +592,7 @@ async function _unlockFundsImpl(params: {
     await client.query("BEGIN");
     const { rows } = await client.query<{ locked: string; wallet_address: string }>(
       `SELECT locked, wallet_address FROM user_balances
-       WHERE LOWER(wallet_address) = LOWER($1) AND asset_symbol = $2 FOR UPDATE`,
+       WHERE (CASE WHEN $1 ~ '^0x[0-9a-fA-F]{40}$' THEN LOWER(wallet_address) = LOWER($1) ELSE wallet_address = $1 END) AND asset_symbol = $2 FOR UPDATE`,
       [params.walletAddress, params.asset],
     );
     if (rows.length > 1) throw new Error(`DUPLICATE_BALANCE_ROWS:${params.walletAddress}:${params.asset}`);
