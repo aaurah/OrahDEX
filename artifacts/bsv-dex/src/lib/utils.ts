@@ -5,8 +5,11 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
-export function formatPrice(price: number, decimals?: number): string {
-  if (!isFinite(price) || price === 0) return "0.00";
+export function formatPrice(price: number | null | undefined, decimals?: number): string {
+  const coerced = toFiniteNumber(price);
+  if (coerced === null) return "—";
+  price = coerced;
+  if (price === 0) return "0.00";
   const abs = Math.abs(price);
   let d = decimals ?? (
     abs >= 1000  ? 2 :
@@ -22,16 +25,38 @@ export function formatPrice(price: number, decimals?: number): string {
   }).format(price);
 }
 
-export function formatVolume(volume: number): string {
-  if (volume >= 1e9) return (volume / 1e9).toFixed(2) + "B";
-  if (volume >= 1e6) return (volume / 1e6).toFixed(2) + "M";
-  if (volume >= 1e3) return (volume / 1e3).toFixed(2) + "K";
-  return volume.toFixed(2);
+// API rows (e.g. A8/ETH pilot ticker) may omit numeric fields or send them
+// as null/strings during loading or with an empty book. Coerce only real
+// finite numbers; anything else is unavailable, never a fabricated 0.
+export function toFiniteNumber(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string" && value.trim() !== "") {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
 }
 
-export function formatPercent(percent: number): string {
-  const sign = percent > 0 ? "+" : "";
-  return `${sign}${percent.toFixed(2)}%`;
+export function formatFixed(value: unknown, decimals: number): string {
+  const n = toFiniteNumber(value);
+  return n === null ? "—" : n.toFixed(decimals);
+}
+
+
+export function formatVolume(volume: number | null | undefined): string {
+  const v = toFiniteNumber(volume);
+  if (v === null) return "—";
+  if (v >= 1e9) return (v / 1e9).toFixed(2) + "B";
+  if (v >= 1e6) return (v / 1e6).toFixed(2) + "M";
+  if (v >= 1e3) return (v / 1e3).toFixed(2) + "K";
+  return v.toFixed(2);
+}
+
+export function formatPercent(percent: number | null | undefined): string {
+  const p = toFiniteNumber(percent);
+  if (p === null) return "—";
+  const sign = p > 0 ? "+" : "";
+  return `${sign}${p.toFixed(2)}%`;
 }
 
 export function shortenAddress(address: string): string {
