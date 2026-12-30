@@ -25,6 +25,7 @@ import {
   type IntentPayload,
 } from "../lib/bsvIntentSettlement.js";
 import { getBsvChainStatus } from "../lib/bsvChainMonitor.js";
+import { requireWalletReadProof } from "../lib/walletReadAccess.js";
 
 const router = Router();
 const BSV_HTLC_INTENTS_ENABLED = false;
@@ -197,6 +198,9 @@ router.post("/swaps/bsv-evm", async (req, res) => {
 
 router.get("/swaps/:swapId", async (req, res) => {
   const { swapId } = req.params;
+  const owner = req.query.userAddress as string | undefined;
+  if (!owner) { res.status(400).json({ error: "Query param ?userAddress= is required" }); return; }
+  if (!requireWalletReadProof(req, res, owner)) return;
 
   try {
     // Try BSV→EVM first
@@ -205,7 +209,7 @@ router.get("/swaps/:swapId", async (req, res) => {
       .from(bsvIntentSessionsTable)
       .where(eq(bsvIntentSessionsTable.id, swapId));
 
-    if (bsvRow) {
+    if (bsvRow && bsvRow.userAddress === owner) {
       res.json({
         // Core identity — `id` satisfies BsvIntentData.id; `swapId` is the unified alias
         id:                 bsvRow.id,
@@ -239,7 +243,7 @@ router.get("/swaps/:swapId", async (req, res) => {
       .from(evmToBsvSwapsTable)
       .where(eq(evmToBsvSwapsTable.id, swapId));
 
-    if (evmRow) {
+    if (evmRow && evmRow.userEvmAddress?.toLowerCase() === owner.toLowerCase()) {
       res.json({
         swapId:                  evmRow.id,
         direction:               "evm-to-bsv",
