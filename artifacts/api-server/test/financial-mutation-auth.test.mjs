@@ -51,6 +51,10 @@ async function load(relativePath, dependencies, globals = {}) {
         creditBalanceCanonical: async () => { throw new Error("DB_REACHED"); },
         ensureBalanceCanonical: async () => { throw new Error("DB_REACHED"); },
       };
+      if (name.endsWith("walletReadAccess.js")) return {
+        requireWalletReadProof: () => false,
+        requireAnyWalletReadProof: () => false,
+      };
       if (name.endsWith("socialMutationAuth.js")) return {
         requireSocialMutationAuth: () => false,
         handleSocialChallenge: () => {},
