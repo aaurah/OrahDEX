@@ -32,6 +32,13 @@ export const providerSwapIntentsTable = pgTable("provider_swap_intents", {
   providerError:    text("provider_error"),
   ownerWallet:      text("owner_wallet"),
   amountUsd:        numeric("amount_usd", { precision: 36, scale: 18 }),
+  // PS-PAY-02 settlement evidence, persisted with the terminal state.
+  payoutTx:         text("payout_tx"),
+  payoutAmount:     numeric("payout_amount", { precision: 36, scale: 18 }),
+  refundTx:         text("refund_tx"),
+  refundAmount:     numeric("refund_amount", { precision: 36, scale: 18 }),
+  settlementStatus: text("settlement_status"),
+  settlementVerifiedAt: timestamp("settlement_verified_at"),
   createdAt:        timestamp("created_at").defaultNow().notNull(),
   updatedAt:        timestamp("updated_at").defaultNow().notNull(),
 }, t => [

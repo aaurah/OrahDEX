@@ -122,8 +122,13 @@ test("PS-PAY-01 status alone never settles; payout evidence required", async () 
   assert.equal(noTx.terminal, false);
   assert.equal(noTx.payoutVerified, false);
   assert.equal(noTx.funding.allowed, false);
-  const withTx = await getProviderSwapStatus({ store,
+  const noAmount = await getProviderSwapStatus({ store,
     provider: { async status() { return { status: "finished", txTo: "0xabc" }; } },
+    idempotencyKey: "pay-key-1234567890", providerId: "ss-1", ownerWallet: EVM });
+  assert.equal(noAmount.intent.state, "created"); // PS-PAY-02 amount mandatory
+  assert.equal(noAmount.payoutReason, "payout_amount_missing");
+  const withTx = await getProviderSwapStatus({ store,
+    provider: { async status() { return { status: "finished", txTo: "0xabc", payoutAmount: 29.5 }; } },
     idempotencyKey: "pay-key-1234567890", providerId: "ss-1", ownerWallet: EVM });
   assert.equal(withTx.intent.state, "terminal_settled");
   assert.equal(withTx.payoutVerified, true);

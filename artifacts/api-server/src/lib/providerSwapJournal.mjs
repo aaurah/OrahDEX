@@ -57,6 +57,13 @@ export function intentToJournalRow(intent) {
     providerError: intent.providerError ?? null,
     ownerWallet: intent.ownerWallet ?? null,
     amountUsd: intent.amountUsd == null ? null : String(intent.amountUsd),
+    payoutTx: intent.payoutTx ?? null,
+    payoutAmount: intent.payoutAmount == null ? null : String(intent.payoutAmount),
+    refundTx: intent.refundTx ?? null,
+    refundAmount: intent.refundAmount == null ? null : String(intent.refundAmount),
+    settlementStatus: intent.settlementStatus ?? null,
+    settlementVerifiedAt: intent.settlementVerifiedAt == null ? null
+      : new Date(intent.settlementVerifiedAt),
   };
 }
 
@@ -88,6 +95,12 @@ export function journalRowToIntent(row) {
     assetFrom: providerAssetIdentityString(row.venue, row.coinFrom, row.networkFrom),
     assetTo: providerAssetIdentityString(row.venue, row.coinTo, row.networkTo),
     amountUsd: num(row.amountUsd),
+    payoutTx: row.payoutTx ?? null,
+    payoutAmount: num(row.payoutAmount),
+    refundTx: row.refundTx ?? null,
+    refundAmount: num(row.refundAmount),
+    settlementStatus: row.settlementStatus ?? null,
+    settlementVerifiedAt: isoMs(row.settlementVerifiedAt),
     createdAt: isoMs(row.createdAt),
     updatedAt: isoMs(row.updatedAt),
   };
@@ -157,6 +170,12 @@ export function createJournalProviderSwapStore(executor) {
       if (patch.depositExtraId !== undefined) row.depositExtraId = patch.depositExtraId;
       if (patch.providerError !== undefined) row.providerError = patch.providerError;
       if (patch.acceptedOutput !== undefined) row.acceptedOutput = patch.acceptedOutput == null ? null : String(patch.acceptedOutput);
+      if (patch.payoutTx !== undefined) row.payoutTx = patch.payoutTx;
+      if (patch.payoutAmount !== undefined) row.payoutAmount = patch.payoutAmount == null ? null : String(patch.payoutAmount);
+      if (patch.refundTx !== undefined) row.refundTx = patch.refundTx;
+      if (patch.refundAmount !== undefined) row.refundAmount = patch.refundAmount == null ? null : String(patch.refundAmount);
+      if (patch.settlementStatus !== undefined) row.settlementStatus = patch.settlementStatus;
+      if (patch.settlementVerifiedAt !== undefined) row.settlementVerifiedAt = patch.settlementVerifiedAt == null ? null : new Date(patch.settlementVerifiedAt);
       await executor.updateByKey(key, row);
     },
   };
@@ -214,9 +233,15 @@ export function createProviderSwapAdapters(clients) {
         const live = await client.status(providerId);
         // PS-PAY-01: payout evidence travels with status; status alone
         // never settles (see providerSwapPayoutReconciliation).
+        // Distinct legs stay distinct: refundHash is never folded into
+        // txTo and payoutHash never into refundHash (PS-PAY-02).
         return { status: live?.status ?? "unknown",
           txTo: live?.txTo ?? live?.payoutHash ?? null,
-          payoutAmount: live?.payoutAmount ?? null };
+          payoutAmount: live?.payoutAmount ?? live?.amountTo ?? null,
+          recipient: live?.recipient ?? live?.payoutAddress ?? null,
+          refundHash: live?.refundHash ?? null,
+          refundAmount: live?.refundAmount ?? null,
+          refundAddress: live?.refundAddress ?? null };
       },
     };
   }

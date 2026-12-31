@@ -286,14 +286,26 @@ export async function createChangellyExchange(args: {
 export async function getChangellyExchange(id: string): Promise<{
   status: string;
   txTo:   string | null;
+  payoutAmount: number | null;
+  recipient: string | null;
+  refundHash: string | null;
+  refundAmount: number | null;
+  refundAddress: string | null;
 } | null> {
   const { ok, data } = await changellyRequest("getTransactions", { id });
   if (!ok) return null;
   const result = extractResult(data);
   if (!Array.isArray(result) || result.length === 0) return null;
   const r = result[0] as Record<string, unknown>;
+  const numOrNull = (v: unknown) => { const n = Number(v);
+    return v != null && v !== "" && Number.isFinite(n) ? n : null; };
   return {
     status: String(r.status ?? ""),
     txTo:   r.payoutHash ? String(r.payoutHash) : null,
+    payoutAmount: numOrNull(r.amountTo),
+    recipient: r.payoutAddress ? String(r.payoutAddress) : null,
+    refundHash: r.refundHash ? String(r.refundHash) : null,
+    refundAmount: numOrNull(r.refundAmount),
+    refundAddress: r.refundAddress ? String(r.refundAddress) : null,
   };
 }

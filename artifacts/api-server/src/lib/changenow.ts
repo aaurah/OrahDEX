@@ -250,6 +250,11 @@ export async function createCNExchange(args: {
 export async function getCNExchange(id: string): Promise<{
   status: string;
   txTo:   string | null;
+  payoutAmount: number | null;
+  recipient: string | null;
+  refundHash: string | null;
+  refundAmount: number | null;
+  refundAddress: string | null;
 } | null> {
   const safeId = id.trim();
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(safeId)) return null;
@@ -257,8 +262,15 @@ export async function getCNExchange(id: string): Promise<{
   const { ok, data } = await cnRequest(`/exchange/${encodeURIComponent(safeId)}`);
   if (!ok || !data || typeof data !== "object") return null;
   const d = data as Record<string, unknown>;
+  const numOrNull = (v: unknown) => { const n = Number(v);
+    return v != null && v !== "" && Number.isFinite(n) ? n : null; };
   return {
     status: String(d.status ?? ""),
     txTo:   d.payoutHash ? String(d.payoutHash) : null,
+    payoutAmount: numOrNull(d.amountTo),
+    recipient: (d.payoutAddress ?? d.address) ? String(d.payoutAddress ?? d.address) : null,
+    refundHash: d.refundHash ? String(d.refundHash) : null,
+    refundAmount: numOrNull(d.refundAmount),
+    refundAddress: d.refundAddress ? String(d.refundAddress) : null,
   };
 }
