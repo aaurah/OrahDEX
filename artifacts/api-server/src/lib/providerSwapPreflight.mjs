@@ -159,16 +159,27 @@ export function providerSwapPreflight(env = {}) {
   };
 }
 
-/** PS-03 expected journal columns (lib/db provider_swap_intents). */
+/** Migration 0013 settlement-evidence columns (PS-PAY-02). Execution must
+ *  never flip ready without these: terminal payout/refund evidence is
+ *  persisted in them, so a pre-0013 journal cannot record settlement. */
+export const PROVIDER_SWAP_SETTLEMENT_COLUMNS = Object.freeze([
+  "payout_tx", "payout_amount", "refund_tx", "refund_amount",
+  "settlement_status", "settlement_verified_at",
+]);
+
+/** PS-03 expected journal columns (lib/db provider_swap_intents, incl. 0013). */
 export const PROVIDER_SWAP_JOURNAL_COLUMNS = Object.freeze([
   "idempotency_key", "fingerprint", "state", "venue", "coin_from",
   "network_from", "coin_to", "network_to", "amount", "estimated_output",
   "accepted_output", "min_received", "quote_expires_at", "recipient",
   "refund_address", "provider_id", "deposit_address", "deposit_extra_id",
-  "provider_error", "owner_wallet", "amount_usd", "created_at", "updated_at",
+  "provider_error", "owner_wallet", "amount_usd",
+  ...PROVIDER_SWAP_SETTLEMENT_COLUMNS,
+  "created_at", "updated_at",
 ]);
 
-/** Expected information_schema data_type per journal column (0004/0005/0008). */
+/** Expected information_schema data_type per journal column
+ *  (0004/0005/0008/0013; `timestamp` = without time zone). */
 export const PROVIDER_SWAP_JOURNAL_COLUMN_TYPES = Object.freeze({
   idempotency_key: "text", fingerprint: "text", state: "text", venue: "text",
   coin_from: "text", network_from: "text", coin_to: "text", network_to: "text",
@@ -177,28 +188,61 @@ export const PROVIDER_SWAP_JOURNAL_COLUMN_TYPES = Object.freeze({
   recipient: "text", refund_address: "text", provider_id: "text",
   deposit_address: "text", deposit_extra_id: "text", provider_error: "text",
   owner_wallet: "text", amount_usd: "numeric",
+  payout_tx: "text", payout_amount: "numeric",
+  refund_tx: "text", refund_amount: "numeric",
+  settlement_status: "text",
+  settlement_verified_at: "timestamp without time zone",
   created_at: "timestamp without time zone",
   updated_at: "timestamp without time zone",
 });
 
+/** Every numeric journal column is numeric(36, 18) in its migration
+ *  (0004/0005/0008/0013). A bare `numeric` or narrower precision/scale
+ *  would silently round payout/refund amounts, so it is not ready. */
+export const PROVIDER_SWAP_JOURNAL_NUMERIC_PRECISION = 36;
+export const PROVIDER_SWAP_JOURNAL_NUMERIC_SCALE = 18;
+
 /** Read-only schema diagnostic over information_schema rows for the
- *  CURRENT schema. Accepts column-name strings or {column_name, data_type}
- *  rows; typed rows are type-checked. `indexes` (optional) is a list of
- *  {indexname, indexdef} — the unique idempotency index must be verified
- *  before schemaReady when index info is supplied. Never creates/alters. */
+ *  CURRENT schema. Accepts column-name strings or {column_name, data_type,
+ *  numeric_precision, numeric_scale} rows; typed rows are type-checked,
+ *  and numeric columns must prove numeric(36, 18) precision/scale.
+ *  `indexes` (optional) is a list of {indexname, indexdef} — the unique
+ *  idempotency index must be verified before schemaReady when index info
+ *  is supplied. Never creates/alters. */
 export function providerSwapJournalSchemaDiagnostic(columns, indexes) {
   const rows = (Array.isArray(columns) ? columns : []).map((c) =>
     typeof c === "string"
-      ? { name: c.toLowerCase(), type: null }
+      ? { name: c.toLowerCase(), type: null, precision: null, scale: null }
       : { name: String(c?.column_name ?? "").toLowerCase(),
-          type: c?.data_type ? String(c.data_type).toLowerCase() : null });
-  const found = new Map(rows.filter((r) => r.name).map((r) => [r.name, r.type]));
+          type: c?.data_type ? String(c.data_type).toLowerCase() : null,
+          precision: c?.numeric_precision == null ? null : Number(c.numeric_precision),
+          scale: c?.numeric_scale == null ? null : Number(c.numeric_scale) });
+  const found = new Map(rows.filter((r) => r.name).map((r) => [r.name, r]));
+  const columnOk = (c) => {
+    const row = found.get(c);
+    if (!row || row.type !== PROVIDER_SWAP_JOURNAL_COLUMN_TYPES[c]) return false;
+    if (row.type === "numeric") {
+      return row.precision === PROVIDER_SWAP_JOURNAL_NUMERIC_PRECISION &&
+        row.scale === PROVIDER_SWAP_JOURNAL_NUMERIC_SCALE;
+    }
+    return true;
+  };
+  const describe = (row) => row.type === "numeric" && row.precision != null
+    ? `numeric(${row.precision},${row.scale})` : row.type;
+  const expectedDescribe = (c) =>
+    PROVIDER_SWAP_JOURNAL_COLUMN_TYPES[c] === "numeric"
+      ? `numeric(${PROVIDER_SWAP_JOURNAL_NUMERIC_PRECISION},${PROVIDER_SWAP_JOURNAL_NUMERIC_SCALE})`
+      : PROVIDER_SWAP_JOURNAL_COLUMN_TYPES[c];
   const missingColumns = PROVIDER_SWAP_JOURNAL_COLUMNS.filter((c) => !found.has(c));
   const typeMismatches = PROVIDER_SWAP_JOURNAL_COLUMNS
-    .filter((c) => found.get(c) && found.get(c) !== PROVIDER_SWAP_JOURNAL_COLUMN_TYPES[c])
-    .map((c) => `${c}:${found.get(c)}!=${PROVIDER_SWAP_JOURNAL_COLUMN_TYPES[c]}`);
-  const typesVerified = PROVIDER_SWAP_JOURNAL_COLUMNS
-    .every((c) => found.get(c) === PROVIDER_SWAP_JOURNAL_COLUMN_TYPES[c]);
+    .filter((c) => found.get(c)?.type && !columnOk(c))
+    .map((c) => `${c}:${describe(found.get(c))}!=${expectedDescribe(c)}`);
+  const typesVerified = PROVIDER_SWAP_JOURNAL_COLUMNS.every(columnOk);
+  const missingSettlementColumns = PROVIDER_SWAP_SETTLEMENT_COLUMNS
+    .filter((c) => !found.has(c));
+  // H2: migration 0013 evidence, separately named so flip readiness and
+  // the execution decision can require it explicitly, not by implication.
+  const settlementSchemaReady = PROVIDER_SWAP_SETTLEMENT_COLUMNS.every(columnOk);
   let indexVerified = null;
   if (Array.isArray(indexes)) {
     indexVerified = indexes.some((i) =>
@@ -210,15 +254,19 @@ export function providerSwapJournalSchemaDiagnostic(columns, indexes) {
     status: found.size > 0 ? "ok" : "table_missing",
     tablePresent: found.size > 0,
     expectedColumns: [...PROVIDER_SWAP_JOURNAL_COLUMNS],
+    settlementColumns: [...PROVIDER_SWAP_SETTLEMENT_COLUMNS],
     missingColumns,
+    missingSettlementColumns,
     typeMismatches,
     typesVerified,
+    settlementSchemaReady,
     indexVerified,
-    // PS-RV02: ready requires positive evidence — typed columns matching
-    // AND the unique idempotency index verified. Name-only lists, a
-    // missing table, or an unavailable diagnostic are never "ready".
+    // PS-RV02/H2: ready requires positive evidence — every typed column
+    // matching (0013 settlement columns included) AND the unique
+    // idempotency index verified. Name-only lists, a missing table, a
+    // pre-0013 journal, or an unavailable diagnostic are never "ready".
     schemaReady: found.size > 0 && missingColumns.length === 0 &&
-      typesVerified && indexVerified === true,
+      typesVerified && settlementSchemaReady && indexVerified === true,
     readOnly: true,
     note: "Diagnostic only — no table is created or modified by this check.",
   };
