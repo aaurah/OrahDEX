@@ -14,6 +14,7 @@
 
 import { pool } from "@workspace/db";
 import { logger } from "../lib/logger.js";
+import { unambiguousCatalogSymbols } from "../lib/catalogIdentity.mjs";
 
 /* ── Trust Wallet chain slugs → EVM chainIds ─────────────────────────────── */
 const TW_CHAINS: { slug: string; chainId: number }[] = [
@@ -204,34 +205,38 @@ async function warmFromDB(): Promise<void> {
   logger.info({ count: rows.length }, "GitHub token cache warmed from DB");
 }
 
-/** Add newly-discovered symbols to markets catalog (USDT pairs, type='catalog') */
+/** Add newly-discovered symbols to markets catalog (USDT pairs, type='catalog').
+ *  Identity quarantine: a symbol backed by 2+ distinct chain+contract
+ *  identities is ambiguous and is NOT seeded as a symbol-only market —
+ *  distinct same-symbol contracts must never collapse into one market.
+ *  Only single-identity symbols seed, with the contract identity stored. */
 async function discoverNewTokens(): Promise<void> {
-  const { rows } = await pool.query<{ symbol: string }>(`
-    SELECT DISTINCT gt.symbol
+  const { rows } = await pool.query<{ symbol: string; chain_id: number; address: string }>(`
+    SELECT gt.symbol, gt.chain_id, gt.address
     FROM github_tokens gt
     WHERE gt.symbol NOT IN (
       SELECT DISTINCT base_asset FROM markets WHERE type IN ('spot','catalog','letsexchange','simpleswap')
     )
     AND length(gt.symbol) BETWEEN 2 AND 12
-    ORDER BY gt.symbol
-    LIMIT 300
+    ORDER BY gt.symbol, gt.chain_id, gt.address
   `);
 
-  if (!rows.length) return;
-
-  /* Build VALUES list — safe since symbols are uppercased alphanumeric */
-  const vals = rows
-    .map(r => r.symbol.replace(/[^A-Z0-9]/g, ""))
-    .filter(Boolean)
-    .map(sym => `('${sym}', 'USDT', '${sym}/USDT', 'catalog', 0, 'active')`)
-    .join(",\n    ");
+  // Defence in depth: JS filter re-checks ambiguity even if SQL changes.
+  const unambiguous = unambiguousCatalogSymbols(rows).slice(0, 300);
+  if (!unambiguous.length) return;
 
   await pool.query(`
-    INSERT INTO markets (base_asset, quote_asset, symbol, type, last_price, status)
-    VALUES ${vals}
+    INSERT INTO markets (base_asset, quote_asset, symbol, type, last_price, status, contract_addresses)
+    SELECT sym, 'USDT', sym || '/USDT', 'catalog', 0, 'active',
+           jsonb_build_object(chain_id::text, address)
+    FROM UNNEST($1::text[], $2::int[], $3::text[]) AS t(sym, chain_id, address)
     ON CONFLICT (symbol) DO NOTHING
-  `);
-  logger.info({ count: rows.length }, "GitHub: new tokens added to markets catalog");
+  `, [
+    unambiguous.map(r => r.symbol),
+    unambiguous.map(r => r.chainId),
+    unambiguous.map(r => r.address),
+  ]);
+  logger.info({ count: unambiguous.length }, "GitHub: unambiguous tokens added to markets catalog");
 }
 
 /* ── Public API ───────────────────────────────────────────────────────────── */

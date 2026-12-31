@@ -37,3 +37,12 @@ test("usual market prices retain their existing display precision", () => {
 test("explicit customer precision remains respected", () => {
   assert.equal(utilsApi.formatPrice(1.23456789, 4), "1.2346");
 });
+test("extremely tiny nonzero price/percent never render as zero", () => {
+  const utils2 = load(utils.slice(utils.indexOf("export function formatPrice("), utils.indexOf("export function shortenAddress(")));
+  assert.ok(Number(utils2.formatPrice(1e-18)) > 0);
+  assert.ok(Number(utils2.formatPrice(1e-21)) > 0);
+  assert.notEqual(utils2.formatPercent(0.001), "+0.00%");
+  assert.notEqual(utils2.formatPercent(-0.001), "-0.00%");
+  assert.equal(utils2.formatPercent(0), "0.00%");
+  assert.equal(utils2.formatPercent(1.234), "+1.23%");
+});

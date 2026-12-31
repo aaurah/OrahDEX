@@ -16,6 +16,7 @@ import { parseUnits, formatUnits, mulPriceQty } from "../lib/money.js";
 import { requireFinancialActionProof } from "../lib/financialActionAuth.js";
 import { requireAdminToken } from "../middleware/adminAuth.js";
 import { requireWalletReadProof } from "../lib/walletReadAccess.js";
+import { singleQueryString } from "../lib/catalogIdentity.mjs";
 import {
   assertUnverifiedMoneyPathDisabled,
   rejectLegacyRefundIfUnevidenced,
@@ -114,8 +115,16 @@ async function creditUserBalance(walletAddress: string, amount: string | number)
 // ── GET /options/contracts ────────────────────────────────────────────────────
 router.get("/options/contracts", async (req, res) => {
   try {
-    const underlying = (req.query.underlying as string | undefined)?.toUpperCase();
-    const expiryParam = req.query.expiry as string | undefined;
+    // CodeQL Critical type-confusion: duplicate/structured params arrive
+    // as arrays/objects — reject, never coerce a non-string.
+    const underlyingParam = singleQueryString(req.query.underlying);
+    const expiryCheck = singleQueryString(req.query.expiry);
+    if (!underlyingParam.ok || !expiryCheck.ok) {
+      res.status(400).json({ error: "underlying and expiry must be single string values" });
+      return;
+    }
+    const underlying = underlyingParam.value?.toUpperCase();
+    const expiryParam = expiryCheck.value;
 
     const allContracts = await db
       .select()
@@ -436,7 +445,9 @@ router.post("/options/order", async (req, res) => {
 // ── GET /options/positions ────────────────────────────────────────────────────
 router.get("/options/positions", async (req, res) => {
   try {
-    const walletAddress = req.query.walletAddress as string | undefined;
+    const walletCheck = singleQueryString(req.query.walletAddress);
+    if (!walletCheck.ok) { res.status(400).json({ error: "walletAddress must be a single string value" }); return; }
+    const walletAddress = walletCheck.value;
     if (!walletAddress) {
       res.status(400).json({ error: "walletAddress is required" });
       return;
