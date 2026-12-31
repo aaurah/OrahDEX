@@ -2775,17 +2775,28 @@ router.get("/orders/escrow-locked", async (req, res) => {
 });
 
 // ── GET /orders/:orderId ──────────────────────────────────────────────────────
+// Owner-only detail. This was an unauthenticated projection oracle: anyone
+// who learned/guessed an order id could read its owner wallet, side,
+// amounts, status, txid and matched order. Require the same signed
+// wallet-read proof as GET /orders, and answer a uniform 404 for both
+// unknown ids and orders owned by a different wallet.
 router.get("/orders/:orderId", async (req, res) => {
   res.setHeader("Cache-Control", "private, no-store");
+  const walletAddress = String(req.query.walletAddress ?? "").trim();
+  if (!walletAddress) {
+    res.status(400).json({ error: "walletAddress is required" });
+    return;
+  }
+  if (!requireWalletReadProof(req, res, walletAddress)) return;
   try {
     const [order] = await db.select().from(ordersTable).where(eq(ordersTable.id, req.params.orderId));
-    if (!order) {
+    if (!order || !sameWalletAddress(order.walletAddress, walletAddress)) {
       res.status(404).json({ error: "Order not found" });
       return;
     }
-    // Public-safe projection only (R27-2): status verification for cancel
-    // flows. No signedTx, nonce, fundingRef, fee or bot flags; full owner
-    // detail is the signed GET /orders list.
+    // Owner projection only: status verification for cancel flows. No
+    // signedTx, nonce, fundingRef, fee or bot flags; full owner detail is
+    // the signed GET /orders list.
     const full = serializeOrder(order);
     res.json({
       id: full.id, symbol: full.symbol, walletAddress: full.walletAddress,

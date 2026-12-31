@@ -111,8 +111,13 @@ export function catalogCoinIdentityKey(coin) {
 
 export function catalogPairIdentityKey(pair) {
   const base = catalogCoinIdentityKey(pair);
-  const quote = pair?.quoteAssetId ?? pair?.quoteAsset ?? pair?.quote ?? "";
-  return `${base}->${String(quote).toLowerCase()}`;
+  // Exact quote identity is case-sensitive (a Solana/base58 contract in
+  // the assetId differs by case); never lowercase it into a collision.
+  // Only the symbol-only fallback is case-normalised, and it is namespaced
+  // so it can never equal an exact-identity key.
+  if (pair?.quoteAssetId) return `${base}->id:${String(pair.quoteAssetId)}`;
+  const quote = pair?.quoteAsset ?? pair?.quote ?? "";
+  return `${base}->sym:${String(quote).toUpperCase()}`;
 }
 
 /** Keep first of each identity; distinct identities sharing a symbol stay. */

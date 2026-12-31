@@ -114,14 +114,20 @@ router.get("/catalog/pairs", async (req, res) => {
     const r = await pool.query(
       `SELECT base_asset_id, base, base_network, quote_asset_id, quote,
               classification, executable, identity_verified, settlement_verified
-       FROM pair_matrix_v2 ${where} ORDER BY base, quote, base_asset_id LIMIT ${limit} OFFSET ${offset}`, args);
+       FROM pair_matrix_v2 ${where} ORDER BY base, quote, base_asset_id, quote_asset_id LIMIT ${limit} OFFSET ${offset}`, args);
     const rows = r.rows.map((row: Record<string, unknown>) => {
       const b = String(row.base), q = String(row.quote);
       const baseRef = usdOf(b), quoteRef = usdOf(q);
+      // Quote network is carried inside the exact quote assetId
+      // (source:network:ticker[:contract]); null when the quote leg was
+      // ambiguous at sync time and stored without an identity.
+      const quoteAssetId = typeof row.quote_asset_id === "string" && row.quote_asset_id
+        ? row.quote_asset_id : null;
+      const quoteNetwork = quoteAssetId?.split(":")[1]?.toUpperCase() ?? null;
       return {
         symbol: `${b}-${q}`, baseAsset: b, quoteAsset: q,
         baseAssetId: row.base_asset_id, baseNetwork: row.base_network,
-        quoteAssetId: row.quote_asset_id,
+        quoteAssetId, quoteNetwork,
         classification: row.classification ?? "generated_candidate",
         catalogListed: true, providerRouteVerified: false, executionReady: false,
         executionReason: "generated_candidate_route_not_verified",

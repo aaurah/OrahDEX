@@ -31,8 +31,8 @@ test("CT-08 30k candidates: no chunk exceeds 65,535 bind params", () => {
 
   const sync = read("../src/lib/catalogSync.ts");
   assert.ok(!sync.includes("25000"), "25k VALUES chunk remains");
-  assert.match(sync, /UNNEST\(\$1::text\[\], \$2::text\[\], \$3::text\[\], \$4::text\[\]\)/);
-  assert.match(sync, /planArrayInsertChunks\(candidates\.length, 4\)/);
+  assert.match(sync, /UNNEST\(\$1::text\[\], \$2::text\[\], \$3::text\[\], \$4::text\[\], \$5::text\[\]\)/);
+  assert.match(sync, /planArrayInsertChunks\(candidates\.length, 5\)/);
 });
 
 test("CT-09 conflicting duplicate assetId permanently rejected (A/B/A)", () => {
