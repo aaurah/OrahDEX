@@ -301,3 +301,60 @@ test("PR211: bridge sender/lock binding source guards", () => {
   assert.ok(bridge.includes("amountBinds"));
   assert.ok(bridge.includes("lockSender, lockRecipient"));
 });
+
+test("PR211 r2: invalid signed maxRefundFee rejects, never defaults", () => {
+  for (const bad of ["abc", "", -0.001, NaN, Infinity, true, {}]) {
+    const r = providerSwapPayoutReconciliation(
+      { ...intent, maxRefundFee: bad },
+      { status: "refunded", refundHash: REF_TX, refundAmount: 0.01,
+        refundAddress: REFUND });
+    assert.equal(r.terminalState, null, String(bad));
+    assert.equal(r.reason, "refund_fee_cap_invalid", String(bad));
+  }
+  assert.equal(providerSwapPayoutReconciliation(intent,
+    { status: "refunded", refundHash: REF_TX, refundAmount: 0.01,
+      refundAddress: REFUND }).terminalState, "terminal_failed");
+  assert.equal(providerSwapPayoutReconciliation(
+    { ...intent, maxRefundFee: 0 },
+    { status: "refunded", refundHash: REF_TX, refundAmount: 0.009,
+      refundFee: 0.001, refundAddress: REFUND }).reason,
+    "refund_fee_exceeds_cap");
+});
+
+test("PR211 r2: Solana hash case-sensitive, hex still insensitive", () => {
+  const solTx = "A".repeat(64);
+  const solMutated = "a".repeat(64);
+  const solIntent = { ...intent, networkTo: "sol", networkFrom: "sol",
+    recipient: "11111111111111111111111111111111",
+    refundAddress: "22222222222222222222222222222222" };
+  assert.equal(providerSwapPayoutReconciliation(solIntent,
+    { status: "finished", txTo: solTx, refundHash: solMutated,
+      payoutAmount: 30, recipient: solIntent.recipient }).terminalState,
+    "terminal_settled");
+  assert.equal(providerSwapPayoutReconciliation(solIntent,
+    { status: "finished", txTo: solTx, refundHash: solTx,
+      payoutAmount: 30, recipient: solIntent.recipient }).reason,
+    "payout_refund_evidence_confused");
+  assert.equal(providerSwapPayoutReconciliation(intent,
+    { status: "finished", txTo: "0x" + "AB".repeat(32),
+      refundHash: "ab".repeat(32), payoutAmount: 30,
+      recipient: RECIP }).reason, "payout_refund_evidence_confused");
+});
+
+test("PR211 r2: fundedAmount preferred over intended amount", () => {
+  const ok = providerSwapPayoutReconciliation(
+    { ...intent, amount: 0.01, amountFrom: 0.01, fundedAmount: 0.008 },
+    { status: "refunded", refundHash: REF_TX, refundAmount: 0.008,
+      refundAddress: REFUND });
+  assert.equal(ok.terminalState, "terminal_failed");
+  assert.equal(ok.evidence.fundedBasis, "fundedAmount");
+  assert.equal(ok.evidence.fundedAmount, 0.008);
+  assert.equal(providerSwapPayoutReconciliation(
+    { ...intent, amount: 0.01, fundedAmount: 0.008 },
+    { status: "refunded", refundHash: REF_TX, refundAmount: 0.01,
+      refundAddress: REFUND }).reason, "refund_amount_exceeds_funded");
+  assert.equal(providerSwapPayoutReconciliation(
+    { ...intent, amount: 0.01, fundedAmount: 0 },
+    { status: "refunded", refundHash: REF_TX, refundAmount: 0.01,
+      refundAddress: REFUND }).reason, "refund_funded_amount_missing");
+});

@@ -400,17 +400,31 @@ const PROVIDER_REFUND_STATUSES = Object.freeze(
  *  amount: refund >= funded - documented refund fee (fee defaults to
  *  0 when unreported, so an unexplained shortfall is a PARTIAL refund
  *  and exposure is retained) and refund <= funded. Same hash as both
- *  legs -- compared case-insensitively, 0x prefix ignored -- is
- *  confusion and rejects. Missing/invalid/confused/partial evidence
+ *  legs -- hex compared case-insensitively (0x ignored), Solana
+ *  base58 compared case-sensitively -- is confusion and rejects.
+ *  Missing/invalid/confused/partial evidence
  *  retains exposure (terminalState null). */
 const cleanTx = (v) => { const t = v == null ? "" : String(v).trim(); return t || null; };
 const cleanAmt = (v) => { if (v == null || v === "") return null;
   const n = Number(v); return Number.isFinite(n) ? n : null; };
 /** Normalised tx identity for leg-confusion checks: hex hashes are
- *  case-insensitive and the 0x prefix is presentation, not identity. */
-export function normalizeProviderTxHash(v) {
+ *  case-insensitive and the 0x prefix is presentation, not identity.
+ *  Solana signatures are base58 and CASE-SENSITIVE: a case-mutated
+ *  signature is a different transaction, never the same leg. */
+export function normalizeProviderTxHash(v, network) {
   const t = cleanTx(v); if (!t) return null;
+  if (String(network ?? "").trim().toUpperCase() === "SOL") return t;
   return t.toLowerCase().replace(/^0x/, "");
+}
+/** Same-transaction check across legs: if either leg is Solana the
+ *  comparison is exact/case-sensitive; otherwise hex-normalised. */
+export function providerTxHashesEqual(a, networkA, b, networkB) {
+  const x = cleanTx(a), y = cleanTx(b);
+  if (!x || !y) return false;
+  const sol = [networkA, networkB]
+    .some((n) => String(n ?? "").trim().toUpperCase() === "SOL");
+  return sol ? x === y
+    : normalizeProviderTxHash(x) === normalizeProviderTxHash(y);
 }
 /** Approved refund-fee ceiling: a provider-reported refund fee may
  *  explain at most 10% of the funded amount, and never more than a
@@ -442,7 +456,8 @@ export function providerSwapPayoutReconciliation(intent, live) {
   const payoutTx = cleanTx(live?.txTo ?? live?.payoutHash);
   const refundTx = cleanTx(live?.refundHash);
   if (payoutTx && refundTx
-      && normalizeProviderTxHash(payoutTx) === normalizeProviderTxHash(refundTx)) {
+      && providerTxHashesEqual(payoutTx, intent?.networkTo,
+        refundTx, intent?.networkFrom)) {
     return { ...base, reason: "payout_refund_evidence_confused" };
   }
   if (mapped === "terminal_settled") {
@@ -484,9 +499,11 @@ export function providerSwapPayoutReconciliation(intent, live) {
   // and the fee itself is capped (see PROVIDER_REFUND_FEE_CAP_FRACTION
   // / signed intent.maxRefundFee). fundedBasis labels exactly which
   // signed field supplied the funded amount, for audit.
-  const fundedBasis = intent?.amount != null ? "amount"
-    : intent?.amountFrom != null ? "amountFrom"
-    : intent?.fundedAmount != null ? "fundedAmount" : null;
+  // Verified fundedAmount outranks the intended amount/amountFrom:
+  // refunds reconcile against what was actually funded.
+  const fundedBasis = intent?.fundedAmount != null ? "fundedAmount"
+    : intent?.amount != null ? "amount"
+    : intent?.amountFrom != null ? "amountFrom" : null;
   const funded = cleanAmt(fundedBasis ? intent[fundedBasis] : null);
   if (!(funded > 0))
     return { ...base, reason: "refund_funded_amount_missing", fundedBasis };
@@ -495,11 +512,19 @@ export function providerSwapPayoutReconciliation(intent, live) {
   if (refundFee == null || refundFee < 0 || refundFee >= funded)
     return { ...base, reason: "refund_fee_invalid",
       refundFundedAmount: funded, fundedBasis };
-  const signedCap = cleanAmt(intent?.maxRefundFee);
-  const refundFeeCap = signedCap != null && signedCap >= 0
+  // A PRESENT signed cap that is invalid rejects -- it never falls
+  // back to the default 10% ceiling (that would widen the signed term).
+  const signedCapRaw = intent?.maxRefundFee;
+  const signedCap = signedCapRaw == null ? null : cleanAmt(signedCapRaw);
+  if (signedCapRaw != null
+      && (typeof signedCapRaw === "boolean" || signedCap == null
+        || signedCap < 0))
+    return { ...base, reason: "refund_fee_cap_invalid",
+      refundFundedAmount: funded, fundedBasis, refundFee };
+  const refundFeeCap = signedCap != null
     ? Math.min(funded * PROVIDER_REFUND_FEE_CAP_FRACTION, signedCap)
     : funded * PROVIDER_REFUND_FEE_CAP_FRACTION;
-  const feeCapBasis = signedCap != null && signedCap >= 0
+  const feeCapBasis = signedCap != null
     && signedCap < funded * PROVIDER_REFUND_FEE_CAP_FRACTION
     ? "signed_max_refund_fee" : "default_10pct_of_funded";
   const eps = Math.max(1e-12, funded * 1e-9);
