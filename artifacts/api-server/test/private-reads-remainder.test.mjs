@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
+import * as catalogIdentity from "../src/lib/catalogIdentity.mjs";
 
 const read = p => readFile(new URL(p, import.meta.url), "utf8");
 const logger = { debug() {}, info() {}, warn() {}, error() {} };
@@ -76,6 +77,7 @@ async function fixture() {
     "../middleware/adminAuth.js": { requireAdminToken: (_q, _s, n) => n() },
     "../lib/unverifiedMoneyPaths.mjs": { assertUnverifiedMoneyPathDisabled() {}, rejectLegacyRefundIfUnevidenced: () => false, rejectUnverifiedMoneyPath: () => true },
     "../lib/optionsPricing.js": { blackScholes: () => ({}), getTimeToExpiry: () => 0 },
+    "../lib/catalogIdentity.mjs": catalogIdentity,
     "../lib/money.js": { parseUnits: () => 0n, formatUnits: () => "0", mulPriceQty: () => 0n },
     "../lib/priceUpdater.js": { FALLBACK_PRICES: {} },
     "../lib/bsvIntentSettlement.js": { buildIntentSettlement: () => ({}), buildIntentOpReturn: () => "", computeIntentHash: () => "", INTENT_MIN_SAT: 1, INTENT_DEFAULT_LOCKTIME_BLOCKS: 1 },
