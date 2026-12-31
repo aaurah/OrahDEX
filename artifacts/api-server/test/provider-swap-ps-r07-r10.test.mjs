@@ -51,7 +51,7 @@ function clients(status = "waiting") {
       return { ok: true, exchange: { id: "ss-1", depositAddress: EVM2, estimatedAmount: 29.5,
         binding: { recipient: args.address, refundAddress: args.refundAddress,
           from: "eth", to: "usdterc20", amountFrom: args.amount } } }; },
-    async status() { return { status, txTo: status === "finished" ? "0xpayout" : null, payoutAmount: status === "finished" ? 29.5 : null }; } } } };
+    async status() { return { status, txTo: status === "finished" ? "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" : null, payoutAmount: status === "finished" ? 29.5 : null, recipient: status === "finished" ? EVM : null }; } } } };
 }
 const run = (over = {}) => executeProviderSwapIntent({
   gate: { allowed: true }, store: createJournalProviderSwapStore(fakeExecutor()),

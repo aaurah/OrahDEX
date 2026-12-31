@@ -254,6 +254,7 @@ export async function getCNExchange(id: string): Promise<{
   recipient: string | null;
   refundHash: string | null;
   refundAmount: number | null;
+  refundFee: number | null;
   refundAddress: string | null;
 } | null> {
   const safeId = id.trim();
@@ -271,6 +272,7 @@ export async function getCNExchange(id: string): Promise<{
     recipient: (d.payoutAddress ?? d.address) ? String(d.payoutAddress ?? d.address) : null,
     refundHash: d.refundHash ? String(d.refundHash) : null,
     refundAmount: numOrNull(d.refundAmount),
+    refundFee: numOrNull(d.refundFee),
     refundAddress: d.refundAddress ? String(d.refundAddress) : null,
   };
 }

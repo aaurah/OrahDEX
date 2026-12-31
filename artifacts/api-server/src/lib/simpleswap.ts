@@ -365,6 +365,7 @@ export async function getSsExchange(id: string): Promise<{
   recipient: string | null;
   refundHash: string | null;
   refundAmount: number | null;
+  refundFee: number | null;
   refundAddress: string | null;
 } | null> {
   const { ok, data } = await ssRequest("/get_exchange", { id });
@@ -380,6 +381,7 @@ export async function getSsExchange(id: string): Promise<{
     refundHash: d.tx_refund ? String(d.tx_refund)
       : d.refund_tx ? String(d.refund_tx) : null,
     refundAmount: numOrNull(d.refund_amount),
+    refundFee: numOrNull(d.refund_fee),
     refundAddress: d.user_refund_address ? String(d.user_refund_address) : null,
   };
 }

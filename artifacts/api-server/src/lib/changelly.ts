@@ -290,6 +290,7 @@ export async function getChangellyExchange(id: string): Promise<{
   recipient: string | null;
   refundHash: string | null;
   refundAmount: number | null;
+  refundFee: number | null;
   refundAddress: string | null;
 } | null> {
   const { ok, data } = await changellyRequest("getTransactions", { id });
@@ -306,6 +307,7 @@ export async function getChangellyExchange(id: string): Promise<{
     recipient: r.payoutAddress ? String(r.payoutAddress) : null,
     refundHash: r.refundHash ? String(r.refundHash) : null,
     refundAmount: numOrNull(r.refundAmount),
+    refundFee: numOrNull(r.refundFee),
     refundAddress: r.refundAddress ? String(r.refundAddress) : null,
   };
 }

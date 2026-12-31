@@ -389,19 +389,42 @@ export function providerSwapTerminalStateForStatus(status) {
 }
 const PROVIDER_REFUND_STATUSES = Object.freeze(
   ["refunded", "refund"]);
-/** PS-PAY-02: provider status alone never closes exposure.
- *  terminal_settled requires DISTINCT payout evidence: payout tx
- *  (txTo/payoutHash, never refundHash) AND a mandatory finite payout
- *  amount >= signed minReceived; a reported recipient must equal the
- *  signed recipient. Any terminal_failed (incl. failed/expired/
- *  cancelled, not only refunded) requires DISTINCT refund evidence:
- *  refundHash (never txTo/payoutHash) AND a mandatory finite refund
- *  amount > 0; a reported refund address must equal the signed refund
- *  address. Same hash presented as both legs is confusion and rejects.
- *  Missing/confused evidence retains exposure (terminalState null). */
+/** PS-PAY-02 + PR #210 residuals: provider status alone never closes
+ *  exposure. terminal_settled requires DISTINCT payout evidence:
+ *  well-formed payout tx (txTo/payoutHash, never refundHash), mandatory
+ *  finite amount >= signed minReceived, and a MANDATORY reported
+ *  recipient equal to the signed recipient. Any terminal_failed
+ *  requires DISTINCT refund evidence: well-formed refundHash (never
+ *  txTo/payoutHash), MANDATORY reported refund address equal to the
+ *  signed refund address, and a refund amount bound to the funded
+ *  amount: refund >= funded - documented refund fee (fee defaults to
+ *  0 when unreported, so an unexplained shortfall is a PARTIAL refund
+ *  and exposure is retained) and refund <= funded. Same hash as both
+ *  legs -- compared case-insensitively, 0x prefix ignored -- is
+ *  confusion and rejects. Missing/invalid/confused/partial evidence
+ *  retains exposure (terminalState null). */
 const cleanTx = (v) => { const t = v == null ? "" : String(v).trim(); return t || null; };
 const cleanAmt = (v) => { if (v == null || v === "") return null;
   const n = Number(v); return Number.isFinite(n) ? n : null; };
+/** Normalised tx identity for leg-confusion checks: hex hashes are
+ *  case-insensitive and the 0x prefix is presentation, not identity. */
+export function normalizeProviderTxHash(v) {
+  const t = cleanTx(v); if (!t) return null;
+  return t.toLowerCase().replace(/^0x/, "");
+}
+/** Network-aware tx-hash format. Known networks fail closed on shape;
+ *  unknown networks get a bounded no-whitespace token check. */
+export function isValidProviderTxHash(v, network) {
+  const t = cleanTx(v); if (!t || /\s/.test(t)) return false;
+  const net = String(network ?? "").toUpperCase();
+  if (EVM_NETWORKS.has(net)) return /^0x[0-9a-fA-F]{64}$/.test(t);
+  if (["BTC", "BCH", "LTC", "DOGE", "BSV", "DASH", "ZEC"].includes(net))
+    return /^[0-9a-fA-F]{64}$/.test(t);
+  if (net === "SOL") return /^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(t);
+  if (net === "XRP") return /^[0-9a-fA-F]{64}$/.test(t);
+  if (net === "TRC20") return /^[0-9a-fA-F]{64}$/.test(t);
+  return /^[A-Za-z0-9_-]{32,128}$/.test(t);
+}
 export function providerSwapPayoutReconciliation(intent, live) {
   const status = String(live?.status ?? "").trim().toLowerCase();
   const mapped = providerSwapTerminalStateForStatus(status);
@@ -411,11 +434,14 @@ export function providerSwapPayoutReconciliation(intent, live) {
   if (!mapped) return base;
   const payoutTx = cleanTx(live?.txTo ?? live?.payoutHash);
   const refundTx = cleanTx(live?.refundHash);
-  if (payoutTx && refundTx && payoutTx === refundTx) {
+  if (payoutTx && refundTx
+      && normalizeProviderTxHash(payoutTx) === normalizeProviderTxHash(refundTx)) {
     return { ...base, reason: "payout_refund_evidence_confused" };
   }
   if (mapped === "terminal_settled") {
     if (!payoutTx) return { ...base, reason: "payout_evidence_missing" };
+    if (!isValidProviderTxHash(payoutTx, intent?.networkTo))
+      return { ...base, reason: "payout_tx_invalid" };
     const payoutAmount = cleanAmt(live?.payoutAmount ?? live?.amountTo);
     if (payoutAmount == null) return { ...base, reason: "payout_amount_missing" };
     const minReceived = cleanAmt(intent?.minReceived);
@@ -423,8 +449,9 @@ export function providerSwapPayoutReconciliation(intent, live) {
       return { ...base, reason: "payout_below_min_received" };
     }
     const reportedRecipient = live?.recipient ?? live?.payoutAddress ?? null;
-    if (reportedRecipient != null && String(reportedRecipient).trim() !== ""
-        && !providerAddressEqual(reportedRecipient, intent?.recipient, intent?.networkTo)) {
+    if (reportedRecipient == null || String(reportedRecipient).trim() === "")
+      return { ...base, reason: "payout_recipient_missing" };
+    if (!providerAddressEqual(reportedRecipient, intent?.recipient, intent?.networkTo)) {
       return { ...base, reason: "payout_recipient_mismatch" };
     }
     return { ...base, terminalState: mapped, payoutVerified: true,
@@ -435,18 +462,41 @@ export function providerSwapPayoutReconciliation(intent, live) {
   // terminal_failed: no close without refund evidence, whatever the
   // provider word (failed/expired/cancelled/refunded).
   if (!refundTx) return { ...base, reason: "refund_evidence_missing" };
+  if (!isValidProviderTxHash(refundTx, intent?.networkFrom))
+    return { ...base, reason: "refund_tx_invalid" };
   const refundAmount = cleanAmt(live?.refundAmount);
   if (refundAmount == null) return { ...base, reason: "refund_amount_missing" };
   if (!(refundAmount > 0)) return { ...base, reason: "refund_amount_invalid" };
   const reportedRefund = live?.refundAddress ?? null;
-  if (reportedRefund != null && String(reportedRefund).trim() !== ""
-      && !providerAddressEqual(reportedRefund, intent?.refundAddress, intent?.networkFrom)) {
+  if (reportedRefund == null || String(reportedRefund).trim() === "")
+    return { ...base, reason: "refund_address_missing" };
+  if (!providerAddressEqual(reportedRefund, intent?.refundAddress, intent?.networkFrom)) {
     return { ...base, reason: "refund_address_mismatch" };
   }
+  // Refund bound to funded amount less DOCUMENTED refund fee only.
+  const funded = cleanAmt(intent?.amount ?? intent?.amountFrom
+    ?? intent?.fundedAmount);
+  if (!(funded > 0))
+    return { ...base, reason: "refund_funded_amount_missing" };
+  const feeRaw = live?.refundFee ?? live?.refund_fee ?? null;
+  const refundFee = feeRaw == null ? 0 : cleanAmt(feeRaw);
+  if (refundFee == null || refundFee < 0 || refundFee >= funded)
+    return { ...base, reason: "refund_fee_invalid" };
+  const eps = Math.max(1e-12, funded * 1e-9);
+  const expectedMin = funded - refundFee;
+  if (refundAmount < expectedMin - eps)
+    return { ...base, reason: "refund_partial_exposure_retained",
+      refundExpectedMin: expectedMin, refundFundedAmount: funded,
+      refundFee };
+  if (refundAmount > funded + eps)
+    return { ...base, reason: "refund_amount_exceeds_funded",
+      refundExpectedMin: expectedMin, refundFundedAmount: funded,
+      refundFee };
   return { ...base, terminalState: mapped, refundVerified: true,
     refundTx, refundAmount,
     evidence: { kind: "refund", status, tx: refundTx, amount: refundAmount,
-      address: intent?.refundAddress ?? null, network: intent?.networkFrom ?? null } };
+      address: intent?.refundAddress ?? null, network: intent?.networkFrom ?? null,
+      fundedAmount: funded, refundFee } };
 }
 export const PROVIDER_SWAP_FUNDABLE_STATUSES = Object.freeze(
   ["wait", "waiting", "pending", "new", "awaiting_deposit", "awaiting-deposit"]);

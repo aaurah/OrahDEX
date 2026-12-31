@@ -250,10 +250,22 @@ router.get("/evm-lock-info", async (req, res) => {
     }
     const lockId = ("0x" + lockIdHex) as Hex;
 
-    // The contract is always the tx recipient
+    // The contract is always the tx recipient -- and it must be the
+    // APPROVED HTLC contract configured for this chain. An arbitrary
+    // contract that answers getLock/cancel is never trusted, and with
+    // no approved contract configured verification fails closed.
     const contractAddress = tx.to as Address | null;
     if (!contractAddress) {
       res.status(400).json({ error: "Could not determine HTLC contract address." });
+      return;
+    }
+    const approvedContract = CONTRACT_ADDRS[chainId];
+    if (!approvedContract || !/^0x[0-9a-fA-F]{40}$/.test(approvedContract)) {
+      res.status(503).json({ error: `No approved HTLC contract configured for chain ${chainId}; lock state cannot be verified. Preserve the lock ID and transaction hash for recovery review.` });
+      return;
+    }
+    if (contractAddress.toLowerCase() !== approvedContract.toLowerCase()) {
+      res.status(400).json({ error: "Transaction recipient is not the approved HTLC contract for this chain." });
       return;
     }
 
@@ -326,11 +338,12 @@ router.get("/evm-lock-info", async (req, res) => {
     const isExpired: boolean | null =
       timelockUnixSecs !== null && timelockUnixSecs > 0 ? timelockUnixSecs < now : null;
     // Refund calldata only on authoritative state: verified getLock,
-    // not revealed/refunded, and a cancel/refund simulation that passed.
-    const canRefund  = lockStateVerified && !!cancelCalldata
-      && revealed === false && refunded === false;
+    // timelock EXPIRED, not revealed/refunded, and a cancel/refund
+    // simulation that passed. Unknown/unexpired never offers calldata.
+    const canRefund  = lockStateVerified && isExpired === true
+      && !!cancelCalldata && revealed === false && refunded === false;
 
-    if (!canRefund && cancelSimFailed) {
+    if (!lockStateVerified && cancelSimFailed) {
       // Simulation failed — lock may be gone already (already cancelled/revealed)
       // Check tx logs to confirm the lock was ever created
       const receipt = await client.getTransactionReceipt({ hash: txHash as Hex });

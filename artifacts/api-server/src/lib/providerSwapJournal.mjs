@@ -241,6 +241,7 @@ export function createProviderSwapAdapters(clients) {
           recipient: live?.recipient ?? live?.payoutAddress ?? null,
           refundHash: live?.refundHash ?? null,
           refundAmount: live?.refundAmount ?? null,
+          refundFee: live?.refundFee ?? live?.refund_fee ?? null,
           refundAddress: live?.refundAddress ?? null };
       },
     };
