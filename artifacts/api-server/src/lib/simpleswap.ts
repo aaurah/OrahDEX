@@ -12,6 +12,7 @@
  */
 
 import { logger } from "./logger.js";
+import { parseSimpleSwapStatus } from "./providerStatusEvidence.mjs";
 
 const SS_BASE = "https://api.simpleswap.io";
 // PS-R10: provider-confirmed expiry only. Parse ISO / epoch-seconds /
@@ -359,6 +360,9 @@ export async function createSsExchange(args: {
 }
 
 export async function getSsExchange(id: string): Promise<{
+  providerId: string;
+  evidenceSource: string;
+  payoutAmountSemantics: string | null;
   status: string;
   txTo:   string | null;
   payoutAmount: number | null;
@@ -370,20 +374,9 @@ export async function getSsExchange(id: string): Promise<{
 } | null> {
   const { ok, data } = await ssRequest("/get_exchange", { id });
   if (!ok || !data || typeof data !== "object") return null;
-  const d = data as Record<string, unknown>;
-  const numOrNull = (v: unknown) => { const n = Number(v);
-    return v != null && v !== "" && Number.isFinite(n) ? n : null; };
-  return {
-    status: String(d.status ?? ""),
-    txTo:   d.tx_to ? String(d.tx_to) : null,
-    payoutAmount: numOrNull(d.amount_to),
-    recipient: d.address_to ? String(d.address_to) : null,
-    refundHash: d.tx_refund ? String(d.tx_refund)
-      : d.refund_tx ? String(d.refund_tx) : null,
-    refundAmount: numOrNull(d.refund_amount),
-    refundFee: numOrNull(d.refund_fee),
-    refundAddress: d.user_refund_address ? String(d.user_refund_address) : null,
-  };
+  // H3: response id must equal the requested exchange id; amount_to
+  // only as reported. Mismatch/missing id fails closed.
+  return parseSimpleSwapStatus(id, data);
 }
 
 // ─── Coin catalog ─────────────────────────────────────────────────────────────

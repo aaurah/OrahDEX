@@ -47,7 +47,7 @@ function mockClients(behavior = {}) {
       if (behavior.result) return behavior.result;
       return { ok: true, exchange: { id: `${venue}-1`, depositAddress: EVM2, depositExtraId: null, estimatedAmount: 300, binding: { recipient: args.address, refundAddress: args.refundAddress, from: venue === "changenow" ? args.from : "eth", to: venue === "changenow" ? args.to : (venue === "changelly" ? "usdt20" : "usdterc20"), networkFrom: venue === "changenow" ? "eth" : args.networkFrom, networkTo: venue === "changenow" ? "eth" : args.networkTo, amountFrom: args.amount } } };
     },
-    async status() { return { status: "waiting" }; },
+    async status() { return { status: "waiting", providerId: `${venue}-1` }; },
   });
   return {
     calls,

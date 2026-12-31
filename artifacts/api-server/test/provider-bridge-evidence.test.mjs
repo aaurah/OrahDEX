@@ -78,17 +78,19 @@ test("status flow persists evidence with terminal state; missing retains exposur
   const store = createMemoryProviderSwapStore();
   await store.put({ idempotencyKey: `${OWNER}:k1`, ownerWallet: OWNER,
     state: "created", providerId: "ss-1", depositAddress: RECIP,
+    venue: "simpleswap", coinFrom: "ETH", coinTo: "ETH",
     quoteExpiresAt: Date.now() + 60_000, ...intent });
   const failed = await getProviderSwapStatus({ store,
-    provider: { async status() { return { status: "failed" }; } },
+    provider: { async status() { return { status: "failed", providerId: "ss-1" }; } },
     idempotencyKey: "k1", providerId: "ss-1", ownerWallet: OWNER });
   assert.equal(failed.intent.state, "created");
   assert.equal(failed.terminal, false);
   const refunded = await getProviderSwapStatus({ store,
     provider: { async status() {
-      return { status: "refunded", refundHash: REF_TX, refundAmount: 0.01, refundAddress: REFUND };
+      return { status: "refunded", providerId: "ss-1", refundHash: REF_TX, refundAmount: 0.01, refundAddress: REFUND };
     } },
-    idempotencyKey: "k1", providerId: "ss-1", ownerWallet: OWNER });
+    idempotencyKey: "k1", providerId: "ss-1", ownerWallet: OWNER,
+    verifyEvmTransfer: async () => ({ ok: true, amountRaw: "10000000000000000", confirmations: 5 }) });
   assert.equal(refunded.intent.state, "terminal_failed");
   assert.equal(refunded.intent.refundTx, REF_TX);
   assert.equal(refunded.intent.refundAmount, 0.01);
@@ -129,7 +131,7 @@ test("journal row round-trips evidence; adapter keeps legs distinct", async () =
 
   const adapters = createProviderSwapAdapters({ simpleswap: {
     async create() { throw new Error("unused"); },
-    async status() { return { status: "refunded", refundHash: REF_TX,
+    async status() { return { status: "refunded", providerId: "id", refundHash: REF_TX,
       refundAmount: 2, refundAddress: REFUND }; },
   } });
   const live = await adapters.simpleswap.status("id");
@@ -217,7 +219,7 @@ test("bridge B-01/B-02 source guards: tri-state, strict chain, eth_chainId", () 
     "manufactured terminal state removed");
   assert.ok(bridge.includes("revealed: boolean | null"));
   assert.ok(bridge.includes("lockStateVerified"));
-  assert.ok(bridge.includes("refundCalldata: canRefund ? cancelCalldata : null"));
+  assert.ok(bridge.includes("refundCalldata: canRefund ? refundCalldata : null"));
   assert.ok(!bridge.includes("RPC_FALLBACKS[chainId] ?? RPC_FALLBACKS[1]"));
   assert.ok(!bridge.includes("parseInt(chainIdStr"));
   assert.ok(bridge.includes("/^[0-9]+$/"));
@@ -228,9 +230,12 @@ test("bridge B-01/B-02 source guards: tri-state, strict chain, eth_chainId", () 
   assert.ok(bridge.includes("contractAddress.toLowerCase() !== approvedContract.toLowerCase()"));
   assert.ok(bridge.includes("No approved HTLC contract configured"));
   assert.ok(bridge.includes("not the approved HTLC contract"));
-  // PR210: canRefund requires expiry; verified-unexpired is not unknown.
-  assert.ok(bridge.includes("isExpired === true"));
-  assert.ok(bridge.includes("if (!lockStateVerified && cancelSimFailed)"));
+  // PR210/H1: canRefund requires verified expiry (bindHtlcLockState,
+  // behaviourally tested in htlc-recovery.test.mjs); unknown state is
+  // reported with a note and no calldata.
+  assert.ok(bridge.includes("bindHtlcLockState"));
+  assert.ok(bridge.includes("verifyHtlcLockReceipt"));
+  assert.ok(bridge.includes("Unable to verify lock state"));
   const ui = readFileSync(new URL(
     "../../bsv-dex/src/components/trading/HtlcLockRecovery.tsx",
     import.meta.url), "utf8");
@@ -296,10 +301,11 @@ test("PR211: unknown network tx hash fails closed, ADA known", () => {
 test("PR211: bridge sender/lock binding source guards", () => {
   const bridge = readFileSync(
     new URL("../src/routes/bridge.ts", import.meta.url), "utf8");
-  assert.ok(bridge.includes("senderBinds"));
-  assert.ok(bridge.includes("lockData[0].toLowerCase() === String(tx.from).toLowerCase()"));
-  assert.ok(bridge.includes("amountBinds"));
-  assert.ok(bridge.includes("lockSender, lockRecipient"));
+  // H1: binding moved into bindHtlcLockState (sender/recipient/token/
+  // amount/secretHash/timelock), behaviourally tested in
+  // htlc-recovery.test.mjs; route still surfaces both sender fields.
+  assert.ok(bridge.includes("bindHtlcLockState"));
+  assert.ok(bridge.includes("sender: tx.from, lockSender, lockRecipient"));
 });
 
 test("PR211 r2: invalid signed maxRefundFee rejects, never defaults", () => {

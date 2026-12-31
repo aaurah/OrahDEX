@@ -14,6 +14,7 @@ import { logger }         from "./logger.js";
 import { guardedInterval } from "./selfHealing.js";
 import { alertWarning, alertCritical, alertInfo } from "./alertBus.js";
 import { pool }           from "@workspace/db";
+import { bindProviderResponseId } from "./providerStatusEvidence.mjs";
 
 /* ── Helpers ─────────────────────────────────────────────────────────────── */
 
@@ -60,7 +61,13 @@ export function startLeStatusSync(): void {
 
       for (const row of rows) {
         try {
-          const data = await leRequest(`/v1/transaction/${row.id}`) as { status?: string };
+          const data = await leRequest(`/v1/transaction/${encodeURIComponent(row.id)}`) as { status?: string };
+          // H3 sibling: never write a status (incl. terminal) from a
+          // response whose exchange id does not bind to this row.
+          if (!bindProviderResponseId(row.id, data, ["id", "transaction_id", "transactionId"])) {
+            logger.warn({ leId: row.id }, "[Reconciler] LE status id mismatch; skipped");
+            continue;
+          }
           const newStatus = data?.status?.toLowerCase() ?? null;
           synced++;
 

@@ -15,6 +15,7 @@
 
 import { logger } from "./logger.js";
 import { buildStealthExUrl, stealthExPathSegment } from "./outboundRequestPolicy.mjs";
+import { parseStealthExStatus } from "./providerStatusEvidence.mjs";
 const API_KEY = process.env.STEALTHEX_API_KEY ?? "";
 
 export function isStealthExConfigured(): boolean {
@@ -173,16 +174,17 @@ export async function createSXExchange(args: {
 }
 
 export async function getSXExchange(id: string): Promise<{
+  providerId: string;
+  evidenceSource: string;
   status: string;
   txTo:   string | null;
+  refundHash: string | null;
 } | null> {
   const idSegment = stealthExPathSegment(id);
   if (!idSegment) return null;
   const { ok, data } = await sxRequest(`/exchange/${idSegment}`);
   if (!ok || !data || typeof data !== "object") return null;
-  const d = data as Record<string, unknown>;
-  return {
-    status: String(d.status ?? ""),
-    txTo:   d.tx_to ? String(d.tx_to) : null,
-  };
+  // H3 sibling: quote-only venue, but tracker status still binds the
+  // response id to the requested exchange; mismatch fails closed.
+  return parseStealthExStatus(id, data);
 }

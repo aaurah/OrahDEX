@@ -12,7 +12,13 @@ import { htlcLocksTable } from "@workspace/db/schema";
 import { eq } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
 import { BSV_NET } from "../lib/bsvNetworkConfig.js";
-import { createPublicClient, http, parseAbi, encodeFunctionData, type Address, type Hex } from "viem";
+import { createPublicClient, http, parseAbi, formatEther, type Address, type Hex } from "viem";
+import {
+  HTLC_RECOVERY_CHAINS,
+  verifyHtlcLockReceipt,
+  bindHtlcLockState,
+  htlcRefundCalldata,
+} from "../lib/htlcRecovery.mjs";
 
 const router = Router();
 const CCTP_CHAINS: Record<number, { name: string; domain: number }> = {
@@ -139,21 +145,23 @@ router.get("/evm-lock-info", async (req, res) => {
     return;
   }
 
-  // B-02: strict decimal chain id. Unsupported/malformed/partial ids
-  // are rejected, never silently mapped onto Ethereum RPCs.
-  const SUPPORTED_CHAINS = [1, 11155111, 137, 56, 8453, 42161];
-  if (chainIdStr !== undefined
-      && (typeof chainIdStr !== "string" || !/^[0-9]+$/.test(chainIdStr))) {
-    res.status(400).json({ error: "chainId must be a decimal integer." });
+  // B-02/H1: strict decimal chain id, explicitly required. Unsupported,
+  // malformed, partial or MISSING ids are rejected, never silently
+  // mapped onto Ethereum RPCs (no chain default anywhere in recovery).
+  const SUPPORTED_CHAINS = Object.keys(HTLC_RECOVERY_CHAINS).map(Number);
+  if (typeof chainIdStr !== "string" || !/^[0-9]+$/.test(chainIdStr)) {
+    res.status(400).json({ error: "chainId is required and must be a decimal integer." });
     return;
   }
-  const chainId = chainIdStr === undefined ? 1 : Number(chainIdStr);
+  const chainId = Number(chainIdStr);
   if (!SUPPORTED_CHAINS.includes(chainId)) {
     res.status(400).json({ error: `Unsupported chainId ${chainId}. Supported: ${SUPPORTED_CHAINS.join(", ")}.` });
     return;
   }
+  const chainMeta = HTLC_RECOVERY_CHAINS[chainId];
 
-  // Multiple fallback RPCs tried in order until one works
+  // Multiple fallback RPCs tried in order until one works. RPC URLs may
+  // carry API keys: they are never logged or reflected in responses.
   const RPC_FALLBACKS: Record<number, string[]> = {
     1: [
       process.env.ETH_RPC_URL ?? "",
@@ -206,115 +214,105 @@ router.get("/evm-lock-info", async (req, res) => {
     "function refund(bytes32 id)",
   ]);
 
+  // H1: the approved contract is checked before any RPC result is
+  // trusted; with none configured verification fails closed.
+  const approvedContract = CONTRACT_ADDRS[chainId];
+  if (!approvedContract || !/^0x[0-9a-fA-F]{40}$/.test(approvedContract)) {
+    res.status(503).json({ error: `No approved HTLC contract configured for chain ${chainId}; lock state cannot be verified. Preserve the lock ID and transaction hash for recovery review.` });
+    return;
+  }
+
   try {
-    // Try each RPC in sequence until we get the transaction — track which one worked
+    // Try each RPC in sequence until we get the transaction — track which
+    // one worked. Error text from RPC providers is never reflected.
     let tx: Awaited<ReturnType<ReturnType<typeof createPublicClient>["getTransaction"]>> | null = null;
     let workingRpc = rpcList[0];
-    let lastRpcError = "";
     for (const rpcUrl of rpcList) {
       try {
         const c = createPublicClient({ transport: http(rpcUrl, { timeout: 8_000 }) });
         // B-02: the RPC must prove it serves the requested chain.
         const rpcChainId = await c.getChainId();
         if (rpcChainId !== chainId) {
-          lastRpcError = `RPC chain ${rpcChainId} != requested ${chainId}`;
-          logger.warn({ rpcUrl, rpcChainId, chainId }, "bridge: evm-lock-info RPC chain mismatch, trying next");
+          logger.warn({ rpcChainId, chainId }, "bridge: evm-lock-info RPC chain mismatch, trying next");
           continue;
         }
         tx = await c.getTransaction({ hash: txHash as Hex });
         if (tx) { workingRpc = rpcUrl; break; }
-      } catch (e: any) {
-        lastRpcError = e?.message ?? String(e);
-        logger.warn({ rpcUrl, err: lastRpcError.slice(0, 80) }, "bridge: evm-lock-info RPC miss, trying next");
+      } catch {
+        logger.warn({ chainId }, "bridge: evm-lock-info RPC miss, trying next");
       }
     }
     if (!tx) {
       res.status(404).json({
-        error: `Transaction not found on chain ${chainId}. It may be very recent (wait 1–2 min) or the hash may be incorrect. (${lastRpcError.slice(0, 120)})`,
+        error: `Transaction not found on chain ${chainId}. It may be very recent (wait 1–2 min) or the hash may be incorrect.`,
       });
       return;
     }
 
-    const input = tx.input ?? "";
-    if (!input || input.length < 10) {
-      res.status(400).json({ error: "Transaction does not appear to be a contract call." });
-      return;
-    }
-
-    // lockId is the first 32-byte ABI parameter (bytes 4–35 of calldata)
-    // Works for both 1-param (lockETH(bytes32)) and 4-param (lockETH(bytes32,...)) variants
-    const lockIdHex = input.slice(10, 74);
-    if (lockIdHex.length < 64) {
-      res.status(400).json({ error: "Could not extract lockId from calldata." });
-      return;
-    }
-    const lockId = ("0x" + lockIdHex) as Hex;
-
-    // The contract is always the tx recipient -- and it must be the
-    // APPROVED HTLC contract configured for this chain. An arbitrary
-    // contract that answers getLock/cancel is never trusted, and with
-    // no approved contract configured verification fails closed.
     const contractAddress = tx.to as Address | null;
-    if (!contractAddress) {
-      res.status(400).json({ error: "Could not determine HTLC contract address." });
-      return;
-    }
-    const approvedContract = CONTRACT_ADDRS[chainId];
-    if (!approvedContract || !/^0x[0-9a-fA-F]{40}$/.test(approvedContract)) {
-      res.status(503).json({ error: `No approved HTLC contract configured for chain ${chainId}; lock state cannot be verified. Preserve the lock ID and transaction hash for recovery review.` });
-      return;
-    }
-    if (contractAddress.toLowerCase() !== approvedContract.toLowerCase()) {
+    if (!contractAddress
+        || contractAddress.toLowerCase() !== approvedContract.toLowerCase()) {
       res.status(400).json({ error: "Transaction recipient is not the approved HTLC contract for this chain." });
       return;
     }
 
-    // Reuse the RPC that successfully returned the transaction
     const client = createPublicClient({ transport: http(workingRpc, { timeout: 8_000 }) });
 
-    // Amount locked = tx.value for native-ETH locks; may be 0 for token locks
-    // or contracts where the amount is stored in calldata. getLock() below
-    // will correct this via lockData[3] if available.
-    let lockedWei = tx.value ?? 0n;
-
-    // Known cancel/refund selectors — try in order of likelihood
-    // cancel(bytes32) = 0xc4d252f5, refund(bytes32) = 0x7249fbb6
-    const CANCEL_SIGS = [
-      { name: "cancel", selector: "0xc4d252f5", abi: "function cancel(bytes32 id)" },
-      { name: "refund", selector: "0x7249fbb6", abi: "function refund(bytes32 id)" },
-    ] as const;
-
-    // Determine which cancel function the contract exposes by simulation
-    let cancelCalldata: Hex | null = null;
-    let cancelSimFailed = false;
-    let cancelRevertReason = "";
-
-    for (const sig of CANCEL_SIGS) {
-      const calldata = (sig.selector + lockId.slice(2).padStart(64, "0")) as Hex;
-      try {
-        const gasEst = await client.estimateGas({
-          to:   contractAddress,
-          data: calldata,
-          account: tx.from as Address,
-        });
-        if (gasEst > 0n) {
-          cancelCalldata  = calldata;
-          break;
-        }
-      } catch (e: any) {
-        cancelRevertReason = e?.message ?? String(e);
-        cancelSimFailed = true;
-      }
+    // H1: receipt success + canonical block + >=3 confirmations +
+    // lock selector/calldata + Locked-event binding, all fail-closed,
+    // before getLock state is read or refund calldata is offered.
+    let receipt = null;
+    try {
+      receipt = await client.getTransactionReceipt({ hash: txHash as Hex });
+    } catch {
+      receipt = null;
+    }
+    if (!receipt) {
+      res.status(409).json({ error: "Transaction receipt is not available yet (pending or reorged). Wait for confirmations and look up again. No refund calldata was issued." });
+      return;
+    }
+    let canonicalBlockHash: string | null = null;
+    let headBlockNumber: bigint | null = null;
+    try {
+      const [canonicalBlock, head] = await Promise.all([
+        client.getBlock({ blockNumber: receipt.blockNumber }),
+        client.getBlockNumber(),
+      ]);
+      canonicalBlockHash = canonicalBlock?.hash ?? null;
+      headBlockNumber = head;
+    } catch {
+      canonicalBlockHash = null;
+      headBlockNumber = null;
+    }
+    const verified = verifyHtlcLockReceipt({
+      tx, receipt, approvedContract, canonicalBlockHash, headBlockNumber,
+    });
+    if (!verified.ok) {
+      const retryable = verified.reason === "insufficient_confirmations"
+        || verified.reason === "receipt_not_canonical"
+        || verified.reason === "head_block_unknown"
+        || verified.reason === "tx_not_mined";
+      logger.warn({ chainId, reason: verified.reason }, "bridge: evm-lock-info evidence rejected");
+      res.status(retryable ? 409 : 400).json({
+        error: retryable
+          ? "Lock transaction is not yet canonical with enough confirmations. Wait and look up again. No refund calldata was issued."
+          : "This transaction is not a verified HTLC lock on the approved contract. No refund calldata was issued.",
+        reason: verified.reason,
+        ...(verified.confirmations !== undefined
+          ? { confirmations: verified.confirmations } : {}),
+      });
+      return;
     }
 
-    // Try getLock for richer state info (standard 4-param HTLC ABI)
-    // B-01 tri-state: null = unknown/unverified, never manufactured.
-    let timelockUnixSecs: number | null = null;
-    let revealed: boolean | null  = null;
-    let refunded: boolean | null  = null;
-    let lockStateVerified = false;
-    let lockSender: string | null = null;
-    let lockRecipient: string | null = null;
+    const { parsed } = verified;
+    const lockId = parsed.lockId as Hex;
+    const lockedWei = verified.amount;
+    const isNative = parsed.kind === "native";
+
+    // getLock state must bind sender/recipient/token/amount/secretHash/
+    // timelock to the verified calldata; mismatch or read failure keeps
+    // state unknown (tri-state) and offers no calldata.
+    let bound: ReturnType<typeof bindHtlcLockState> | null = null;
     try {
       const lockData = await client.readContract({
         address:      contractAddress,
@@ -322,86 +320,73 @@ router.get("/evm-lock-info", async (req, res) => {
         functionName: "getLock",
         args:         [lockId],
       }) as readonly [Address, Address, Address, bigint, Hex, bigint, boolean, boolean];
-      // Sender/lock binding (PR #211 residual): getLock state is only
-      // authoritative for THIS transaction when the stored lock sender
-      // is the transaction sender. A zero sender (no such lock), a
-      // different sender (unrelated lock ID), or a zero amount with a
-      // native-value tx means the lockId extracted from calldata does
-      // not bind to this tx -- state stays unknown, no calldata.
-      const ZERO = "0x0000000000000000000000000000000000000000";
-      const senderBinds = typeof lockData[0] === "string"
-        && lockData[0].toLowerCase() !== ZERO
-        && lockData[0].toLowerCase() === String(tx.from).toLowerCase();
-      const amountBinds = !(lockedWei > 0n && lockData[3] !== lockedWei);
-      if (!senderBinds || !amountBinds) {
-        throw new Error("getLock sender/amount does not bind to transaction");
-      }
-      lockSender    = lockData[0];
-      lockRecipient = lockData[1];
-      timelockUnixSecs = Number(lockData[5]);
-      revealed         = lockData[6];
-      refunded         = lockData[7];
-      lockStateVerified = true;
-      // If tx.value was 0 (token lock or calldata-amount variant), use the
-      // on-chain stored amount from getLock so the UI shows the real figure.
-      if (lockedWei === 0n && lockData[3] > 0n) {
-        lockedWei = lockData[3];
+      bound = bindHtlcLockState({
+        verified, lock: [...lockData], nowSecs: Math.floor(Date.now() / 1000),
+      });
+      if (!bound.ok) {
+        logger.warn({ chainId, reason: bound.reason }, "bridge: evm-lock-info lock binding rejected");
+        bound = null;
       }
     } catch {
-      // Contract doesn't implement getLock — use simulation result
+      bound = null;
     }
 
-    const amountEth = (Number(lockedWei) / 1e18).toFixed(6);
-    const now        = Math.floor(Date.now() / 1000);
-    const isExpired: boolean | null =
-      timelockUnixSecs !== null && timelockUnixSecs > 0 ? timelockUnixSecs < now : null;
-    // Refund calldata only on authoritative state: verified getLock,
-    // timelock EXPIRED, not revealed/refunded, and a cancel/refund
-    // simulation that passed. Unknown/unexpired never offers calldata.
-    const canRefund  = lockStateVerified && isExpired === true
-      && !!cancelCalldata && revealed === false && refunded === false;
+    const boundOk = bound?.ok ? bound : null;
+    const lockStateVerified = boundOk !== null;
+    const timelockUnixSecs = boundOk ? boundOk.timelockUnix : null;
+    const isExpired: boolean | null = boundOk ? boundOk.isExpired : null;
+    const revealed: boolean | null = boundOk ? boundOk.revealed : null;
+    const refunded: boolean | null = boundOk ? boundOk.refunded : null;
+    const lockSender = boundOk ? boundOk.sender : null;
+    const lockRecipient = boundOk ? boundOk.recipient : null;
 
-    if (!lockStateVerified && cancelSimFailed) {
-      // Simulation failed — lock may be gone already (already cancelled/revealed)
-      // Check tx logs to confirm the lock was ever created
-      const receipt = await client.getTransactionReceipt({ hash: txHash as Hex });
-      const hasLog  = (receipt?.logs ?? []).some(
-        l => l.address?.toLowerCase() === contractAddress.toLowerCase()
-      );
-      if (!hasLog) {
-        res.status(400).json({ error: "This transaction does not appear to interact with the HTLC contract." });
-        return;
+    // Refund simulation: refund(bytes32) only (the HTLC contract has no
+    // cancel()), only for a verified, expired, unsettled lock, simulated
+    // from the bound sender. Simulation failure withholds calldata.
+    let refundCalldata: Hex | null = null;
+    let canRefund = boundOk !== null && boundOk.canRefund === true;
+    if (canRefund && boundOk) {
+      const calldata = htlcRefundCalldata(lockId) as Hex | null;
+      try {
+        if (!calldata) throw new Error("refund calldata unavailable");
+        const gasEst = await client.estimateGas({
+          to: contractAddress, data: calldata, account: boundOk.sender as Address,
+        });
+        if (gasEst > 0n) refundCalldata = calldata;
+        else canRefund = false;
+      } catch {
+        canRefund = false;
+        refundCalldata = null;
       }
-      // B-01: a log + failed simulation proves neither revealed nor
-      // expired nor refunded. Report unknown, offer no calldata.
-      res.json({
-        lockId, contractAddress, sender: tx.from, lockSender, lockRecipient,
-        amount: lockedWei.toString(), amountEth,
-        timelockUnix: timelockUnixSecs,
-        isExpired, revealed, refunded,
-        lockStateVerified,
-        canRefund: false,
-        refundCalldata: null,
-        chainId,
-        note: "Unable to verify lock state on-chain. Do not assume it settled or expired; preserve the lock ID and transaction hash for recovery review.",
-      });
-      return;
     }
 
     res.json({
       lockId,
       contractAddress,
-      sender:       tx.from, lockSender, lockRecipient,
-      amount:       lockedWei.toString(),
-      amountEth,
+      sender: tx.from, lockSender, lockRecipient,
+      tokenAddress: isNative ? null : parsed.token,
+      isNative,
+      amount: lockedWei.toString(),
+      amountEth: isNative ? formatEther(lockedWei) : null,
+      amountNative: isNative ? formatEther(lockedWei) : null,
+      nativeSymbol: chainMeta.nativeSymbol,
+      explorerBase: chainMeta.explorerBase,
+      txExplorerUrl: `${chainMeta.explorerBase}/tx/${txHash}`,
+      confirmations: verified.confirmations,
       timelockUnix: timelockUnixSecs,
       isExpired,
       revealed,
       refunded,
       lockStateVerified,
       canRefund,
-      refundCalldata: canRefund ? cancelCalldata : null,
+      refundCalldata: canRefund ? refundCalldata : null,
       chainId,
+      ...(lockStateVerified ? {} : {
+        note: "Unable to verify lock state on-chain. Do not assume it settled or expired; preserve the lock ID and transaction hash for recovery review.",
+      }),
+      ...(boundOk && boundOk.canRefund && !canRefund ? {
+        note: "Lock is expired but the refund simulation failed. No refund calldata was issued; preserve the lock ID and transaction hash for recovery review.",
+      } : {}),
     });
   } catch (err: any) {
     logger.error({ err: err?.message, txHash }, "bridge: evm-lock-info failed");

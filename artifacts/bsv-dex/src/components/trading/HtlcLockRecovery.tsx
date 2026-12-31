@@ -10,7 +10,12 @@
  */
 
 import { useState } from "react";
-import { useAccount, useSendTransaction, useWaitForTransactionReceipt } from "wagmi";
+import { useAccount, useSendTransaction, useSwitchChain, useWaitForTransactionReceipt } from "wagmi";
+import {
+  htlcChainMeta,
+  htlcRefundSendDecision,
+  ensureHtlcRefundWallet,
+} from "@/lib/htlcRecovery.mjs";
 import { AlertCircle, CheckCircle2, Clock, Loader2, RefreshCw, ShieldCheck } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -20,8 +25,16 @@ interface LockInfo {
   lockId:          string;
   contractAddress: string;
   sender:          string;
+  lockSender?:     string | null;
+  lockRecipient?:  string | null;
+  tokenAddress?:   string | null;
+  isNative?:       boolean;
   amount:          string;
-  amountEth:       string;
+  amountEth:       string | null;
+  amountNative?:   string | null;
+  nativeSymbol?:   string;
+  explorerBase?:   string;
+  confirmations?:  number;
   timelockUnix:    number | null;
   isExpired:       boolean | null;
   revealed:        boolean | null;
@@ -34,13 +47,7 @@ interface LockInfo {
 }
 
 function chainName(id: number) {
-  const names: Record<number, string> = {
-    1: "Ethereum", 11155111: "Sepolia (testnet)",
-    137: "Polygon", 56: "BNB Chain",
-    8453: "Base", 42161: "Arbitrum One",
-    10: "Optimism",
-  };
-  return names[id] ?? `Chain ${id}`;
+  return htlcChainMeta(id)?.name ?? `Unsupported chain ${id}`;
 }
 
 function formatExpiry(unix: number | null) {
@@ -63,10 +70,11 @@ export function HtlcLockRecovery({ chainId }: { chainId?: number }) {
   const [fallbackTxHash,  setFallbackTxHash]  = useState<string | null>(null);
   const [fallbackSending, setFallbackSending] = useState(false);
 
-  const { address: wagmiAddress } = useAccount();
+  const { address: wagmiAddress, chainId: wagmiChainId } = useAccount();
+  const { switchChainAsync } = useSwitchChain();
   const { sendTransaction, data: refundTxHash, isPending: wagmiSending } = useSendTransaction();
   const { isLoading: confirming, isSuccess: confirmed } =
-    useWaitForTransactionReceipt({ hash: refundTxHash });
+    useWaitForTransactionReceipt({ hash: refundTxHash, chainId: info?.chainId });
 
   const sending = wagmiSending || fallbackSending;
 
@@ -76,15 +84,23 @@ export function HtlcLockRecovery({ chainId }: { chainId?: number }) {
       setError("Enter a valid 0x transaction hash (66 chars).");
       return;
     }
+    if (!htlcChainMeta(chainId)) {
+      setError("Connect your wallet on the chain where you locked funds first — HTLC recovery never defaults to Ethereum.");
+      return;
+    }
     setLoading(true);
     setError(null);
     setInfo(null);
     try {
       const r = await fetch(
-        `${API_BASE}/api/bridge/evm-lock-info?txHash=${encodeURIComponent(hash)}&chainId=${chainId ?? 1}`
+        `${API_BASE}/api/bridge/evm-lock-info?txHash=${encodeURIComponent(hash)}&chainId=${chainId}`
       );
       const j = await r.json();
       if (!r.ok) { setError(j.error ?? "Could not look up lock."); return; }
+      if (j.chainId !== chainId) {
+        setError("Server returned lock info for a different chain. No transaction was sent.");
+        return;
+      }
       setInfo(j);
     } catch {
       setError("Network error — could not reach server.");
@@ -97,16 +113,40 @@ export function HtlcLockRecovery({ chainId }: { chainId?: number }) {
     if (!info) return;
     setError(null);
 
-    // Path 1: user connected through Reown/wagmi adapter — use wagmi hook
+    // Path 1: user connected through Reown/wagmi adapter. The signing
+    // account must be the lock sender and the wallet must be switched
+    // to (and verified on) the lock's chain before sendTransaction.
+    // A sender mismatch blocks here — it never falls through to another
+    // provider or account.
     if (wagmiAddress) {
+      const decision = htlcRefundSendDecision({
+        info, connectedAddress: wagmiAddress, walletChainId: wagmiChainId,
+      });
+      if (decision.action === "block") { setError(decision.message); return; }
+      try {
+        if (decision.action === "switch") {
+          const switched = await switchChainAsync({ chainId: decision.chainId });
+          if (switched.id !== decision.chainId) {
+            setError(`Wallet did not switch to ${decision.meta.name} (chain ${decision.chainId}). No transaction was sent.`);
+            return;
+          }
+        }
+      } catch {
+        setError(`Wallet switch to ${decision.meta.name} (chain ${decision.chainId}) was not completed. No transaction was sent.`);
+        return;
+      }
       sendTransaction({
+        account: decision.sender as `0x${string}`,
+        chainId: decision.chainId,
         to:   info.contractAddress as `0x${string}`,
         data: info.refundCalldata  as `0x${string}`,
       });
       return;
     }
 
-    // Path 2: injected wallet (MetaMask, Coinbase Wallet, etc.) — use window.ethereum
+    // Path 2: injected wallet (MetaMask, Coinbase Wallet, etc.) — verify
+    // chain (switch + re-read) and sender account with the provider
+    // itself before eth_sendTransaction.
     const eth = (window as any).ethereum;
     if (!eth) {
       setError("No wallet detected. Connect via 'EVM Wallets' first, or install MetaMask.");
@@ -114,12 +154,7 @@ export function HtlcLockRecovery({ chainId }: { chainId?: number }) {
     }
     setFallbackSending(true);
     try {
-      let accounts: string[] = await eth.request({ method: "eth_accounts" });
-      if (!accounts?.length) {
-        accounts = await eth.request({ method: "eth_requestAccounts" });
-      }
-      const from = accounts?.[0];
-      if (!from) { setError("Wallet returned no accounts."); return; }
+      const { from } = await ensureHtlcRefundWallet({ provider: eth, info });
       const hash: string = await eth.request({
         method: "eth_sendTransaction",
         params: [{ from, to: info.contractAddress, data: info.refundCalldata }],
@@ -128,7 +163,7 @@ export function HtlcLockRecovery({ chainId }: { chainId?: number }) {
     } catch (err: any) {
       const msg: string = err?.message ?? "Transaction failed";
       const isUserReject = /reject|cancel|denied|user refused/i.test(msg);
-      if (!isUserReject) setError("Refund failed: " + msg.slice(0, 160));
+      if (!isUserReject) setError(msg.slice(0, 240));
     } finally {
       setFallbackSending(false);
     }
@@ -151,13 +186,13 @@ export function HtlcLockRecovery({ chainId }: { chainId?: number }) {
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-1.5 text-amber-400 text-[11px] font-semibold">
           <ShieldCheck size={13} />
-          Recover Locked ETH
+          Recover Locked Funds
         </div>
         <button onClick={() => setOpen(false)} className="text-muted-foreground hover:text-foreground text-[10px]">✕</button>
       </div>
 
       <p className="text-[10px] text-muted-foreground leading-relaxed">
-        If you locked ETH into an HTLC contract and the trade never completed, paste the
+        If you locked funds into an HTLC contract and the trade never completed, paste the
         transaction hash below to recover your funds once the timelock expires.
       </p>
 
@@ -190,8 +225,18 @@ export function HtlcLockRecovery({ chainId }: { chainId?: number }) {
           <div className="rounded-lg border border-border bg-card/60 px-3 py-2.5 space-y-1.5 text-[11px]">
             <div className="flex justify-between">
               <span className="text-muted-foreground">Amount locked</span>
-              <span className="font-semibold text-foreground">{info.amountEth} ETH</span>
+              <span className="font-semibold text-foreground">
+                {info.isNative === false
+                  ? `${info.amount} (token smallest unit)`
+                  : `${info.amountNative ?? info.amountEth ?? "—"} ${info.nativeSymbol ?? htlcChainMeta(info.chainId)?.nativeSymbol ?? ""}`}
+              </span>
             </div>
+            {(info.lockSender ?? info.sender) && (
+              <div className="flex justify-between gap-2">
+                <span className="text-muted-foreground">Refund signer (lock sender)</span>
+                <span className="font-mono text-[10px] text-foreground break-all text-right">{info.lockSender ?? info.sender}</span>
+              </div>
+            )}
             <div className="flex justify-between">
               <span className="text-muted-foreground">Network</span>
               <span className="text-foreground">{chainName(info.chainId)}</span>
@@ -238,7 +283,9 @@ export function HtlcLockRecovery({ chainId }: { chainId?: number }) {
           {confirmed && (
             <div className="flex items-center gap-1.5 text-primary text-[10px] font-semibold">
               <CheckCircle2 size={12} />
-              Refund confirmed! {info.amountEth} ETH returned to your wallet.
+              Refund confirmed! {info.isNative === false
+              ? "Locked tokens returned to your wallet."
+              : `${info.amountNative ?? info.amountEth ?? ""} ${info.nativeSymbol ?? htlcChainMeta(info.chainId)?.nativeSymbol ?? ""} returned to your wallet.`}
             </div>
           )}
 
@@ -247,14 +294,16 @@ export function HtlcLockRecovery({ chainId }: { chainId?: number }) {
               <CheckCircle2 size={12} className="shrink-0 mt-0.5" />
               <span>
                 Refund submitted — waiting for on-chain confirmation.{" "}
-                <a
-                  href={`https://etherscan.io/tx/${fallbackTxHash}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="underline opacity-70 hover:opacity-100"
-                >
-                  View on Etherscan
-                </a>
+                {(info.explorerBase ?? htlcChainMeta(info.chainId)?.explorerBase) && (
+                  <a
+                    href={`${info.explorerBase ?? htlcChainMeta(info.chainId)?.explorerBase}/tx/${fallbackTxHash}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="underline opacity-70 hover:opacity-100"
+                  >
+                    View on explorer
+                  </a>
+                )}
               </span>
             </div>
           )}
@@ -266,7 +315,9 @@ export function HtlcLockRecovery({ chainId }: { chainId?: number }) {
               className="w-full py-2.5 rounded-xl bg-amber-500 text-black text-[12px] font-bold hover:bg-amber-400 disabled:opacity-50 flex items-center justify-center gap-2 transition-colors"
             >
               {(sending || confirming) && <Loader2 size={13} className="animate-spin" />}
-              {confirming ? "Confirming…" : sending ? "Waiting for wallet…" : `Cancel & Recover ${info.amountEth} ETH`}
+              {confirming ? "Confirming…" : sending ? "Waiting for wallet…" : info.isNative === false
+                ? "Refund Locked Tokens"
+                : `Refund ${info.amountNative ?? info.amountEth ?? ""} ${info.nativeSymbol ?? htlcChainMeta(info.chainId)?.nativeSymbol ?? ""}`}
             </button>
           )}
 

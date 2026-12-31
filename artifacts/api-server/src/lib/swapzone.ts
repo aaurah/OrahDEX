@@ -23,6 +23,7 @@ import { db } from "@workspace/db";
 import { platformSettingsTable } from "@workspace/db/schema";
 import { eq } from "drizzle-orm";
 import { decryptPlatformSecret } from "./platformSecrets.js";
+import { parseSwapzoneStatus } from "./providerStatusEvidence.mjs";
 
 const SZ_BASE = "https://api.swapzone.io/v1";
 
@@ -275,8 +276,11 @@ export async function createSzTransaction(args: {
 // ─── Transaction status ───────────────────────────────────────────────────────
 
 export async function getSzTransactionStatus(id: string): Promise<{
+  providerId: string;
+  evidenceSource: string;
   status: string;
   txTo:   string | null;
+  refundHash: string | null;
 } | null> {
   const safeId = id.trim();
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(safeId)) return null;
@@ -285,11 +289,9 @@ export async function getSzTransactionStatus(id: string): Promise<{
     id: safeId,
   });
   if (!ok || !data || typeof data !== "object") return null;
-  const d = data as Record<string, unknown>;
-  return {
-    status: String(d["status"] ?? ""),
-    txTo:   d["hashOut"] ? String(d["hashOut"]) : null,
-  };
+  // H3 sibling: quote-only venue, but tracker status still binds the
+  // response id to the requested exchange; mismatch fails closed.
+  return parseSwapzoneStatus(safeId, data);
 }
 
 // ─── Currency list (for pair sync) ───────────────────────────────────────────
