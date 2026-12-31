@@ -27,6 +27,7 @@ import { useEscrow } from "@/hooks/useEscrow";
 import { useToast } from "@/hooks/use-toast";
 import { readEscrowDeposit } from "@/lib/escrow";
 import { cancelEvmOrderbookOrder } from "@/lib/orderbookCancellation";
+import { withCachedWalletReadProof } from "@/lib/walletReadProof";
 
 import { EXPLORER_TX, CHAIN_NAMES } from "@/lib/onChainLiquidity";
 import { ChainSwitcherDropdown } from "@/components/ChainSwitcherDropdown";
@@ -222,7 +223,8 @@ function useLivePrices() {
     queryFn: async () => {
       const res = await fetch(`${BASE}/api/markets?pricedOnly=true&compact=1&quoteAssets=USDT&limit=500`);
       if (!res.ok) throw new Error("price fetch failed");
-      const rows: MarketRow[] = await res.json();
+      const payload: unknown = await res.json();
+      const rows: MarketRow[] = Array.isArray(payload) ? payload : [];
       // Only use USDT-quoted pairs so non-USDT cross rates don't corrupt prices
       const usdtRows = rows.filter(r => r.quoteAsset === "USDT");
       return Object.fromEntries(usdtRows.map(r => [r.baseAsset, r]));
@@ -256,7 +258,7 @@ export function MobilePortfolio({ visibleTabs, hidePreContent }: { visibleTabs?:
   const [copied, setCopied] = useState(false);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [dismissedOrders, setDismissedOrders] = useState<Set<string>>(() => {
-    try { return new Set(JSON.parse(localStorage.getItem("orah_dismissed_orders") ?? "[]")); }
+    try { const parsed: unknown = JSON.parse(localStorage.getItem("orah_dismissed_orders") ?? "[]"); return new Set(Array.isArray(parsed) ? parsed : []); }
     catch { return new Set(); }
   });
   const [chainSheetOpen, setChainSheetOpen] = useState(false);
@@ -269,10 +271,10 @@ export function MobilePortfolio({ visibleTabs, hidePreContent }: { visibleTabs?:
     historySubTab === "onchain" ? (ledgerAddress ?? address) : null
   );
   const [bridgeHistory, setBridgeHistory] = useState<any[]>(() => {
-    try { return JSON.parse(localStorage.getItem("le_swap_history") ?? "[]"); } catch { return []; }
+    try { const parsed: unknown = JSON.parse(localStorage.getItem("le_swap_history") ?? "[]"); return Array.isArray(parsed) ? parsed : []; } catch { return []; }
   });
   const [swapHistory] = useState<any[]>(() => {
-    try { return JSON.parse(localStorage.getItem("orah_swap_history") ?? "[]"); } catch { return []; }
+    try { const parsed: unknown = JSON.parse(localStorage.getItem("orah_swap_history") ?? "[]"); return Array.isArray(parsed) ? parsed : []; } catch { return []; }
   });
   const [liveLeStatuses, setLiveLeStatuses] = useState<Record<string, any>>({});
   const prevBridgeOwnerRef = useRef(address?.toLowerCase() ?? "");
@@ -406,19 +408,44 @@ export function MobilePortfolio({ visibleTabs, hidePreContent }: { visibleTabs?:
 
   const { data: ordersData } = useQuery({
     queryKey: ["portfolio-orders", ledgerAddress],
-    queryFn: () => fetch(`${BASE}/api/orders?walletAddress=${encodeURIComponent(ledgerAddress || "")}`).then(r => r.json()),
+    // Private read: attach an already-signed proof when cached, never sign
+    // on page load. A 401 error object must become [], not crash render.
+    queryFn: async () => {
+      const url = withCachedWalletReadProof(
+        `${BASE}/api/orders?walletAddress=${encodeURIComponent(ledgerAddress || "")}`,
+        ledgerAddress || "",
+      );
+      const r = await fetch(url);
+      if (!r.ok) return [];
+      const payload: unknown = await r.json().catch(() => []);
+      return Array.isArray(payload) ? payload : [];
+    },
     enabled: !!ledgerAddress,
     refetchInterval: 5_000,
     staleTime:       4_000,
   });
   const myOrders: any[] = Array.isArray(ordersData) ? ordersData : [];
 
-  const { data: historyData = [], isLoading: historyLoading } = useQuery<any[]>({
+  const { data: historyPayload = [], isLoading: historyLoading } = useQuery<any[]>({
     queryKey: ["trade-history", ledgerAddress],
-    queryFn: () => fetch(`${BASE}/api/trades/history?walletAddress=${encodeURIComponent(ledgerAddress || "")}&limit=100`).then(r => r.json()),
+    // Same private-read rule as orders above: cached proof only, and the
+    // 401 { error } object must never reach `for (const t of historyData)`
+    // ("{} is not iterable" crashed the whole Wallet tab).
+    queryFn: async () => {
+      const url = withCachedWalletReadProof(
+        `${BASE}/api/trades/history?walletAddress=${encodeURIComponent(ledgerAddress || "")}&limit=100`,
+        ledgerAddress || "",
+      );
+      const r = await fetch(url);
+      if (!r.ok) return [];
+      const payload: unknown = await r.json().catch(() => []);
+      return Array.isArray(payload) ? payload : [];
+    },
     enabled: !!ledgerAddress,
     staleTime: 30_000,
   });
+
+  const historyData: any[] = Array.isArray(historyPayload) ? historyPayload : [];
 
   // All coins that appear in history (for filter chips)
   const historyCoins: string[] = (() => {
