@@ -242,3 +242,62 @@ test("bridge B-01/B-02 source guards: tri-state, strict chain, eth_chainId", () 
   assert.ok(migration.includes("ADD COLUMN IF NOT EXISTS"));
   assert.ok(!/DROP|DELETE/i.test(migration));
 });
+
+test("PR211: refund fee cap 10% / signed cap; funded basis label", () => {
+  // Fee 20% of funded explaining a matching shortfall still rejects.
+  const over = providerSwapPayoutReconciliation(intent,
+    { status: "refunded", refundHash: REF_TX, refundAmount: 0.008,
+      refundFee: 0.002, refundAddress: REFUND });
+  assert.equal(over.terminalState, null);
+  assert.equal(over.reason, "refund_fee_exceeds_cap");
+  assert.equal(over.fundedBasis, "amount");
+  assert.equal(over.feeCapBasis, "default_10pct_of_funded");
+  // Exactly 10% is allowed (existing withFee case); signed lower cap binds.
+  assert.equal(providerSwapPayoutReconciliation(
+    { ...intent, maxRefundFee: 0.0005 },
+    { status: "refunded", refundHash: REF_TX, refundAmount: 0.009,
+      refundFee: 0.001, refundAddress: REFUND }).reason,
+    "refund_fee_exceeds_cap");
+  // Signed cap above 10% does not raise the hard ceiling.
+  assert.equal(providerSwapPayoutReconciliation(
+    { ...intent, maxRefundFee: 0.005 },
+    { status: "refunded", refundHash: REF_TX, refundAmount: 0.008,
+      refundFee: 0.002, refundAddress: REFUND }).reason,
+    "refund_fee_exceeds_cap");
+  // Funded basis labels each signed source.
+  for (const [patch, basis] of [
+      [{ amount: undefined, amountFrom: 0.01 }, "amountFrom"],
+      [{ amount: undefined, fundedAmount: 0.01 }, "fundedAmount"]]) {
+    const ok = providerSwapPayoutReconciliation({ ...intent, ...patch },
+      { status: "refunded", refundHash: REF_TX, refundAmount: 0.01,
+        refundAddress: REFUND });
+    assert.equal(ok.terminalState, "terminal_failed", basis);
+    assert.equal(ok.evidence.fundedBasis, basis);
+  }
+});
+
+test("PR211: unknown network tx hash fails closed, ADA known", () => {
+  for (const net of ["unknownnet", "", undefined, "eth-foo"]) {
+    assert.equal(providerSwapPayoutReconciliation(
+      { ...intent, networkTo: net },
+      { status: "finished", txTo: PAY_TX, payoutAmount: 30,
+        recipient: RECIP }).reason, "payout_tx_invalid", String(net));
+    assert.equal(providerSwapPayoutReconciliation(
+      { ...intent, networkFrom: net },
+      { status: "refunded", refundHash: REF_TX, refundAmount: 0.01,
+        refundAddress: REFUND }).reason, "refund_tx_invalid", String(net));
+  }
+  assert.equal(providerSwapPayoutReconciliation(
+    { ...intent, networkFrom: "ada" },
+    { status: "refunded", refundHash: "c".repeat(64), refundAmount: 0.01,
+      refundAddress: REFUND }).terminalState, "terminal_failed");
+});
+
+test("PR211: bridge sender/lock binding source guards", () => {
+  const bridge = readFileSync(
+    new URL("../src/routes/bridge.ts", import.meta.url), "utf8");
+  assert.ok(bridge.includes("senderBinds"));
+  assert.ok(bridge.includes("lockData[0].toLowerCase() === String(tx.from).toLowerCase()"));
+  assert.ok(bridge.includes("amountBinds"));
+  assert.ok(bridge.includes("lockSender, lockRecipient"));
+});

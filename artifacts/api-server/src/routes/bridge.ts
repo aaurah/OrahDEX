@@ -313,6 +313,8 @@ router.get("/evm-lock-info", async (req, res) => {
     let revealed: boolean | null  = null;
     let refunded: boolean | null  = null;
     let lockStateVerified = false;
+    let lockSender: string | null = null;
+    let lockRecipient: string | null = null;
     try {
       const lockData = await client.readContract({
         address:      contractAddress,
@@ -320,6 +322,22 @@ router.get("/evm-lock-info", async (req, res) => {
         functionName: "getLock",
         args:         [lockId],
       }) as readonly [Address, Address, Address, bigint, Hex, bigint, boolean, boolean];
+      // Sender/lock binding (PR #211 residual): getLock state is only
+      // authoritative for THIS transaction when the stored lock sender
+      // is the transaction sender. A zero sender (no such lock), a
+      // different sender (unrelated lock ID), or a zero amount with a
+      // native-value tx means the lockId extracted from calldata does
+      // not bind to this tx -- state stays unknown, no calldata.
+      const ZERO = "0x0000000000000000000000000000000000000000";
+      const senderBinds = typeof lockData[0] === "string"
+        && lockData[0].toLowerCase() !== ZERO
+        && lockData[0].toLowerCase() === String(tx.from).toLowerCase();
+      const amountBinds = !(lockedWei > 0n && lockData[3] !== lockedWei);
+      if (!senderBinds || !amountBinds) {
+        throw new Error("getLock sender/amount does not bind to transaction");
+      }
+      lockSender    = lockData[0];
+      lockRecipient = lockData[1];
       timelockUnixSecs = Number(lockData[5]);
       revealed         = lockData[6];
       refunded         = lockData[7];
@@ -357,7 +375,7 @@ router.get("/evm-lock-info", async (req, res) => {
       // B-01: a log + failed simulation proves neither revealed nor
       // expired nor refunded. Report unknown, offer no calldata.
       res.json({
-        lockId, contractAddress, sender: tx.from,
+        lockId, contractAddress, sender: tx.from, lockSender, lockRecipient,
         amount: lockedWei.toString(), amountEth,
         timelockUnix: timelockUnixSecs,
         isExpired, revealed, refunded,
@@ -373,7 +391,7 @@ router.get("/evm-lock-info", async (req, res) => {
     res.json({
       lockId,
       contractAddress,
-      sender:       tx.from,
+      sender:       tx.from, lockSender, lockRecipient,
       amount:       lockedWei.toString(),
       amountEth,
       timelockUnix: timelockUnixSecs,

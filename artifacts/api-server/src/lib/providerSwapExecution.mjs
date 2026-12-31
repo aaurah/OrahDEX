@@ -412,18 +412,25 @@ export function normalizeProviderTxHash(v) {
   const t = cleanTx(v); if (!t) return null;
   return t.toLowerCase().replace(/^0x/, "");
 }
-/** Network-aware tx-hash format. Known networks fail closed on shape;
- *  unknown networks get a bounded no-whitespace token check. */
+/** Approved refund-fee ceiling: a provider-reported refund fee may
+ *  explain at most 10% of the funded amount, and never more than a
+ *  signed intent cap (intent.maxRefundFee) when one is present. A
+ *  larger reported fee is not an approved deduction -- exposure is
+ *  retained for operator reconciliation, never auto-closed. */
+export const PROVIDER_REFUND_FEE_CAP_FRACTION = 0.10;
+/** Network-aware tx-hash format. FAIL CLOSED: only networks with a
+ *  known hash shape validate; an unknown/missing network or alias
+ *  never validates, so terminal evidence on an unintended network
+ *  cannot close exposure (PR #211 residual). */
 export function isValidProviderTxHash(v, network) {
   const t = cleanTx(v); if (!t || /\s/.test(t)) return false;
-  const net = String(network ?? "").toUpperCase();
+  const net = String(network ?? "").trim().toUpperCase();
   if (EVM_NETWORKS.has(net)) return /^0x[0-9a-fA-F]{64}$/.test(t);
-  if (["BTC", "BCH", "LTC", "DOGE", "BSV", "DASH", "ZEC"].includes(net))
+  if (["BTC", "BCH", "LTC", "DOGE", "BSV", "DASH", "ZEC", "ADA",
+       "XRP", "TRC20"].includes(net))
     return /^[0-9a-fA-F]{64}$/.test(t);
   if (net === "SOL") return /^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(t);
-  if (net === "XRP") return /^[0-9a-fA-F]{64}$/.test(t);
-  if (net === "TRC20") return /^[0-9a-fA-F]{64}$/.test(t);
-  return /^[A-Za-z0-9_-]{32,128}$/.test(t);
+  return false;
 }
 export function providerSwapPayoutReconciliation(intent, live) {
   const status = String(live?.status ?? "").trim().toLowerCase();
@@ -473,30 +480,48 @@ export function providerSwapPayoutReconciliation(intent, live) {
   if (!providerAddressEqual(reportedRefund, intent?.refundAddress, intent?.networkFrom)) {
     return { ...base, reason: "refund_address_mismatch" };
   }
-  // Refund bound to funded amount less DOCUMENTED refund fee only.
-  const funded = cleanAmt(intent?.amount ?? intent?.amountFrom
-    ?? intent?.fundedAmount);
+  // Refund bound to funded amount less DOCUMENTED refund fee only,
+  // and the fee itself is capped (see PROVIDER_REFUND_FEE_CAP_FRACTION
+  // / signed intent.maxRefundFee). fundedBasis labels exactly which
+  // signed field supplied the funded amount, for audit.
+  const fundedBasis = intent?.amount != null ? "amount"
+    : intent?.amountFrom != null ? "amountFrom"
+    : intent?.fundedAmount != null ? "fundedAmount" : null;
+  const funded = cleanAmt(fundedBasis ? intent[fundedBasis] : null);
   if (!(funded > 0))
-    return { ...base, reason: "refund_funded_amount_missing" };
+    return { ...base, reason: "refund_funded_amount_missing", fundedBasis };
   const feeRaw = live?.refundFee ?? live?.refund_fee ?? null;
   const refundFee = feeRaw == null ? 0 : cleanAmt(feeRaw);
   if (refundFee == null || refundFee < 0 || refundFee >= funded)
-    return { ...base, reason: "refund_fee_invalid" };
+    return { ...base, reason: "refund_fee_invalid",
+      refundFundedAmount: funded, fundedBasis };
+  const signedCap = cleanAmt(intent?.maxRefundFee);
+  const refundFeeCap = signedCap != null && signedCap >= 0
+    ? Math.min(funded * PROVIDER_REFUND_FEE_CAP_FRACTION, signedCap)
+    : funded * PROVIDER_REFUND_FEE_CAP_FRACTION;
+  const feeCapBasis = signedCap != null && signedCap >= 0
+    && signedCap < funded * PROVIDER_REFUND_FEE_CAP_FRACTION
+    ? "signed_max_refund_fee" : "default_10pct_of_funded";
   const eps = Math.max(1e-12, funded * 1e-9);
+  if (refundFee > refundFeeCap + eps)
+    return { ...base, reason: "refund_fee_exceeds_cap",
+      refundFundedAmount: funded, fundedBasis, refundFee,
+      refundFeeCap, feeCapBasis };
   const expectedMin = funded - refundFee;
   if (refundAmount < expectedMin - eps)
     return { ...base, reason: "refund_partial_exposure_retained",
       refundExpectedMin: expectedMin, refundFundedAmount: funded,
-      refundFee };
+      fundedBasis, refundFee, refundFeeCap, feeCapBasis };
   if (refundAmount > funded + eps)
     return { ...base, reason: "refund_amount_exceeds_funded",
       refundExpectedMin: expectedMin, refundFundedAmount: funded,
-      refundFee };
+      fundedBasis, refundFee, refundFeeCap, feeCapBasis };
   return { ...base, terminalState: mapped, refundVerified: true,
     refundTx, refundAmount,
     evidence: { kind: "refund", status, tx: refundTx, amount: refundAmount,
       address: intent?.refundAddress ?? null, network: intent?.networkFrom ?? null,
-      fundedAmount: funded, refundFee } };
+      fundedAmount: funded, fundedBasis, refundFee,
+      refundFeeCap, feeCapBasis } };
 }
 export const PROVIDER_SWAP_FUNDABLE_STATUSES = Object.freeze(
   ["wait", "waiting", "pending", "new", "awaiting_deposit", "awaiting-deposit"]);
