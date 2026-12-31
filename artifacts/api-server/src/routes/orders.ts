@@ -2787,7 +2787,7 @@ router.get("/orders/:orderId", async (req, res) => {
     res.status(400).json({ error: "walletAddress is required" });
     return;
   }
-  if (!requireWalletReadProof(req, res, walletAddress)) return;
+  if (!requireWalletReadProof(req, res, walletAddress, { headersOnly: true })) return;
   try {
     const [order] = await db.select().from(ordersTable).where(eq(ordersTable.id, req.params.orderId));
     if (!order || !sameWalletAddress(order.walletAddress, walletAddress)) {

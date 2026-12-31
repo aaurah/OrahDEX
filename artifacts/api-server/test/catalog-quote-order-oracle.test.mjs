@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import crypto from "node:crypto";
+import vm from "node:vm";
+import ts from "typescript";
 import {
   catalogPairCandidates, catalogPairIdentityKey, dedupeByCatalogIdentity,
 } from "../src/lib/catalogUsdSync.mjs";
@@ -62,15 +65,81 @@ test("order detail is owner-only: signed proof + uniform 404, no oracle", () => 
   const end = orders.indexOf('router.post("/orders/:orderId/reconcile-evm-cancellation"', start);
   assert.ok(start > 0 && end > start);
   const detail = orders.slice(start, end);
-  assert.match(detail, /requireWalletReadProof\(req, res, walletAddress\)/);
+  assert.match(detail, /requireWalletReadProof\(req, res, walletAddress, \{ headersOnly: true \}\)/);
   assert.match(detail, /!order \|\| !sameWalletAddress\(order\.walletAddress, walletAddress\)/);
   assert.match(detail, /404.*Order not found/);
   // Proof is checked before the row is read, so ids cannot be probed.
   assert.ok(detail.indexOf("requireWalletReadProof") < detail.indexOf("db.select()"));
 });
 
-test("cancel flow sends the owner read proof with the order detail read", () => {
+test("cancel flow sends the owner read proof in headers, never in the URL", () => {
   const cancel = read("../../bsv-dex/src/lib/orderbookCancellation.ts");
   assert.match(cancel, /getWalletReadProof\(params\.walletAddress, "orders"/);
-  assert.match(cancel, /walletAddress: params\.walletAddress,\s*\n\s*sig: proof\.sig/);
+  assert.match(cancel, /"x-wallet-read-sig": proof\.sig/);
+  assert.match(cancel, /"x-wallet-read-nonce": proof\.nonce/);
+  assert.match(cancel, /"x-wallet-read-expires": String\(proof\.expiresAt\)/);
+  // Only the public wallet address may ride in the query string.
+  assert.match(cancel, /new URLSearchParams\(\{ walletAddress: params\.walletAddress \}\)/);
+  assert.doesNotMatch(cancel, /sig: proof\.sig, nonce: proof\.nonce/);
+  // Cross-origin preflight must allow the proof headers.
+  const cors = read("../src/lib/corsOrigins.ts");
+  for (const header of ["x-wallet-read-sig", "x-wallet-read-nonce", "x-wallet-read-expires"]) {
+    assert.ok(cors.includes(`"${header}"`), `${header} missing from CORS allowlist`);
+  }
+});
+
+test("headersOnly guard: query proof rejected, header proof accepted, legacy default unchanged", () => {
+  const source = read("../src/lib/walletReadAccess.ts");
+  const compiled = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const exports = {};
+  vm.runInNewContext(compiled, {
+    exports, console, Date, Number, String, Math,
+    require: (name) => {
+      if (name === "node:crypto") return crypto;
+      if (name === "./walletAuth.js") {
+        return {
+          verifyWalletMessageSignature: (_wallet, _message, signature) => {
+            if (signature !== "good-sig") throw new Error("bad signature");
+          },
+        };
+      }
+      throw new Error(`Unexpected test dependency: ${name}`);
+    },
+  });
+  const wallet = `0x${"1".repeat(40)}`;
+  const challenge = exports.issueWalletReadChallenge(wallet, "orders");
+  const proof = { sig: "good-sig", nonce: challenge.nonce, expiresAt: String(challenge.expiresAt) };
+  const response = () => ({
+    statusCode: 200, body: null,
+    setHeader() {},
+    status(code) { this.statusCode = code; return this; },
+    json(body) { this.body = body; return this; },
+  });
+  // Query-string proof must not authenticate a headersOnly route.
+  const queryRes = response();
+  assert.equal(
+    exports.requireWalletReadProof({ query: proof, headers: {} }, queryRes, wallet, { headersOnly: true }),
+    false,
+  );
+  assert.equal(queryRes.statusCode, 401);
+  // The same proof in headers authenticates.
+  const headerRes = response();
+  assert.equal(
+    exports.requireWalletReadProof(
+      { query: {}, headers: {
+        "x-wallet-read-sig": proof.sig,
+        "x-wallet-read-nonce": proof.nonce,
+        "x-wallet-read-expires": proof.expiresAt,
+      } },
+      headerRes, wallet, { headersOnly: true },
+    ),
+    true,
+  );
+  // Existing routes keep accepting query proof (no silent breakage).
+  assert.equal(
+    exports.requireWalletReadProof({ query: proof, headers: {} }, response(), wallet),
+    true,
+  );
 });

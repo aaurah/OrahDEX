@@ -73,8 +73,13 @@ test("confirmed cancel retries a failed API update using the same hash", async (
   assert.equal(h.walletTransactions(), 1);
   assert.match(h.requests[0].url, /\/api\/orders\/test-order\?/);
   assert.ok(h.requests[0].url.includes(`walletAddress=${walletAddress}`));
-  assert.match(h.requests[0].url, /sig=test-sig/);
-  assert.match(h.requests[0].url, /nonce=test-nonce/);
+  // Bearer proof travels in headers only, never in the URL.
+  assert.ok(!h.requests[0].url.includes("test-sig"), "proof sig leaked into URL");
+  assert.ok(!h.requests[0].url.includes("test-nonce"), "proof nonce leaked into URL");
+  assert.ok(!h.requests[0].url.includes("expiresAt"), "proof expiry leaked into URL");
+  assert.equal(h.requests[0].headers["x-wallet-read-sig"], "test-sig");
+  assert.equal(h.requests[0].headers["x-wallet-read-nonce"], "test-nonce");
+  assert.equal(h.requests[0].headers["x-wallet-read-expires"], "9999999999999");
   assert.equal(h.requests.filter((request) => request.method === "DELETE").length, 3);
   for (const request of h.requests.filter((request) => request.method === "DELETE")) {
     assert.equal(JSON.parse(request.body).orderbookCancelTxHash, txHash);

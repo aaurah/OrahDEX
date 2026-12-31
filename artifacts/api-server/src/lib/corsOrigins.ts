@@ -11,6 +11,9 @@ export const STANDARD_CORS_ALLOWED_HEADERS = [
   "X-API-Key",
   "x-wallet-auth-challenge",
   "x-wallet-auth-signature",
+  "x-wallet-read-sig",
+  "x-wallet-read-nonce",
+  "x-wallet-read-expires",
   "x-orahdex-webhook-secret",
   "x-nft-ai-poll-token",
 ] as const;
