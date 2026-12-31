@@ -72,7 +72,7 @@ test("confirmed cancel retries a failed API update using the same hash", async (
   assert.equal(result.status, "cancelled");
   assert.equal(h.walletTransactions(), 1);
   assert.match(h.requests[0].url, /\/api\/orders\/test-order\?/);
-  assert.match(h.requests[0].url, new RegExp(`walletAddress=${walletAddress}`));
+  assert.ok(h.requests[0].url.includes(`walletAddress=${walletAddress}`));
   assert.match(h.requests[0].url, /sig=test-sig/);
   assert.match(h.requests[0].url, /nonce=test-nonce/);
   assert.equal(h.requests.filter((request) => request.method === "DELETE").length, 3);
