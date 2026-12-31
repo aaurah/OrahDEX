@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
 import { db, pool, withDbRetry } from "@workspace/db";
 import { marketsTable, ordersTable, tradesTable } from "@workspace/db/schema";
-import { eq, and, desc, gt, inArray, ne, or, sql } from "drizzle-orm";
+import { eq, and, asc, desc, gt, inArray, ne, or, sql } from "drizzle-orm";
 import { FALLBACK_PRICES, fetchGatePairPrices, fetchMarketUsdPrices } from "../lib/priceUpdater.js";
 import { fetchKeyPrices } from "./dex.js";
 import { generateRecentTrades, generateTicker } from "../lib/mockData.js";
@@ -371,7 +371,11 @@ router.get("/markets", async (req, res) => {
       if (ha !== hb) return hb - ha;
       const qa = QUOTE_RANK[a.quoteAsset] ?? 0, qb = QUOTE_RANK[b.quoteAsset] ?? 0;
       if (qa !== qb) return qb - qa;
-      return (b.volume24h || 0) - (a.volume24h || 0);
+      const byVolume = (b.volume24h || 0) - (a.volume24h || 0);
+      if (byVolume !== 0) return byVolume;
+      // Total order: symbol (unique PK) tie-breaker so equal-ranked rows
+      // cannot duplicate/vanish across paginated loads.
+      return a.symbol.localeCompare(b.symbol);
     });
 
     // Never cache an empty startup response. Market seeders run asynchronously
@@ -470,6 +474,7 @@ router.get("/markets/search", async (req, res) => {
         END`,
         desc(marketsTable.pinned),
         desc(sql`${marketsTable.lastPrice}::numeric`),
+        asc(marketsTable.symbol),
       )
       .limit(limit)
       .offset(offset)
