@@ -139,7 +139,19 @@ router.get("/evm-lock-info", async (req, res) => {
     return;
   }
 
-  const chainId = parseInt(chainIdStr ?? "1");
+  // B-02: strict decimal chain id. Unsupported/malformed/partial ids
+  // are rejected, never silently mapped onto Ethereum RPCs.
+  const SUPPORTED_CHAINS = [1, 11155111, 137, 56, 8453, 42161];
+  if (chainIdStr !== undefined
+      && (typeof chainIdStr !== "string" || !/^[0-9]+$/.test(chainIdStr))) {
+    res.status(400).json({ error: "chainId must be a decimal integer." });
+    return;
+  }
+  const chainId = chainIdStr === undefined ? 1 : Number(chainIdStr);
+  if (!SUPPORTED_CHAINS.includes(chainId)) {
+    res.status(400).json({ error: `Unsupported chainId ${chainId}. Supported: ${SUPPORTED_CHAINS.join(", ")}.` });
+    return;
+  }
 
   // Multiple fallback RPCs tried in order until one works
   const RPC_FALLBACKS: Record<number, string[]> = {
@@ -187,7 +199,7 @@ router.get("/evm-lock-info", async (req, res) => {
     8453:     process.env.EVM_HTLC_CONTRACT_BASE     ?? null,
     42161:    process.env.EVM_HTLC_CONTRACT_ARB      ?? null,
   };
-  const rpcList = RPC_FALLBACKS[chainId] ?? RPC_FALLBACKS[1];
+  const rpcList = RPC_FALLBACKS[chainId];
 
   const HTLC_ABI = parseAbi([
     "function getLock(bytes32 id) view returns (address sender, address recipient, address token, uint256 amount, bytes32 secretHash, uint256 timelockUnix, bool revealed, bool refunded)",
@@ -202,6 +214,13 @@ router.get("/evm-lock-info", async (req, res) => {
     for (const rpcUrl of rpcList) {
       try {
         const c = createPublicClient({ transport: http(rpcUrl, { timeout: 8_000 }) });
+        // B-02: the RPC must prove it serves the requested chain.
+        const rpcChainId = await c.getChainId();
+        if (rpcChainId !== chainId) {
+          lastRpcError = `RPC chain ${rpcChainId} != requested ${chainId}`;
+          logger.warn({ rpcUrl, rpcChainId, chainId }, "bridge: evm-lock-info RPC chain mismatch, trying next");
+          continue;
+        }
         tx = await c.getTransaction({ hash: txHash as Hex });
         if (tx) { workingRpc = rpcUrl; break; }
       } catch (e: any) {
@@ -211,7 +230,7 @@ router.get("/evm-lock-info", async (req, res) => {
     }
     if (!tx) {
       res.status(404).json({
-        error: `Transaction not found on Ethereum mainnet. It may be very recent (wait 1–2 min) or the hash may be incorrect. (${lastRpcError.slice(0, 120)})`,
+        error: `Transaction not found on chain ${chainId}. It may be very recent (wait 1–2 min) or the hash may be incorrect. (${lastRpcError.slice(0, 120)})`,
       });
       return;
     }
@@ -277,9 +296,11 @@ router.get("/evm-lock-info", async (req, res) => {
     }
 
     // Try getLock for richer state info (standard 4-param HTLC ABI)
+    // B-01 tri-state: null = unknown/unverified, never manufactured.
     let timelockUnixSecs: number | null = null;
-    let revealed  = false;
-    let refunded  = false;
+    let revealed: boolean | null  = null;
+    let refunded: boolean | null  = null;
+    let lockStateVerified = false;
     try {
       const lockData = await client.readContract({
         address:      contractAddress,
@@ -290,6 +311,7 @@ router.get("/evm-lock-info", async (req, res) => {
       timelockUnixSecs = Number(lockData[5]);
       revealed         = lockData[6];
       refunded         = lockData[7];
+      lockStateVerified = true;
       // If tx.value was 0 (token lock or calldata-amount variant), use the
       // on-chain stored amount from getLock so the UI shows the real figure.
       if (lockedWei === 0n && lockData[3] > 0n) {
@@ -301,8 +323,12 @@ router.get("/evm-lock-info", async (req, res) => {
 
     const amountEth = (Number(lockedWei) / 1e18).toFixed(6);
     const now        = Math.floor(Date.now() / 1000);
-    const isExpired  = timelockUnixSecs !== null ? timelockUnixSecs < now : false; // unknown ≠ expired; show as active
-    const canRefund  = !!cancelCalldata && !revealed && !refunded;
+    const isExpired: boolean | null =
+      timelockUnixSecs !== null && timelockUnixSecs > 0 ? timelockUnixSecs < now : null;
+    // Refund calldata only on authoritative state: verified getLock,
+    // not revealed/refunded, and a cancel/refund simulation that passed.
+    const canRefund  = lockStateVerified && !!cancelCalldata
+      && revealed === false && refunded === false;
 
     if (!canRefund && cancelSimFailed) {
       // Simulation failed — lock may be gone already (already cancelled/revealed)
@@ -315,16 +341,18 @@ router.get("/evm-lock-info", async (req, res) => {
         res.status(400).json({ error: "This transaction does not appear to interact with the HTLC contract." });
         return;
       }
-      // Log exists but cancel failed — likely already cancelled/revealed
+      // B-01: a log + failed simulation proves neither revealed nor
+      // expired nor refunded. Report unknown, offer no calldata.
       res.json({
         lockId, contractAddress, sender: tx.from,
         amount: lockedWei.toString(), amountEth,
-        timelockUnix: timelockUnixSecs ?? 0,
-        isExpired: true, revealed: true, refunded: false,
+        timelockUnix: timelockUnixSecs,
+        isExpired, revealed, refunded,
+        lockStateVerified,
         canRefund: false,
         refundCalldata: null,
         chainId,
-        note: "Lock is no longer active on the contract (already cancelled or settled).",
+        note: "Unable to verify lock state on-chain. Do not assume it settled or expired; preserve the lock ID and transaction hash for recovery review.",
       });
       return;
     }
@@ -335,12 +363,13 @@ router.get("/evm-lock-info", async (req, res) => {
       sender:       tx.from,
       amount:       lockedWei.toString(),
       amountEth,
-      timelockUnix: timelockUnixSecs ?? 0,
+      timelockUnix: timelockUnixSecs,
       isExpired,
       revealed,
       refunded,
+      lockStateVerified,
       canRefund,
-      refundCalldata: cancelCalldata,
+      refundCalldata: canRefund ? cancelCalldata : null,
       chainId,
     });
   } catch (err: any) {

@@ -389,31 +389,64 @@ export function providerSwapTerminalStateForStatus(status) {
 }
 const PROVIDER_REFUND_STATUSES = Object.freeze(
   ["refunded", "refund"]);
-/** PS-PAY-01: provider status alone never settles. terminal_settled
- *  requires independent payout evidence (payout tx hash, and payout
- *  amount >= signed minReceived when the venue reports it); refund
- *  terminal requires refund tx evidence. Missing evidence retains
- *  exposure and blocks funding via the non-fundable status. */
+/** PS-PAY-02: provider status alone never closes exposure.
+ *  terminal_settled requires DISTINCT payout evidence: payout tx
+ *  (txTo/payoutHash, never refundHash) AND a mandatory finite payout
+ *  amount >= signed minReceived; a reported recipient must equal the
+ *  signed recipient. Any terminal_failed (incl. failed/expired/
+ *  cancelled, not only refunded) requires DISTINCT refund evidence:
+ *  refundHash (never txTo/payoutHash) AND a mandatory finite refund
+ *  amount > 0; a reported refund address must equal the signed refund
+ *  address. Same hash presented as both legs is confusion and rejects.
+ *  Missing/confused evidence retains exposure (terminalState null). */
+const cleanTx = (v) => { const t = v == null ? "" : String(v).trim(); return t || null; };
+const cleanAmt = (v) => { if (v == null || v === "") return null;
+  const n = Number(v); return Number.isFinite(n) ? n : null; };
 export function providerSwapPayoutReconciliation(intent, live) {
   const status = String(live?.status ?? "").trim().toLowerCase();
   const mapped = providerSwapTerminalStateForStatus(status);
-  if (!mapped) return { terminalState: null, payoutVerified: false, reason: null };
-  if (mapped === "terminal_failed" && !PROVIDER_REFUND_STATUSES.includes(status)) {
-    return { terminalState: mapped, payoutVerified: false, reason: null };
+  const base = { terminalState: null, payoutVerified: false, refundVerified: false,
+    reason: null, payoutTx: null, payoutAmount: null,
+    refundTx: null, refundAmount: null, evidence: null };
+  if (!mapped) return base;
+  const payoutTx = cleanTx(live?.txTo ?? live?.payoutHash);
+  const refundTx = cleanTx(live?.refundHash);
+  if (payoutTx && refundTx && payoutTx === refundTx) {
+    return { ...base, reason: "payout_refund_evidence_confused" };
   }
-  const tx = live?.txTo ?? live?.payoutHash ?? live?.refundHash ?? null;
-  if (!tx || !String(tx).trim()) {
-    return { terminalState: null, payoutVerified: false,
-      reason: "payout_evidence_missing" };
+  if (mapped === "terminal_settled") {
+    if (!payoutTx) return { ...base, reason: "payout_evidence_missing" };
+    const payoutAmount = cleanAmt(live?.payoutAmount ?? live?.amountTo);
+    if (payoutAmount == null) return { ...base, reason: "payout_amount_missing" };
+    const minReceived = cleanAmt(intent?.minReceived);
+    if (!(minReceived > 0) || !(payoutAmount > 0) || payoutAmount < minReceived) {
+      return { ...base, reason: "payout_below_min_received" };
+    }
+    const reportedRecipient = live?.recipient ?? live?.payoutAddress ?? null;
+    if (reportedRecipient != null && String(reportedRecipient).trim() !== ""
+        && !providerAddressEqual(reportedRecipient, intent?.recipient, intent?.networkTo)) {
+      return { ...base, reason: "payout_recipient_mismatch" };
+    }
+    return { ...base, terminalState: mapped, payoutVerified: true,
+      payoutTx, payoutAmount,
+      evidence: { kind: "payout", status, tx: payoutTx, amount: payoutAmount,
+        address: intent?.recipient ?? null, network: intent?.networkTo ?? null } };
   }
-  const payoutAmount = live?.payoutAmount == null ? null : Number(live.payoutAmount);
-  if (mapped === "terminal_settled" && payoutAmount != null
-      && (!(payoutAmount > 0) || payoutAmount < Number(intent?.minReceived ?? 0))) {
-    return { terminalState: null, payoutVerified: false,
-      reason: "payout_below_min_received" };
+  // terminal_failed: no close without refund evidence, whatever the
+  // provider word (failed/expired/cancelled/refunded).
+  if (!refundTx) return { ...base, reason: "refund_evidence_missing" };
+  const refundAmount = cleanAmt(live?.refundAmount);
+  if (refundAmount == null) return { ...base, reason: "refund_amount_missing" };
+  if (!(refundAmount > 0)) return { ...base, reason: "refund_amount_invalid" };
+  const reportedRefund = live?.refundAddress ?? null;
+  if (reportedRefund != null && String(reportedRefund).trim() !== ""
+      && !providerAddressEqual(reportedRefund, intent?.refundAddress, intent?.networkFrom)) {
+    return { ...base, reason: "refund_address_mismatch" };
   }
-  return { terminalState: mapped, payoutVerified: true, reason: null,
-    payoutTx: String(tx) };
+  return { ...base, terminalState: mapped, refundVerified: true,
+    refundTx, refundAmount,
+    evidence: { kind: "refund", status, tx: refundTx, amount: refundAmount,
+      address: intent?.refundAddress ?? null, network: intent?.networkFrom ?? null } };
 }
 export const PROVIDER_SWAP_FUNDABLE_STATUSES = Object.freeze(
   ["wait", "waiting", "pending", "new", "awaiting_deposit", "awaiting-deposit"]);
@@ -667,14 +700,22 @@ export async function getProviderSwapStatus({ store, provider, idempotencyKey, p
   const terminalState = reconciliation.terminalState;
   let current = intent;
   if (terminalState && !isProviderSwapTerminalState(intent.state)) {
-    const patch = { state: terminalState };
+    // PS-PAY-02: settlement evidence is persisted with the terminal
+    // state, never discarded; exposure closes only on journal success.
+    const patch = { state: terminalState,
+      payoutTx: reconciliation.payoutTx, payoutAmount: reconciliation.payoutAmount,
+      refundTx: reconciliation.refundTx, refundAmount: reconciliation.refundAmount,
+      settlementStatus: providerStatus,
+      settlementVerifiedAt: Date.now() };
     try { await store.update(key, patch); current = { ...intent, ...patch }; }
     catch { /* retain exposure until journal confirms terminal */ }
   }
   return { ok: true, status: 200, intent: current, providerStatus,
     terminal: isProviderSwapTerminalState(current.state),
     payoutVerified: reconciliation.payoutVerified,
+    refundVerified: reconciliation.refundVerified,
     payoutReason: reconciliation.reason,
+    settlementEvidence: reconciliation.evidence,
     funding: providerSwapFundingDecision(current, providerStatus) };
 }
 

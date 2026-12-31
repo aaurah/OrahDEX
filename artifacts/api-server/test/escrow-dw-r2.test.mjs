@@ -519,7 +519,7 @@ test("INT-01 sibling surfaces cannot bypass gates", () => {
 test("migration 0011 is journaled, additive and claim/event aware", () => {
   const journal = JSON.parse(repo("lib/db/drizzle/meta/_journal.json"));
   const tags = journal.entries.map((e) => e.tag);
-  assert.equal(tags.at(-2), "0011_escrow_dw_r2");
+  assert.ok(tags.includes("0011_escrow_dw_r2")); // 0012/0013 appended after
   assert.doesNotThrow(() => validateJournal(journal, tags));
   const sql = repo("lib/db/drizzle/0011_escrow_dw_r2.sql");
   for (const needle of [

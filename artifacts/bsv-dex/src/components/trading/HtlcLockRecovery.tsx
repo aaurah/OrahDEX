@@ -22,12 +22,14 @@ interface LockInfo {
   sender:          string;
   amount:          string;
   amountEth:       string;
-  timelockUnix:    number;
-  isExpired:       boolean;
-  revealed:        boolean;
-  refunded:        boolean;
+  timelockUnix:    number | null;
+  isExpired:       boolean | null;
+  revealed:        boolean | null;
+  refunded:        boolean | null;
+  lockStateVerified?: boolean;
   canRefund:       boolean;
-  refundCalldata:  string;
+  refundCalldata:  string | null;
+  note?:           string;
   chainId:         number;
 }
 
@@ -41,7 +43,8 @@ function chainName(id: number) {
   return names[id] ?? `Chain ${id}`;
 }
 
-function formatExpiry(unix: number) {
+function formatExpiry(unix: number | null) {
+  if (unix == null || !(unix > 0)) return "Unknown — unverified";
   const d = new Date(unix * 1000);
   const now = Date.now();
   if (unix * 1000 < now) {
@@ -211,6 +214,8 @@ export function HtlcLockRecovery({ chainId }: { chainId?: number }) {
                 {info.refunded  ? "Already refunded" :
                  info.revealed  ? "Revealed (trade settled)" :
                  info.canRefund ? "Ready to refund" :
+                 info.lockStateVerified === false || info.revealed === null
+                                ? "Unable to verify lock state" :
                                   "Timelock still active"}
               </span>
             </div>
@@ -271,7 +276,8 @@ export function HtlcLockRecovery({ chainId }: { chainId?: number }) {
             </p>
           )}
 
-          {!info.canRefund && !info.refunded && !info.revealed && !(info as any).note && (
+          {!info.canRefund && !info.refunded && !info.revealed && !(info as any).note
+            && info.lockStateVerified !== false && info.revealed !== null && (
             <p className="text-[10px] text-amber-400/80">
               The timelock hasn't expired yet. Wait until it does, then come back and click "Look up" again.
             </p>
