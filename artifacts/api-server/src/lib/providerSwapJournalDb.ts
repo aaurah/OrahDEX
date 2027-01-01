@@ -8,7 +8,7 @@
  */
 import { db, pool } from "@workspace/db";
 import { providerSwapIntentsTable } from "@workspace/db/schema";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, gte, lt, sql } from "drizzle-orm";
 import {
   createJournalProviderSwapStore,
   createProviderSwapAdapters,
@@ -72,11 +72,38 @@ export const providerSwapJournalStore = createJournalProviderSwapStore({
       .limit(1);
     return rows[0] ?? null;
   },
-  async updateByKey(key: string, patch: Partial<ProviderSwapJournalRow>): Promise<void> {
-    await db
+  // R30 T2a atomic CAS: expected state (+ version = updatedAt ms, no
+  // schema change) must still match or the update is a no-op returning
+  // false — duplicate/concurrent terminal callbacks cannot overwrite
+  // the winner cross-process. Version is matched as the 1ms range
+  // [version, version+1) because Postgres timestamps carry microseconds
+  // beyond the JS Date ms the journal version is derived from; the new
+  // updatedAt is forced past the expected version so it always advances.
+  async updateByKey(
+    key: string,
+    patch: Partial<ProviderSwapJournalRow>,
+    expected?: { state?: string | null; version?: number | null },
+  ): Promise<boolean> {
+    const conditions = [eq(providerSwapIntentsTable.idempotencyKey, key)];
+    if (expected?.state != null) {
+      conditions.push(eq(providerSwapIntentsTable.state, expected.state));
+    }
+    let nextUpdatedAt = new Date();
+    if (expected?.version != null) {
+      conditions.push(
+        gte(providerSwapIntentsTable.updatedAt, new Date(expected.version)),
+        lt(providerSwapIntentsTable.updatedAt, new Date(expected.version + 1)),
+      );
+      if (nextUpdatedAt.getTime() <= expected.version) {
+        nextUpdatedAt = new Date(expected.version + 1);
+      }
+    }
+    const updated = await db
       .update(providerSwapIntentsTable)
-      .set({ ...patch, updatedAt: new Date() })
-      .where(eq(providerSwapIntentsTable.idempotencyKey, key));
+      .set({ ...patch, updatedAt: nextUpdatedAt })
+      .where(and(...conditions))
+      .returning({ idempotencyKey: providerSwapIntentsTable.idempotencyKey });
+    return updated.length > 0;
   },
 });
 

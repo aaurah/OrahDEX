@@ -166,7 +166,8 @@ test("H3 EVM payout: on-chain proof closes, labelled verified", async () => {
 
 test("H3 EVM refund: on-chain proof required too", async () => {
   const refundLive = { status: "refunded", providerId: "ss-1",
-    refundHash: REF_TX, refundAmount: 0.01, refundAddress: REFUND };
+    refundHash: REF_TX, refundAmount: 0.01, refundAddress: REFUND,
+    fundedAmount: 0.01 };
   const noVerifier = await statusWith(refundLive, undefined);
   assert.equal(noVerifier.intent.state, "created");
   assert.equal(noVerifier.payoutReason, "refund_onchain_unverified");

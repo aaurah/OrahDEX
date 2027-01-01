@@ -260,6 +260,7 @@ export async function getCNExchange(id: string): Promise<{
   refundAmount: number | null;
   refundFee: number | null;
   refundAddress: string | null;
+  fundedAmount: number | null;
 } | null> {
   const safeId = id.trim();
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(safeId)) return null;
