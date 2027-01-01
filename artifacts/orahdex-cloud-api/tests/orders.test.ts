@@ -200,3 +200,26 @@ test("MOCK: native depth retains exact 18-decimal prices and quantities", async 
   const response = await handleOrderRequest(new Request("https://example.test/api/orders", { method: "POST", body: "{}" }), env);
   assert.equal(response?.status, 503);
 });
+
+test("R30-T5 order creation never reaches DB/matching even with all legacy flags true", async () => {
+  // DB that throws on any access: admission must fail closed before storage,
+  // and there is no matcher left in this Worker to settle anything.
+  const env = {
+    DB: { prepare: () => { throw new Error("DB must not be touched"); } },
+    EVM_ORDERBOOK_ESCROW_ENABLED: "true",
+    EVM_ORDERBOOK_MATCHING_ENABLED: "true",
+    EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED: "true",
+  } as unknown as OrderbookEnv;
+  const response = await handleOrderRequest(
+    new Request("https://example.test/api/orders", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ symbol: "A8/ETH", side: "buy", quantity: "1", price: "1" }),
+    }),
+    env,
+  );
+  assert.equal(response?.status, 503);
+  assert.deepEqual(await response?.json(), {
+    error: "Cloudflare Ethereum trading is not enabled",
+  });
+});

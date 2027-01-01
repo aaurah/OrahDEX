@@ -25,6 +25,7 @@ process.env.WITHDRAWALS_ENABLED = "true";
 process.env.WITHDRAWAL_MAX_PER_REQUEST = "10";
 process.env.WITHDRAWAL_DAILY_CAP_PER_WALLET = "10";
 process.env.WITHDRAWAL_DAILY_CAP_SYSTEM = "10";
+process.env.WITHDRAWAL_WALLET_ALLOWLIST = OWNER; // R30-T5: allowlist required
 
 // ── REL-01/02 ────────────────────────────────────────────────────────────────
 test("REL-01 settlement transitions: legal, duplicate, stale, terminal", () => {
@@ -176,6 +177,7 @@ async function loadDepositModule(fake) {
     TRADING_KILL_SWITCH: "false",
     DEPOSIT_CREDITING_ENABLED: "true",
     DEPOSIT_CREDIT_MAX_PER_EVENT: "10",
+    DEPOSIT_WALLET_ALLOWLIST: OWNER,
   });
 }
 

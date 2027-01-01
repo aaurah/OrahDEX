@@ -11,13 +11,16 @@ import {
   bolt11PaymentHash,
 } from "../src/lib/dwPolicy.mjs";
 
+const W = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const ENV = {
   WITHDRAWAL_MAX_PER_REQUEST: "1",
   WITHDRAWAL_DAILY_CAP_PER_WALLET: "2",
   WITHDRAWAL_DAILY_CAP_SYSTEM: "5",
   DEPOSIT_CREDIT_MAX_PER_EVENT: "3",
+  // R30-T5: allowlists are required — fixture configures them explicitly.
+  WITHDRAWAL_WALLET_ALLOWLIST: W,
+  DEPOSIT_WALLET_ALLOWLIST: W,
 };
-const W = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const src = (p) => readFileSync(new URL(`../src/${p}`, import.meta.url), "utf8");
 
 // DW-11 envelope
@@ -63,6 +66,22 @@ test("DW11 deposit missing cap denies", () => {
 });
 test("DW11 deposit per-event cap", () => {
   assert.equal(depositEnvelopeDecision({ walletAddress: W, amount: "3.1" }, ENV).code, "DW_PER_EVENT_CAP");
+});
+test("R30-T5 missing withdrawal allowlist denies (never optional-open)", () => {
+  const { WITHDRAWAL_WALLET_ALLOWLIST, ...noAllowlist } = ENV;
+  assert.equal(withdrawalEnvelopeDecision({ walletAddress: W, amount: "0.1" }, noAllowlist).code,
+    "DW_ALLOWLIST_REQUIRED");
+  assert.equal(withdrawalEnvelopeDecision({ walletAddress: W, amount: "0.1" },
+    { ...ENV, WITHDRAWAL_WALLET_ALLOWLIST: "" }).allowed, false);
+  assert.equal(withdrawalEnvelopeDecision({ walletAddress: W, amount: "0.1" },
+    { ...ENV, WITHDRAWAL_WALLET_ALLOWLIST: "  " }).allowed, false);
+});
+test("R30-T5 missing deposit allowlist denies (never optional-open)", () => {
+  const { DEPOSIT_WALLET_ALLOWLIST, ...noAllowlist } = ENV;
+  assert.equal(depositEnvelopeDecision({ walletAddress: W, amount: "1" }, noAllowlist).code,
+    "DW_ALLOWLIST_REQUIRED");
+  assert.equal(depositEnvelopeDecision({ walletAddress: W, amount: "1" },
+    { ...ENV, DEPOSIT_WALLET_ALLOWLIST: "" }).allowed, false);
 });
 test("DW11 deposit within cap allowed", () => {
   assert.equal(depositEnvelopeDecision({ walletAddress: W, amount: "3" }, ENV).allowed, true);

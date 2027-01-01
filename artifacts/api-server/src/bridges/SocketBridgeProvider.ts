@@ -12,6 +12,7 @@
 import type { IBridgeProvider, BridgeQuoteParams, BridgeQuote, BuildTxParams, BuiltTx } from "./IBridgeProvider.js";
 import { logger } from "../lib/logger.js";
 import { createHash } from "node:crypto";
+import { socketPublicRouteMeta } from "./socketRouteMeta.mjs";
 
 const SOCKET_API_BASE = "https://api.socket.tech/v2";
 function socketApiKey(): string | null {
@@ -67,19 +68,6 @@ function extractBridgeName(route: SocketRoute): string {
   if (step?.protocol?.name)        return step.protocol.name.replace(/-/g, " ").replace(/\b\w/g, c => c.toUpperCase());
   if (route.usedBridgeNames?.[0])  return route.usedBridgeNames[0].replace(/-/g, " ").replace(/\b\w/g, c => c.toUpperCase());
   return "Bridge";
-}
-
-function hexToDecStr(val: string | number | undefined): string {
-  if (val === undefined || val === null) return "0";
-  const s = String(val);
-  if (!/^(?:0x[0-9a-f]{1,64}|[0-9]{1,78})$/i.test(s)) {
-    throw new Error("Socket bridge returned an invalid transaction value.");
-  }
-  const amount = BigInt(s);
-  if (amount < 0n || amount > (1n << 256n) - 1n) {
-    throw new Error("Socket bridge transaction value exceeds uint256.");
-  }
-  return amount.toString();
 }
 
 export class SocketBridgeProvider implements IBridgeProvider {
@@ -156,47 +144,23 @@ export class SocketBridgeProvider implements IBridgeProvider {
       fee,
       estimatedTimeSeconds: route.serviceTime ?? 300,
       slippageBps,
-      routeMeta: {
+      // R30-T5: routeMeta is returned to the client. Never embed the raw
+      // Socket route (userTxs/steps/internal fields) in it — display fields
+      // only. Bridge execution is quote-only/disabled, so no client-held
+      // route object is needed (or trusted) to build a transaction.
+      routeMeta: socketPublicRouteMeta({
         bridgeName,
-        gasFeesUsd:   route.totalGasFeesInUsd ?? 0,
-        outputUsd:    route.outputValueInUsd   ?? 0,
-        socketRoute:  route,
-      },
+        gasFeesUsd: route.totalGasFeesInUsd ?? 0,
+        outputUsd:  route.outputValueInUsd   ?? 0,
+      }),
     };
   }
 
-  async buildTx(params: BuildTxParams): Promise<BuiltTx> {
-    const socketRoute = params.quote.routeMeta?.["socketRoute"] as SocketRoute | undefined;
-    if (!socketRoute) throw new Error("Missing socketRoute in quote routeMeta — cannot build transaction");
-
-    const r = await fetch(`${SOCKET_API_BASE}/build-tx`, {
-      method:  "POST",
-      headers: socketHeaders(),
-      body:    JSON.stringify({ route: socketRoute }),
-      signal:  AbortSignal.timeout(TIMEOUT_MS),
-    });
-
-    if (!r.ok) {
-      const body = await r.text().catch(() => "");
-      throw new Error(`Socket /build-tx HTTP ${r.status}: ${body.slice(0, 200)}`);
-    }
-
-    const data = await r.json() as {
-      success?: boolean;
-      result?: { txData?: { to?: string; data?: string; value?: string | number; chainId?: number } };
-      message?: string;
-    };
-
-    if (!data.success) throw new Error(`Socket build-tx error: ${data.message ?? "unknown"}`);
-
-    const txData = data.result?.txData;
-    if (!txData?.to || !txData?.data) throw new Error("Incomplete txData from Socket build-tx");
-
-    return {
-      to:      txData.to,
-      data:    txData.data,
-      value:   hexToDecStr(txData.value),
-      chainId: txData.chainId ?? params.fromChainId,
-    };
+  async buildTx(_params: BuildTxParams): Promise<BuiltTx> {
+    // R30-T5: fail closed. Quotes no longer carry the raw Socket route to
+    // the client, and a client-supplied route object must never be trusted
+    // to build a signable transaction. Bridge execution stays disabled
+    // (quote-only) until a server-side, re-quoted build path is audited.
+    throw new Error("Bridge transaction building is disabled (quote-only); no route is retained for execution.");
   }
 }

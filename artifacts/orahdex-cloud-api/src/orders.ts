@@ -1,6 +1,5 @@
 import {
   createPublicClient,
-  createWalletClient,
   decodeEventLog,
   encodeAbiParameters,
   formatUnits,
@@ -9,7 +8,6 @@ import {
   keccak256,
   parseAbi,
   recoverMessageAddress,
-  stringToHex,
   toBytes,
   type Address,
   type Hex,
@@ -621,143 +619,15 @@ async function finalizeSettlement(env: OrderbookEnv, settlementId: string): Prom
   ]);
 }
 
-async function matchOrder(
-  env: OrderbookEnv,
-  newOrderId: string,
-  ctx?: ExecutionContext,
-): Promise<void> {
-  const config = await getOrderbookConfig(env);
-  if (!config.available || !config.address) return;
-  const incoming = await getOrderById(env, newOrderId);
-  if (!incoming || incoming.status !== "open" || incoming.order_expiry <= Date.now() / 1000) return;
-  const opposite = incoming.side === "buy" ? "sell" : "buy";
-  const candidates = await env.DB.prepare(`
-    SELECT * FROM evm_orders
-    WHERE symbol = ? AND side = ? AND status = 'open'
-      AND order_expiry > ? AND wallet_address != ?
-    LIMIT 100
-  `).bind(SYMBOL, opposite, Math.floor(Date.now() / 1000), incoming.wallet_address.toLowerCase())
-    .all<OrderRow>();
-
-  const incomingPrice = toUnits(incoming.price);
-  const book = candidates.results
-    .filter((row) => incoming.side === "buy"
-      ? toUnits(row.price) <= incomingPrice
-      : toUnits(row.price) >= incomingPrice)
-    .sort((a, b) => {
-      const pa = toUnits(a.price);
-      const pb = toUnits(b.price);
-      return incoming.side === "buy" ? (pa < pb ? -1 : pa > pb ? 1 : 0) : (pa > pb ? -1 : pa < pb ? 1 : 0);
-    });
-
-  for (const resting of book) {
-    const current = await getOrderById(env, incoming.id);
-    if (!current || current.status !== "open") break;
-    const incomingRemaining = toUnits(current.remaining_quantity);
-    const restingRemaining = toUnits(resting.remaining_quantity);
-    const baseAmount = incomingRemaining < restingRemaining ? incomingRemaining : restingRemaining;
-    if (baseAmount <= 0n) continue;
-    // Execute at the resting order's price, preserving both limit constraints.
-    const grossQuoteAmount = (baseAmount * toUnits(resting.price) + SCALE - 1n) / SCALE;
-    const buy = incoming.side === "buy" ? current : resting;
-    const sell = incoming.side === "sell" ? current : resting;
-    const settlementId = keccak256(stringToHex([
-      "orahdex-cloud-orderbook-v1",
-      buy.order_key.toLowerCase(),
-      sell.order_key.toLowerCase(),
-      toUnits(buy.filled_quantity).toString(),
-      toUnits(sell.filled_quantity).toString(),
-      baseAmount.toString(),
-      grossQuoteAmount.toString(),
-    ].join(":")));
-    const now = Date.now();
-
-    try {
-      await env.DB.batch([
-        env.DB.prepare(`
-          INSERT INTO evm_settlements (
-            id, buy_order_id, sell_order_id, base_amount, gross_quote_amount,
-            status, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, 'preparing', ?, ?)
-        `).bind(settlementId, buy.id, sell.id, formatUnits(baseAmount, 18), formatUnits(grossQuoteAmount, 18), now, now),
-        env.DB.prepare("INSERT INTO evm_order_claims (settlement_id, order_id, status) VALUES (?, ?, 'pending')")
-          .bind(settlementId, buy.id),
-        env.DB.prepare("INSERT INTO evm_order_claims (settlement_id, order_id, status) VALUES (?, ?, 'pending')")
-          .bind(settlementId, sell.id),
-        env.DB.prepare(`
-          UPDATE evm_orders SET status = 'settling', updated_at = ?
-          WHERE id IN (?, ?) AND status = 'open'
-        `).bind(now, buy.id, sell.id),
-      ]);
-    } catch {
-      // Another request already claimed one of these orders.
-      continue;
-    }
-
-    let txHash: Hex;
-    try {
-      const account = getRelayer(env);
-      const wallet = createWalletClient({
-        account,
-        chain: mainnet,
-        transport: http(rpcUrl(env)),
-      });
-      txHash = await wallet.writeContract({
-        address: config.address as Address,
-        abi: ORDERBOOK_ESCROW_ABI,
-        functionName: "settle",
-        args: [
-          settlementId,
-          buy.order_key as Hex,
-          sell.order_key as Hex,
-          baseAmount,
-          grossQuoteAmount,
-        ],
-      });
-    } catch {
-      // A failed RPC call can be ambiguous about whether a transaction was
-      // broadcast. Keep the orders claimed instead of reopening funds for a
-      // second match; recovery can inspect the chain later.
-      await env.DB.batch([
-        env.DB.prepare("UPDATE evm_settlements SET status = 'needs_review', updated_at = ? WHERE id = ? AND status = 'preparing'")
-          .bind(Date.now(), settlementId),
-        env.DB.prepare("UPDATE evm_order_claims SET status = 'submitted' WHERE settlement_id = ? AND status = 'pending'")
-          .bind(settlementId),
-      ]);
-      console.error("Cloud order settlement submission needs review");
-      break;
-    }
-
-    try {
-      await env.DB.batch([
-        env.DB.prepare("UPDATE evm_settlements SET status = 'submitted', tx_hash = ?, updated_at = ? WHERE id = ? AND status = 'preparing'")
-          .bind(txHash, Date.now(), settlementId),
-        env.DB.prepare("UPDATE evm_order_claims SET status = 'submitted' WHERE settlement_id = ? AND status = 'pending'")
-          .bind(settlementId),
-      ]);
-      if (ctx) ctx.waitUntil(finalizeSettlement(env, settlementId).catch(() => {}));
-    } catch {
-      // The chain transaction is already broadcast. Retry persisting its hash;
-      // never reopen these orders because that could create a duplicate fill.
-      try {
-        await env.DB.batch([
-          env.DB.prepare("UPDATE evm_settlements SET status = 'submitted', tx_hash = ?, updated_at = ? WHERE id = ? AND status = 'preparing'")
-            .bind(txHash, Date.now(), settlementId),
-          env.DB.prepare("UPDATE evm_order_claims SET status = 'submitted' WHERE settlement_id = ? AND status = 'pending'")
-            .bind(settlementId),
-        ]);
-        if (ctx) ctx.waitUntil(finalizeSettlement(env, settlementId).catch(() => {}));
-      } catch {
-        await env.DB.prepare("UPDATE evm_settlements SET status = 'needs_review', tx_hash = ?, updated_at = ? WHERE id = ? AND status = 'preparing'")
-          .bind(txHash, Date.now(), settlementId).run().catch(() => {});
-        await env.DB.prepare("UPDATE evm_order_claims SET status = 'submitted' WHERE settlement_id = ? AND status = 'pending'")
-          .bind(settlementId).run().catch(() => {});
-      }
-      console.error("Cloud order settlement status update needs review");
-      break;
-    }
-  }
-}
+// R30-T5: the latent uncapped Cloudflare matcher that lived here is DELETED.
+// It had no pilot caps/allowlist/kill-switch and was reachable only behind
+// getOrderbookConfig()'s hard-unavailable return; keeping settlement code
+// that a future config flip could activate uncapped is the risk. Order
+// creation remains unavailable (config.available is always false), and even
+// if admission were ever re-enabled, no matching/settlement path exists in
+// this Worker until one is ported with the API pilot envelope and audited.
+// finalizeSettlement/recoverSettlements below are read-only reconciliation
+// of already-submitted settlements and are retained.
 
 async function recoverSettlements(env: OrderbookEnv, walletAddress?: string, ctx?: ExecutionContext) {
   const result = await env.DB.prepare(`
@@ -774,7 +644,7 @@ async function recoverSettlements(env: OrderbookEnv, walletAddress?: string, ctx
   }
 }
 
-async function createOrder(request: Request, env: OrderbookEnv, ctx?: ExecutionContext): Promise<Response> {
+async function createOrder(request: Request, env: OrderbookEnv, _ctx?: ExecutionContext): Promise<Response> {
   const config = await getOrderbookConfig(env);
   if (!config.available) return json({ error: "Cloudflare Ethereum trading is not enabled" }, 503);
   let body: Record<string, unknown>;
@@ -823,7 +693,7 @@ async function createOrder(request: Request, env: OrderbookEnv, ctx?: ExecutionC
     ).run();
     if (insert.meta.changes !== 1) return json({ error: "Order was not stored" }, 503);
 
-    await matchOrder(env, id, ctx);
+    // No matcher in this Worker (R30-T5): a stored order can never settle here.
     const saved = await getOrderById(env, id);
     return json(saved ? serializeOrder(saved) : { id, status: "open" }, 201);
   } catch (error) {
