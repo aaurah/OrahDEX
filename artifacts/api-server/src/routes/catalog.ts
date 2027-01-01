@@ -117,7 +117,8 @@ router.get("/catalog/pairs", async (req, res) => {
        FROM pair_matrix_v2 ${where} ORDER BY base, quote, base_asset_id, quote_asset_id LIMIT ${limit} OFFSET ${offset}`, args);
     const rows = r.rows.map((row: Record<string, unknown>) => {
       const b = String(row.base), q = String(row.quote);
-      const baseRef = usdOf(b), quoteRef = usdOf(q);
+      const identityBound = Boolean(row.base_asset_id && row.quote_asset_id);
+      const baseRef = identityBound ? usdOf(b) : null, quoteRef = identityBound ? usdOf(q) : null;
       // Quote network is carried inside the exact quote assetId
       // (source:network:ticker[:contract]); null when the quote leg was
       // ambiguous at sync time and stored without an identity.
@@ -144,6 +145,7 @@ router.get("/catalog/pairs", async (req, res) => {
           observed: baseRef.observed && quoteRef.observed,
           symbolKeyed: true, settlementEvidence: false,
         } : null,
+        priceSuppressedReason: identityBound ? null : "quote_identity_ambiguous_symbol_price_suppressed",
         priceChangePercent24h: null, volume: null,
       };
     });

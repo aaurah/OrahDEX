@@ -49,8 +49,18 @@ async function ensureTables(): Promise<void> {
     classification TEXT NOT NULL DEFAULT 'generated_candidate',
     executable BOOLEAN NOT NULL DEFAULT false,
     identity_verified BOOLEAN NOT NULL DEFAULT false,
-    settlement_verified BOOLEAN NOT NULL DEFAULT false,
-    PRIMARY KEY (base_asset_id, quote))`);
+    settlement_verified BOOLEAN NOT NULL DEFAULT false)`);
+  // Identity PK: distinct quote_asset_id values sharing one quote symbol
+  // must coexist; old symbol-only key collapsed them
+  // via ON CONFLICT DO NOTHING. COALESCE keeps ambiguous NULL-quote rows
+  // unique per symbol without guessing an identity.
+  await pool.query(`DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname='pair_matrix_v2_pkey'
+               AND conrelid='pair_matrix_v2'::regclass) THEN
+      ALTER TABLE pair_matrix_v2 DROP CONSTRAINT pair_matrix_v2_pkey;
+    END IF; END $$`);
+  await pool.query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_pair_matrix_v2_identity
+    ON pair_matrix_v2 (base_asset_id, quote, COALESCE(quote_asset_id, ''))`);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_pair_matrix_v2_quote ON pair_matrix_v2 (quote)`);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_pair_matrix_v2_base ON pair_matrix_v2 (base)`);
 }

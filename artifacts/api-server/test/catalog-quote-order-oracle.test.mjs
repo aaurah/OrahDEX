@@ -143,3 +143,13 @@ test("headersOnly guard: query proof rejected, header proof accepted, legacy def
     true,
   );
 });
+
+test("pair identity PK + pricing suppress ambiguous quote identity", () => {
+  const sync = read("../src/lib/catalogSync.ts");
+  assert.doesNotMatch(sync, /PRIMARY KEY \(base_asset_id, quote\)/);
+  assert.match(sync, /uq_pair_matrix_v2_identity/);
+  assert.match(sync, /COALESCE\(quote_asset_id, ''\)/);
+  const catalog = read("../src/routes/catalog.ts");
+  assert.match(catalog, /identityBound \? usdOf\(b\) : null/);
+  assert.match(catalog, /quote_identity_ambiguous_symbol_price_suppressed/);
+});
