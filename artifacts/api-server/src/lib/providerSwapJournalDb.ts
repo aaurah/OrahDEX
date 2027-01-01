@@ -6,7 +6,7 @@
  * API keys are referenced by name only; values are read inside each venue
  * client module, never here.
  */
-import { db } from "@workspace/db";
+import { db, pool } from "@workspace/db";
 import { providerSwapIntentsTable } from "@workspace/db/schema";
 import { eq, sql } from "drizzle-orm";
 import {
@@ -15,6 +15,8 @@ import {
   type ProviderSwapJournalRow,
 } from "./providerSwapJournal.mjs";
 import { createSsExchangePair, getSsExchange, quoteFromSSPair } from "./simpleswap.js";
+import { providerSwapJournalSchemaDiagnostic } from "./providerSwapPreflight.mjs";
+import { providerSwapExecutionDecision } from "./spotTradingFlags.mjs";
 import { simpleSwapTicker, venueTicker, venueNetwork, providerAssetIdentity } from "./providerSwapExecution.mjs";
 import { createCNExchange, getCNExchange, quoteFromCN } from "./changenow.js";
 import { createChangellyExchange, getChangellyExchange, quoteFromChangelly } from "./changelly.js";
@@ -242,4 +244,51 @@ export async function providerSwapUsdValuation(value: {
     return { assetIdentity: value.assetFrom, priceId: identity.priceId,
       priceUsd, observedAt, source: `coingecko:${identity.priceId}`, nominal: false };
   } catch { return null; }
+}
+
+/**
+ * H2: fresh read-only journal-schema evidence from the live DB (current
+ * schema, typed columns incl. numeric precision/scale, unique index).
+ * Any DB error reports unavailable — never a false ready. No DDL.
+ */
+export async function fetchProviderSwapJournalSchema() {
+  try {
+    const { rows } = await pool.query<{
+      column_name: string; data_type: string;
+      numeric_precision: number | null; numeric_scale: number | null;
+    }>(
+      "SELECT column_name, data_type, numeric_precision, numeric_scale " +
+      "FROM information_schema.columns " +
+      "WHERE table_schema = current_schema() AND table_name = 'provider_swap_intents'",
+    );
+    const { rows: indexes } = await pool.query<{ indexname: string; indexdef: string }>(
+      "SELECT indexname, indexdef FROM pg_indexes " +
+      "WHERE schemaname = current_schema() AND tablename = 'provider_swap_intents'",
+    );
+    return providerSwapJournalSchemaDiagnostic(rows, indexes);
+  } catch {
+    return {
+      table: "provider_swap_intents", status: "unavailable",
+      tablePresent: false, expectedColumns: [], settlementColumns: [],
+      missingColumns: [], missingSettlementColumns: [], typeMismatches: [],
+      typesVerified: false, settlementSchemaReady: false,
+      indexVerified: false, schemaReady: false, readOnly: true,
+      note: "Diagnostic unavailable — schema state unknown, not ready.",
+    };
+  }
+}
+
+/**
+ * H2 execution decision with live schema evidence. The DB is consulted
+ * only when env/kill/preflight already pass (decision blocked solely on
+ * schema), so the pinned-off path stays DB-free; every other state
+ * returns the env decision unchanged and closed.
+ */
+export async function providerSwapExecutionDecisionWithSchema(
+  env: Record<string, string | undefined> = process.env,
+) {
+  const envDecision = providerSwapExecutionDecision(env);
+  if (envDecision.code !== "PROVIDER_SWAP_SCHEMA_UNVERIFIED") return envDecision;
+  const schema = await fetchProviderSwapJournalSchema();
+  return providerSwapExecutionDecision(env, schema);
 }

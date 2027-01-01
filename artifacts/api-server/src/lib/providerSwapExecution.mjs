@@ -585,7 +585,15 @@ export async function createProviderSwap({ gate, gateProvider, store, provider, 
   }
   // KS-03: fresh halt decision immediately before irreversible provider
   // submission, after journal reservation. No provider call when halted.
-  const freshGate = typeof gateProvider === "function" ? gateProvider() : gate;
+  // H2: gateProvider may be async (fresh env + live schema evidence);
+  // awaiting a sync decision is a no-op. A throwing provider fails closed.
+  let freshGate;
+  try {
+    freshGate = typeof gateProvider === "function" ? await gateProvider() : gate;
+  } catch {
+    freshGate = { allowed: false, code: "PROVIDER_SWAP_SCHEMA_UNVERIFIED",
+      error: "Provider swap gate could not be re-verified; no exchange was created." };
+  }
   if (!freshGate?.allowed) {
     const patch = { state: "failed_definite", providerError: "Halted before provider submission; no exchange was created." };
     await store.update(key, patch).catch(() => {});

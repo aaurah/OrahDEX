@@ -132,6 +132,7 @@ import universalLiquidityRouter from "./universalLiquidity.js";
 import pairRoutesRouter from "./pairRoutes.js";
 import { walletPingHandler } from "./walletPing.js";
 import { spotReadinessGate } from "../lib/spotTradingFlags.mjs";
+import { providerSwapExecutionDecisionWithSchema } from "../lib/providerSwapJournalDb.js";
 import { unverifiedMoneyPathGate } from "../lib/unverifiedMoneyPaths.mjs";
 import { nftRemovedGate } from "../lib/nftRemovedGate.mjs";
 
@@ -151,7 +152,11 @@ router.use(nftRemovedGate());
 // blocked request cannot consume a signature nonce or touch the ledger.
 // Exit paths (order cancel, withdrawal cancel/refund) and reads are not
 // gated. See docs/spot-trading-rollout-runbook.md.
-router.use(spotReadinessGate());
+// H2: provider execution additionally requires live journal-schema
+// evidence (incl. migration 0013); fetched only if env otherwise passes.
+router.use(spotReadinessGate(() => process.env, {
+  providerSwapSchemaDecision: () => providerSwapExecutionDecisionWithSchema(process.env),
+}));
 router.use(externalDepthRouter);
 router.use(leEstimateShimRouter);;
 router.use(tradingReadinessRouter);
