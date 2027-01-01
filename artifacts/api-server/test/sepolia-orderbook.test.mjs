@@ -4,7 +4,7 @@ import test from "node:test";
 import { toFunctionSelector } from "viem";
 import vm from "node:vm";
 import ts from "typescript";
-import { spotGateDecision, spotPilotDecision, evaluatePricedPair, evaluateOrderLimits } from "../src/lib/spotTradingFlags.mjs";
+import { spotGateDecision, spotPilotDecision, evaluatePricedPair, evaluateOrderLimits, parseSpotLimitConfig } from "../src/lib/spotTradingFlags.mjs";
 
 const source = await readFile(new URL("../src/routes/orders.ts", import.meta.url), "utf8");
 const routeStart = source.indexOf('router.post("/orders/recover-evm"');
@@ -30,7 +30,8 @@ const recoveredOrder = {
   quoteToken: `0x${"5".repeat(40)}`,
   originalBaseAmountRaw: "1000000000000000000",
   remainingBaseAmountRaw: "1000000000000000000",
-  limitPriceX18: "2000000000000000000",
+  // R30 T1 pilot scale: 1 A8 at 0.000001 ETH fits the 0.01 cap.
+  limitPriceX18: "1000000000000",
   expiresAt: Math.floor(Date.now() / 1000) + 3600,
 };
 
@@ -140,7 +141,7 @@ function createScannerHarness({ failAtRequest, logChunks = new Map() } = {}) {
       if (moduleName === "viem/accounts") return { privateKeyToAccount: () => ({}) };
       if (moduleName === "./tokenRegistry.js") return { getTokenInfo: () => null, isNativeAsset: () => false };
       if (moduleName === "./boundedMap.js") return { BoundedMap: TestBoundedMap };
-      if (moduleName === "./spotTradingFlags.mjs") return { spotPilotDecision };
+      if (moduleName === "./spotTradingFlags.mjs") return { spotPilotDecision, evaluateOrderLimits, planExecutionCappedFill: () => ({ allowed: false }), parseSpotLimitConfig };
       if (moduleName === "./evmSettlementSubmission.js") {
         return { serializedSettlementSubmission: (submit) => submit(),
           assertRelayerNonceClear: async () => {}, recordSignedSettlement: async () => {},
@@ -200,7 +201,7 @@ function createDatabase(shared) {
               .filter((order) => ["open", "recovery_quarantined"].includes(order.status) && order.id.startsWith("evm-recovered:"))
               .map(({ id }) => ({ id }));
           }
-          if (query.market) return shared.market === null ? [] : [shared.market ?? { symbol: "ETH/USDT", baseAsset: "ETH", quoteAsset: "USDT", status: "active", enabled: true, type: "spot", lastPrice: "2" }];
+          if (query.market) return shared.market === null ? [] : [shared.market ?? { symbol: "A8/ETH", baseAsset: "A8", quoteAsset: "ETH", status: "active", enabled: true, type: "spot", lastPrice: "0.000001" }];
           const row = [...shared.orders.values()].find((order) => order.fundingRef === query.fundingRef);
           return row ? [{
             id: row.id,
@@ -323,6 +324,8 @@ function createRouteProcess(shared) {
     marketsTable: { symbol: "symbol" },
     process: { env: shared.env ?? {} },
     spotGateDecision, spotPilotDecision, evaluatePricedPair, evaluateOrderLimits,
+    // R30 T1: independent relayer, disjoint from the trader wallet.
+    pilotOptions: () => ({ relayerAddresses: ["0x" + "9".repeat(40)] }),
     supportsEthereumOrderbookPair: () => shared.pairEnabled !== false,
     isActiveEthereumOrderbookPair: async () => shared.pairEnabled !== false,
     getEvmOrderbookEscrowConfig: async () => ({ available: shared.escrowEnabled !== false }),
@@ -350,7 +353,7 @@ function createRouteProcess(shared) {
         orphanedOrderKeys: knownOrderKeys.filter((orderKey) => shared.orphanedOrderKeys?.includes(orderKey)),
       };
     },
-    ethereumSymbolForAddress: (address) => address === recoveredOrder.baseToken ? "ETH" : "USDT",
+    ethereumSymbolForAddress: (address) => address === recoveredOrder.baseToken ? "A8" : "ETH",
     formatUnits: (value) => String(Number(value) / 1e18),
     mulDiv: (left, right, divisor) => left * right / divisor,
     Date,
@@ -645,11 +648,11 @@ test("discovery quarantines even under kill switch; activation is independently 
 
 test("activation requires existing quarantine, exact lock, proof, active priced pair and cap", async () => {
   const request = { activateOrderKey: orderKey, lockTxHash };
-  const pilotEnv = { TRADING_ENABLED: "true", TRADING_KILL_SWITCH: "false", EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED: "true", SPOT_MAX_ORDER_NOTIONAL: "1000000", SPOT_MAX_WALLET_AGGREGATE_NOTIONAL: "100000000", SPOT_MAX_SYSTEM_AGGREGATE_NOTIONAL: "1000000000", SPOT_TRADING_PAIR_ALLOWLIST: "ETH/USDT", SPOT_TRADING_USER_ALLOWLIST: walletAddress };
+  const pilotEnv = { TRADING_ENABLED: "true", TRADING_KILL_SWITCH: "false", EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED: "true", SPOT_MAX_ORDER_NOTIONAL: "0.01", SPOT_MAX_WALLET_AGGREGATE_NOTIONAL: "0.05", SPOT_MAX_SYSTEM_AGGREGATE_NOTIONAL: "0.05", SPOT_TRADING_PAIR_ALLOWLIST: "A8/ETH", SPOT_TRADING_USER_ALLOWLIST: walletAddress };
   for (const change of [
     { env: {} },
-    { env: { ...pilotEnv, SPOT_MAX_ORDER_NOTIONAL: "1" } },
-    { env: { ...pilotEnv, SPOT_TRADING_USER_ALLOWLIST: "other" } },
+    { env: { ...pilotEnv, SPOT_MAX_ORDER_NOTIONAL: "0.0000001" } },
+    { env: { ...pilotEnv, SPOT_TRADING_USER_ALLOWLIST: "0x" + "8".repeat(40) } },
     { env: pilotEnv, market: null },
     { env: pilotEnv, pairEnabled: false },
     { env: pilotEnv, rejectProof: true },

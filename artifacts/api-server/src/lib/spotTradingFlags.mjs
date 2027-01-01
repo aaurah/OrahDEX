@@ -118,8 +118,13 @@ export function spotGateDecision(capability, env = {}) {
   return { allowed: true, capability, flagEnabled, killSwitch, code: null, error: null };
 }
 
-/** Operator-visible status. Counts only for allowlists; never echoes wallets. */
-export function spotReadinessStatus(env = {}) {
+/**
+ * Operator-visible status. Counts only for allowlists; never echoes wallets.
+ * `options.relayerAddresses` (derived public addresses, never keys) is
+ * required for the relayer broadcast flag to ever read allowed: an
+ * unknown relayer fails closed (R30 T1).
+ */
+export function spotReadinessStatus(env = {}, options = {}) {
   const caps = {};
   for (const capability of Object.keys(SPOT_FLAG_ENV)) {
     const d = spotGateDecision(capability, env);
@@ -174,7 +179,7 @@ export function spotReadinessStatus(env = {}) {
       },
       depositCrediting: { allowed: caps.depositCrediting.allowed },
       withdrawals: { allowed: caps.withdrawals.allowed },
-      relayer: { broadcastAllowed: spotPilotDecision(env).allowed },
+      relayer: { broadcastAllowed: spotPilotDecision(env, options).allowed },
       watchers: { creditAllowed: caps.depositCrediting.allowed },
       reconciliation: { allowed: true },
     },
@@ -483,17 +488,28 @@ export function evaluatePricedPair(market, symbol, options = {}) {
 // Per-order notional caps in quote-asset units, evaluated with exact
 // decimal arithmetic. Layers combine by minimum, so a per-pair or
 // per-user override can only tighten the global cap for that slice of
-// the rollout (an override above the global cap has no loosening effect
-// unless the global cap is raised too — deliberate).
+// the rollout.
 //
-//   SPOT_MAX_ORDER_NOTIONAL            default 1000; "0" = explicitly unlimited
-//   SPOT_PER_PAIR_MAX_ORDER_NOTIONAL   "BTC/USDT=250,ETH/USDT=100"
-//   SPOT_PER_USER_MAX_ORDER_NOTIONAL   "0xabc…=50,1Boat…=50" (case-insensitive)
-//   SPOT_TRADING_PAIR_ALLOWLIST        "BTC/USDT,ETH/USDT" (empty = all priced pairs)
-//   SPOT_TRADING_USER_ALLOWLIST        "0xabc…,…"          (empty = all users)
+//   SPOT_MAX_ORDER_NOTIONAL            per-order cap (ETH quote units)
+//   SPOT_PER_PAIR_MAX_ORDER_NOTIONAL   "A8/ETH=0.005"
+//   SPOT_PER_USER_MAX_ORDER_NOTIONAL   "0xabc…=0.005" (case-insensitive)
+//   SPOT_TRADING_PAIR_ALLOWLIST        subset of {A8/ETH}
+//   SPOT_TRADING_USER_ALLOWLIST        1–2 distinct EVM wallets
+//   SPOT_MAX_WALLET_AGGREGATE_NOTIONAL cumulative per-wallet cap
+//   SPOT_MAX_SYSTEM_AGGREGATE_NOTIONAL cumulative system cap
 //
-// Malformed limit config fails closed: a typo must never silently widen
-// or drop a cap during a limited rollout.
+// R30 T1 code-pinned pilot envelope: the maximum envelope lives in code
+// (SPOT_PILOT_ENVELOPE below), not in env. Env/config may only narrow
+// (lower caps, fewer wallets) or disable; any env value attempting to
+// widen — another pair, a cap above the ceiling, "0"/unlimited, a third
+// or non-EVM wallet, an override for a non-pilot pair/wallet, missing
+// aggregate caps — fails closed with SPOT_PILOT_ENVELOPE_EXCEEDED at
+// readiness, admission, matcher and settlement alike. It is never
+// silently clamped-and-traded. Widening requires a reviewed code change
+// to the envelope itself, not an env flip.
+//
+// Malformed limit config also fails closed: a typo must never silently
+// widen or drop a cap during a limited rollout.
 
 function parseCapValue(text) {
   const raw = parseDecimalToRaw(text);
@@ -591,6 +607,134 @@ function countDistinctEvmPilotWallets(wallets = []) {
   return new Set(evmWallets).size;
 }
 
+// ── R30 T1 code-pinned pilot envelope ───────────────────────────────────────
+// Hard ceilings. Env may only narrow or disable; see the limits comment
+// above. Caps are ETH quote units for the single A8/ETH pilot pair.
+export const SPOT_PILOT_ENVELOPE = Object.freeze({
+  pair: "A8/ETH",
+  maxOrderNotional: "0.01",
+  maxWalletAggregateNotional: "0.05",
+  maxSystemAggregateNotional: "0.05",
+  maxTraderWallets: 2,
+});
+const PILOT_MAX_ORDER_RAW = 10n ** 16n; // 0.01 × 10^18
+const PILOT_MAX_AGGREGATE_RAW = 5n * 10n ** 16n; // 0.05 × 10^18
+const EVM_ADDRESS_RE = /^0x[0-9a-f]{40}$/;
+
+function envelopeExceeded(reason) {
+  return {
+    code: "SPOT_PILOT_ENVELOPE_EXCEEDED",
+    error: `Spot pilot configuration exceeds the code-pinned pilot envelope (A8/ETH only, per-order cap at most 0.01, aggregate caps at most 0.05, at most 2 trader wallets): ${reason}. Env may only narrow or disable the pilot; widening requires a reviewed code change.`,
+  };
+}
+
+/**
+ * Classify parsed limit config against the code-pinned envelope.
+ * Returns null when the config is inside the envelope, else
+ * { code, error }. Shared by readiness, admission, matcher and
+ * settlement so every layer classifies the same config identically.
+ * `config` must come from parseSpotLimitConfig with no error.
+ */
+export function spotPilotEnvelopeViolation(config) {
+  if (!config || config.error) {
+    return envelopeExceeded("limit configuration is missing or invalid");
+  }
+  if (!config.pairAllowlist?.length) {
+    return envelopeExceeded("pair allowlist is empty (empty never means all pairs)");
+  }
+  for (const pair of config.pairAllowlist) {
+    if (pair !== SPOT_PILOT_ENVELOPE.pair) {
+      return envelopeExceeded(`pair ${pair} is outside the pilot pair`);
+    }
+  }
+  if (!config.userAllowlist?.length) {
+    return envelopeExceeded("trader allowlist is empty (empty never means all wallets)");
+  }
+  if (config.userAllowlist.length > SPOT_PILOT_ENVELOPE.maxTraderWallets) {
+    return envelopeExceeded("more than 2 trader wallets are allowlisted");
+  }
+  for (const wallet of config.userAllowlist) {
+    if (!EVM_ADDRESS_RE.test(wallet)) {
+      return envelopeExceeded("trader allowlist contains a non-EVM wallet");
+    }
+  }
+  // Per-order cap: explicit, finite, nonzero, at or under the ceiling.
+  // Unset parses to the generic default (1000) and "0" parses to
+  // unlimited — both are widen attempts against the envelope.
+  if (!config.maxOrderNotionalRaw || config.maxOrderNotionalRaw > PILOT_MAX_ORDER_RAW) {
+    return envelopeExceeded("per-order cap is unset, unlimited, or above 0.01");
+  }
+  for (const [pair, capRaw] of Object.entries(config.perPair ?? {})) {
+    if (pair !== SPOT_PILOT_ENVELOPE.pair) {
+      return envelopeExceeded(`per-pair cap override for non-pilot pair ${pair}`);
+    }
+    if (!capRaw || capRaw > PILOT_MAX_ORDER_RAW) {
+      return envelopeExceeded("per-pair cap override is unlimited or above 0.01");
+    }
+  }
+  for (const [wallet, capRaw] of Object.entries(config.perUser ?? {})) {
+    if (!config.userAllowlist.includes(wallet)) {
+      return envelopeExceeded("per-user cap override names a wallet outside the trader allowlist");
+    }
+    if (!capRaw || capRaw > PILOT_MAX_ORDER_RAW) {
+      return envelopeExceeded("per-user cap override is unlimited or above 0.01");
+    }
+  }
+  // Aggregate caps are mandatory pilot evidence, at or under 0.05.
+  if (!config.maxWalletAggregateNotionalRaw ||
+      config.maxWalletAggregateNotionalRaw > PILOT_MAX_AGGREGATE_RAW) {
+    return envelopeExceeded("per-wallet aggregate cap is missing or above 0.05");
+  }
+  if (!config.maxSystemAggregateNotionalRaw ||
+      config.maxSystemAggregateNotionalRaw > PILOT_MAX_AGGREGATE_RAW) {
+    return envelopeExceeded("system aggregate cap is missing or above 0.05");
+  }
+  return null;
+}
+
+/**
+ * R30 T1 relayer ≠ trader. `options.relayerAddresses` must carry the
+ * derived public relayer address(es) — active plus staged rotation
+ * (_NEXT) when configured — from the signing module; keys never pass
+ * through here. Unknown, empty or malformed relayer identity fails
+ * closed: disjointness that cannot be proven is not disjoint. A
+ * relayer that is also an allowlisted trader (or a party to this
+ * order/fill) fails closed at every layer.
+ */
+function relayerViolation(config, options, partyWallets = []) {
+  const raw = options?.relayerAddresses;
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return {
+      code: "SPOT_PILOT_RELAYER_UNKNOWN",
+      error: "The settlement relayer identity is unknown, so relayer/trader separation cannot be proven; the pilot is not placeable.",
+    };
+  }
+  const relayers = new Set();
+  for (const entry of raw) {
+    const address = String(entry ?? "").trim().toLowerCase();
+    if (!EVM_ADDRESS_RE.test(address)) {
+      return {
+        code: "SPOT_PILOT_RELAYER_UNKNOWN",
+        error: "The settlement relayer identity is malformed, so relayer/trader separation cannot be proven; the pilot is not placeable.",
+      };
+    }
+    relayers.add(address);
+  }
+  const traders = new Set([
+    ...(config?.userAllowlist ?? []),
+    ...partyWallets.map((wallet) => String(wallet ?? "").trim().toLowerCase()),
+  ]);
+  for (const relayer of relayers) {
+    if (traders.has(relayer)) {
+      return {
+        code: "SPOT_PILOT_RELAYER_IS_TRADER",
+        error: "The settlement relayer is also a pilot trader wallet; relayer and trader wallets must be disjoint. Rotate to an independent relayer wallet before trading.",
+      };
+    }
+  }
+  return null;
+}
+
 /** Tightest finite cap for one (pair, user); null = explicitly unlimited. */
 function effectiveCapRawFor(config, normalized, user) {
   const caps = [config.maxOrderNotionalRaw];
@@ -606,11 +750,19 @@ function effectiveCapRawFor(config, normalized, user) {
  * price, or the server market price for market orders) — never a
  * client-supplied valuation. Quantity/price are decimal strings.
  */
-export function evaluateOrderLimits({ symbol, walletAddress, quantity, price } = {}, env = {}) {
+export function evaluateOrderLimits({ symbol, walletAddress, quantity, price } = {}, env = {}, options = {}) {
   const config = parseSpotLimitConfig(env);
   if (config.error) {
     return { allowed: false, code: "SPOT_LIMIT_CONFIG_INVALID", error: `Spot limit configuration is invalid: ${config.error}` };
   }
+  // R30 T1: admission classifies the envelope and relayer separation
+  // exactly as readiness and settlement do. A widened env or a
+  // relayer-as-trader is refused here even if a caller skipped the
+  // pilot decision.
+  const envelope = spotPilotEnvelopeViolation(config);
+  if (envelope) return { allowed: false, ...envelope };
+  const relayer = relayerViolation(config, options, [walletAddress]);
+  if (relayer) return { allowed: false, ...relayer };
   const normalized = normalizePairSymbol(symbol);
   if (!normalized) return { allowed: false, code: "PAIR_NOT_PRICED", error: "Invalid pair symbol." };
   const user = String(walletAddress ?? "").trim().toLowerCase();
@@ -663,6 +815,7 @@ export function evaluateOrderLimits({ symbol, walletAddress, quantity, price } =
 export function planExecutionCappedFill(
   { symbol, parties, fillQuantity, fillPrice, systemAggregatePriorNotional } = {},
   env = {},
+  options = {},
 ) {
   const refuse = (code, error) => ({
     allowed: false,
@@ -680,6 +833,16 @@ export function planExecutionCappedFill(
       `Spot limit configuration is invalid: ${config.error}`,
     );
   }
+  // R30 T1: matcher/settlement classify the envelope and relayer
+  // separation exactly as readiness and admission do.
+  const envelope = spotPilotEnvelopeViolation(config);
+  if (envelope) return refuse(envelope.code, envelope.error);
+  const relayer = relayerViolation(
+    config,
+    options,
+    Array.isArray(parties) ? parties.map((party) => party?.walletAddress) : [],
+  );
+  if (relayer) return refuse(relayer.code, relayer.error);
   const normalized = normalizePairSymbol(symbol);
   if (!normalized) return refuse("PAIR_NOT_PRICED", "Invalid pair symbol.");
   if (config.pairAllowlist.length && !config.pairAllowlist.includes(normalized)) {
@@ -771,8 +934,15 @@ export function planExecutionCappedFill(
   };
 }
 
-/** Strict, finite, explicitly approved wallet-to-wallet pilot envelope. */
-export function spotPilotDecision(env = {}) {
+/**
+ * Strict, finite, explicitly approved wallet-to-wallet pilot envelope.
+ * R30 T1: the envelope maximum is code-pinned (spotPilotEnvelopeViolation)
+ * and the relayer must be proven disjoint from the trader allowlist via
+ * `options.relayerAddresses` (derived public addresses). A pilot that
+ * would otherwise be allowed but whose relayer is unknown or is itself
+ * a trader fails closed — readiness must never read placeable then.
+ */
+export function spotPilotDecision(env = {}, options = {}) {
   const gate = spotGateDecision("trading", env);
   if (!gate.allowed) return gate;
   if (env.TRADING_KILL_SWITCH !== "false" || env.EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED !== "true") {
@@ -782,10 +952,15 @@ export function spotPilotDecision(env = {}) {
     return { allowed: false, code: "SPOT_PILOT_LEDGER_ENABLED", error: "Ledger deposits and withdrawals must remain disabled for this wallet-only pilot." };
   }
   const config = parseSpotLimitConfig(env);
-  if (config.error || !String(env.SPOT_MAX_ORDER_NOTIONAL ?? "").trim() || !config.maxOrderNotionalRaw || !config.pairAllowlist?.length || !config.userAllowlist?.length ||
-      !config.maxWalletAggregateNotionalRaw || !config.maxSystemAggregateNotionalRaw) {
+  if (config.error) {
     return { allowed: false, code: "SPOT_PILOT_LIMITS_REQUIRED", error: "Explicit finite nonzero per-order, per-wallet aggregate and system aggregate notional caps and nonempty wallet/pair allowlists are required." };
   }
+  // Missing/empty/unlimited limits are envelope violations, classified
+  // identically here, at admission and in the matcher (R30 T1).
+  const envelope = spotPilotEnvelopeViolation(config);
+  if (envelope) return { allowed: false, ...envelope };
+  const relayer = relayerViolation(config, options);
+  if (relayer) return { allowed: false, ...relayer };
   const counterpartyWarning = countDistinctEvmPilotWallets(config.userAllowlist) < 2
     ? {
         code: "SPOT_PILOT_COUNTERPARTIES_REQUIRED",
@@ -800,8 +975,8 @@ export function spotPilotDecision(env = {}) {
  * evaluate order size: readiness has no trustworthy quantity/server-price
  * pair, so preflight and order entry remain authoritative for caps.
  */
-export function pilotReadinessEligibility({ symbol, walletAddress } = {}, env = {}) {
-  const pilot = spotPilotDecision(env);
+export function pilotReadinessEligibility({ symbol, walletAddress } = {}, env = {}, options = {}) {
+  const pilot = spotPilotDecision(env, options);
   const suppliedWallet = String(walletAddress ?? "").trim().toLowerCase();
   if (!pilot.allowed) {
     return {

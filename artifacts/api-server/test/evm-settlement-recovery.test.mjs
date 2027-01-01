@@ -181,13 +181,15 @@ function harness() {
   const queue = evaluate(queueSource, settlementLockDependencies());
   const settle = evaluate(settleSource, {}, {
     spotPilotDecision, evaluateOrderLimits, planExecutionCappedFill,
-    process: { env: { TRADING_ENABLED: "true", get TRADING_KILL_SWITCH() { return setup.killSwitch ? "true" : "false"; }, EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED: "true", SPOT_MAX_ORDER_NOTIONAL: "50", SPOT_MAX_WALLET_AGGREGATE_NOTIONAL: "5000", SPOT_MAX_SYSTEM_AGGREGATE_NOTIONAL: "50000", SPOT_TRADING_PAIR_ALLOWLIST: "A8/ETH", SPOT_TRADING_USER_ALLOWLIST: buyer + "," + seller } },
+    process: { env: { TRADING_ENABLED: "true", get TRADING_KILL_SWITCH() { return setup.killSwitch ? "true" : "false"; }, EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED: "true", SPOT_MAX_ORDER_NOTIONAL: "0.01", SPOT_MAX_WALLET_AGGREGATE_NOTIONAL: "0.05", SPOT_MAX_SYSTEM_AGGREGATE_NOTIONAL: "0.05", SPOT_TRADING_PAIR_ALLOWLIST: "A8/ETH", SPOT_TRADING_USER_ALLOWLIST: buyer + "," + seller } },
     getEvmOrderbookEscrowConfig: async () => ({ available: true, address: escrow }),
     publicClient: () => client, ORDERBOOK_ESCROW_ABI: abi,
     getConfirmedEvmOrderSettlement: async () => ({ txHash, feeAmount: "0.00000098196" }),
     assetDetails: (symbol) => ({ decimals: 18, address: symbol === "ETH" ? address("0") : token }),
     toUnits: (value, decimals) => viem.parseUnits(String(value), decimals),
     getRelayerAccount: () => ({ address: address("5") }),
+    // R30 T1: independent relayer, disjoint from buyer/seller traders.
+    getOrderbookRelayerAddresses: () => [address("5")],
     getEthRpcUrl: () => "https://stub.invalid", http: () => ({}), mainnet: {},
     keccak256: viem.keccak256, encodeFunctionData: viem.encodeFunctionData,
     encodeAbiParameters: viem.encodeAbiParameters, formatUnits: viem.formatUnits,

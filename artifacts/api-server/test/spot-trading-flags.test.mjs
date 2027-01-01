@@ -20,6 +20,19 @@ const ALL_ON = {
   WITHDRAWALS_ENABLED: "true",
 };
 
+// R30 T1 code-pinned pilot envelope fixture: A8/ETH, 0.01/0.05 caps,
+// two trader wallets, independent relayer.
+const PILOT_WALLET = "0x" + "1".repeat(40);
+const PILOT_WALLET_2 = "0x" + "2".repeat(40);
+const PILOT_ENV = {
+  SPOT_MAX_ORDER_NOTIONAL: "0.01",
+  SPOT_MAX_WALLET_AGGREGATE_NOTIONAL: "0.05",
+  SPOT_MAX_SYSTEM_AGGREGATE_NOTIONAL: "0.05",
+  SPOT_TRADING_PAIR_ALLOWLIST: "A8/ETH",
+  SPOT_TRADING_USER_ALLOWLIST: `${PILOT_WALLET},${PILOT_WALLET_2}`,
+};
+const PILOT_OPTIONS = { relayerAddresses: ["0x" + "9".repeat(40)] };
+
 function runGate(env, method, path, body) {
   const gate = spotReadinessGate(() => env);
   const res = {
@@ -196,45 +209,56 @@ test("wallet-escrow bridge pair is A8/ETH only and requires explicit opt-in", ()
   }
 });
 
-test("order limits: default cap, per-pair and per-user tightening, exact decimals", () => {
-  const order = { symbol: "BTC/USDT", walletAddress: "0xAbC", quantity: "0.01", price: "65000" };
-  // Notional 650 fits the default 1000 cap.
-  assert.equal(evaluateOrderLimits(order, {}).allowed, true);
-  assert.equal(evaluateOrderLimits(order, {}).notional, "650");
-  // Over the default cap.
-  const big = evaluateOrderLimits({ ...order, quantity: "0.02" }, {});
+test("order limits: code-pinned cap, per-pair and per-user tightening, exact decimals", () => {
+  const order = { symbol: "A8/ETH", walletAddress: PILOT_WALLET, quantity: "650", price: "0.00001" };
+  // Notional 0.0065 fits the code-pinned 0.01 ceiling.
+  assert.equal(evaluateOrderLimits(order, PILOT_ENV, PILOT_OPTIONS).allowed, true);
+  assert.equal(evaluateOrderLimits(order, PILOT_ENV, PILOT_OPTIONS).notional, "0.0065");
+  // Over the ceiling cap.
+  const big = evaluateOrderLimits({ ...order, quantity: "2000" }, PILOT_ENV, PILOT_OPTIONS);
   assert.equal(big.allowed, false);
   assert.equal(big.code, "SPOT_ORDER_LIMIT_EXCEEDED");
-  // Per-pair override tightens.
-  const pairCapped = evaluateOrderLimits(order, { SPOT_PER_PAIR_MAX_ORDER_NOTIONAL: "BTC/USDT=100" });
+  // Per-pair override tightens below the ceiling.
+  const pairCapped = evaluateOrderLimits(order, { ...PILOT_ENV, SPOT_PER_PAIR_MAX_ORDER_NOTIONAL: "A8/ETH=0.001" }, PILOT_OPTIONS);
   assert.equal(pairCapped.allowed, false);
-  assert.equal(pairCapped.limit, "100");
+  assert.equal(pairCapped.limit, "0.001");
   // Per-user override is case-insensitive on the wallet.
-  const userCapped = evaluateOrderLimits(order, { SPOT_PER_USER_MAX_ORDER_NOTIONAL: "0xabc=10" });
+  const userCapped = evaluateOrderLimits(order, { ...PILOT_ENV, SPOT_PER_USER_MAX_ORDER_NOTIONAL: `${PILOT_WALLET.toUpperCase().replace("0X", "0x")}=0.001` }, PILOT_OPTIONS);
   assert.equal(userCapped.allowed, false);
-  assert.equal(userCapped.limit, "10");
-  // An override above the global cap cannot loosen it.
-  const notLoosened = evaluateOrderLimits(
-    { ...order, quantity: "0.02" },
-    { SPOT_PER_PAIR_MAX_ORDER_NOTIONAL: "BTC/USDT=999999" },
+  assert.equal(userCapped.limit, "0.001");
+  // An override above the ceiling is a widen attempt: fail closed,
+  // never clamped-and-traded.
+  const widened = evaluateOrderLimits(
+    order,
+    { ...PILOT_ENV, SPOT_PER_PAIR_MAX_ORDER_NOTIONAL: "A8/ETH=999999" },
+    PILOT_OPTIONS,
   );
-  assert.equal(notLoosened.allowed, false);
-  assert.equal(notLoosened.limit, "1000");
-  // Explicit unlimited global cap.
-  assert.equal(evaluateOrderLimits({ ...order, quantity: "100" }, { SPOT_MAX_ORDER_NOTIONAL: "0" }).allowed, true);
+  assert.equal(widened.allowed, false);
+  assert.equal(widened.code, "SPOT_PILOT_ENVELOPE_EXCEEDED");
+  // Explicit unlimited global cap is likewise a widen attempt.
+  const unlimited = evaluateOrderLimits(order, { ...PILOT_ENV, SPOT_MAX_ORDER_NOTIONAL: "0" }, PILOT_OPTIONS);
+  assert.equal(unlimited.allowed, false);
+  assert.equal(unlimited.code, "SPOT_PILOT_ENVELOPE_EXCEEDED");
   // Exact boundary: notional == cap is allowed, one tick over is not.
-  assert.equal(evaluateOrderLimits({ ...order, quantity: "1", price: "1000" }, {}).allowed, true);
-  assert.equal(evaluateOrderLimits({ ...order, quantity: "1", price: "1000.00000001" }, {}).allowed, false);
+  assert.equal(evaluateOrderLimits({ ...order, quantity: "1000", price: "0.00001" }, PILOT_ENV, PILOT_OPTIONS).allowed, true);
+  assert.equal(evaluateOrderLimits({ ...order, quantity: "1000", price: "0.0000100001" }, PILOT_ENV, PILOT_OPTIONS).allowed, false);
 });
 
-test("rollout allowlists restrict pairs and users when configured", () => {
-  const order = { symbol: "BTC/USDT", walletAddress: "0xAbC", quantity: "0.001", price: "65000" };
-  assert.equal(evaluateOrderLimits(order, { SPOT_TRADING_PAIR_ALLOWLIST: "ETH/USDT" }).code, "PAIR_NOT_IN_ROLLOUT");
-  assert.equal(evaluateOrderLimits(order, { SPOT_TRADING_PAIR_ALLOWLIST: "btc-usdt,ETH/USDT" }).allowed, true);
-  assert.equal(evaluateOrderLimits(order, { SPOT_TRADING_USER_ALLOWLIST: "0xdef" }).code, "USER_NOT_IN_ROLLOUT");
-  assert.equal(evaluateOrderLimits(order, { SPOT_TRADING_USER_ALLOWLIST: "0xABC" }).allowed, true);
-  // Empty allowlists = everyone (caps still apply).
-  assert.equal(evaluateOrderLimits(order, { SPOT_TRADING_PAIR_ALLOWLIST: "", SPOT_TRADING_USER_ALLOWLIST: "" }).allowed, true);
+test("rollout allowlists restrict pairs and users; empty never means everyone", () => {
+  const order = { symbol: "A8/ETH", walletAddress: PILOT_WALLET, quantity: "100", price: "0.00001" };
+  // A non-pilot pair in env is an envelope widen attempt.
+  assert.equal(evaluateOrderLimits(order, { ...PILOT_ENV, SPOT_TRADING_PAIR_ALLOWLIST: "ETH/USDT" }, PILOT_OPTIONS).code, "SPOT_PILOT_ENVELOPE_EXCEEDED");
+  // Case/hyphen variants of the pilot pair normalise inside the envelope.
+  assert.equal(evaluateOrderLimits(order, { ...PILOT_ENV, SPOT_TRADING_PAIR_ALLOWLIST: "a8-eth" }, PILOT_OPTIONS).allowed, true);
+  // A different (valid, single) trader allowlist excludes this wallet.
+  assert.equal(evaluateOrderLimits(order, { ...PILOT_ENV, SPOT_TRADING_USER_ALLOWLIST: "0x" + "3".repeat(40) }, PILOT_OPTIONS).code, "USER_NOT_IN_ROLLOUT");
+  assert.equal(evaluateOrderLimits({ ...order, symbol: "BTC/ETH" }, PILOT_ENV, PILOT_OPTIONS).code, "PAIR_NOT_IN_ROLLOUT");
+  // Empty allowlists fail closed (R30 T1), never everyone.
+  for (const patch of [{ SPOT_TRADING_PAIR_ALLOWLIST: "" }, { SPOT_TRADING_USER_ALLOWLIST: "" }]) {
+    const d = evaluateOrderLimits(order, { ...PILOT_ENV, ...patch }, PILOT_OPTIONS);
+    assert.equal(d.allowed, false);
+    assert.equal(d.code, "SPOT_PILOT_ENVELOPE_EXCEEDED");
+  }
 });
 
 test("malformed limit config fails closed instead of dropping caps", () => {
@@ -299,7 +323,7 @@ test("handlers re-check flags and CR-1 hard disables are untouched", async () =>
   assert.match(deposit, /spotGateDecision\("depositCrediting", process\.env\)/);
   // Removed deposit endpoints stay 410 even when the flag is on.
   assert.match(deposit, /EXCHANGE_DEPOSITS_DISABLED/);
-  assert.match(readiness, /spotReadinessStatus\(process\.env\)/);
+  assert.match(readiness, /spotReadinessStatus\(process\.env, pilotOptions\)/);
   // CR-1: futures/staking/LP/P2P remain handler hard-disabled.
   for (const file of ["futures.ts", "staking.ts", "lpStaking.ts", "p2pIntents.ts"]) {
     const source = await read(`../src/routes/${file}`);
@@ -377,14 +401,14 @@ test("R20-1 pilot readiness eligibility is pair- and wallet-bound without echoin
     SPOT_TRADING_PAIR_ALLOWLIST: "A8/ETH",
     SPOT_TRADING_USER_ALLOWLIST: `${owner},${counterparty}`,
   };
-  assert.deepEqual(pilotReadinessEligibility({ symbol: "A8/ETH", walletAddress: owner.toUpperCase().replace("0X", "0x") }, env), {
+  assert.deepEqual(pilotReadinessEligibility({ symbol: "A8/ETH", walletAddress: owner.toUpperCase().replace("0X", "0x") }, env, PILOT_OPTIONS), {
     pilotAllowed: true, pairAllowed: true, walletAllowed: true, code: null, error: null,
     counterpartyWarning: null,
   });
-  assert.equal(pilotReadinessEligibility({ symbol: "A8/ETH" }, env).code, "PILOT_WALLET_REQUIRED");
-  assert.equal(pilotReadinessEligibility({ symbol: "A8/ETH" }, env).walletAllowed, null);
-  assert.equal(pilotReadinessEligibility({ symbol: "BTC/ETH", walletAddress: owner }, env).code, "PAIR_NOT_IN_ROLLOUT");
-  assert.equal(pilotReadinessEligibility({ symbol: "A8/ETH", walletAddress: "0x" + "3".repeat(40) }, env).code, "USER_NOT_IN_ROLLOUT");
+  assert.equal(pilotReadinessEligibility({ symbol: "A8/ETH" }, env, PILOT_OPTIONS).code, "PILOT_WALLET_REQUIRED");
+  assert.equal(pilotReadinessEligibility({ symbol: "A8/ETH" }, env, PILOT_OPTIONS).walletAllowed, null);
+  assert.equal(pilotReadinessEligibility({ symbol: "BTC/ETH", walletAddress: owner }, env, PILOT_OPTIONS).code, "PAIR_NOT_IN_ROLLOUT");
+  assert.equal(pilotReadinessEligibility({ symbol: "A8/ETH", walletAddress: "0x" + "3".repeat(40) }, env, PILOT_OPTIONS).code, "USER_NOT_IN_ROLLOUT");
   for (const patch of [
     { TRADING_KILL_SWITCH: "true" }, { TRADING_ENABLED: "false" },
     { EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED: "false" },
@@ -392,10 +416,10 @@ test("R20-1 pilot readiness eligibility is pair- and wallet-bound without echoin
     { SPOT_MAX_ORDER_NOTIONAL: "invalid" }, { SPOT_TRADING_PAIR_ALLOWLIST: "" },
     { SPOT_TRADING_USER_ALLOWLIST: "" },
   ]) {
-    const result = pilotReadinessEligibility({ symbol: "A8/ETH", walletAddress: owner }, { ...env, ...patch });
+    const result = pilotReadinessEligibility({ symbol: "A8/ETH", walletAddress: owner }, { ...env, ...patch }, PILOT_OPTIONS);
     assert.equal(result.pilotAllowed, false, JSON.stringify(patch));
     assert.equal(result.pairAllowed, false, JSON.stringify(patch));
     assert.equal(result.walletAllowed, false, JSON.stringify(patch));
   }
-  assert.equal(JSON.stringify(pilotReadinessEligibility({ symbol: "A8/ETH" }, env)).toLowerCase().includes(owner.slice(2).toLowerCase()), false);
+  assert.equal(JSON.stringify(pilotReadinessEligibility({ symbol: "A8/ETH" }, env, PILOT_OPTIONS)).toLowerCase().includes(owner.slice(2).toLowerCase()), false);
 });

@@ -68,50 +68,63 @@ test("A6/KS-01 kill switch: only exact-false releases, unset/ambiguous kill", ()
 });
 
 // ── A4: execution-time notional cap ─────────────────────────────────────────
+// R30 T1: fixtures run at the code-pinned pilot scale (A8/ETH, 0.01
+// per-order / 0.05 aggregate ceilings, two traders, independent relayer).
 
-const seller = { walletAddress: "0xseller", priorExecutedNotional: "0" };
-const buyer = { walletAddress: "0xbuyer", priorExecutedNotional: "0" };
+const sellerWallet = "0x" + "1".repeat(40);
+const buyerWallet = "0x" + "2".repeat(40);
+const PILOT_ENV = {
+  SPOT_MAX_ORDER_NOTIONAL: "0.01",
+  SPOT_MAX_WALLET_AGGREGATE_NOTIONAL: "0.05",
+  SPOT_MAX_SYSTEM_AGGREGATE_NOTIONAL: "0.05",
+  SPOT_TRADING_PAIR_ALLOWLIST: "A8/ETH",
+  SPOT_TRADING_USER_ALLOWLIST: `${sellerWallet},${buyerWallet}`,
+};
+const PILOT_OPTIONS = { relayerAddresses: ["0x" + "9".repeat(40)] };
+const seller = { walletAddress: sellerWallet, priorExecutedNotional: "0", aggregatePriorNotional: "0" };
+const buyer = { walletAddress: buyerWallet, priorExecutedNotional: "0", aggregatePriorNotional: "0" };
+const plan = (input, env = PILOT_ENV) =>
+  planExecutionCappedFill({ systemAggregatePriorNotional: "0", ...input }, env, PILOT_OPTIONS);
 
 test("A4 sell limit priced low cannot execute above cap at book price", () => {
-  // Entry valuation: 100 BTC × limit 1 = 100 (passes 1000 cap).
-  // Execution against a resting buy at 60,000 must truncate to cap.
-  const plan = planExecutionCappedFill({
-    symbol: "BTC/USDT", parties: [seller, buyer],
-    fillQuantity: "100", fillPrice: "60000",
-  }, {});
-  assert.equal(plan.allowed, true);
-  assert.equal(plan.capped, true);
-  assert.equal(plan.limit, "1000");
-  // 1000/60000 BTC, floored so ceil-rounded fill value fits the cap.
-  assert.equal(plan.maxFillQuantity, "0.016666666666666666");
-  const value = Number(plan.maxFillQuantity) * 60000;
-  assert.ok(value <= 1000, `executed value ${value} within cap`);
+  // Entry valuation at the low limit price passes; execution against a
+  // resting buy at a far higher book price must truncate to the cap.
+  const result = plan({
+    symbol: "A8/ETH", parties: [seller, buyer],
+    fillQuantity: "10000", fillPrice: "0.00001",
+  });
+  assert.equal(result.allowed, true);
+  assert.equal(result.capped, true);
+  assert.equal(result.limit, "0.01");
+  assert.equal(result.maxFillQuantity, "1000");
+  const value = Number(result.maxFillQuantity) * 0.00001;
+  assert.ok(value <= 0.01, `executed value ${value} within cap`);
 });
 
 test("A4 market order fills above last price are capped at execution", () => {
-  const plan = planExecutionCappedFill({
-    symbol: "BTC/USDT", parties: [buyer, seller],
-    fillQuantity: "1", fillPrice: "5000", // book price, not lastPrice 900
-  }, { SPOT_MAX_ORDER_NOTIONAL: "1000" });
-  assert.equal(plan.capped, true);
-  assert.equal(plan.maxFillQuantity, "0.2");
+  const result = plan({
+    symbol: "A8/ETH", parties: [buyer, seller],
+    fillQuantity: "10000", fillPrice: "0.000005", // book price, not lastPrice
+  });
+  assert.equal(result.capped, true);
+  assert.equal(result.maxFillQuantity, "2000");
 });
 
 test("A4 cap is cumulative per order across partial fills", () => {
-  const plan = planExecutionCappedFill({
-    symbol: "BTC/USDT",
-    parties: [{ walletAddress: "0xseller", priorExecutedNotional: "900" }, buyer],
-    fillQuantity: "1", fillPrice: "60000",
-  }, {});
-  assert.equal(plan.headroomNotional, "100");
-  assert.equal(plan.maxFillQuantity, "0.001666666666666666");
+  const result = plan({
+    symbol: "A8/ETH",
+    parties: [{ ...seller, priorExecutedNotional: "0.009" }, buyer],
+    fillQuantity: "10000", fillPrice: "0.00001",
+  });
+  assert.equal(result.headroomNotional, "0.001");
+  assert.equal(result.maxFillQuantity, "100");
   // Prior already at/over cap: no further execution at all.
-  for (const prior of ["1000", "1000.01", "999999"]) {
-    const blocked = planExecutionCappedFill({
-      symbol: "BTC/USDT",
-      parties: [{ walletAddress: "0xseller", priorExecutedNotional: prior }],
-      fillQuantity: "0.001", fillPrice: "60000",
-    }, {});
+  for (const prior of ["0.01", "0.0101", "999999"]) {
+    const blocked = plan({
+      symbol: "A8/ETH",
+      parties: [{ ...seller, priorExecutedNotional: prior }],
+      fillQuantity: "100", fillPrice: "0.00001",
+    });
     assert.equal(blocked.allowed, false, prior);
     assert.equal(blocked.maxFillQuantity, "0", prior);
     assert.equal(blocked.code, "SPOT_ORDER_LIMIT_EXCEEDED", prior);
@@ -119,54 +132,56 @@ test("A4 cap is cumulative per order across partial fills", () => {
 });
 
 test("A4 tighter party cap binds both sides; per-pair/per-user tighten", () => {
-  const plan = planExecutionCappedFill({
-    symbol: "BTC/USDT", parties: [seller, buyer],
-    fillQuantity: "1", fillPrice: "100",
-  }, { SPOT_PER_USER_MAX_ORDER_NOTIONAL: "0xbuyer=10" });
-  assert.equal(plan.limit, "10");
-  assert.equal(plan.maxFillQuantity, "0.1");
-  const pairPlan = planExecutionCappedFill({
-    symbol: "BTC/USDT", parties: [seller],
-    fillQuantity: "1", fillPrice: "100",
-  }, { SPOT_PER_PAIR_MAX_ORDER_NOTIONAL: "BTC/USDT=25" });
-  assert.equal(pairPlan.maxFillQuantity, "0.25");
+  const result = plan({
+    symbol: "A8/ETH", parties: [seller, buyer],
+    fillQuantity: "10000", fillPrice: "0.00001",
+  }, { ...PILOT_ENV, SPOT_PER_USER_MAX_ORDER_NOTIONAL: `${buyerWallet}=0.001` });
+  assert.equal(result.limit, "0.001");
+  assert.equal(result.maxFillQuantity, "100");
+  const pairPlan = plan({
+    symbol: "A8/ETH", parties: [seller],
+    fillQuantity: "10000", fillPrice: "0.00001",
+  }, { ...PILOT_ENV, SPOT_PER_PAIR_MAX_ORDER_NOTIONAL: "A8/ETH=0.0025" });
+  assert.equal(pairPlan.maxFillQuantity, "250");
   // Exact boundary fills in full, uncapped.
-  const exact = planExecutionCappedFill({
-    symbol: "BTC/USDT", parties: [seller],
-    fillQuantity: "0.01", fillPrice: "100000",
-  }, {});
+  const exact = plan({
+    symbol: "A8/ETH", parties: [seller],
+    fillQuantity: "1000", fillPrice: "0.00001",
+  });
   assert.equal(exact.allowed, true);
   assert.equal(exact.capped, false);
-  assert.equal(exact.maxFillQuantity, "0.01");
-  // Explicit unlimited global cap.
-  const unlimited = planExecutionCappedFill({
-    symbol: "BTC/USDT", parties: [seller],
-    fillQuantity: "100", fillPrice: "60000",
-  }, { SPOT_MAX_ORDER_NOTIONAL: "0" });
-  assert.equal(unlimited.capped, false);
-  assert.equal(unlimited.limit, "unlimited");
+  assert.equal(exact.maxFillQuantity, "1000");
+  // R30 T1: explicit unlimited is a widen attempt, refused outright.
+  const unlimited = plan({
+    symbol: "A8/ETH", parties: [seller],
+    fillQuantity: "10000", fillPrice: "0.00001",
+  }, { ...PILOT_ENV, SPOT_MAX_ORDER_NOTIONAL: "0" });
+  assert.equal(unlimited.allowed, false);
+  assert.equal(unlimited.maxFillQuantity, "0");
+  assert.equal(unlimited.code, "SPOT_PILOT_ENVELOPE_EXCEEDED");
 });
 
 test("A4 execution cap fails closed on bad config, price, prior, allowlists", () => {
   const base = {
-    symbol: "BTC/USDT", parties: [seller],
-    fillQuantity: "0.001", fillPrice: "60000",
+    symbol: "A8/ETH", parties: [seller],
+    fillQuantity: "100", fillPrice: "0.00001",
   };
   for (const [input, env, code] of [
-    [base, { SPOT_MAX_ORDER_NOTIONAL: "lots" }, "SPOT_LIMIT_CONFIG_INVALID"],
-    [{ ...base, fillPrice: "0" }, {}, "SPOT_ORDER_NOTIONAL_INVALID"],
-    [{ ...base, fillPrice: null }, {}, "SPOT_ORDER_NOTIONAL_INVALID"],
-    [{ ...base, fillQuantity: "0" }, {}, "SPOT_ORDER_NOTIONAL_INVALID"],
-    [{ ...base, parties: [{ walletAddress: "0xseller", priorExecutedNotional: "unknown" }] }, {}, "SPOT_ORDER_NOTIONAL_INVALID"],
-    [{ ...base, parties: [] }, {}, "SPOT_USER_REQUIRED"],
-    [{ ...base, parties: [{ walletAddress: "", priorExecutedNotional: "0" }] }, {}, "SPOT_USER_REQUIRED"],
-    [base, { SPOT_TRADING_PAIR_ALLOWLIST: "ETH/USDT" }, "PAIR_NOT_IN_ROLLOUT"],
-    [base, { SPOT_TRADING_USER_ALLOWLIST: "0xother" }, "USER_NOT_IN_ROLLOUT"],
+    [base, { ...PILOT_ENV, SPOT_MAX_ORDER_NOTIONAL: "lots" }, "SPOT_LIMIT_CONFIG_INVALID"],
+    [{ ...base, fillPrice: "0" }, PILOT_ENV, "SPOT_ORDER_NOTIONAL_INVALID"],
+    [{ ...base, fillPrice: null }, PILOT_ENV, "SPOT_ORDER_NOTIONAL_INVALID"],
+    [{ ...base, fillQuantity: "0" }, PILOT_ENV, "SPOT_ORDER_NOTIONAL_INVALID"],
+    [{ ...base, parties: [{ ...seller, priorExecutedNotional: "unknown" }] }, PILOT_ENV, "SPOT_ORDER_NOTIONAL_INVALID"],
+    [{ ...base, parties: [] }, PILOT_ENV, "SPOT_USER_REQUIRED"],
+    [{ ...base, parties: [{ ...seller, walletAddress: "" }] }, PILOT_ENV, "SPOT_USER_REQUIRED"],
+    // Non-pilot pair in env is an envelope widen attempt (R30 T1).
+    [base, { ...PILOT_ENV, SPOT_TRADING_PAIR_ALLOWLIST: "ETH/USDT" }, "SPOT_PILOT_ENVELOPE_EXCEEDED"],
+    [base, { ...PILOT_ENV, SPOT_TRADING_USER_ALLOWLIST: "0x" + "3".repeat(40) }, "USER_NOT_IN_ROLLOUT"],
   ]) {
-    const plan = planExecutionCappedFill(input, env);
-    assert.equal(plan.allowed, false, code);
-    assert.equal(plan.maxFillQuantity, "0", code);
-    assert.equal(plan.code, code);
+    const result = plan(input, env);
+    assert.equal(result.allowed, false, code);
+    assert.equal(result.maxFillQuantity, "0", code);
+    assert.equal(result.code, code);
   }
 });
 

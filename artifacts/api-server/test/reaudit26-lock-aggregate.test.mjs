@@ -7,10 +7,17 @@ const ordersSource = await readFile(
   new URL("../src/routes/orders.ts", import.meta.url), "utf8",
 );
 
+const walletA = "0x" + "a".repeat(40);
+const walletB = "0x" + "b".repeat(40);
+// R30 T1 full code-pinned envelope + independent relayer.
 const env = {
+  SPOT_MAX_ORDER_NOTIONAL: "0.01",
   SPOT_MAX_WALLET_AGGREGATE_NOTIONAL: "0.05",
   SPOT_MAX_SYSTEM_AGGREGATE_NOTIONAL: "0.05",
+  SPOT_TRADING_PAIR_ALLOWLIST: "A8/ETH",
+  SPOT_TRADING_USER_ALLOWLIST: `${walletA},${walletB}`,
 };
+const pilotOptions = { relayerAddresses: ["0x" + "9".repeat(40)] };
 const party = (walletAddress, aggregatePriorNotional) => ({
   walletAddress, priorExecutedNotional: "0", aggregatePriorNotional,
 });
@@ -23,9 +30,9 @@ test("R26-9 in-flight aggregate prior counts: colluding pair cannot exceed 0.05"
   const plan = planExecutionCappedFill({
     symbol: "A8/ETH",
     systemAggregatePriorNotional: "0.045",
-    parties: [party("0xaaa", "0.045"), party("0xbbb", "0.045")],
+    parties: [party(walletA, "0.045"), party(walletB, "0.045")],
     fillQuantity: "10000", fillPrice: "0.000001",
-  }, env);
+  }, env, pilotOptions);
   assert.equal(plan.allowed, true);
   assert.equal(plan.capped, true);
   assert.equal(plan.headroomNotional, "0.005");
@@ -35,19 +42,20 @@ test("R26-9 unknown prior quarantines only its wallet; known parties still match
   const blocked = planExecutionCappedFill({
     symbol: "A8/ETH",
     systemAggregatePriorNotional: "0.01",
-    parties: [party("0xaaa", "unknown"), party("0xbbb", "0.01")],
+    parties: [party(walletA, "unknown"), party(walletB, "0.01")],
     fillQuantity: "1000", fillPrice: "0.000001",
-  }, env);
+  }, env, pilotOptions);
   assert.equal(blocked.allowed, false);
   assert.equal(blocked.code, "SPOT_AGGREGATE_PRIOR_UNKNOWN");
 
-  // Same system state, different (known) wallets: matching is not poisoned.
+  // Same system state, known priors for the allowlisted pair: matching
+  // is not poisoned by the other wallet's unknown prior.
   const ok = planExecutionCappedFill({
     symbol: "A8/ETH",
     systemAggregatePriorNotional: "0.01",
-    parties: [party("0xccc", "0.01"), party("0xddd", "0.01")],
+    parties: [party(walletA, "0.01"), party(walletB, "0.01")],
     fillQuantity: "1000", fillPrice: "0.000001",
-  }, env);
+  }, env, pilotOptions);
   assert.equal(ok.allowed, true);
   assert.equal(ok.capped, false);
 });

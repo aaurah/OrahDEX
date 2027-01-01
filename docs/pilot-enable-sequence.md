@@ -20,10 +20,21 @@ secrets to avoid confusion; the relayer key secret
 ## Pilot envelope (committed, non-secret)
 
 - Pair allowlist: `A8/ETH` only (Ethereum mainnet, wallet-funded escrow).
-- User allowlist: owner wallet
-  `0xEEEB1f1e14532E81151BF01355ef237AFAD47F15` only.
+- User allowlist: at most 2 distinct EVM trader wallets (committed
+  config names the owner wallet
+  `0xEEEB1f1e14532E81151BF01355ef237AFAD47F15` plus a second wallet;
+  see `.replit` / pilot-config test for the current pair).
 - Caps are quote-asset (ETH) units: per-order `0.01`, per-pair `0.01`,
   per-user `0.01`, per-wallet aggregate `0.05`, system aggregate `0.05`.
+- **Code-pinned envelope (R30 T1):** those maxima live in code
+  (`SPOT_PILOT_ENVELOPE`); env may only narrow or disable. Any env
+  widen attempt fails closed (`SPOT_PILOT_ENVELOPE_EXCEEDED`) at
+  readiness, admission, matcher and settlement. The settlement
+  relayer (active plus staged `_NEXT`) must be disjoint from the
+  trader allowlist: relayer-as-trader or an unknown relayer reads
+  not placeable (`SPOT_PILOT_RELAYER_IS_TRADER` /
+  `SPOT_PILOT_RELAYER_UNKNOWN`). An independent-seed relayer wallet
+  is therefore required before the pilot can place orders under T1.
 - Escrow `0x70109f4319d2c1e2220d3e938f6002c4db608e2d` (block 26699492),
   deployed **paused**; owner = fee recipient = owner wallet, fee 10 bps,
   relayer `0x1b6eE849f0336c6891f3Be11b90eb3C7d778781A`.

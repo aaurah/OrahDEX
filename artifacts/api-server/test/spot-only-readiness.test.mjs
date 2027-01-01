@@ -5,15 +5,17 @@ import { spotPilotDecision, evaluateOrderLimits, escrowPilotAdmission } from "..
 
 const wallet = "0x" + "1".repeat(40);
 const wallet2 = "0x" + "2".repeat(40);
+// R30 T1 code-pinned envelope scale, independent relayer.
 const approved = {
   TRADING_ENABLED: "true", TRADING_KILL_SWITCH: "false",
   EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED: "true",
-  SPOT_MAX_ORDER_NOTIONAL: "50", SPOT_MAX_WALLET_AGGREGATE_NOTIONAL: "200",
-  SPOT_MAX_SYSTEM_AGGREGATE_NOTIONAL: "1000", SPOT_TRADING_PAIR_ALLOWLIST: "A8/ETH",
+  SPOT_MAX_ORDER_NOTIONAL: "0.01", SPOT_MAX_WALLET_AGGREGATE_NOTIONAL: "0.05",
+  SPOT_MAX_SYSTEM_AGGREGATE_NOTIONAL: "0.05", SPOT_TRADING_PAIR_ALLOWLIST: "A8/ETH",
   SPOT_TRADING_USER_ALLOWLIST: `${wallet},${wallet2}`,
 };
+const pilotOptions = { relayerAddresses: ["0x" + "9".repeat(40)] };
 test("spot pilot requires explicit approval, finite cap, both allowlists and no ledger flags", () => {
-  assert.equal(spotPilotDecision(approved).allowed, true);
+  assert.equal(spotPilotDecision(approved, pilotOptions).allowed, true);
   for (const env of [{}, ...[
     { TRADING_ENABLED: "false" }, { TRADING_KILL_SWITCH: "true" },
     { TRADING_KILL_SWITCH: "1" }, { TRADING_KILL_SWITCH: undefined },
@@ -22,9 +24,9 @@ test("spot pilot requires explicit approval, finite cap, both allowlists and no 
     { SPOT_MAX_ORDER_NOTIONAL: "   " }, { SPOT_MAX_ORDER_NOTIONAL: "invalid" }, { SPOT_TRADING_PAIR_ALLOWLIST: "" },
     { SPOT_TRADING_USER_ALLOWLIST: "" }, { DEPOSIT_CREDITING_ENABLED: "true" },
     { WITHDRAWALS_ENABLED: "true" },
-  ].map(override => ({...approved, ...override}))]) assert.equal(spotPilotDecision(env).allowed, false);
-  assert.equal(evaluateOrderLimits({symbol:"A8/ETH",walletAddress:wallet,quantity:"51",price:"1"},approved).allowed,false);
-  assert.equal(evaluateOrderLimits({symbol:"A8/ETH",walletAddress:"other",quantity:"1",price:"1"},approved).allowed,false);
+  ].map(override => ({...approved, ...override}))]) assert.equal(spotPilotDecision(env, pilotOptions).allowed, false);
+  assert.equal(evaluateOrderLimits({symbol:"A8/ETH",walletAddress:wallet,quantity:"2000",price:"0.00001"},approved,pilotOptions).allowed,false);
+  assert.equal(evaluateOrderLimits({symbol:"A8/ETH",walletAddress:"other",quantity:"1",price:"0.00001"},approved,pilotOptions).allowed,false);
 });
 test("escrow pilot admission requires EVM limit order on chain 1 with lock hash", () => {
   const ok = { walletSourceClaim: "external", isEvmAddress: true, orderType: "limit", chainId: 1, hasLockTxHash: true };
@@ -101,7 +103,7 @@ test("non-spot handler guards execute before legacy financial code", async () =>
 });
 test("preflight and fill apply pilot gates and escrow proof, including maker limits", async () => {
   const orders = await read("../src/routes/orders.ts");
-  assert.match(orders,/spotPilotDecision\(process\.env\)/);
+  assert.match(orders,/spotPilotDecision\(process\.env, pilotOptions\(\)\)/);
   assert.match(orders,/SPOT_ESCROW_ONLY/);
   assert.match(orders,/verifyEvmOrderLock\(/);
   assert.match(orders,/if \(!incomingOrderbookFunding\)/);

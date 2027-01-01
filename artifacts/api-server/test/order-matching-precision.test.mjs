@@ -255,16 +255,18 @@ test("actual route plans both directions before deriving settlement and accounti
     const incoming = side === "buy" ? "374.08" : "374.08020941";
     const context = {
       ...money, planEvmOrderbookFill, orderPriceAllowsFill, planExecutionCappedFill, evaluateOrderLimits, isDustRemainderRaw, side,
-      symbol: "BSV/USDT", id: "incoming-order", quantityText: incoming,
-      body: { walletAddress: "0xincoming" },
+      // R30 T1 pilot shape: A8/ETH, allowlisted traders, independent relayer.
+      pilotOptions: () => ({ relayerAddresses: ["0x" + "9".repeat(40)] }),
+      symbol: "A8/ETH", id: "incoming-order", quantityText: incoming,
+      body: { walletAddress: "0x" + "1".repeat(40) },
       match: {
-        id: "maker-order", walletAddress: "0xmaker", filledQuantity: "0", total: "0",
+        id: "maker-order", walletAddress: "0x" + "2".repeat(40), filledQuantity: "0", total: "0",
         remainingQuantity: counter, quantity: counter, price: "0.00000105", fundingRef: "funded",
       },
       totalFillValueRaw: 0n,
       BOT_ADDRESS: "BOT_LIQUIDITY_ENGINE",
       req: { log: { warn() {} } },
-      process: { env: { SPOT_MAX_ORDER_NOTIONAL: "50", SPOT_MAX_WALLET_AGGREGATE_NOTIONAL: "5000", SPOT_MAX_SYSTEM_AGGREGATE_NOTIONAL: "50000" } },
+      process: { env: { SPOT_MAX_ORDER_NOTIONAL: "0.01", SPOT_MAX_WALLET_AGGREGATE_NOTIONAL: "0.05", SPOT_MAX_SYSTEM_AGGREGATE_NOTIONAL: "0.05", SPOT_TRADING_PAIR_ALLOWLIST: "A8/ETH", SPOT_TRADING_USER_ALLOWLIST: `${"0x" + "1".repeat(40)},${"0x" + "2".repeat(40)}` } },
       // R10: aggregate priors lookup (zero cumulative exposure in this fixture)
       pool: { query: async () => ({ rows: [{ incoming: "0", maker: "0", system: "0" }] }) },
       parseEvmOrderbookFundingRef: () => ({ escrowAddress: "0xabc" }),

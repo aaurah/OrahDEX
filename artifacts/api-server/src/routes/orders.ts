@@ -37,6 +37,7 @@ import { TOKEN_REGISTRY, getTokenInfo, isNativeAsset } from "../lib/tokenRegistr
 import {
   EVM_ORDERBOOK_RECOVERY_CURSOR_RETENTION_MS,
   getEvmOrderbookEscrowConfig,
+  getOrderbookRelayerAddresses,
   findActiveEvmOrderbookOrders,
   findConfirmedEvmOrderbookCancellation,
   settleEvmOrderFill,
@@ -74,6 +75,12 @@ import {
 
 const router: IRouter = Router();
 router.use(orderRetryRouter);
+
+// R30 T1: every pilot decision / limit check in this router carries the
+// derived relayer address(es) so relayer/trader disjointness and the
+// code-pinned envelope are enforced at admission and in the matcher,
+// identically to readiness and settlement. Unknown relayer = fail closed.
+const pilotOptions = () => ({ relayerAddresses: getOrderbookRelayerAddresses() });
 
 const evmRecoveryLastAttempt = new BoundedMap<string, number>(1_000);
 const EVM_RECOVERY_COOLDOWN_MS = 15_000;
@@ -291,7 +298,7 @@ function serializeOrder(o: typeof ordersTable.$inferSelect) {
 router.get("/orders/evm-settlement/config", async (req, res) => {
   try {
     res.setHeader("Cache-Control", "no-store");
-    const pilot = spotPilotDecision(process.env);
+    const pilot = spotPilotDecision(process.env, pilotOptions());
     if (!pilot.allowed) { res.json({ chainId: 1, available: false, supportedPairs: [], reason: pilot.code }); return; }
     const [config, supportedPairs] = await Promise.all([
       getEvmOrderbookEscrowConfig(),
@@ -504,7 +511,7 @@ router.post("/orders", async (req, res) => {
       res.status(503).json({ error: spotGate.error, code: spotGate.code });
       return;
     }
-    const pilotGate = spotPilotDecision(process.env);
+    const pilotGate = spotPilotDecision(process.env, pilotOptions());
     if (!pilotGate.allowed) { res.status(503).json(pilotGate); return; }
     const body = req.body;
     if (!body.walletAddress || !body.symbol || !body.side || !body.type || !body.quantity) {
@@ -916,6 +923,7 @@ router.post("/orders", async (req, res) => {
         price: priceText ?? pricedPair.lastPrice,
       },
       process.env,
+      pilotOptions(),
     );
     if (!limitDecision.allowed) {
       res.status(403).json({ error: limitDecision.error, code: limitDecision.code });
@@ -1079,7 +1087,7 @@ router.post("/orders", async (req, res) => {
 
     const incomingOrderbookFunding = parseEvmOrderbookFundingRef(fundingRef);
     if (!incomingOrderbookFunding) { res.status(503).json({ error: "Verified Ethereum escrow is required.", code: "SPOT_ESCROW_ONLY" }); return; }
-    const entryGate = spotPilotDecision(process.env);
+    const entryGate = spotPilotDecision(process.env, pilotOptions());
     if (!entryGate.allowed) { res.status(503).json(entryGate); return; }
 
     // R26-2: take the cross-worker exposure lock only now — after the
@@ -1357,9 +1365,9 @@ router.post("/orders", async (req, res) => {
       const [baseAsset, quoteAsset = "USDT"] = symbol.split("/");
 
       for (const match of eligibleMatches) {
-        if (!spotPilotDecision(process.env).allowed) break;
+        if (!spotPilotDecision(process.env, pilotOptions()).allowed) break;
         if (!incomingOrderbookFunding || !parseEvmOrderbookFundingRef(match.fundingRef ?? "")) continue;
-        if (!evaluateOrderLimits({ symbol, walletAddress: match.walletAddress, quantity: match.quantity, price: match.price }, process.env).allowed) continue;
+        if (!evaluateOrderLimits({ symbol, walletAddress: match.walletAddress, quantity: match.quantity, price: match.price }, process.env, pilotOptions()).allowed) continue;
         // Exact 18-decimal remainder — a dust remainder is not "filled".
         if (remainingQtyRawTotal === 0n) break;
 
@@ -1512,6 +1520,7 @@ router.post("/orders", async (req, res) => {
             fillPrice: formatUnits(fillPriceRaw, LEDGER_DECIMALS),
           },
           process.env,
+          pilotOptions(),
         );
         if (!executionCap.allowed) {
           req.log.warn(
@@ -1563,8 +1572,8 @@ router.post("/orders", async (req, res) => {
         const fillPrice = parseFloat(fillPriceStr);
         const fillValue = parseFloat(fillValueStr);
         // Enforce both original order notionals at the actual execution price as well.
-        if (!evaluateOrderLimits({ symbol, walletAddress: body.walletAddress, quantity: quantityText, price: fillPriceStr }, process.env).allowed ||
-            !evaluateOrderLimits({ symbol, walletAddress: match.walletAddress, quantity: match.quantity, price: fillPriceStr }, process.env).allowed) continue;
+        if (!evaluateOrderLimits({ symbol, walletAddress: body.walletAddress, quantity: quantityText, price: fillPriceStr }, process.env, pilotOptions()).allowed ||
+            !evaluateOrderLimits({ symbol, walletAddress: match.walletAddress, quantity: match.quantity, price: fillPriceStr }, process.env, pilotOptions()).allowed) continue;
         const isBot = match.walletAddress === BOT_ADDRESS;
 
         let tradeId: string  = crypto.randomUUID();
@@ -3245,7 +3254,7 @@ router.post("/orders/recover-evm", async (req, res) => {
   const activating = req.body?.activateOrderKey !== undefined;
   const activateOrderKey = String(req.body?.activateOrderKey ?? "").trim().toLowerCase();
   if (activating) {
-    const gate = spotPilotDecision(process.env);
+    const gate = spotPilotDecision(process.env, pilotOptions());
     if (!gate.allowed) { res.status(503).json({ error: gate.error, code: gate.code }); return; }
     if (!/^0x[0-9a-f]{64}$/.test(activateOrderKey) || !lockTxHash) {
       res.status(400).json({ error: "Activation requires an exact order key and lock transaction hash." }); return;
@@ -3461,9 +3470,9 @@ router.post("/orders/recover-evm", async (req, res) => {
           const priced = evaluatePricedPair(market, symbol, { allowWalletEscrowBridgePair: true });
           if (!priced.ok) { res.status(400).json({ error: priced.error, code: priced.code }); return; }
           // Use the verified original quantity (conservative) and on-chain limit price.
-          const limits = evaluateOrderLimits({ symbol, walletAddress: walletKey, quantity, price }, process.env);
+          const limits = evaluateOrderLimits({ symbol, walletAddress: walletKey, quantity, price }, process.env, pilotOptions());
           if (!limits.allowed) { res.status(403).json({ error: limits.error, code: limits.code }); return; }
-          const gate = spotPilotDecision(process.env);
+          const gate = spotPilotDecision(process.env, pilotOptions());
           if (!gate.allowed) { res.status(503).json({ error: gate.error, code: gate.code }); return; }
           if (chainOrder.expiresAt <= Math.floor(Date.now() / 1000)) {
             res.status(409).json({ error: "Recovered order expired before activation." }); return;
@@ -3574,7 +3583,7 @@ router.post("/orders/recover-locked", (_req, res) => {
 // This is order-book validation only; it never estimates AMM or swap liquidity.
 router.post("/orders/spot-pilot-preflight", async (req, res) => {
   try {
-    const gate = spotPilotDecision(process.env);
+    const gate = spotPilotDecision(process.env, pilotOptions());
     if (!gate.allowed) { res.status(503).json(gate); return; }
     const { symbol, walletAddress, quantity, price, chainId, type } = req.body ?? {};
     if (chainId !== 1 || type !== "limit" || !/^0x[0-9a-fA-F]{40}$/.test(String(walletAddress ?? "")) || typeof symbol !== "string") {
@@ -3589,7 +3598,7 @@ router.post("/orders/spot-pilot-preflight", async (req, res) => {
     // context for the allowlisted bridge pair.
     const priced = evaluatePricedPair(market, symbol, { allowWalletEscrowBridgePair: true });
     if (!priced.ok) { res.status(400).json(priced); return; }
-    const limits = evaluateOrderLimits({ symbol, walletAddress, quantity, price }, process.env);
+    const limits = evaluateOrderLimits({ symbol, walletAddress, quantity, price }, process.env, pilotOptions());
     if (!limits.allowed) { res.status(403).json(limits); return; }
     res.json({ ok: true });
   } catch { res.status(503).json({ code: "SPOT_PREFLIGHT_UNAVAILABLE", error: "Spot preflight could not be verified." }); }

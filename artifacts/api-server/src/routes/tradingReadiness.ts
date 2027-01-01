@@ -7,6 +7,7 @@ import { EVM_CHAINS } from "../lib/evmHtlc.js";
 import {
   getDeployedOrderbookEscrowConfig,
   getEvmOrderbookEscrowConfig,
+  getOrderbookRelayerAddresses,
   getVerifiedEthereumOrderbookAsset,
   verifyEthereumMainnetRpc,
 } from "../lib/evmOrderbookEscrow.js";
@@ -253,7 +254,11 @@ router.get(["/trading/readiness", "/order-engine/status"], async (req, res) => {
       expectedAssets: [base, quote],
       verifiedEthereumAssets: ethereumAssets,
     });
-    const spotPilot = spotPilotDecision(process.env);
+    // R30 T1: readiness carries derived relayer address(es) so a
+    // relayer-as-trader (or unknown relayer) reads not placeable,
+    // identically to admission/matcher/settlement.
+    const pilotOptions = { relayerAddresses: getOrderbookRelayerAddresses() };
+    const spotPilot = spotPilotDecision(process.env, pilotOptions);
     const aggregateCaps = parseSpotLimitConfig(process.env);
     const aggregateHeadroom = await (async () => {
       const walletAggregateCap = aggregateCaps.error ? null : aggregateCaps.maxWalletAggregateNotional;
@@ -318,6 +323,7 @@ router.get(["/trading/readiness", "/order-engine/status"], async (req, res) => {
     const pilotEligibility = pilotReadinessEligibility(
       { symbol, walletAddress },
       process.env,
+      pilotOptions,
     );
     const routeAvailable = ethereumOrderbook.available;
     const escrowReason = escrowConfig.available
@@ -406,7 +412,7 @@ router.get(["/trading/readiness", "/order-engine/status"], async (req, res) => {
       symbol,
       checkedAt: new Date().toISOString(),
       // Tranche 3B spot readiness flags (default OFF) + rollout limits.
-      spotFlags: spotReadinessStatus(process.env),
+      spotFlags: spotReadinessStatus(process.env, pilotOptions),
       // Re-audit 15 A1 hard-disabled surfaces (env cannot re-enable).
       unverifiedPaths: unverifiedMoneyPathStatus(process.env),
       spotPilot,
