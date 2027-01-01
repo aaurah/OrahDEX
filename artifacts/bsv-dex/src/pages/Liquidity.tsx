@@ -10,7 +10,7 @@ import {
   Calculator, ArrowRight, Code2, ExternalLink, CheckCircle2, Loader2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { withCachedWalletReadProof } from "@/lib/walletReadProof";
+import { cachedWalletReadHeaders } from "@/lib/walletReadProof";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useWalletStore } from "@/store/useWalletStore";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
@@ -40,7 +40,7 @@ function useBackendBalances(address: string | null) {
     if (!address) { setBalances([]); return; }
     setLoading(true);
     try {
-      const res = await fetch(withCachedWalletReadProof(`${LP_BASE}/api/balances?walletAddress=${encodeURIComponent(address)}`, address));
+      const res = await fetch(`${LP_BASE}/api/balances?walletAddress=${encodeURIComponent(address)}`, { headers: cachedWalletReadHeaders(address) });
       if (!res.ok) { setLoading(false); return; }
       const data = await res.json();
       if (data.balances && Array.isArray(data.balances)) {
@@ -617,7 +617,7 @@ function LiquidityModal({
       }
       try {
         setTxStatus({ step: "checking" });
-        const positionsResponse = await fetch(`${LP_BASE}/api/liquidity?walletAddress=${encodeURIComponent(address)}`);
+        const positionsResponse = await fetch(`${LP_BASE}/api/liquidity?walletAddress=${encodeURIComponent(address)}`, { headers: cachedWalletReadHeaders(address) });
         const positionsData = await positionsResponse.json().catch(() => ({}));
         if (!positionsResponse.ok || !Array.isArray(positionsData.positions)) {
           throw new Error(positionsData.error ?? "Could not load ledger positions.");
@@ -1350,7 +1350,7 @@ export function Liquidity() {
     let cancelled = false;
     setServerRecords(null);
     setServerRecordsFailed(false);
-    fetch(`${LP_BASE}/api/lp/positions?walletAddress=${encodeURIComponent(walletAddress)}`, { cache: "no-store" })
+    fetch(`${LP_BASE}/api/lp/positions?walletAddress=${encodeURIComponent(walletAddress)}`, { cache: "no-store", headers: cachedWalletReadHeaders(walletAddress) })
       .then(async response => {
         if (!response.ok) throw new Error("Could not load saved liquidity records");
         return response.json();

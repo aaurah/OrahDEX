@@ -594,7 +594,7 @@ router.post("/prediction/claim", async (req, res) => {
 router.get("/prediction/history/:wallet", async (req, res) => {
   try {
     const wallet = req.params.wallet;
-    if (!requireWalletReadProof(req, res, wallet)) return;
+    if (!requireWalletReadProof(req, res, wallet, "portfolio")) return;
     await ensureTables();
 
     const dbBets = await getWalletBets(wallet);

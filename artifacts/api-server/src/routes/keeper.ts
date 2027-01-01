@@ -184,7 +184,7 @@ router.post("/keeper/register", async (req, res) => {
 router.get("/keeper/relayer-events", async (req, res) => {
   try {
     const address = (req.query.address as string | undefined)?.toLowerCase();
-    if (!address || !requireWalletReadProof(req, res, address)) return;
+    if (!address || !requireWalletReadProof(req, res, address, "portfolio")) return;
     const limit   = Math.min(200, parseInt((req.query.limit as string) ?? "50", 10) || 50);
 
     // Auto-register confirmed Relayer keepers for push notifications
@@ -364,7 +364,7 @@ router.get("/keeper/:address/roles", async (req, res) => {
 
 // ── GET /api/keeper/:address/earnings ─────────────────────────────────────────
 router.get("/keeper/:address/earnings", async (req, res) => {
-  if (!requireWalletReadProof(req, res, req.params.address ?? "")) return;
+  if (!requireWalletReadProof(req, res, req.params.address ?? "", "portfolio")) return;
   try {
     const addr   = req.params.address?.toLowerCase() ?? "";
     const limitN = Math.min(parseInt((req.query.limit as string) ?? "50"), 200);
@@ -419,7 +419,7 @@ router.get("/keeper/:address/reputation", async (req, res) => {
 //   newest first. Query ?limit=N (max 200, default 50).
 //
 router.get("/keeper/:address/actions", async (req, res) => {
-  if (!requireWalletReadProof(req, res, req.params.address ?? "")) return;
+  if (!requireWalletReadProof(req, res, req.params.address ?? "", "portfolio")) return;
   try {
     const addr  = req.params.address?.toLowerCase();
     const limit = Math.min(200, parseInt((req.query.limit as string) ?? "50", 10) || 50);

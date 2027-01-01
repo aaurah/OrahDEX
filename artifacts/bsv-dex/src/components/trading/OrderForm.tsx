@@ -36,7 +36,7 @@ import {
 } from "lucide-react";
 import { QRCodeCanvas } from "qrcode.react";
 import { API_BASE } from "@/lib/api";
-import { getWalletReadQuery, withCachedWalletReadProof } from "@/lib/walletReadProof";
+import { getWalletReadProof, walletReadHeaders, cachedWalletReadHeaders } from "@/lib/walletReadProof";
 import { useEscrowLocks } from "@/hooks/useEscrowLocks";
 import { getViemAccountForAddress } from "@/lib/walletSigner";
 import { buildOrderIntentMessage, signWalletMessage } from "@/lib/tradeAuth";
@@ -427,7 +427,7 @@ export function OrderForm({
   const fetchApiBalances = useCallback(async (b: string, q: string, addr: string) => {
     const fetchOne = async (asset: string) => {
       try {
-        const r = await fetch(withCachedWalletReadProof(`${API_BASE}/balances/${asset}?walletAddress=${encodeURIComponent(addr)}`, addr));
+        const r = await fetch(`${API_BASE}/balances/${asset}?walletAddress=${encodeURIComponent(addr)}`, { headers: cachedWalletReadHeaders(addr) });
         if (!r.ok) return { available: 0, locked: 0 };
         const j = await r.json();
         return {
@@ -1290,8 +1290,8 @@ export function OrderForm({
         for (let attempt = 0; attempt < 2 && !serverHasOrder; attempt += 1) {
           if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1000));
           try {
-            const params = await getWalletReadQuery(address, "orders", (message) => signMessageAsync({ message }), undefined, { allowSign: false });
-            const response = await fetch(`${API_BASE}/orders?${params}`, { cache: "no-store" });
+            const proof = await getWalletReadProof(address, "orders", (message) => signMessageAsync({ message }), undefined, { allowSign: false });
+            const response = await fetch(`${API_BASE}/orders?walletAddress=${encodeURIComponent(address)}`, { cache: "no-store", headers: walletReadHeaders(proof) });
             if (!response.ok) continue;
             const rows = await response.json();
             orderCheckSucceeded = true;

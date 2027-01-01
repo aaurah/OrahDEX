@@ -6,7 +6,7 @@ import {
 import { cn } from "@/lib/utils";
 import { API_BASE } from "@/lib/api";
 import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
-import { getWalletReadQuery, signWalletReadMessage, WalletReadProofRequiredError } from "@/lib/walletReadProof";
+import { getWalletReadProof, walletReadHeaders, signWalletReadMessage, WalletReadProofRequiredError } from "@/lib/walletReadProof";
 import type { WalletNetwork } from "@/store/useWalletStore";
 
 interface Order {
@@ -244,11 +244,12 @@ export function BuyHistory({ walletAddress, walletNetwork, walletProvider, onRes
     try {
       if (!walletNetwork) throw new Error("Connect a supported wallet to authorize purchase history.");
       // Mount/refresh never signs; only the explicit sign-once/refresh tap does.
-      const query = await getWalletReadQuery(walletAddress, "stripe-orders", (message) =>
+      const proof = await getWalletReadProof(walletAddress, "stripe-orders", (message) =>
         signWalletReadMessage(walletAddress, walletNetwork, walletProvider, message),
         undefined, { allowSign });
       const r = await fetch(
-        `${API_BASE}/stripe/orders?${query}`,
+        `${API_BASE}/stripe/orders?walletAddress=${encodeURIComponent(walletAddress)}`,
+        { headers: walletReadHeaders(proof) },
       );
       if (!r.ok) throw new Error("Failed to load");
       const data = await r.json();

@@ -1,4 +1,5 @@
 import { useRememberedView } from "@/hooks/useRememberedView";
+import { cachedWalletReadHeaders } from "@/lib/walletReadProof";
 import { useState, useEffect, useCallback } from "react";
 import {
   Flame, ExternalLink, Search, ChevronRight, Lock, Unlock,
@@ -88,7 +89,7 @@ export function MobileStaking() {
     let cancelled = false;
     setLegacyPositions(null);
     setLegacyPositionsFailed(false);
-    fetch(`${API_BASE}/api/staking/positions?walletAddress=${encodeURIComponent(address)}`, { cache: "no-store" })
+    fetch(`${API_BASE}/api/staking/positions?walletAddress=${encodeURIComponent(address)}`, { cache: "no-store", headers: cachedWalletReadHeaders(address) })
       .then(async response => {
         if (!response.ok) throw new Error("Could not load legacy staking records");
         return response.json();
@@ -240,7 +241,7 @@ function LiquidityTab() {
         setCoin(poolsData[0].coinA);
       }
       if (address) {
-        const posRes = await fetch(`${API_BASE}/api/lp/positions?walletAddress=${encodeURIComponent(address)}`);
+        const posRes = await fetch(`${API_BASE}/api/lp/positions?walletAddress=${encodeURIComponent(address)}`, { headers: cachedWalletReadHeaders(address) });
         const posData: LpPosition[] = await posRes.json();
         setPositions(Array.isArray(posData) ? posData : []);
       }
@@ -826,7 +827,7 @@ function EarnTab() {
     if (!address) return;
     setLoadingPositions(true);
     try {
-      const res  = await fetch(`${API_BASE}/api/staking/positions?walletAddress=${encodeURIComponent(address)}`);
+      const res  = await fetch(`${API_BASE}/api/staking/positions?walletAddress=${encodeURIComponent(address)}`, { headers: cachedWalletReadHeaders(address) });
       const data = await res.json();
       setPositions(Array.isArray(data) ? data : []);
     } finally {

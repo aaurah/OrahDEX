@@ -128,7 +128,8 @@ async function installMocks(
       contentType: "application/json",
       body: JSON.stringify({
         message: "OrahDEX test-only account read challenge",
-        nonce: "test-read-nonce",
+        bundleId: "test-read-bundle",
+        nonces: ["0.test-read-nonce", "1.test-read-nonce", "2.test-read-nonce"],
         expiresAt: Math.floor(Date.now() / 1000) + 300,
       }),
     });

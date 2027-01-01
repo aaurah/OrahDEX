@@ -4,6 +4,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useSEO } from "@/hooks/useSEO";
 import { useWalletStore } from "@/store/useWalletStore";
 import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
+import { cachedWalletReadHeaders } from "@/lib/walletReadProof";
 import { cn, formatPrice } from "@/lib/utils";
 import {
   TrendingUp, TrendingDown, Users, DollarSign, BarChart2, Shield,
@@ -731,7 +732,7 @@ export function CopyTrading() {
     queryKey: ["copy-my-positions", address],
     queryFn: async () => {
       if (!address) return { positions: [] };
-      const res = await fetch(`${BASE}/api/copy/my-positions?walletAddress=${encodeURIComponent(address)}`);
+      const res = await fetch(`${BASE}/api/copy/my-positions?walletAddress=${encodeURIComponent(address)}`, { headers: cachedWalletReadHeaders(address) });
       return res.json() as Promise<{ positions: MyPosition[] }>;
     },
     enabled: !!address,

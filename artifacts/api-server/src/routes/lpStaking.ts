@@ -142,7 +142,7 @@ router.get("/lp/pools", async (_req, res) => {
 // ── GET /api/lp/positions ─────────────────────────────────────────────────────
 router.get("/lp/positions", async (req, res) => {
   const walletAddress = String(req.query.walletAddress ?? "").toLowerCase().trim();
-  if (!requireWalletReadProof(req, res, String(walletAddress ?? ""))) return;
+  if (!requireWalletReadProof(req, res, String(walletAddress ?? ""), "portfolio")) return;
   if (!walletAddress) {
     res.status(400).json({ error: "walletAddress is required" });
     return;

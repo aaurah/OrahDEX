@@ -4,7 +4,7 @@ import { useLocation } from "wouter";
 import { CoinLogo } from "@/components/CoinLogo";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useSignMessage, useAccount, useBalance, useReadContract } from "wagmi";
-import { getWalletReadQuery, withCachedWalletReadProof } from "@/lib/walletReadProof";
+import { getWalletReadProof, walletReadHeaders, cachedWalletReadHeaders } from "@/lib/walletReadProof";
 import { erc20Abi, formatUnits } from "viem";
 import { Bell, Star, Share2, AlignJustify, X, TrendingUp, CheckCircle2, AlertCircle, Info, Zap, Check, Wallet, Clock, ListOrdered, ChevronDown, ChevronRight, Plus, Minus, ShoppingCart, Link2, XCircle, ShieldCheck } from "lucide-react";
 import { Chart } from "@/components/trading/Chart";
@@ -573,8 +573,8 @@ export function MobileTrade({ symbol: rawSymbol, active = true }: { symbol: stri
     const fetchOne = async (asset: string) => {
       try {
         const r = await fetch(
-          withCachedWalletReadProof(`${BASE}/api/balances/${asset}?walletAddress=${encodeURIComponent(addr)}`, addr),
-          { cache: "no-store" },
+          `${BASE}/api/balances/${asset}?walletAddress=${encodeURIComponent(addr)}`,
+          { cache: "no-store", headers: cachedWalletReadHeaders(addr) },
         );
         if (!r.ok) return balanceReadState({ ok: false });
         const j = await r.json();
@@ -2191,8 +2191,8 @@ export function MobileTrade({ symbol: rawSymbol, active = true }: { symbol: stri
         for (let attempt = 0; attempt < 2 && !serverHasOrder; attempt += 1) {
           if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1000));
           try {
-            const params = await getWalletReadQuery(address, "orders", (message) => signMessageAsync({ message }), undefined, { allowSign: false });
-            const response = await fetch(`${BASE}/api/orders?${params}`, { cache: "no-store" });
+            const proof = await getWalletReadProof(address, "orders", (message) => signMessageAsync({ message }), undefined, { allowSign: false });
+            const response = await fetch(`${BASE}/api/orders?walletAddress=${encodeURIComponent(address)}`, { cache: "no-store", headers: walletReadHeaders(proof) });
             const rows = response.ok ? await response.json() : [];
             serverHasOrder = Array.isArray(rows) && rows.some((order: any) => String(order.nonce) === String(orderNonce));
           } catch { /* leave funds locked if order creation cannot be verified */ }

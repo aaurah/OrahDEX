@@ -108,7 +108,7 @@ router.post("/liquidity/challenge", (req, res) => {
 // ── GET /liquidity ─────────────────────────────────────────────────────────────
 router.get("/liquidity", async (req, res) => {
   const walletAddress = req.query.walletAddress as string;
-  if (!requireWalletReadProof(req, res, String(walletAddress ?? ""))) return;
+  if (!requireWalletReadProof(req, res, String(walletAddress ?? ""), "portfolio")) return;
   if (!walletAddress) {
     res.status(400).json({ error: "walletAddress is required" });
     return;

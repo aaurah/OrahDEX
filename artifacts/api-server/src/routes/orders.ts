@@ -57,7 +57,7 @@ import {
 } from "../lib/walletAuth.js";
 import { invalidateMarketOrderCaches } from "./markets.js";
 import { requireFinancialActionProof } from "../lib/financialActionAuth.js";
-import { issueWalletReadChallenge, verifyWalletReadProof, requireWalletReadProof } from "../lib/walletReadAccess.js";
+import { issueWalletReadChallenge, requireWalletReadProof } from "../lib/walletReadAccess.js";
 import orderRetryRouter from "./orderRetry.js";
 import { ownSettlementOrders, retainSettlementProof } from "../lib/evmSettlementRecovery.js";
 import { appendTradeExecutionEvent, orderStatusEvent } from "./tradeExecution.js";
@@ -320,11 +320,16 @@ router.get("/orders/challenge", (req, res) => {
     res.status(400).json({ error: "walletAddress is required" });
     return;
   }
-  const challenge = issueWalletReadChallenge(walletAddress, "orders");
-  res.json({
-    ...challenge,
-    instructions: "Sign this message with the wallet that owns these orders, then pass sig, nonce, and expiresAt to GET /orders.",
-  });
+  try {
+    const challenge = issueWalletReadChallenge(walletAddress, "orders");
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      ...challenge,
+      instructions: "Sign this message once with the wallet that owns these orders, then pass x-wallet-read-sig, x-wallet-read-bundle, x-wallet-read-nonce (single-use) and x-wallet-read-expires headers to GET /orders. Never put the proof in the URL.",
+    });
+  } catch {
+    res.status(503).json({ error: "Wallet read challenge is unavailable. Try again later." });
+  }
 });
 
 // Stale matcher claims are surfaced for manual chain reconciliation only.
@@ -370,30 +375,9 @@ router.get("/orders", async (req, res) => {
       return;
     }
 
-    // Account history is private: require a short-lived ownership proof for
-    // every supported wallet type, independent of environment flags.
-    const sig      = req.query.sig  as string | undefined;
-    const sigNonce = req.query.nonce as string | undefined;
-    const expiresAt = Number(req.query.expiresAt);
-    if (!sig || !sigNonce || !Number.isSafeInteger(expiresAt)) {
-      res.status(401).json({
-        error: "Signed wallet ownership is required to read order history.",
-        instructions: "Request GET /orders/challenge, sign its message, and pass sig, nonce, and expiresAt.",
-      });
-      return;
-    }
-    try {
-      verifyWalletReadProof({
-        walletAddress,
-        scope: "orders",
-        nonce: sigNonce,
-        expiresAt,
-        signature: sig,
-      });
-    } catch {
-      res.status(401).json({ error: "Invalid or expired wallet ownership proof." });
-      return;
-    }
+    // Account history is private: headers-only single-use ownership proof
+    // (R30 T3a) for every supported wallet type, independent of flags.
+    if (!requireWalletReadProof(req, res, walletAddress, "orders")) return;
 
     const limit = Math.max(1, Math.min(parseInt(req.query.limit as string) || 50, 200));
     const offset = Number(req.query.offset ?? 0);
@@ -2735,7 +2719,7 @@ router.get("/orders/escrow-locked", async (req, res) => {
     res.status(400).json({ error: "walletAddress is required" });
     return;
   }
-  if (!requireWalletReadProof(req, res, walletAddress)) return;
+  if (!requireWalletReadProof(req, res, walletAddress, "orders")) return;
   try {
     // Only orders funded by an on-chain escrow lock can hold a deposit.
     const { rows } = await pool.query<{ id: string; symbol: string; side: string }>(
@@ -2796,7 +2780,7 @@ router.get("/orders/:orderId", async (req, res) => {
     res.status(400).json({ error: "walletAddress is required" });
     return;
   }
-  if (!requireWalletReadProof(req, res, walletAddress, { headersOnly: true })) return;
+  if (!requireWalletReadProof(req, res, walletAddress, "orders")) return;
   try {
     const [order] = await db.select().from(ordersTable).where(eq(ordersTable.id, req.params.orderId));
     if (!order || !sameWalletAddress(order.walletAddress, walletAddress)) {

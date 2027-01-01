@@ -373,7 +373,7 @@ router.post("/orders/iceberg", async (req, res) => {
 
 router.get("/orders/advanced", async (req, res) => {
   const walletAddress = req.query.walletAddress as string | undefined;
-  if (!requireWalletReadProof(req, res, String(walletAddress ?? ""))) return;
+  if (!requireWalletReadProof(req, res, String(walletAddress ?? ""), "orders")) return;
   if (!walletAddress) {
     res.status(400).json({ error: "walletAddress query parameter is required" });
     return;

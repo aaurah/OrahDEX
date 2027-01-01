@@ -10,7 +10,7 @@ import { FALLBACK_PRICES } from "../lib/priceUpdater.js";
 import { ensureStripeOrdersSchema } from "../lib/stripeOrdersSchema.js";
 import { executionSurfaceUnavailable, isExecutionSurfaceAvailable } from "../lib/executionSurfacePolicy.mjs";
 import { verifyWalletRequestProof } from "../lib/walletRequestAuth.js";
-import { verifyWalletReadProof, type WalletReadScope } from "../lib/walletReadAccess.js";
+import { requireWalletReadProof, type WalletReadScope } from "../lib/walletReadAccess.js";
 import {
   stripeOrderBelongsToWallet,
   stripeOrderCancellationBlocker,
@@ -37,22 +37,8 @@ function requireStripeWalletRead(
     res.status(400).json({ error: "A single walletAddress is required." });
     return null;
   }
-  try {
-    const nonce = typeof req.query.nonce === "string" ? req.query.nonce : "";
-    const signature = typeof req.query.sig === "string" ? req.query.sig : "";
-    const expiresAt = typeof req.query.expiresAt === "string" ? Number(req.query.expiresAt) : NaN;
-    verifyWalletReadProof({
-      walletAddress,
-      scope,
-      nonce,
-      expiresAt,
-      signature,
-    });
-    return walletAddress;
-  } catch {
-    res.status(401).json({ error: "A current wallet signature is required for this account read." });
-    return null;
-  }
+  // Headers-only single-use proof (R30 T3a); query proof is rejected.
+  return requireWalletReadProof(req, res, walletAddress, scope) ? walletAddress : null;
 }
 
 async function requireStripeWalletDeleteProof(

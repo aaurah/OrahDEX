@@ -452,7 +452,7 @@ router.get("/options/positions", async (req, res) => {
       res.status(400).json({ error: "walletAddress is required" });
       return;
     }
-    if (!requireWalletReadProof(req, res, walletAddress)) return;
+    if (!requireWalletReadProof(req, res, walletAddress, "portfolio")) return;
 
     const positions = await db
       .select()

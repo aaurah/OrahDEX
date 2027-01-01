@@ -22,7 +22,7 @@ import { pool } from "@workspace/db";
 import { BSV_NET } from "../lib/bsvNetworkConfig.js";
 import { getBsvChainStatus } from "../lib/bsvChainMonitor.js";
 import { spotGateDecision } from "../lib/spotTradingFlags.mjs";
-import { verifyWalletReadProof, type WalletReadScope } from "../lib/walletReadAccess.js";
+import { requireWalletReadProof, type WalletReadScope } from "../lib/walletReadAccess.js";
 
 const router = Router();
 
@@ -32,20 +32,8 @@ function requireDepositReadProof(
   walletAddress: string,
   scope: Extract<WalletReadScope, "deposit-history" | "deposit-pending">,
 ): boolean {
-  const signature = typeof req.query.sig === "string" ? req.query.sig : "";
-  const nonce = typeof req.query.nonce === "string" ? req.query.nonce : "";
-  const expiresAt = Number(req.query.expiresAt);
-  try {
-    if (!signature || !nonce || !Number.isSafeInteger(expiresAt)) throw new Error("missing proof");
-    verifyWalletReadProof({ walletAddress, scope, nonce, expiresAt, signature });
-    return true;
-  } catch {
-    res.status(401).json({
-      error: "Signed wallet ownership is required to read deposit history.",
-      instructions: `Request /account/read-challenge with scope=${scope}, sign it, and retry with sig, nonce, and expiresAt.`,
-    });
-    return false;
-  }
+  // Headers-only single-use proof (R30 T3a); query proof is rejected.
+  return requireWalletReadProof(req, res, walletAddress, scope);
 }
 
 // Exchange-account top-ups are disabled for the wallet-to-wallet P2P model.

@@ -429,7 +429,7 @@ router.post("/copy/vaults/:id/withdraw", async (req, res) => {
 router.get("/copy/my-positions", async (req, res) => {
   try {
     const { walletAddress } = req.query as { walletAddress?: string };
-  if (!requireWalletReadProof(req, res, String(walletAddress ?? ""))) return;
+  if (!requireWalletReadProof(req, res, String(walletAddress ?? ""), "portfolio")) return;
     if (!walletAddress) {
       res.status(400).json({ error: "walletAddress required" });
       return;

@@ -66,7 +66,7 @@ import { cn } from "@/lib/utils";
 import { useQuery } from "@tanstack/react-query";
 import { useNotificationStore } from "@/store/useNotificationStore";
 import { useSignMessage } from "wagmi";
-import { getWalletReadProof } from "@/lib/walletReadProof";
+import { getWalletReadProof, walletReadHeaders } from "@/lib/walletReadProof";
 import { runWalletSignExclusive } from "@/lib/walletSignQueue";
 import { useAddressBookStore, WALLET_TYPE_META } from "@/store/useAddressBookStore";
 import { useWalletStore } from "@/store/useWalletStore";
@@ -674,14 +674,9 @@ export function WithdrawSheet({
           { allowSign: !pendingSignedRef.current },
         );
         pendingSignedRef.current = true;
-        const params = new URLSearchParams({
-          walletAddress,
-          sig: proof.sig,
-          nonce: proof.nonce,
-          expiresAt: String(proof.expiresAt),
-        });
         const r = await fetch(
-          `${API_BASE}/deposit/bsv-pending?${params}`,
+          `${API_BASE}/deposit/bsv-pending?walletAddress=${encodeURIComponent(walletAddress)}`,
+          { headers: walletReadHeaders(proof) },
         );
         if (!r.ok) return [];
         return r.json();

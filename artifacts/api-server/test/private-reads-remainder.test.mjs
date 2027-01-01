@@ -16,7 +16,7 @@ async function walletReadAccess() {
   const src = await read("../src/lib/walletReadAccess.ts");
   const exports = {};
   const js = ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-  vm.runInNewContext(js, { exports, Date, console, require: n => {
+  vm.runInNewContext(js, { exports, Buffer, Date, console, require: n => {
     if (n === "node:crypto") return crypto;
     if (n === "./walletAuth.js") return { verifyWalletMessageSignature(wallet, _msg, sig) {
       if (sig !== `sig-for-${wallet.toLowerCase()}`) throw new Error("bad sig");
@@ -25,9 +25,17 @@ async function walletReadAccess() {
   } });
   return exports;
 }
-const proof = wallet => {
-  const nonce = "a".repeat(32), expiresAt = Math.floor(Date.now() / 1000) + 120;
-  return { sig: `sig-for-${wallet.toLowerCase()}`, nonce, expiresAt: String(expiresAt) };
+// Headers-only single-use bundle proof (R30 T3a): each call issues a fresh
+// portfolio bundle for the wallet and spends its first nonce via headers.
+let wraRef;
+const proofHeaders = wallet => {
+  const challenge = wraRef.issueWalletReadChallenge(wallet, "portfolio");
+  return {
+    "x-wallet-read-sig": `sig-for-${wallet.toLowerCase()}`,
+    "x-wallet-read-bundle": challenge.bundleId,
+    "x-wallet-read-nonce": challenge.nonces[0],
+    "x-wallet-read-expires": String(challenge.expiresAt),
+  };
 };
 
 function harness() {
@@ -64,6 +72,7 @@ const schema = new Proxy({}, { get: (_t, k) => String(k) });
 
 async function fixture() {
   const wra = await walletReadAccess();
+  wraRef = wra;
   const bsvRow = { id: "b1", userAddress: OWNER, status: "PENDING_FUNDING", createdAt: new Date(), updatedAt: new Date(), expiresAt: new Date() };
   const evmRow = { id: "e1", userEvmAddress: OWNER, status: "LOCKED", bsvReceiveAddr: "1abc", tokenIn: "ETH", tokenAddress: null,
     amountInRaw: "1", amountInHuman: "1", chainId: 1, estimatedBsvOut: "1", evmLockTxHash: null, solverBsvTxid: null,
@@ -103,34 +112,36 @@ async function fixture() {
 test("private-read remainder: no proof and cross-wallet proof denied, owner allowed", async () => {
   const f = await fixture();
   const checks = [
-    ["options.ts", "GET /options/positions", q => ({ query: { walletAddress: OWNER, ...q }, params: {}, headers: {} })],
-    ["prediction.ts", "GET /prediction/history/:wallet", q => ({ query: q, params: { wallet: OWNER }, headers: {} })],
-    ["bsvIntent.ts", "GET /bsv-intent", q => ({ query: { userAddress: OWNER, ...q }, params: {}, headers: {} })],
-    ["bsvIntent.ts", "GET /bsv-intent/:id", q => ({ query: { userAddress: OWNER, ...q }, params: { id: "b1" }, headers: {} })],
-    ["evmToBsvIntent.ts", "GET /evm-to-bsv-intent", q => ({ query: { userAddress: OWNER, ...q }, params: {}, headers: {} })],
-    ["evmToBsvIntent.ts", "GET /evm-to-bsv-intent/:id", q => ({ query: { userAddress: OWNER, ...q }, params: { id: "e1" }, headers: {} })],
-    ["swaps.ts", "GET /swaps/:swapId", q => ({ query: { userAddress: OWNER, ...q }, params: { swapId: "b1" }, headers: {} })],
+    ["options.ts", "GET /options/positions", "/options/positions", h => ({ query: { walletAddress: OWNER }, params: {}, headers: h })],
+    ["prediction.ts", "GET /prediction/history/:wallet", `/prediction/history/${OWNER}`, h => ({ query: {}, params: { wallet: OWNER }, headers: h })],
+    ["bsvIntent.ts", "GET /bsv-intent", "/bsv-intent", h => ({ query: { userAddress: OWNER }, params: {}, headers: h })],
+    ["bsvIntent.ts", "GET /bsv-intent/:id", "/bsv-intent/b1", h => ({ query: { userAddress: OWNER }, params: { id: "b1" }, headers: h })],
+    ["evmToBsvIntent.ts", "GET /evm-to-bsv-intent", "/evm-to-bsv-intent", h => ({ query: { userAddress: OWNER }, params: {}, headers: h })],
+    ["evmToBsvIntent.ts", "GET /evm-to-bsv-intent/:id", "/evm-to-bsv-intent/e1", h => ({ query: { userAddress: OWNER }, params: { id: "e1" }, headers: h })],
+    ["swaps.ts", "GET /swaps/:swapId", "/swaps/b1", h => ({ query: { userAddress: OWNER }, params: { swapId: "b1" }, headers: h })],
   ];
-  for (const [file, route, mk] of checks) {
+  for (const [file, route, path, mk] of checks) {
     const handler = f[file].get(route).at(-1);
-    let r = res(); await handler(mk({}), r);
+    const req = h => ({ method: "GET", path, baseUrl: "/api", ...mk(h) });
+    let r = res(); await handler(req({}), r);
     assert.equal(r.statusCode, 401, `${route} no proof`);
-    r = res(); await handler(mk(proof(OTHER)), r);
+    r = res(); await handler(req(proofHeaders(OTHER)), r);
     assert.equal(r.statusCode, 401, `${route} cross-wallet proof`);
-    r = res(); await handler(mk(proof(OWNER)), r);
+    r = res(); await handler(req(proofHeaders(OWNER)), r);
     assert.equal(r.statusCode, 200, `${route} owner proof: ${JSON.stringify(r.body)}`);
   }
 });
 
 test("by-id reads: signed other owner gets uniform 404, not the record", async () => {
   const f = await fixture();
-  for (const [file, route, params] of [
-    ["bsvIntent.ts", "GET /bsv-intent/:id", { id: "b1" }],
-    ["evmToBsvIntent.ts", "GET /evm-to-bsv-intent/:id", { id: "e1" }],
-    ["swaps.ts", "GET /swaps/:swapId", { swapId: "e1" }],
+  for (const [file, route, path, params] of [
+    ["bsvIntent.ts", "GET /bsv-intent/:id", "/bsv-intent/b1", { id: "b1" }],
+    ["evmToBsvIntent.ts", "GET /evm-to-bsv-intent/:id", "/evm-to-bsv-intent/e1", { id: "e1" }],
+    ["swaps.ts", "GET /swaps/:swapId", "/swaps/e1", { swapId: "e1" }],
   ]) {
     const r = res();
-    await f[file].get(route).at(-1)({ query: { userAddress: OTHER, ...proof(OTHER) }, params, headers: {} }, r);
+    await f[file].get(route).at(-1)(
+      { method: "GET", path, baseUrl: "/api", query: { userAddress: OTHER }, params, headers: proofHeaders(OTHER) }, r);
     assert.equal(r.statusCode, 404, route);
   }
 });

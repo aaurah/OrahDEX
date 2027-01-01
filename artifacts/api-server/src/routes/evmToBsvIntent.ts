@@ -304,7 +304,7 @@ router.get("/evm-to-bsv-intent/:id", async (req, res) => {
   const { id } = req.params;
   const owner = (req.query.userAddress as string | undefined)?.toLowerCase();
   if (!owner || !EVM_ADDRESS_RE.test(owner)) { res.status(400).json({ error: "userAddress query param required (0x address)" }); return; }
-  if (!requireWalletReadProof(req, res, owner)) return;
+  if (!requireWalletReadProof(req, res, owner, "portfolio")) return;
   try {
     const [row] = await db
       .select()
@@ -346,7 +346,7 @@ router.get("/evm-to-bsv-intent", async (req, res) => {
     res.status(400).json({ error: "userAddress query param required (0x address)" });
     return;
   }
-  if (!requireWalletReadProof(req, res, userEvmAddress)) return;
+  if (!requireWalletReadProof(req, res, userEvmAddress, "portfolio")) return;
   try {
     const rows = await db
       .select()

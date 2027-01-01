@@ -127,8 +127,9 @@ test("account reads and relayer readiness enforce their internal boundaries", as
     read("../src/middleware/apiKeyPolicy.mjs"),
     read("../src/lib/canonicalCredit.ts"),
   ]);
-  assert.match(orders, /verifyWalletReadProof\([\s\S]*scope: "orders"/);
-  assert.match(orders, /Signed wallet ownership is required/);
+  assert.match(orders, /requireWalletReadProof\(req, res, walletAddress, "orders"\)/);
+  assert.match(reads, /Signed wallet ownership is required/);
+  assert.match(reads, /x-wallet-read-bundle/);
   assert.match(deposits, /walletAddress, "deposit-history"/);
   assert.match(deposits, /walletAddress, "deposit-pending"/);
   assert.match(accountReadRoute, /"orders"[\s\S]*"deposit-history"[\s\S]*"deposit-pending"/);

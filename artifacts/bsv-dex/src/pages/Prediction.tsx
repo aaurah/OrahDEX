@@ -5,7 +5,7 @@ import { useWalletStore } from "@/store/useWalletStore";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { useToast } from "@/hooks/use-toast";
 import { API_BASE } from "@/lib/api";
-import { withCachedWalletReadProof } from "@/lib/walletReadProof";
+import { cachedWalletReadHeaders } from "@/lib/walletReadProof";
 import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
 import { cn, formatPrice } from "@/lib/utils";
 import { CoinLogo } from "@/components/CoinLogo";
@@ -258,7 +258,7 @@ export function PredictionTrading() {
   const fetchBalance = useCallback(async () => {
     if (!address) return;
     try {
-      const res = await fetch(withCachedWalletReadProof(`${API_BASE}/balances/USDT?walletAddress=${encodeURIComponent(address)}`, address));
+      const res = await fetch(`${API_BASE}/balances/USDT?walletAddress=${encodeURIComponent(address)}`, { headers: cachedWalletReadHeaders(address) });
       if (!res.ok) return;
       const data = await res.json();
       setUsdtBalance(parseFloat(data.available ?? "0"));

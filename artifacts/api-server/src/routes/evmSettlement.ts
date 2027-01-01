@@ -18,7 +18,7 @@ import {
   type EvmHtlcSessionParams,
 } from "../lib/evmHtlc.js";
 import { logger } from "../lib/logger.js";
-import { requireAnyWalletReadProof } from "../lib/walletReadAccess.js";
+import { hasAnyWalletReadProof } from "../lib/walletReadAccess.js";
 
 const router = Router();
 
@@ -113,11 +113,12 @@ router.post("/session", requireInternalToken, async (req, res) => {
 router.get("/session/:id", async (req, res) => {
   try {
     const session = await getEvmHtlcSession(req.params.id ?? "");
-    if (!session) {
+    // Uniform 404: nonexistent and foreign (proof not for either party)
+    // are indistinguishable — no existence oracle (R30 T3a).
+    if (!session || !hasAnyWalletReadProof(req, res, [session.sellerAddress, session.buyerAddress], "portfolio")) {
       res.status(404).json({ error: "Session not found" });
       return;
     }
-    if (!requireAnyWalletReadProof(req, res, [session.sellerAddress, session.buyerAddress])) return;
     res.json({ session });
   } catch (err: any) {
     logger.error({ err: err?.message }, "evmSettlement: session lookup failed");
@@ -130,11 +131,10 @@ router.get("/session/:id", async (req, res) => {
 router.get("/trade/:tradeId", async (req, res) => {
   try {
     const session = await getEvmHtlcSessionByTrade(req.params.tradeId ?? "");
-    if (!session) {
-      res.status(404).json({ error: "No EVM HTLC session found for this trade" });
+    if (!session || !hasAnyWalletReadProof(req, res, [session.sellerAddress, session.buyerAddress], "portfolio")) {
+      res.status(404).json({ error: "Session not found" });
       return;
     }
-    if (!requireAnyWalletReadProof(req, res, [session.sellerAddress, session.buyerAddress])) return;
     res.json({ session });
   } catch (err: any) {
     logger.error({ err: err?.message }, "evmSettlement: trade session lookup failed");

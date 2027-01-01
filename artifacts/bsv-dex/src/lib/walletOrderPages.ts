@@ -1,5 +1,5 @@
 import { API_BASE } from "./api";
-import { getWalletReadProof } from "./walletReadProof";
+import { getWalletReadProof, walletReadHeaders } from "./walletReadProof";
 
 export const ORDER_PAGE_SIZE = 200;
 export type WalletOrder = {
@@ -40,9 +40,9 @@ export async function fetchWalletOrderPage(
     // never pops the wallet; only an explicit sign-once action may sign.
     const proof = await getWalletReadProof(wallet, "orders", signMessage, signal, options);
     const params = new URLSearchParams({ walletAddress: wallet, prioritizeSymbol: symbol,
-      offset: String(offset), limit: String(ORDER_PAGE_SIZE), includeTotals: "true",
-      sig: proof.sig, nonce: proof.nonce, expiresAt: String(proof.expiresAt) });
-    const response = await fetch(`${API_BASE}/orders?${params}`, { cache: "no-store", signal });
+      offset: String(offset), limit: String(ORDER_PAGE_SIZE), includeTotals: "true" });
+    const response = await fetch(`${API_BASE}/orders?${params}`,
+      { cache: "no-store", signal, headers: walletReadHeaders(proof) });
     if (!response.ok) throw new Error(`Orders unavailable (${response.status}). Please retry.`);
     const counts = ["X-Orders-Total", "X-Orders-Active", "X-Orders-Selected-Pair"].map(name => {
       const value = response.headers.get(name);

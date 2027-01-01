@@ -1,4 +1,5 @@
 import { useSEO } from "@/hooks/useSEO";
+import { cachedWalletReadHeaders } from "@/lib/walletReadProof";
 import { CoinLogo } from "@/components/CoinLogo";
 import { useWalletStore } from "@/store/useWalletStore";
 import { useSettingsStore, formatQuoteAmount } from "@/store/useSettingsStore";
@@ -288,9 +289,9 @@ export function Portfolio() {
     queryFn: async () => {
       if (!address) return { count: 0 };
       const addrs = [address, evmAddr, bsvAddr].filter((a): a is string => !!a && a !== address);
-      const primary = await fetch(`${BASE}/api/orders?walletAddress=${encodeURIComponent(address)}&status=open`).then(r => r.ok ? r.json() : []);
+      const primary = await fetch(`${BASE}/api/orders?walletAddress=${encodeURIComponent(address)}&status=open`, { headers: cachedWalletReadHeaders(address, "orders") }).then(r => r.ok ? r.json() : []);
       const extras: any[] = await Promise.all(
-        addrs.map(a => fetch(`${BASE}/api/orders?walletAddress=${encodeURIComponent(a)}&status=open`).then(r => r.ok ? r.json() : []).catch(() => []))
+        addrs.map(a => fetch(`${BASE}/api/orders?walletAddress=${encodeURIComponent(a)}&status=open`, { headers: cachedWalletReadHeaders(a, "orders") }).then(r => r.ok ? r.json() : []).catch(() => []))
       );
       const all = [...(Array.isArray(primary) ? primary : []), ...extras.flat()];
       const seen = new Set<number>();

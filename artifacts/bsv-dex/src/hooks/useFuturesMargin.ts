@@ -14,6 +14,7 @@
  */
 
 import { useQuery } from "@tanstack/react-query";
+import { cachedWalletReadHeaders } from "@/lib/walletReadProof";
 import { API_BASE } from "@/lib/api";
 
 export interface FuturesMarginBalance {
@@ -30,7 +31,7 @@ export function useFuturesMargin(walletAddress: string | null | undefined) {
     queryKey: ["futures-margin", walletAddress],
     queryFn: async () => {
       if (!walletAddress) return EMPTY;
-      const r = await fetch(`${API_BASE}/futures/margin/${encodeURIComponent(walletAddress)}`);
+      const r = await fetch(`${API_BASE}/futures/margin/${encodeURIComponent(walletAddress)}`, { headers: cachedWalletReadHeaders(walletAddress) });
       if (!r.ok) return EMPTY;
       const j = await r.json();
       const available = parseFloat(j.available ?? "0") || 0;

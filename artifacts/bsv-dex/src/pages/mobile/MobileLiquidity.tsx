@@ -10,7 +10,7 @@ import {
   ExternalLink, CheckCircle2, Loader2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { withCachedWalletReadProof } from "@/lib/walletReadProof";
+import { cachedWalletReadHeaders } from "@/lib/walletReadProof";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useWalletStore } from "@/store/useWalletStore";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
@@ -39,7 +39,7 @@ function useBackendBalances(address: string | null) {
   const fetchBalances = useCallback(async () => {
     if (!address) { setBalances([]); return; }
     try {
-      const res = await fetch(withCachedWalletReadProof(`${LP_BASE}/api/balances?walletAddress=${encodeURIComponent(address)}`, address));
+      const res = await fetch(`${LP_BASE}/api/balances?walletAddress=${encodeURIComponent(address)}`, { headers: cachedWalletReadHeaders(address) });
       if (!res.ok) return;
       const data = await res.json();
       if (data.balances && Array.isArray(data.balances)) {
@@ -1073,7 +1073,7 @@ export function MobileLiquidity() {
     let active = true;
     setIsLoading(true);
     setLoadError(null);
-    fetch(`${LP_BASE}/api/lp/positions?walletAddress=${encodeURIComponent(walletAddress)}`, { cache: "no-store" })
+    fetch(`${LP_BASE}/api/lp/positions?walletAddress=${encodeURIComponent(walletAddress)}`, { cache: "no-store", headers: cachedWalletReadHeaders(walletAddress) })
       .then(async response => {
         if (!response.ok) throw new Error("Could not load saved records");
         return response.json();

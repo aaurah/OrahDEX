@@ -125,7 +125,7 @@ router.use("/trade/wallet/settle", (_req, res) => {
 
 router.get("/trade/settlements/:walletAddress", async (req, res) => {
   const { walletAddress } = req.params;
-  if (!requireWalletReadProof(req, res, String(walletAddress ?? ""))) return;
+  if (!requireWalletReadProof(req, res, String(walletAddress ?? ""), "portfolio")) return;
   if (!walletAddress) {
     res.status(400).json({ error: "walletAddress is required" });
     return;

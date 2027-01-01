@@ -220,6 +220,7 @@ export async function cancelEvmOrderbookOrder(params: {
       cache: "no-store",
       headers: {
         "x-wallet-read-sig": proof.sig,
+        "x-wallet-read-bundle": proof.bundleId,
         "x-wallet-read-nonce": proof.nonce,
         "x-wallet-read-expires": String(proof.expiresAt),
       },

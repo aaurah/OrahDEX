@@ -27,7 +27,7 @@ import { useEscrow } from "@/hooks/useEscrow";
 import { useToast } from "@/hooks/use-toast";
 import { readEscrowDeposit } from "@/lib/escrow";
 import { cancelEvmOrderbookOrder } from "@/lib/orderbookCancellation";
-import { withCachedWalletReadProof } from "@/lib/walletReadProof";
+import { cachedWalletReadHeaders } from "@/lib/walletReadProof";
 
 import { EXPLORER_TX, CHAIN_NAMES } from "@/lib/onChainLiquidity";
 import { ChainSwitcherDropdown } from "@/components/ChainSwitcherDropdown";
@@ -411,11 +411,10 @@ export function MobilePortfolio({ visibleTabs, hidePreContent }: { visibleTabs?:
     // Private read: attach an already-signed proof when cached, never sign
     // on page load. A 401 error object must become [], not crash render.
     queryFn: async () => {
-      const url = withCachedWalletReadProof(
+      const r = await fetch(
         `${BASE}/api/orders?walletAddress=${encodeURIComponent(ledgerAddress || "")}`,
-        ledgerAddress || "",
+        { headers: cachedWalletReadHeaders(ledgerAddress || "", "orders") },
       );
-      const r = await fetch(url);
       if (!r.ok) return [];
       const payload: unknown = await r.json().catch(() => []);
       return Array.isArray(payload) ? payload : [];
@@ -432,11 +431,10 @@ export function MobilePortfolio({ visibleTabs, hidePreContent }: { visibleTabs?:
     // 401 { error } object must never reach `for (const t of historyData)`
     // ("{} is not iterable" crashed the whole Wallet tab).
     queryFn: async () => {
-      const url = withCachedWalletReadProof(
+      const r = await fetch(
         `${BASE}/api/trades/history?walletAddress=${encodeURIComponent(ledgerAddress || "")}&limit=100`,
-        ledgerAddress || "",
+        { headers: cachedWalletReadHeaders(ledgerAddress || "") },
       );
-      const r = await fetch(url);
       if (!r.ok) return [];
       const payload: unknown = await r.json().catch(() => []);
       return Array.isArray(payload) ? payload : [];

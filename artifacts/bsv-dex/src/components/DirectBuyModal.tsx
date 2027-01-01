@@ -16,7 +16,7 @@ import { cn } from "@/lib/utils";
 import { CoinLogo } from "@/components/CoinLogo";
 import { useWalletStore } from "@/store/useWalletStore";
 import { API_BASE } from "@/lib/api";
-import { getWalletReadQuery, signWalletReadMessage } from "@/lib/walletReadProof";
+import { getWalletReadProof, walletReadHeaders, signWalletReadMessage } from "@/lib/walletReadProof";
 
 const STRIPE_PAYMENT_INTENTS_ENABLED = false;
 
@@ -326,11 +326,14 @@ export function DirectBuyModal({
     const poll = async () => {
       try {
         if (!address || !network) return;
-        const query = await getWalletReadQuery(address, "stripe-order-status", (message) =>
+        const proof = await getWalletReadProof(address, "stripe-order-status", (message) =>
           signWalletReadMessage(address, network, provider, message),
           undefined, { allowSign: !statusSignedRef.current });
         statusSignedRef.current = true;
-        const r = await fetch(`${API_BASE}/stripe/order/${encodeURIComponent(orderId)}?${query}`);
+        const r = await fetch(
+          `${API_BASE}/stripe/order/${encodeURIComponent(orderId)}?walletAddress=${encodeURIComponent(address)}`,
+          { headers: walletReadHeaders(proof) },
+        );
         if (!r.ok) return;
         const data = await r.json();
         setOrderStatus(data);
