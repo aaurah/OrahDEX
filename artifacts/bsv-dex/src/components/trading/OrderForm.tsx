@@ -15,7 +15,7 @@ import { useOrderbookMax } from "@/hooks/useOrderbookMax";
 import { getEthereumOrderbookBlockerMessage, useTradingReadiness } from "@/hooks/useTradingReadiness";
 import { getCloudflareOrderbookBlockerMessage, verifyCloudflareOrderbookBeforeLock } from "@/lib/ethereumOrderbookReadiness";
 import { getNativeSymbol } from "@/lib/chainConfig";
-import { precheck, TradeTimer, reportTradeMetrics, getBadge, type PrecheckResult } from "@/lib/tradeEngine";
+import { precheck, TradeTimer, type PrecheckResult } from "@/lib/tradeEngine";
 import { MIN_QUICK_FILL_QTY } from "@/lib/tradeConstants";
 import { SettlementExplorer } from "@/components/trading/SettlementExplorer";
 import { useOrderFee } from "@/hooks/useOrderFee";
@@ -27,12 +27,11 @@ import {
 } from "@/lib/settlementEvidence";
 import { HTLCSettlementCard } from "@/components/trading/HTLCSettlementCard";
 
-import { type TradeErrorCode } from "@/lib/tradeErrors";
 import {
   Wallet, Shield, Zap, ArrowRightLeft, CheckCircle2,
   ExternalLink, Loader2, PenLine, AlertTriangle,
   Lock, ShieldCheck, RefreshCw,
-  XCircle, Info, Route, Timer, Smartphone, QrCode,
+  XCircle, Info, Route, Smartphone, QrCode,
 } from "lucide-react";
 import { QRCodeCanvas } from "qrcode.react";
 import { API_BASE } from "@/lib/api";

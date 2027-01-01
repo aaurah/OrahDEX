@@ -31,7 +31,6 @@ import { logger } from "../lib/logger.js";
 import {
   buildIntentSettlement,
   buildIntentOpReturn,
-  computeIntentHash,
   INTENT_MIN_SAT,
   INTENT_DEFAULT_LOCKTIME_BLOCKS,
   type IntentPayload,

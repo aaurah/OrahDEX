@@ -27,7 +27,7 @@ import {
   ordersTable,
   liquidityPositionsTable,
 } from "@workspace/db/schema";
-import { eq, and, sum, count, sql as drizzleSql, desc } from "drizzle-orm";
+import { eq, and, count, sql as drizzleSql, desc } from "drizzle-orm";
 import { requireWalletReadProof } from "../lib/walletReadAccess.js";
 import { logger } from "../lib/logger.js";
 import {

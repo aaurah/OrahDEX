@@ -4,10 +4,10 @@ import { ordersTable, marketsTable, tradesTable } from "@workspace/db/schema";
 import { eq, and, lte, gte, ne, isNotNull, isNull, like, notLike, or, desc, asc, sql } from "drizzle-orm";
 import crypto from "node:crypto";
 import { BOT_ADDRESS } from "../lib/liquidityBot.js";
-import { getBsvChainStatus, queryHtlcStatus } from "../lib/bsvChainMonitor.js";
+import { queryHtlcStatus } from "../lib/bsvChainMonitor.js";
 import { pushNotification } from "../lib/notifQueue.js";
 import { recordTradeMetric, getMetricsSummary } from "../lib/tradeMetrics.js";
-import { unlockFunds, getBalances } from "../lib/ledger.js";
+import { unlockFunds } from "../lib/ledger.js";
 import { isReservedLedgerIdentity, assertLedgerIdentityAllowed } from "../lib/reservedLedgerIdentity.mjs";
 import { verifyAndLockFunding }  from "../lib/fundingVerifier.js";
 import { settleSpotFill }        from "../lib/spotSettlement.js";
@@ -28,7 +28,6 @@ import {
   checkEscrowLegDeposit,
   ESCROW_ADDRESSES,
 } from "../lib/escrowRelayer.js";
-import type { WalletSource }     from "../lib/orderIntent.js";
 import { BSV_NET } from "../lib/bsvNetworkConfig.js";
 import { recordPlatformFee } from "../lib/feeCollector.js";
 import { BoundedMap } from "../lib/boundedMap.js";

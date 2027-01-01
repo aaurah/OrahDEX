@@ -11,7 +11,7 @@ import { cn, formatPrice } from "@/lib/utils";
 import { CoinLogo } from "@/components/CoinLogo";
 import {
   ArrowUp, ArrowDown, Clock, Trophy, Wallet, Loader2,
-  ChevronDown, TrendingUp, TrendingDown, Zap, History, AlertTriangle,
+  Zap, History, AlertTriangle,
   Check, X, Timer, DollarSign, Shield, Target, ArrowRightLeft,
 } from "lucide-react";
 

@@ -2,13 +2,11 @@ import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
 import { futuresPositionsTable, marketsTable, fundingRatesTable, fundingPaymentsTable } from "@workspace/db/schema";
 import { eq, and, desc } from "drizzle-orm";
-import crypto from "crypto";
 import {
   openFuturesPosition,
   closeFuturesPosition,
   depositToFuturesMargin,
   getFuturesMarginBalance,
-  computeLiquidationPrice,
 } from "../lib/futuresSettlement.js";
 import { verifyAndLockFunding } from "../lib/fundingVerifier.js";
 import { isReservedLedgerIdentity } from "../lib/reservedLedgerIdentity.mjs";

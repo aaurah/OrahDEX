@@ -1,15 +1,15 @@
 import { useRememberedView } from "@/hooks/useRememberedView";
-import { useState, useEffect, useCallback } from "react";
+import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useSEO } from "@/hooks/useSEO";
 import { useWalletStore } from "@/store/useWalletStore";
 import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
 import { cachedWalletReadHeaders } from "@/lib/walletReadProof";
-import { cn, formatPrice } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 import {
   TrendingUp, TrendingDown, Users, DollarSign, BarChart2, Shield,
   Copy, ChevronRight, X, AlertCircle, CheckCircle2, Loader2,
-  ArrowDownToLine, ArrowUpFromLine, Star, Zap, Lock, RefreshCw,
+  ArrowDownToLine, ArrowUpFromLine, Lock, RefreshCw,
   Activity, Award, Crown, Target, Info,
 } from "lucide-react";
 

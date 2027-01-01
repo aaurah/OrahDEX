@@ -8,7 +8,7 @@ import {
   optionsOrdersTable,
   marketsTable,
 } from "@workspace/db/schema";
-import { eq, and, desc } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
 import crypto from "node:crypto";
 import { logger } from "../lib/logger.js";
 import { blackScholes, getTimeToExpiry } from "../lib/optionsPricing.js";

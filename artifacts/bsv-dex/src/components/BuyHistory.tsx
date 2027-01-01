@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import {
   History, RefreshCw, CheckCircle2, Clock, XCircle,
-  TrendingUp, ChevronDown, ChevronUp, ExternalLink, PlayCircle, Trash2,
+  TrendingUp, ChevronDown, ChevronUp, PlayCircle, Trash2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { API_BASE } from "@/lib/api";

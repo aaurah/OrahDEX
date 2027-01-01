@@ -12,8 +12,8 @@ import { useLocation } from "wouter";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowLeft, Bell, Star, ChevronRight, X, Copy, Check,
-  TrendingUp, TrendingDown, Loader2, ArrowDownLeft, ArrowUpRight,
-  Info, AlertCircle, CheckCircle2, History, ExternalLink, RefreshCw, Zap,
+  Loader2, ArrowDownLeft, ArrowUpRight,
+  Info, AlertCircle, History, ExternalLink, RefreshCw, Zap,
 } from "lucide-react";
 import {
   LineChart, Line, XAxis, YAxis, ResponsiveContainer, Tooltip,

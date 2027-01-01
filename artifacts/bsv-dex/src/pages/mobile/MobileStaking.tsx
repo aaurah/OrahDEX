@@ -3,7 +3,7 @@ import { cachedWalletReadHeaders } from "@/lib/walletReadProof";
 import { useState, useEffect, useCallback } from "react";
 import {
   Flame, ExternalLink, Search, ChevronRight, Lock, Unlock,
-  TrendingUp, Clock, Coins, CheckCircle2, Loader2,
+  Clock, Coins, CheckCircle2, Loader2,
   AlertTriangle, RefreshCw, Shield, Zap, Info, Droplets,
   ArrowDownToLine, ArrowUpFromLine, ChevronDown,
 } from "lucide-react";

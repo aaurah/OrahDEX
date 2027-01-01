@@ -6,7 +6,7 @@ import {
   ArrowDownToLine,
   Copy, Check, RefreshCw, Info,
   LogOut, Zap, Droplets, ExternalLink, ArrowLeftRight,
-  ArrowDownLeft, ArrowUpRight, History, Upload, ChevronDown, X, Search, Loader2, Trash2,
+  ArrowDownLeft, ArrowUpRight, History, ChevronDown, X, Search, Loader2, Trash2,
 } from "lucide-react";
 
 import { useOnChainTxHistory } from "@/hooks/useOnChainTxHistory";

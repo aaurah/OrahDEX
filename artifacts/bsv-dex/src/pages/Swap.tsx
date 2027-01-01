@@ -14,23 +14,22 @@ import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { useLocation, useSearch } from "wouter";
 import { useSEO } from "@/hooks/useSEO";
 import {
-  ArrowUpDown, Settings2, ChevronDown, Loader2,
+  ArrowUpDown, ChevronDown, Loader2,
   Zap, ExternalLink, AlertTriangle, CheckCircle2,
-  RefreshCw, ArrowRight, Info, Wallet, X, Link2,
-  ShoppingCart, Copy, QrCode, Smartphone,
+  RefreshCw, ArrowRight, Info, Wallet, X,
+  ShoppingCart, Copy, QrCode,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { cachedWalletReadHeaders } from "@/lib/walletReadProof";
 import { useWalletStore } from "@/store/useWalletStore";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { useIsMobile } from "@/hooks/useIsMobile";
-import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
 import { CoinLogo } from "@/components/CoinLogo";
 import { createPublicClient, createWalletClient, http, parseUnits, formatUnits, encodeFunctionData, erc20Abi } from "viem";
 import type { Account } from "viem";
-import { writeContract as coreWriteContract, sendTransaction as coreSendTransaction, signMessage } from "@wagmi/core";
+import { writeContract as coreWriteContract, signMessage } from "@wagmi/core";
 import { getWagmiConfig, CHAIN_RPC_URLS, CHAIN_RPC_FALLBACKS } from "@/lib/reown";
 import { checkAllowance, pollTxReceipt } from "@/lib/reown";
 import { getViemAccountForAddress } from "@/lib/walletSigner";

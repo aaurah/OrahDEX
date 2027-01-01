@@ -4,7 +4,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useLocation } from "wouter";
 import { useNotificationStore } from "@/store/useNotificationStore";
 import {
-  Droplets, Plus, Minus, TrendingUp, ArrowLeft, Info,
+  Droplets, Plus, Minus, ArrowLeft, Info,
   ChevronDown, ChevronUp, Zap, AlertTriangle,
   Calculator, ArrowRight, Code2, ChevronRight, Wallet,
   ExternalLink, CheckCircle2, Loader2,

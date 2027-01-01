@@ -26,14 +26,12 @@ import {
   AlertCircle,
   AlertTriangle,
   ExternalLink,
-  Download,
   RefreshCw,
   Wallet,
   ArrowRight,
   Clock,
 } from "lucide-react";
 import { API_BASE } from "@/lib/api";
-import { validateAltChainAddress } from "@/lib/addressValidation";
 import { formatUnits, isAddress as isEvmAddress, parseUnits } from "viem";
 import {
   CHAIN_RPC_URLS,
