@@ -140,7 +140,7 @@ test("by-id reads: signed other owner gets uniform 404, not the record", async (
     ["swaps.ts", "GET /swaps/:swapId", "/swaps/e1", { swapId: "e1" }],
   ]) {
     const r = res();
-    await f[file].get(route).at(-1)(
+    await new Map(Object.entries(f)).get(file).get(route).at(-1)(
       { method: "GET", path, baseUrl: "/api", query: { userAddress: OTHER }, params, headers: proofHeaders(OTHER) }, r);
     assert.equal(r.statusCode, 404, route);
   }

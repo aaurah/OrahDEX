@@ -115,8 +115,8 @@ async function startServer(guard) {
 async function signOnce(base, account, scope) {
   const challenge = await (await fetch(
     `${base}/account/read-challenge?walletAddress=${account.address}&scope=${scope}`)).json();
-  assert.match(challenge.message, new RegExp(`scope: ${scope}`));
-  assert.match(challenge.message, new RegExp(`wallet: ${account.address.toLowerCase()}`));
+  assert.ok(challenge.message.includes(`scope: ${scope}`));
+  assert.ok(challenge.message.includes(`wallet: ${account.address.toLowerCase()}`));
   const sig = await account.signMessage({ message: challenge.message });
   const nonces = [...challenge.nonces];
   return {

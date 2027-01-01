@@ -11,7 +11,7 @@
  * Withdrawal endpoints (/withdraw, /withdraw/challenge) live in withdrawals.ts.
  */
 
-import { Router, type IRouter } from "express";
+import { Router, type IRouter, type Response } from "express";
 import { db } from "@workspace/db";
 import { assertLedgerIdentityAllowed } from "../lib/reservedLedgerIdentity.mjs";
 import { tradesTable } from "@workspace/db/schema";
@@ -94,18 +94,20 @@ router.get("/trade/modes", (_req, res) => { void _req;
   });
 });
 
-router.post("/trade/wallet/quote", (_req, res) => { void _req;
+router.post("/trade/wallet/quote", (_req, res) => {
   res.status(503).json({
     code: "UNVERIFIED_SWAP_ROUTE",
     error: "Wallet swap quotes are disabled until a live chain-specific DEX route, slippage bound, and settlement path can be verified.",
   });
+  void _req;
 });
 
-router.post("/trade/wallet", (_req, res) => { void _req;
+router.post("/trade/wallet", (_req, res) => {
   res.status(503).json({
     code: "UNVERIFIED_SWAP_ROUTE",
     error: "Wallet swap execution is disabled until a live chain-specific DEX route, slippage bound, and settlement path can be verified.",
   });
+  void _req;
 });
 
 // ── POST /trade/wallet/settle — deleted (re-audit 17, R17-1) ───────────────
@@ -163,7 +165,7 @@ router.get("/trade/settlements/:walletAddress", async (req, res) => {
   }
 });
 
-const internalLiquidityUnavailable = (_req: unknown, res: any) => { void _req; return res.status(503).json({
+const internalLiquidityUnavailable = (_req: unknown, res: Response) => { void _req; return res.status(503).json({
   code: "UNVERIFIED_INTERNAL_LIQUIDITY",
   error: "Internal exchange trading is disabled until verified funded reserves or matched customer orders can back settlement.",
 }); };

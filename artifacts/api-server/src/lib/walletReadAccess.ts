@@ -75,6 +75,18 @@ export const WALLET_READ_SCOPE_PATHS: Record<WalletReadScope, readonly string[]>
   ],
 };
 
+/** Literal-key lookup (no dynamic object indexing) for a scope's patterns. */
+function scopePaths(scope: WalletReadScope): readonly string[] {
+  switch (scope) {
+    case "orders": return WALLET_READ_SCOPE_PATHS.orders;
+    case "deposit-history": return WALLET_READ_SCOPE_PATHS["deposit-history"];
+    case "deposit-pending": return WALLET_READ_SCOPE_PATHS["deposit-pending"];
+    case "stripe-orders": return WALLET_READ_SCOPE_PATHS["stripe-orders"];
+    case "stripe-order-status": return WALLET_READ_SCOPE_PATHS["stripe-order-status"];
+    case "portfolio": return WALLET_READ_SCOPE_PATHS.portfolio;
+  }
+}
+
 interface ReadProofBundle {
   wallet: string;
   scope: WalletReadScope;
@@ -107,7 +119,7 @@ export function walletReadMessage(
     `bundle: ${bundleId}`,
     `single-use proofs: ${NONCES_PER_BUNDLE}`,
     "allowed requests:",
-    ...WALLET_READ_SCOPE_PATHS[scope].map((p) => `  ${p}`),
+    ...scopePaths(scope).map((p) => `  ${p}`),
     "This signature only authorizes the listed reads. It does not approve a transaction.",
   ].join("\n");
 }
@@ -132,7 +144,10 @@ export function issueWalletReadChallenge(
   now = Date.now(),
 ) {
   const wallet = normalizeWallet(walletAddress);
-  if (!wallet || wallet.length > 128 || /[\s\u0000-\u001f\u007f]/.test(wallet)) {
+  if (!wallet || wallet.length > 128 || [...wallet].some((ch) => {
+    const code = ch.codePointAt(0) ?? 0;
+    return code <= 0x20 || code === 0x7f || /\s/.test(ch);
+  })) {
     throw new Error("Wallet authorization wallet is invalid.");
   }
   const nowSeconds = Math.floor(now / 1000);
@@ -175,7 +190,11 @@ function pathMatches(pattern: string, method: string, path: string): boolean {
   const want = patternPath.split("/");
   const got = path.split("/");
   if (want.length !== got.length) return false;
-  return want.every((seg, i) => seg.startsWith(":") ? got[i]!.length > 0 : seg === got[i]);
+  const gotSegments = got[Symbol.iterator]();
+  return want.every((seg) => {
+    const actual = gotSegments.next().value ?? "";
+    return seg.startsWith(":") ? actual.length > 0 : seg === actual;
+  });
 }
 
 export interface WalletReadProofRequest {
@@ -228,7 +247,7 @@ export function verifyWalletReadProof(
     bundle.wallet !== normalizeWallet(walletAddress) ||
     bundle.scope !== scope ||
     bundle.expiresAt !== expiresAt ||
-    !WALLET_READ_SCOPE_PATHS[scope].some((pattern) => pathMatches(pattern, method, path))
+    !scopePaths(scope).some((pattern) => pathMatches(pattern, method, path))
   ) {
     throw new Error("Wallet read proof does not match this request.");
   }
