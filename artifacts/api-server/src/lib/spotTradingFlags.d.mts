@@ -20,7 +20,24 @@ export function spotGateDecision(
   capability: SpotCapability | string,
   env?: Record<string, string | undefined>,
 ): SpotGateDecision;
-export function spotReadinessStatus(env?: Record<string, string | undefined>): {
+export interface SpotPilotOptions {
+  /** Derived public relayer address(es), active plus staged (_NEXT); never keys. Absent/empty/malformed fails closed. */
+  relayerAddresses?: readonly string[] | null;
+}
+export const SPOT_PILOT_ENVELOPE: Readonly<{
+  pair: string;
+  maxOrderNotional: string;
+  maxWalletAggregateNotional: string;
+  maxSystemAggregateNotional: string;
+  maxTraderWallets: number;
+}>;
+export function spotPilotEnvelopeViolation(
+  config: Record<string, any>,
+): { code: string; error: string } | null;
+export function spotReadinessStatus(
+  env?: Record<string, string | undefined>,
+  options?: SpotPilotOptions,
+): {
   killSwitch: { env: string; active: boolean; ambiguous: boolean; explicit: boolean; warning: string | null };
   capabilities: Record<string, { env: string; flagEnabled: boolean; allowed: boolean; code: string | null }>;
   limits: Record<string, unknown>;
@@ -47,6 +64,7 @@ export function parseSpotLimitConfig(env?: Record<string, string | undefined>): 
 export function evaluateOrderLimits(
   order: { symbol?: unknown; walletAddress?: unknown; quantity?: unknown; price?: unknown },
   env?: Record<string, string | undefined>,
+  options?: SpotPilotOptions,
 ): { allowed: boolean; code: string | null; error: string | null; notional?: string; limit?: string };
 
 export function planExecutionCappedFill(
@@ -58,6 +76,7 @@ export function planExecutionCappedFill(
     fillPrice?: unknown;
   },
   env?: Record<string, string | undefined>,
+  options?: SpotPilotOptions,
 ): {
   allowed: boolean;
   code: string | null;
@@ -67,7 +86,15 @@ export function planExecutionCappedFill(
   limit: string | null;
   headroomNotional: string;
 };
-export function spotPilotDecision(env?: Record<string, string | undefined>): { allowed: boolean; code: string | null; error: string | null };
+export function spotPilotDecision(
+  env?: Record<string, string | undefined>,
+  options?: SpotPilotOptions,
+): {
+  allowed: boolean;
+  code: string | null;
+  error: string | null;
+  counterpartyWarning?: { code: string; error: string } | null;
+};
 export interface ProviderSwapExecutionDecision {
   allowed: boolean;
   code: string | null;
@@ -84,11 +111,13 @@ export function providerSwapExecutionDecision(
 export function pilotReadinessEligibility(
   input?: { symbol?: unknown; walletAddress?: unknown },
   env?: Record<string, string | undefined>,
+  options?: SpotPilotOptions,
 ): {
   pilotAllowed: boolean;
   pairAllowed: boolean;
   walletAllowed: boolean | null;
   code: string | null;
   error: string | null;
+  counterpartyWarning?: { code: string; error: string } | null;
 };
 export function escrowPilotAdmission(input?: { walletSourceClaim?: unknown; isEvmAddress?: unknown; orderType?: unknown; chainId?: unknown; hasLockTxHash?: unknown }): { allowed: boolean; code: string | null; error: string | null };

@@ -7,6 +7,9 @@ const OWNER = "0xEEEB1f1e14532E81151BF01355ef237AFAD47F15";
 // Named second wallet in the controlled two-wallet pilot
 // (not public trading or organic liquidity).
 const SECOND = "0x1b6eE849f0336c6891f3Be11b90eb3C7d778781A";
+// R30 T1: an independent relayer wallet, disjoint from both traders.
+const RELAYER = "0x" + "9".repeat(40);
+const pilotOptions = { relayerAddresses: [RELAYER] };
 
 // Section-aware .replit parser: [userenv.shared] is the base envelope,
 // [userenv.production] overrides it in production only. Same-name
@@ -67,29 +70,37 @@ test("production overrides enable pilot only, envelope unchanged", async () => {
   // Deposits/withdrawals stay off in production too.
   assert.equal(env.DEPOSIT_CREDITING_ENABLED, "false");
   assert.equal(env.WITHDRAWALS_ENABLED, "false");
-  const twoWalletDecision = spotPilotDecision(env);
+  const twoWalletDecision = spotPilotDecision(env, pilotOptions);
   assert.equal(twoWalletDecision.allowed, true);
   // Owner + named second wallet: distinct counterparties exist, so
   // the single-wallet counterparty warning is gone.
   assert.equal(twoWalletDecision.counterpartyWarning, null);
   const order = { symbol: "A8/ETH", walletAddress: OWNER, quantity: "100", price: "0.00001" };
-  assert.equal(evaluateOrderLimits(order, env).allowed, true);
+  assert.equal(evaluateOrderLimits(order, env, pilotOptions).allowed, true);
   // Second wallet allowed at the same 0.01 cap, refused over it and
   // on any other pair.
-  assert.equal(evaluateOrderLimits({ ...order, walletAddress: SECOND }, env).allowed, true);
+  assert.equal(evaluateOrderLimits({ ...order, walletAddress: SECOND }, env, pilotOptions).allowed, true);
   assert.equal(
-    evaluateOrderLimits({ ...order, walletAddress: SECOND, quantity: "2000" }, env).allowed,
+    evaluateOrderLimits({ ...order, walletAddress: SECOND, quantity: "2000" }, env, pilotOptions).allowed,
     false,
   );
   assert.equal(
-    evaluateOrderLimits({ ...order, walletAddress: SECOND, symbol: "ETH/USDT" }, env).allowed,
+    evaluateOrderLimits({ ...order, walletAddress: SECOND, symbol: "ETH/USDT" }, env, pilotOptions).allowed,
     false,
   );
   // Over the 0.01 ETH cap, wrong pair, and wrong wallet all refuse.
-  assert.equal(evaluateOrderLimits({ ...order, quantity: "2000" }, env).allowed, false);
-  assert.equal(evaluateOrderLimits({ ...order, symbol: "ETH/USDT" }, env).allowed, false);
+  assert.equal(evaluateOrderLimits({ ...order, quantity: "2000" }, env, pilotOptions).allowed, false);
+  assert.equal(evaluateOrderLimits({ ...order, symbol: "ETH/USDT" }, env, pilotOptions).allowed, false);
   assert.equal(
-    evaluateOrderLimits({ ...order, walletAddress: "0x" + "2".repeat(40) }, env).allowed,
+    evaluateOrderLimits({ ...order, walletAddress: "0x" + "2".repeat(40) }, env, pilotOptions).allowed,
     false,
+  );
+  // R30 T1: the committed production envelope is placeable only with a
+  // proven independent relayer. Unknown relayer, or the second trader
+  // wallet doubling as relayer, fails closed.
+  assert.equal(spotPilotDecision(env).code, "SPOT_PILOT_RELAYER_UNKNOWN");
+  assert.equal(
+    spotPilotDecision(env, { relayerAddresses: [SECOND] }).code,
+    "SPOT_PILOT_RELAYER_IS_TRADER",
   );
 });

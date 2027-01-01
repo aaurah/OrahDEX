@@ -106,13 +106,32 @@ Every `POST /orders` must pass, in order, before any funding lock:
 Per-order notional caps in quote-asset units, exact-decimal arithmetic.
 Layers combine by **minimum** (overrides can only tighten):
 
-| Env var | Default | Meaning |
-|---|---|---|
-| `SPOT_MAX_ORDER_NOTIONAL` | `1000` | Global per-order cap; `0` = explicitly unlimited |
-| `SPOT_PER_PAIR_MAX_ORDER_NOTIONAL` | empty | `BTC/USDT=250,ETH/USDT=100` |
-| `SPOT_PER_USER_MAX_ORDER_NOTIONAL` | empty | `0xabc…=50` (case-insensitive) |
-| `SPOT_TRADING_PAIR_ALLOWLIST` | empty = all priced pairs | `BTC/USDT,ETH/USDT` |
-| `SPOT_TRADING_USER_ALLOWLIST` | empty = all users | comma-separated wallets |
+**Code-pinned pilot envelope (R30 T1):** the maximum envelope lives in
+code (`SPOT_PILOT_ENVELOPE` in `spotTradingFlags.mjs`), not env:
+A8/ETH only, per-order cap at most `0.01` ETH, per-wallet and system
+aggregate caps at most `0.05` ETH, at most 2 distinct EVM trader
+wallets, and the settlement relayer (active plus staged `_NEXT`) must
+be disjoint from the trader allowlist. Env may only narrow (lower
+caps, fewer wallets) or disable. Any env widen attempt — another pair,
+a cap above the ceiling, `0`/unlimited, empty allowlists, a third or
+non-EVM wallet, an override for a non-pilot pair/wallet, missing
+aggregate caps — fails closed with `SPOT_PILOT_ENVELOPE_EXCEEDED` at
+readiness, admission, matcher and settlement; it is never
+clamped-and-traded. An unknown relayer fails closed
+(`SPOT_PILOT_RELAYER_UNKNOWN`); a relayer that is also a trader fails
+closed (`SPOT_PILOT_RELAYER_IS_TRADER`, readiness `canPlaceLimit=false`).
+Widening beyond the envelope requires a reviewed code change to the
+envelope itself, never an env flip.
+
+| Env var | Meaning (narrowing only) |
+|---|---|
+| `SPOT_MAX_ORDER_NOTIONAL` | Per-order cap, explicit, `0 < cap ≤ 0.01` |
+| `SPOT_PER_PAIR_MAX_ORDER_NOTIONAL` | `A8/ETH=0.005` (pilot pair only, `≤ 0.01`) |
+| `SPOT_PER_USER_MAX_ORDER_NOTIONAL` | `0xabc…=0.005` (allowlisted wallet only, `≤ 0.01`) |
+| `SPOT_TRADING_PAIR_ALLOWLIST` | `A8/ETH` only; empty fails closed |
+| `SPOT_TRADING_USER_ALLOWLIST` | 1–2 distinct EVM wallets; empty fails closed |
+| `SPOT_MAX_WALLET_AGGREGATE_NOTIONAL` | Required, `0 < cap ≤ 0.05` |
+| `SPOT_MAX_SYSTEM_AGGREGATE_NOTIONAL` | Required, `0 < cap ≤ 0.05` |
 
 Malformed limit config fails closed (`SPOT_LIMIT_CONFIG_INVALID`): a typo
 must never silently drop a cap mid-rollout. Exceeding a cap returns `403`
@@ -168,11 +187,13 @@ quarantine/baselines done, reserved/bot inventory recorded, C-1 rotation
 dates recorded); re-audit of the exact production build; explicit
 operator approval naming this stage.
 
-1. Set limits first, flags last:
-   `SPOT_TRADING_PAIR_ALLOWLIST` = 1–2 priced pairs,
-   `SPOT_TRADING_USER_ALLOWLIST` = operator/test wallets only,
-   `SPOT_MAX_ORDER_NOTIONAL` = small cap (e.g. `50`), per-pair/per-user
-   overrides as needed. `TRADING_KILL_SWITCH=false`.
+1. Set limits first, flags last, inside the code-pinned envelope:
+   `SPOT_TRADING_PAIR_ALLOWLIST=A8/ETH`,
+   `SPOT_TRADING_USER_ALLOWLIST` = at most 2 operator/test EVM wallets
+   (neither may be the relayer),
+   `SPOT_MAX_ORDER_NOTIONAL` ≤ `0.01`, aggregates ≤ `0.05`,
+   per-pair/per-user overrides only to tighten.
+   `TRADING_KILL_SWITCH=false`.
 2. Enable in this order, verifying readiness after each restart:
    `WITHDRAWALS_ENABLED=true` (exit path first, test a small withdrawal
    end-to-end), then `DEPOSIT_CREDITING_ENABLED=true` **only if** a
@@ -182,18 +203,23 @@ operator approval naming this stage.
    fill settlement, ledger balances, and cancellation all reconcile.
 4. Watch error rates, settlement failures, and ledger-vs-chain balances
    for an agreed soak period before widening anything.
-5. Widen gradually: add pairs/users, raise caps in steps. One change at
-   a time, each with a readiness check.
+5. Widening beyond the code-pinned envelope (more pairs/users, higher
+   caps) is not an env change: it requires a reviewed code change to
+   `SPOT_PILOT_ENVELOPE` after pilot evidence and re-audit. Within the
+   envelope, narrow/relax toward the ceiling one change at a time,
+   each with a readiness check.
 
 ## Stage 2 — Production full
 
 Preconditions: Stage 1 soak clean, reconciliation proven, explicit
 operator approval naming this stage.
 
-1. Clear `SPOT_TRADING_USER_ALLOWLIST` and `SPOT_TRADING_PAIR_ALLOWLIST`
-   (all users, all server-priced pairs).
-2. Raise `SPOT_MAX_ORDER_NOTIONAL` to the agreed production cap. Keep a
-   finite cap; `0` (unlimited) needs its own explicit decision.
+1. Stage 2 cannot be reached by env: clearing allowlists or raising
+   caps past the ceiling fails closed (`SPOT_PILOT_ENVELOPE_EXCEEDED`).
+   It requires a reviewed code change widening `SPOT_PILOT_ENVELOPE`
+   (or replacing the pilot gate) after re-audit, then env set inside
+   the new envelope.
+2. Keep a finite cap; `0` (unlimited) is refused by the envelope.
 3. Keep per-pair overrides on thin/volatile pairs.
 4. CR-1 futures/staking/LP/P2P remain hard-disabled. Full spot rollout
    does not enable them.

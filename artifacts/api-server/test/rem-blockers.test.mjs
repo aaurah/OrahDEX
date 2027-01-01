@@ -8,48 +8,51 @@ import {
 const read = (p) => fs.readFileSync(new URL(p, import.meta.url), "utf8");
 const wallet = "0x" + "1".repeat(40);
 const wallet2 = "0x" + "2".repeat(40);
+// R30 T1 code-pinned envelope scale: 0.01 per order, 0.05 aggregates,
+// A8/ETH only, two trader wallets, independent relayer.
 const pilot = {
   TRADING_ENABLED: "true", TRADING_KILL_SWITCH: "false",
   EVM_ORDERBOOK_MAINNET_SETTLEMENTS_APPROVED: "true",
-  SPOT_MAX_ORDER_NOTIONAL: "50",
-  SPOT_MAX_WALLET_AGGREGATE_NOTIONAL: "200",
-  SPOT_MAX_SYSTEM_AGGREGATE_NOTIONAL: "1000",
+  SPOT_MAX_ORDER_NOTIONAL: "0.01",
+  SPOT_MAX_WALLET_AGGREGATE_NOTIONAL: "0.05",
+  SPOT_MAX_SYSTEM_AGGREGATE_NOTIONAL: "0.05",
   SPOT_TRADING_PAIR_ALLOWLIST: "A8/ETH",
   SPOT_TRADING_USER_ALLOWLIST: `${wallet},${wallet2}`,
 };
+const pilotOptions = { relayerAddresses: ["0x" + "9".repeat(40)] };
 
 test("R10 pilot requires finite nonzero aggregate caps", () => {
-  assert.equal(spotPilotDecision(pilot).allowed, true);
+  assert.equal(spotPilotDecision(pilot, pilotOptions).allowed, true);
   for (const patch of [
     { SPOT_MAX_WALLET_AGGREGATE_NOTIONAL: undefined },
     { SPOT_MAX_SYSTEM_AGGREGATE_NOTIONAL: undefined },
     { SPOT_MAX_WALLET_AGGREGATE_NOTIONAL: "0" },
     { SPOT_MAX_SYSTEM_AGGREGATE_NOTIONAL: "lots" },
-  ]) assert.equal(spotPilotDecision({ ...pilot, ...patch }).allowed, false);
+  ]) assert.equal(spotPilotDecision({ ...pilot, ...patch }, pilotOptions).allowed, false);
   assert.ok(parseSpotLimitConfig({ SPOT_MAX_WALLET_AGGREGATE_NOTIONAL: "0" }).error);
 });
 
 test("R10 aggregate caps bind execution and unknown priors fail closed", () => {
   const base = {
-    symbol: "A8/ETH", fillQuantity: "10", fillPrice: "1",
+    symbol: "A8/ETH", fillQuantity: "1000", fillPrice: "0.00001",
     systemAggregatePriorNotional: "0",
     parties: [
-      { walletAddress: wallet, priorExecutedNotional: "0", aggregatePriorNotional: "195" },
+      { walletAddress: wallet, priorExecutedNotional: "0", aggregatePriorNotional: "0.045" },
       { walletAddress: wallet2, priorExecutedNotional: "0", aggregatePriorNotional: "0" },
     ],
   };
-  const capped = planExecutionCappedFill(base, pilot);
-  assert.equal(capped.maxFillQuantity, "5"); // wallet aggregate headroom
+  const capped = planExecutionCappedFill(base, pilot, pilotOptions);
+  assert.equal(capped.maxFillQuantity, "500"); // 0.005 wallet aggregate headroom
   const systemCapped = planExecutionCappedFill(
-    { ...base, systemAggregatePriorNotional: "998",
-      parties: base.parties.map(p => ({ ...p, aggregatePriorNotional: "0" })) }, pilot);
-  assert.equal(systemCapped.maxFillQuantity, "2");
+    { ...base, systemAggregatePriorNotional: "0.048",
+      parties: base.parties.map(p => ({ ...p, aggregatePriorNotional: "0" })) }, pilot, pilotOptions);
+  assert.equal(systemCapped.maxFillQuantity, "200"); // 0.002 system headroom
   const unknown = planExecutionCappedFill(
-    { ...base, parties: [{ walletAddress: wallet, priorExecutedNotional: "0" }] }, pilot);
+    { ...base, parties: [{ walletAddress: wallet, priorExecutedNotional: "0" }] }, pilot, pilotOptions);
   assert.equal(unknown.allowed, false);
   assert.equal(unknown.code, "SPOT_AGGREGATE_PRIOR_UNKNOWN");
   const unknownSystem = planExecutionCappedFill(
-    { ...base, systemAggregatePriorNotional: undefined }, pilot);
+    { ...base, systemAggregatePriorNotional: undefined }, pilot, pilotOptions);
   assert.equal(unknownSystem.allowed, false);
 });
 

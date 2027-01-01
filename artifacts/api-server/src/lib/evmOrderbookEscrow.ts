@@ -1,4 +1,4 @@
-import { spotPilotDecision, evaluateOrderLimits, planExecutionCappedFill } from "./spotTradingFlags.mjs";
+import { spotPilotDecision, evaluateOrderLimits, planExecutionCappedFill, parseSpotLimitConfig } from "./spotTradingFlags.mjs";
 import {
   createPublicClient,
   createWalletClient,
@@ -434,6 +434,29 @@ export async function getEvmOrderbookEscrowConfig(client?: EvmReadClient) {
       available: false as const,
       relayerStatus: "relayer_unavailable" as const,
       reason: "relayer_is_escrow_owner" as const,
+    };
+  }
+  // R30 T1: relayer and trader wallets must be disjoint. The active
+  // relayer (and a staged rotation relayer, when configured) may never
+  // be an allowlisted pilot trader; an identity that cannot be derived
+  // or proven disjoint fails closed here as at admission/settlement.
+  const relayerAddresses = getOrderbookRelayerAddresses();
+  const limitConfig = parseSpotLimitConfig(process.env);
+  if (!relayerAddresses || limitConfig.error) {
+    return {
+      chainId: CHAIN_ID,
+      available: false as const,
+      relayerStatus: "relayer_unavailable" as const,
+      reason: "relayer_check_failed" as const,
+    };
+  }
+  if (relayerAddresses.some(address =>
+      limitConfig.userAllowlist.includes(address.toLowerCase()))) {
+    return {
+      chainId: CHAIN_ID,
+      available: false as const,
+      relayerStatus: "relayer_unavailable" as const,
+      reason: "relayer_is_trader" as const,
     };
   }
   try {
@@ -898,6 +921,40 @@ function getRelayerAccount() {
   return privateKeyToAccount(key);
 }
 
+/**
+ * R30 T1: derived public relayer address(es) for relayer/trader
+ * disjointness checks — the active relayer plus the staged rotation
+ * relayer (_NEXT) when configured. Returns null when the active
+ * relayer is missing/malformed or a configured staged key is
+ * malformed, so callers fail closed instead of assuming separation.
+ * Key material never leaves this module; only public addresses return.
+ */
+export function getOrderbookRelayerAddresses(
+  env: NodeJS.ProcessEnv = process.env,
+): string[] | null {
+  const raws = [
+    selectActiveRelayerKey(env),
+    env.EVM_ORDERBOOK_RELAYER_KEY_NEXT?.trim() || undefined,
+  ];
+  if (!raws[0]) return null;
+  const addresses: string[] = [];
+  for (const raw of raws) {
+    if (!raw) continue;
+    const key = (raw.startsWith("0x") ? raw : `0x${raw}`) as Hex;
+    if (!/^0x[0-9a-fA-F]{64}$/.test(key)) return null;
+    let address: string;
+    try {
+      address = privateKeyToAccount(key).address;
+    } catch {
+      return null;
+    }
+    if (!addresses.some(existing => existing.toLowerCase() === address.toLowerCase())) {
+      addresses.push(address);
+    }
+  }
+  return addresses.length ? addresses : null;
+}
+
 type RelayerPreflightAccount = {
   configured: boolean;
   valid: boolean;
@@ -1077,7 +1134,8 @@ function assertSettlementPolicy(params: {
   baseAmount: string | number;
   context?: SettlementPolicyContext;
 }): void {
-  const pilot = spotPilotDecision(process.env);
+  const pilotOptions = { relayerAddresses: getOrderbookRelayerAddresses() };
+  const pilot = spotPilotDecision(process.env, pilotOptions);
   if (!pilot.allowed) throw new Error(pilot.code ?? "Spot pilot is disabled");
   const ctx = params.context;
   if (!ctx) throw new Error("Settlement policy context is required");
@@ -1085,6 +1143,7 @@ function assertSettlementPolicy(params: {
     const limits = evaluateOrderLimits(
       { symbol: ctx.symbol, walletAddress, quantity: params.baseAmount, price: ctx.fillPrice },
       process.env,
+      pilotOptions,
     );
     if (!limits.allowed) throw new Error(limits.code ?? "Settlement exceeds order limits");
   }
@@ -1097,7 +1156,7 @@ function assertSettlementPolicy(params: {
     ],
     fillQuantity: params.baseAmount,
     fillPrice: ctx.fillPrice,
-  }, process.env);
+  }, process.env, pilotOptions);
   // The exact planned fill must fit; a capped (truncated) plan at the
   // signer means matcher and signer disagree — refuse, never re-price.
   if (!plan.allowed || plan.capped) {
