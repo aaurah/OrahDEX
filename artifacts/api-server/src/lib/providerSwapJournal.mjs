@@ -236,11 +236,18 @@ export function createProviderSwapAdapters(clients) {
         // Distinct legs stay distinct: refundHash is never folded into
         // txTo and payoutHash never into refundHash (PS-PAY-02).
         return { status: live?.status ?? "unknown",
+          // H3: bound exchange id + evidence label travel with status;
+          // a client that cannot bind its response id yields null here
+          // and the core treats the status as unknown (fail closed).
+          providerId: live?.providerId ?? null,
+          evidenceSource: live?.evidenceSource ?? "provider_reported",
+          payoutAmountSemantics: live?.payoutAmountSemantics ?? null,
           txTo: live?.txTo ?? live?.payoutHash ?? null,
           payoutAmount: live?.payoutAmount ?? live?.amountTo ?? null,
           recipient: live?.recipient ?? live?.payoutAddress ?? null,
           refundHash: live?.refundHash ?? null,
           refundAmount: live?.refundAmount ?? null,
+          refundFee: live?.refundFee ?? live?.refund_fee ?? null,
           refundAddress: live?.refundAddress ?? null };
       },
     };
@@ -301,12 +308,12 @@ export async function executeProviderSwapIntent({ gate, gateProvider, store, ada
 }
 
 /** Status bound to the journaled intent key + provider id + venue. */
-export async function providerSwapIntentStatus({ store, adapters, idempotencyKey, providerId, ownerWallet }) {
+export async function providerSwapIntentStatus({ store, adapters, idempotencyKey, providerId, ownerWallet, verifyEvmTransfer }) {
   const owner = String(ownerWallet ?? "").trim().toLowerCase();
   const intent = await store.get(owner ? `${owner}:${String(idempotencyKey ?? "")}` : String(idempotencyKey ?? ""));
   const provider = intent ? adapters?.[intent.venue] : null;
   if (!intent || !provider) {
     return { ok: false, status: 404, code: "PROVIDER_SWAP_NOT_FOUND", error: "No recorded provider swap matches that key and provider id." };
   }
-  return getProviderSwapStatus({ store, provider, idempotencyKey, providerId, ownerWallet });
+  return getProviderSwapStatus({ store, provider, idempotencyKey, providerId, ownerWallet, verifyEvmTransfer });
 }

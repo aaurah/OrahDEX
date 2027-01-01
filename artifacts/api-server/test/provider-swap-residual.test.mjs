@@ -45,7 +45,7 @@ function clients(result) {
       return { ok: true, exchange: { id: "ss-1", depositAddress: EVM2, estimatedAmount: 29.5,
         binding: { recipient: args.address, refundAddress: args.refundAddress,
           from: "eth", to: "usdterc20", amountFrom: args.amount } } }; },
-    async status() { return { status: "waiting" }; } });
+    async status() { return { status: "waiting", providerId: "ss-1" }; } });
   return { calls, clients: { simpleswap: make(), changenow: make() } };
 }
 const run = (over = {}) => executeProviderSwapIntent({

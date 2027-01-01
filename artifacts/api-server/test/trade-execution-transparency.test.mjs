@@ -8,6 +8,7 @@ import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
 import * as unverifiedMoneyPaths from "../src/lib/unverifiedMoneyPaths.mjs";
+import * as providerStatusEvidence from "../src/lib/providerStatusEvidence.mjs";
 
 const nodeRequire = createRequire(import.meta.url);
 async function load(relativePath, dependencies, globals = {}) {
@@ -173,6 +174,7 @@ function routeHarness() {
       publicClient: () => ({}),
     },
     "../lib/tokenRegistry.js": {},
+    "../lib/providerStatusEvidence.mjs": providerStatusEvidence,
     "../lib/tradeExecutionEvidence.js": evidence,
     "../lib/walletAuth.js": { verifyWalletMessageSignature() { throw new Error("unexpected signature verification"); } },
     "../lib/evmSettlementRecovery.js": { reconcileSettlementProof: async () => false },

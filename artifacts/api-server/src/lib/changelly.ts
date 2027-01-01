@@ -16,6 +16,7 @@
 
 import { createSign, createPrivateKey, createPublicKey, createHash } from "crypto";
 import { logger } from "./logger.js";
+import { parseChangellyStatus } from "./providerStatusEvidence.mjs";
 
 const CHANGELLY_BASE = "https://api.changelly.com/v2";
 // PS-R10: provider-confirmed expiry only. Parse ISO / epoch-seconds /
@@ -284,28 +285,22 @@ export async function createChangellyExchange(args: {
 }
 
 export async function getChangellyExchange(id: string): Promise<{
+  providerId: string;
+  evidenceSource: string;
+  payoutAmountSemantics: string | null;
   status: string;
   txTo:   string | null;
   payoutAmount: number | null;
   recipient: string | null;
   refundHash: string | null;
   refundAmount: number | null;
+  refundFee: number | null;
   refundAddress: string | null;
 } | null> {
   const { ok, data } = await changellyRequest("getTransactions", { id });
   if (!ok) return null;
-  const result = extractResult(data);
-  if (!Array.isArray(result) || result.length === 0) return null;
-  const r = result[0] as Record<string, unknown>;
-  const numOrNull = (v: unknown) => { const n = Number(v);
-    return v != null && v !== "" && Number.isFinite(n) ? n : null; };
-  return {
-    status: String(r.status ?? ""),
-    txTo:   r.payoutHash ? String(r.payoutHash) : null,
-    payoutAmount: numOrNull(r.amountTo),
-    recipient: r.payoutAddress ? String(r.payoutAddress) : null,
-    refundHash: r.refundHash ? String(r.refundHash) : null,
-    refundAmount: numOrNull(r.refundAmount),
-    refundAddress: r.refundAddress ? String(r.refundAddress) : null,
-  };
+  // H3: response id must bind to the requested exchange id (exactly one
+  // matching entry); payoutAmount is net of networkFee. Mismatch or
+  // missing id fails closed (null = unknown, exposure retained).
+  return parseChangellyStatus(id, extractResult(data));
 }
