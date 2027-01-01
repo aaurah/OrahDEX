@@ -39,7 +39,6 @@ const ASSET_WHITELIST = new Set<string>([
 ]);
 
 const MAX_AMOUNT = 1e12;   // sanity cap; well above any realistic LP deposit
-const MAX_PCT    = 100;
 
 function isEvmAddress(s: unknown): s is string {
   return typeof s === "string" && /^0x[0-9a-fA-F]{40}$/.test(s);
@@ -143,7 +142,7 @@ router.post("/liquidity", async (req, res) => {
     assetB  = asAsset(body.assetB, "assetB");
     amountA = normalizeLiquidityAmount(body.amountA, "amountA");
     amountB = normalizeLiquidityAmount(body.amountB, "amountB");
-  } catch (err: any) {
+  } catch {
     res.status(400).json({ error: "Invalid input" });
     return;
   }
@@ -173,7 +172,7 @@ router.post("/liquidity", async (req, res) => {
         walletAddress, nonce, signature, action: "add", poolId,
         amountA: amountA.toString(), amountB: amountB.toString(), assetA, assetB,
       });
-    } catch (err: any) {
+    } catch {
       res.status(401).json({ error: "Invalid signature or liquidity intent" });
       return;
     }
@@ -262,7 +261,7 @@ router.delete("/liquidity/:positionId", async (req, res) => {
         walletAddress, nonce, signature, action: "remove",
         poolId: resolvedPool, positionId,
       });
-    } catch (err: any) {
+    } catch {
       res.status(401).json({ error: "Invalid signature or liquidity intent" });
       return;
     }

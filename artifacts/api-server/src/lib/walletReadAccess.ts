@@ -149,7 +149,7 @@ export function issueWalletReadChallenge(
   });
   return {
     bundleId,
-    nonces: Array.from({ length: NONCES_PER_BUNDLE }, (_, i) => nonceFor(bundleId, seed, i)),
+    nonces: [...Array(NONCES_PER_BUNDLE).keys()].map(i => nonceFor(bundleId, seed, i)),
     expiresAt,
     scope,
     message,

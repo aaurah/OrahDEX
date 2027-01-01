@@ -51,7 +51,7 @@ function requireInternalToken(
 
 // ── GET /api/settlement/evm/chains ────────────────────────────────────────────
 
-router.get("/chains", (_req, res) => {
+router.get("/chains", (_req, res) => { void _req;
   const chains = Object.values(EVM_CHAINS).map(c => ({
     chainId:         c.chainId,
     name:            c.name,

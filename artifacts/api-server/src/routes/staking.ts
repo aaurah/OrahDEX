@@ -212,7 +212,7 @@ function publicProvider(p: typeof PROVIDERS[number]) {
 }
 
 // ── GET /api/staking/coins ────────────────────────────────────────────────────
-router.get("/staking/coins", (_req, res) => {
+router.get("/staking/coins", (_req, res) => { void _req;
   const coins = POS_COINS.map(c => ({
     symbol: c.symbol,
     name: c.name,

@@ -100,7 +100,7 @@ test("T3a guard: query proof rejected, header proof single-use, scope exact", ()
       if (name === "node:crypto") return crypto;
       if (name === "./walletAuth.js") {
         return {
-          verifyWalletMessageSignature: (_wallet, _message, signature) => {
+          verifyWalletMessageSignature: (_wallet, _message, signature) => { void _message; void _wallet;
             if (signature !== "good-sig") throw new Error("bad signature");
           },
         };

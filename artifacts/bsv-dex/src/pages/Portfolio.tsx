@@ -891,9 +891,9 @@ export function Portfolio() {
               </thead>
               <tbody className="divide-y divide-border">
                 {(pricesLoading || isLoadingChainBalances) && totalValueUSD === 0
-                  ? Array.from({ length: 5 }).map((_, i) => (
+                  ? [...Array(5).keys()].map(i => (
                       <tr key={i}>
-                        {Array.from({ length: 6 }).map((__, j) => (
+                        {[...Array(6).keys()].map(j => (
                           <td key={j} className="p-4">
                             <div className="h-4 bg-muted/40 rounded animate-pulse" />
                           </td>

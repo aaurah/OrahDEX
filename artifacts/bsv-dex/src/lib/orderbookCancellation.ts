@@ -165,7 +165,7 @@ export async function retryPendingEvmOrderbookCancellations(
         txHash: item.txHash,
       });
       completed.push(item.orderId);
-    } catch (error) {
+    } catch {
       // Keep submitted hashes even after a verification failure. A provider
       // can lag behind the wallet; losing the hash could trigger a second tx.
     }

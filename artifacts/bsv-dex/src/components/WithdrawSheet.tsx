@@ -27,7 +27,6 @@ import {
   AlertTriangle,
   ExternalLink,
   RefreshCw,
-  Wallet,
   ArrowRight,
   Clock,
 } from "lucide-react";
@@ -242,14 +241,6 @@ interface WithdrawHistoryItem {
   createdAt:    string;
 }
 
-interface DepositAddressResponse {
-  depositAddress: string;
-  chainId:        number;
-  chainName:      string;
-  nativeSymbol:   string;
-  blockExplorer:  string;
-  ledgerBalances: Record<string, string>;
-}
 
 interface BitcoinDepositResponse {
   network:          string;
@@ -318,9 +309,6 @@ function isGasError(note: string | null | undefined): boolean {
     /insufficient funds for transfer/i.test(note);
 }
 
-function shortAddr(a: string) {
-  return a ? `${a.slice(0, 8)}…${a.slice(-6)}` : "";
-}
 
 // ── auto-select chain + token for a given asset symbol ───────────────────────
 function resolveWalletChainToken(asset: string): { chain: WalletChain; token: WalletToken } {
@@ -381,7 +369,6 @@ export function WithdrawSheet({
   walletAddress,
   defaultRecipient,
   asset,
-  available,
   network,
   networkLabel,
   addressPlaceholder = "Destination wallet address",
@@ -494,22 +481,19 @@ export function WithdrawSheet({
   useEffect(() => { if (!open) pendingSignedRef.current = false; }, [open]);
   const [copiedId,     setCopiedId]     = useState<string | null>(null);
   const [expandedNote, setExpandedNote] = useState<string | null>(null);
-  const [depositChain, setDepositChain] = useState(SUPPORTED_CHAINS[1]); // Base default
+  const [depositChain] = useState(SUPPORTED_CHAINS[1]); // Base default
   const [depositMode,  setDepositMode]  = useState<"exchange" | "wallet">("exchange");
-  const [txHash,       setTxHash]       = useState("");   // EVM deposit TX verification
-  const [verifying,    setVerifying]    = useState(false);
   const [bsvTxHash,    setBsvTxHash]    = useState("");
   const [bsvVerifying, setBsvVerifying] = useState(false);
   const [solTxHash,    setSolTxHash]    = useState("");
   const [solVerifying, setSolVerifying] = useState(false);
 
   // ── deposit-from-wallet state ────────────────────────────────────────────
-  const [depFromWalletBalance,  setDepFromWalletBalance]  = useState<number | null>(null);
-  const [depFromWalletBalFetch, setDepFromWalletBalFetch] = useState(false);
-  const [depFromWalletAmount,   setDepFromWalletAmount]   = useState("");
-  const [depFromWalletSending,  setDepFromWalletSending]  = useState(false);
-  const [depFromWalletTxHash,   setDepFromWalletTxHash]   = useState<string | null>(null);
-  const [depFromWalletError,    setDepFromWalletError]    = useState<string | null>(null);
+  const [,  setDepFromWalletBalance]  = useState<number | null>(null);
+  const [, setDepFromWalletBalFetch] = useState(false);
+  const [,   setDepFromWalletAmount]   = useState("");
+  const [,   setDepFromWalletTxHash]   = useState<string | null>(null);
+  const [,    setDepFromWalletError]    = useState<string | null>(null);
 
   // ── wallet send state (EVM) ──────────────────────────────────────────────
   const [walletSendChain,     setWalletSendChain]     = useState<WalletChain>(() => resolveWalletChainToken(asset).chain);
@@ -630,20 +614,6 @@ export function WithdrawSheet({
 
 
   // ── deposit address ──────────────────────────────────────────────────────
-  const { data: depositData, isLoading: depositLoading, refetch: refetchDeposit } =
-    useQuery<DepositAddressResponse>({
-      queryKey: ["deposit-address", walletAddress, depositChain.id],
-      queryFn: async () => {
-        if (!walletAddress) throw new Error("No wallet");
-        const r = await fetch(
-          `${API_BASE}/deposit/address?walletAddress=${encodeURIComponent(walletAddress)}&chainId=${depositChain.id}`
-        );
-        if (!r.ok) throw new Error("Failed to load deposit address");
-        return r.json();
-      },
-      enabled: !!walletAddress && open && tab === "deposit" && !isNonEvm,
-      staleTime: 60_000,
-    });
 
   // ── bitcoin (BSV/BTC/BCH) deposit address ────────────────────────────────
   const { data: bitcoinDepositData, isLoading: bitcoinDepositLoading } =
@@ -844,44 +814,6 @@ export function WithdrawSheet({
       fetchDepFromWalletBalance(depositChain.id);
     }
   }, [open, tab, depositMode, depositChain.id, isOrahWallet, fetchDepFromWalletBalance]);
-
-  // ── deposit-from-wallet: broadcast ──────────────────────────────────────
-  const handleDepositFromWallet = async (depositAddress: string, nativeSymbol: string) => {
-    const parsedAmt = parseFloat(depFromWalletAmount);
-    if (!parsedAmt || !depositAddress || depFromWalletSending) return;
-    setDepFromWalletSending(true);
-    setDepFromWalletError(null);
-    try {
-      const account = await getViemAccountForAddress(walletAddress, {
-        title: "Authorize deposit",
-        subtitle: `Unlock your imported OrahDEX wallet to send ${depFromWalletAmount} ${nativeSymbol}.`,
-      });
-      const { createWalletClient, http, parseEther } = await import("viem");
-      const chainDef = {
-        id:             depositChain.id,
-        name:           depositChain.short,
-        nativeCurrency: { name: nativeSymbol, symbol: nativeSymbol, decimals: 18 },
-        rpcUrls:        { default: { http: [CHAIN_RPC_URLS[depositChain.id]] } },
-      } as const;
-      const walletClient = createWalletClient({ account, chain: chainDef as any, transport: http(CHAIN_RPC_URLS[depositChain.id]) });
-      const hash = await walletClient.sendTransaction({
-        to:    depositAddress as `0x${string}`,
-        value: parseEther(depFromWalletAmount),
-      } as any);
-      setDepFromWalletTxHash(hash);
-      // Auto-fill the TX verify field so user can verify in one tap
-      setTxHash(hash);
-      toast({ title: "Deposit sent!", description: `${depFromWalletAmount} ${nativeSymbol} sent to OrahDEX. Tap Verify to credit your balance.` });
-      addNotification({ type: "deposit", title: "Deposit Sent", body: `${depFromWalletAmount} ${nativeSymbol} sent on-chain. Verify to credit balance.` });
-      setTimeout(() => fetchDepFromWalletBalance(depositChain.id), 4000);
-    } catch (err: any) {
-      const msg = err.shortMessage ?? err.message ?? "Transaction failed";
-      setDepFromWalletError(msg);
-      toast({ title: "Deposit failed", description: msg, variant: "destructive" });
-    } finally {
-      setDepFromWalletSending(false);
-    }
-  };
 
   // ── wallet send: EVM balance fetch ──────────────────────────────────────
   const fetchWalletBalance = useCallback(async (chain: WalletChain, token: WalletToken, owner: string) => {
@@ -1378,7 +1310,7 @@ export function WithdrawSheet({
         if (hardwareWalletType === "ledger") {
           const { dmkConnect, dmkSignTransaction, dmkDisconnect, dmkErrMsg } = await import("@/lib/ledgerDMK");
           const {
-            createPublicClient, http, parseEther, parseUnits, serializeTransaction,
+            createPublicClient, http, parseEther, parseUnits,
             encodeFunctionData,
           } = await import("viem");
 
@@ -1530,26 +1462,6 @@ export function WithdrawSheet({
   };
 
   // ── verify deposit TX ────────────────────────────────────────────────────
-  const handleVerify = async () => {
-    if (!txHash.trim()) return;
-    setVerifying(true);
-    try {
-      const r = await fetch(`${API_BASE}/deposit/verify`, {
-        method:  "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ walletAddress, txHash: txHash.trim(), chainId: depositChain.id }),
-      });
-      const data = await r.json();
-      if (!r.ok) throw new Error(data.error ?? "Verification failed");
-      toast({ title: "Deposit credited!", description: `${data.amount} ${data.asset} added to your OrahDEX balance.` });
-      setTxHash("");
-      refetchDeposit();
-    } catch (err: any) {
-      toast({ title: "Verification failed", description: err.message, variant: "destructive" });
-    } finally {
-      setVerifying(false);
-    }
-  };
 
   const copy = async (text: string, id: string) => {
     await navigator.clipboard.writeText(text);

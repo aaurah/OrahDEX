@@ -142,7 +142,7 @@ async function getFallbackUsdPrice(coinSymbol: string): Promise<{
 const router = Router();
 
 /* ── GET /api/stripe/config — return publishable key (safe to expose) ────── */
-router.get("/stripe/config", async (_req, res) => {
+router.get("/stripe/config", async (_req, res) => { void _req;
   try {
     const publishableKey = await getStripePublishableKey();
     const buy = executionSurfaceUnavailable("stripePaymentIntents");
@@ -378,7 +378,7 @@ router.get("/stripe/order/:id", async (req, res) => {
       return;
     }
     res.json(stripeOrderStatusView(result.rows[0]));
-  } catch (err: any) {
+  } catch {
     res.status(500).json({ error: "Failed to fetch order" });
   }
 });
@@ -396,7 +396,7 @@ router.get("/stripe/orders", async (req, res) => {
       [walletAddress]
     );
     return res.json(result.rows);
-  } catch (err: any) {
+  } catch {
     return res.status(500).json({ error: "Failed to fetch orders" });
   }
 });
@@ -672,7 +672,7 @@ router.post("/admin/stripe-orders/:id/cancel", requireAdminToken, async (req, re
       return res.status(409).json({ error: "Order state changed while cancellation was in progress." });
     }
     res.json({ ok: true });
-  } catch (err: any) {
+  } catch {
     res.status(500).json({ error: "Cancel failed" });
   }
 });
@@ -698,7 +698,7 @@ router.delete("/admin/stripe-orders/:id", requireAdminToken, async (req, res) =>
     const { rows } = await pool.query(`SELECT id FROM crypto_orders WHERE id = $1`, [req.params.id]);
     if (!rows.length) return res.status(404).json({ error: "Order not found" });
     return res.status(409).json({ error: "Only unfulfilled orders without unresolved provider attempts can be deleted." });
-  } catch (err: any) {
+  } catch {
     res.status(500).json({ error: "Delete failed" });
   }
 });
@@ -816,7 +816,7 @@ router.post("/admin/stripe-orders/:id/mark", requireAdminToken, async (req, res)
       return res.status(409).json({ error: "Orders with an active, completed, or provider-backed fulfillment cannot be manually reset." });
     }
     res.json({ ok: true, order: r.rows[0] });
-  } catch (err: any) {
+  } catch {
     res.status(500).json({ error: "Update failed" });
   }
 });
@@ -850,7 +850,7 @@ router.post("/admin/stripe-orders/bulk-delete", requireAdminToken, async (req, r
       params,
     );
     res.json({ ok: true, deleted: r.rowCount ?? 0 });
-  } catch (err: any) {
+  } catch {
     res.status(500).json({ error: "Bulk delete failed" });
   }
 });

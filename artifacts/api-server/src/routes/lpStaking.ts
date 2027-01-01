@@ -109,12 +109,8 @@ const MIN_DEPOSIT: Record<string, number> = {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-function calcReward(_amount: number, _apy: number, _startedAt: Date): number {
-  return 0;
-}
-
 // ── GET /api/lp/pools ─────────────────────────────────────────────────────────
-router.get("/lp/pools", async (_req, res) => {
+router.get("/lp/pools", async (_req, res) => { void _req;
   try {
     const pools = LP_POOLS.map(p => ({
       id: p.id,
@@ -282,9 +278,8 @@ router.post("/lp/withdraw/:id", async (req, res) => {
       return;
     }
 
-    const amt       = parseFloat(String(existing.amount));
-    const apy       = parseFloat(String(existing.apy));
-    const reward    = calcReward(amt, apy, new Date(existing.startedAt));
+    // Rewards are disabled: no reward is accrued or paid on close.
+    const reward    = 0;
 
     const [updated] = await db
       .update(lpPositionsTable)

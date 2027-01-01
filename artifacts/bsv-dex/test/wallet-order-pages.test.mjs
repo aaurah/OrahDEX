@@ -14,6 +14,7 @@ function load(fetch = () => { throw Error("Unexpected fetch"); }) {
   vm.runInNewContext(compile(source), { exports, URLSearchParams, fetch, require: name =>
     name.endsWith("walletReadProof")
       ? { getWalletReadProof: async (wallet, scope, signMessage, signal, options) => {
+            void wallet; void scope; void signal;
             if (options?.allowSign === false) throw new Error("Sign once to view your account data.");
             return { sig: await signMessage("challenge"), bundleId: "bundle", nonce: "0.nonce", expiresAt: 9999999999 };
           },
@@ -47,7 +48,7 @@ function hookRequire(extra = {}) {
     };
     if (name.endsWith("walletSignQueue")) return {
       runWalletSignExclusive: task => task(),
-      dedupeWalletSign: (key, task) => task(),
+      dedupeWalletSign: (key, task) => { void key; return task(); },
     };
     if (name === "@tanstack/react-query") return extra.query;
     return load();

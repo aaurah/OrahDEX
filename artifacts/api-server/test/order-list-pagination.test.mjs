@@ -14,7 +14,7 @@ const wallet = `0x${"a".repeat(40)}`;
 function fixture(strict = false) {
   let handler;
   const queries = [];
-  const table = new Proxy({}, { get: (_target, name) => ({ column: name }) });
+  const table = new Proxy({}, { get: (_target, name) => { void _target; return { column: name }; } });
   const sql = (parts, ...values) => ({ text: parts.join("?"), values });
   const op = name => (...values) => ({ operation: name, values });
   const db = { select(fields) {
@@ -27,7 +27,7 @@ function fixture(strict = false) {
     };
   } };
   vm.runInNewContext(compiled, {
-    router: { get: (_path, callback) => { handler = callback; } }, db, ordersTable: table,
+    router: { get: (_path, callback) => { void _path; handler = callback; } }, db, ordersTable: table,
     sql, eq: op("eq"), and: op("and"), desc: op("desc"),
     detectIsEvmAddress: value => /^0x[a-f\d]{40}$/i.test(value),
     requireWalletReadProof: (req, res, walletAddress, scope) => {

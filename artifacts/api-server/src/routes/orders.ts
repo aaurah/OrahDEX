@@ -270,6 +270,7 @@ function serializeOrder(o: typeof ordersTable.$inferSelect) {
   // Never disclose the order signature or replay nonce (R27-2), even to the
   // signed owner list. fundingRef stays: owner flows need escrow details.
   const { signedTx: _signedTx, nonce: _nonce, ...safe } = o;
+  void _signedTx; void _nonce; // omitted from `safe` above; never disclosed
   return {
     ...safe,
     priceExact:        o.price ?? undefined,
@@ -1207,7 +1208,6 @@ router.post("/orders", async (req, res) => {
     // is already met, execute as a market fill. Otherwise it stays "open" and
     // a background trigger loop will fire it when price crosses.
     let settlementTxid: string | null = null;
-    let matchedOrderId: string | null = null;
     let lastSettlementType: string | null = null;
     let lastHtlcAddress: string | undefined;
     let lastHtlcSecretHash: string | undefined;
@@ -1219,7 +1219,6 @@ router.post("/orders", async (req, res) => {
     let lastWasRealBroadcast: boolean | null = null;
     // Hoisted so the IOC check after the match block can read them
     let totalFilled    = 0;
-    let totalFillValue = 0;
     // EVM HTLC session — set when both parties are external EVM wallets
     let lastEvmHtlcSession: Awaited<ReturnType<typeof initiateEvmHtlcSession>> | null = null;
 
@@ -1340,7 +1339,6 @@ router.post("/orders", async (req, res) => {
       let remainingQtyRawTotal = parseUnits(quantityText, LEDGER_DECIMALS);
       let totalFilledRaw = 0n;
       let totalFillValueRaw = 0n;
-      let lastFillPrice  = 0;
       let lastTxid: string | null = null;
       let lastMatchId: string | null = null;
       let totalEvmOrderbookFeeRaw = 0n;
@@ -1992,16 +1990,13 @@ router.post("/orders", async (req, res) => {
         }
 
         totalFilled += fillQty;
-        totalFillValue += fillValue;
         remainingQty -= fillQty;
         totalFilledRaw += fillQtyRaw;
         totalFillValueRaw += fillValueRaw;
         remainingQtyRawTotal -= fillQtyRaw;
-        lastFillPrice = fillPrice;
         lastTxid        = broadcastTxid;
         lastMatchId     = match.id;
         settlementTxid  = broadcastTxid;
-        matchedOrderId  = match.id;
         // Track settlement metadata for API response (from spotSettlement module)
         lastSettlementType     = fillResult.settlementType;
         lastHtlcAddress        = fillResult.htlcAddress;
@@ -3552,7 +3547,7 @@ router.post("/orders/recover-evm", async (req, res) => {
 
 // Legacy aggregate recovery cannot distinguish live reservations from orphaned locks.
 // Fail closed until authenticated, transactionally reconciled recovery is available.
-router.post("/orders/recover-locked", (_req, res) => {
+router.post("/orders/recover-locked", (_req, res) => { void _req;
   res.status(503).json({
     code: "LEDGER_RECOVERY_REQUIRES_RECONCILIATION",
     error: "Automatic ledger recovery is unavailable. Existing funds remain locked until verified reconciliation. Ethereum on-chain escrow recovery is a separate flow.",
@@ -3663,7 +3658,7 @@ router.post("/metrics/trades", (req, res) => {
 
 // ── GET /metrics/trades ───────────────────────────────────────────────────────
 // Returns aggregate latency + failure metrics for each pair/network/wallet.
-router.get("/metrics/trades", (_req, res) => {
+router.get("/metrics/trades", (_req, res) => { void _req;
   res.json({ metrics: getMetricsSummary() });
 });
 

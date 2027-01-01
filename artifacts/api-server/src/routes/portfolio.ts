@@ -170,7 +170,7 @@ router.get("/balances/:asset", async (req, res) => {
 });
 
 // ── POST /wallet/connect ───────────────────────────────────────────────────────
-router.get("/wallet/connect", (_req, res) => {
+router.get("/wallet/connect", (_req, res) => { void _req;
   res.json({ message: "Use POST to connect" });
 });
 

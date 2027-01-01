@@ -25,9 +25,8 @@ import {
   keepersTable,
   keeperEarningsTable,
   ordersTable,
-  liquidityPositionsTable,
 } from "@workspace/db/schema";
-import { eq, and, count, sql as drizzleSql, desc } from "drizzle-orm";
+import { eq, and, sql as drizzleSql, desc } from "drizzle-orm";
 import { requireWalletReadProof } from "../lib/walletReadAccess.js";
 import { logger } from "../lib/logger.js";
 import {
@@ -231,27 +230,6 @@ router.get("/keeper/:address", async (req, res) => {
 
     const tierInfo = await computeKeeperTier(addr);
 
-    // LP position count
-    let lpCount = 0;
-    try {
-      const [lp] = await db.select({ c: count() }).from(liquidityPositionsTable)
-        .where(and(
-          eq(liquidityPositionsTable.walletAddress, addr),
-          eq(liquidityPositionsTable.status, "active"),
-        ));
-      lpCount = lp?.c ?? 0;
-    } catch { /* ignore */ }
-
-    // Cumulative earnings
-    let totalEarningsUsdt = "0";
-    try {
-      const [earn] = await db.select({
-        total: drizzleSql<string>`COALESCE(SUM(amount::numeric), 0)`,
-      }).from(keeperEarningsTable)
-        .where(eq(keeperEarningsTable.walletAddress, addr));
-      totalEarningsUsdt = earn?.total ?? "0";
-    } catch { /* ignore */ }
-
     if (!keeper) {
       // Return a non-Keeper profile — still shows tier info
       res.json({
@@ -357,7 +335,7 @@ router.get("/keeper/:address/roles", async (req, res) => {
       isRelayer:         roles.includes("Relayer"),
       isOracleKeeper:    roles.includes("OracleKeeper"),
     });
-  } catch (err: any) {
+  } catch {
     res.status(500).json({ error: "Failed to fetch roles" });
   }
 });
@@ -390,7 +368,7 @@ router.get("/keeper/:address/earnings", async (req, res) => {
       bySource,
       recentEarnings:   rows,
     });
-  } catch (err: any) {
+  } catch {
     res.status(500).json({ error: "Failed to fetch earnings" });
   }
 });
@@ -438,7 +416,7 @@ router.get("/keeper/:address/actions", async (req, res) => {
       summary,       // e.g. { OBSERVED: 14, CLAIMED: 3 }
       actions,
     });
-  } catch (err: any) {
+  } catch {
     res.status(500).json({ error: "Failed to fetch keeper actions" });
   }
 });

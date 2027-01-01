@@ -4,7 +4,7 @@ import { SettlementPendingNotice, isPendingEvmOrder } from "@/components/Settlem
 import {
   TrendingUp, TrendingDown,
   ArrowDownToLine,
-  Copy, Check, RefreshCw, Info,
+  Copy,  RefreshCw, Info,
   LogOut, Zap, Droplets, ExternalLink, ArrowLeftRight,
   ArrowDownLeft, ArrowUpRight, History, ChevronDown, X, Search, Loader2, Trash2,
 } from "lucide-react";
@@ -255,7 +255,6 @@ export function MobilePortfolio({ visibleTabs, hidePreContent }: { visibleTabs?:
     [...(visibleTabs ?? ["assets", "defi", "orders", "history"]), null] as (Tab | null)[],
   );
   const [receiveOpen, setReceiveOpen] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [dismissedOrders, setDismissedOrders] = useState<Set<string>>(() => {
     try { const parsed: unknown = JSON.parse(localStorage.getItem("orah_dismissed_orders") ?? "[]"); return new Set(Array.isArray(parsed) ? parsed : []); }
@@ -379,8 +378,8 @@ export function MobilePortfolio({ visibleTabs, hidePreContent }: { visibleTabs?:
   const [coinHistoryOpen, setCoinHistoryOpen] = useState<string | null>(null);
   const [withdrawOpen, setWithdrawOpen] = useState(false);
   const [withdrawAsset, setWithdrawAsset] = useState<{ asset: string; available: number; network: string; networkLabel: string; color: string } | null>(null);
-  const [withdrawInitialTab, setWithdrawInitialTab] = useState<"withdraw" | "history">("withdraw");
-  const [withdrawVisibleTabs, setWithdrawVisibleTabs] = useState<("withdraw" | "history")[] | undefined>(undefined);
+  const [withdrawInitialTab] = useState<"withdraw" | "history">("withdraw");
+  const [withdrawVisibleTabs] = useState<("withdraw" | "history")[] | undefined>(undefined);
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
@@ -510,10 +509,10 @@ export function MobilePortfolio({ visibleTabs, hidePreContent }: { visibleTabs?:
       if (escrowAvailable && chainId) {
         const dep = await Promise.race([
           readEscrowDeposit(orderId, chainId),
-          new Promise<never>((_, reject) => setTimeout(
+          new Promise<never>((_resolve, reject) => { void _resolve; return setTimeout(
             () => reject(new Error("Could not verify the escrow state. No cancellation was submitted; check the wallet network and retry.")),
             4_000,
-          )),
+          ); }),
         ]);
         const hasDeposit = !!dep && !dep.released;
 
@@ -620,8 +619,7 @@ export function MobilePortfolio({ visibleTabs, hidePreContent }: { visibleTabs?:
     return [{ key: `${network ?? "unknown"}:${nativeAsset}`, chainName: network?.toUpperCase() ?? "Unknown chain", asset: nativeAsset, color: nativeColor, amount: nativeBalance, price: nativePrice, change: nativeChange, value: nativeBalance * nativePrice, isNative: true }];
   })();
 
-  // eslint-disable-next-line prefer-const
-  let tokensTotal = rows.reduce((s, r) => s + r.value, 0);
+  const tokensTotal = rows.reduce((s, r) => s + r.value, 0);
   const lpTotalValue = lpPositions.reduce((s, [, pos]) => s + (pos.depositedValueUsd ?? 0), 0);
 
   // Non-custodial: wallet rows are shown as-is — no OrahDEX ledger adjustments.
@@ -684,12 +682,6 @@ export function MobilePortfolio({ visibleTabs, hidePreContent }: { visibleTabs?:
     ? nonZero.reduce((s, r) => s + (r.value * r.change) / 100, 0) / tokensTotal * 100
     : 0;
 
-  const handleCopy = () => {
-    if (!address) return;
-    navigator.clipboard?.writeText(address);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
 
   if (!address && !hidePreContent) {
     return (

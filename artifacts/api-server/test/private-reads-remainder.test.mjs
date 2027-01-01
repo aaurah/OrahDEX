@@ -18,7 +18,7 @@ async function walletReadAccess() {
   const js = ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   vm.runInNewContext(js, { exports, Buffer, Date, console, require: n => {
     if (n === "node:crypto") return crypto;
-    if (n === "./walletAuth.js") return { verifyWalletMessageSignature(wallet, _msg, sig) {
+    if (n === "./walletAuth.js") return { verifyWalletMessageSignature(wallet, _msg, sig) { void _msg;
       if (sig !== `sig-for-${wallet.toLowerCase()}`) throw new Error("bad sig");
     } };
     throw new Error(n);
@@ -40,7 +40,7 @@ const proofHeaders = wallet => {
 
 function harness() {
   const routes = new Map();
-  const router = new Proxy({}, { get: (_t, m) => (path, ...h) => { routes.set(`${String(m).toUpperCase()} ${path}`, h); return router; } });
+  const router = new Proxy({}, { get: (_t, m) => { void _t; return (path, ...h) => { routes.set(`${String(m).toUpperCase()} ${path}`, h); return router; }; } });
   return { routes, express: { Router: () => router } };
 }
 const res = () => ({ statusCode: 200, body: null, headers: {},
@@ -68,7 +68,7 @@ function dbStub(rowsByTable) {
   } }) };
 }
 const drizzle = { eq: () => ({}), and: () => ({}), desc: x => x };
-const schema = new Proxy({}, { get: (_t, k) => String(k) });
+const schema = new Proxy({}, { get: (_t, k) => { void _t; return String(k); } });
 
 async function fixture() {
   const wra = await walletReadAccess();
@@ -83,7 +83,7 @@ async function fixture() {
     "../lib/canonicalCredit.js": { creditBalanceCanonical: async () => {} },
     "../lib/reservedLedgerIdentity.mjs": { assertLedgerIdentityAllowed() {} },
     "../lib/financialActionAuth.js": { requireFinancialActionProof: async () => true },
-    "../middleware/adminAuth.js": { requireAdminToken: (_q, _s, n) => n() },
+    "../middleware/adminAuth.js": { requireAdminToken: (_q, _s, n) => { void _q; void _s; return n(); } },
     "../lib/unverifiedMoneyPaths.mjs": { assertUnverifiedMoneyPathDisabled() {}, rejectLegacyRefundIfUnevidenced: () => false, rejectUnverifiedMoneyPath: () => true },
     "../lib/optionsPricing.js": { blackScholes: () => ({}), getTimeToExpiry: () => 0 },
     "../lib/catalogIdentity.mjs": catalogIdentity,

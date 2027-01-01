@@ -46,7 +46,7 @@ router.use((req, res, next) => {
 
 // ── GET /futures/markets ─────────────────────────────────────────────────────
 // Hyperliquid supplies reference data only. OrahDEX does not execute futures.
-router.get("/futures/markets", async (_req, res) => {
+router.get("/futures/markets", async (_req, res) => { void _req;
   try {
     const hlMarkets = await fetchHlMarkets();
     const markets = hlMarkets
@@ -69,12 +69,12 @@ router.get("/futures/markets", async (_req, res) => {
       }));
     res.setHeader("Cache-Control", "no-store");
     res.json(markets);
-  } catch (err) {
+  } catch {
     res.status(500).json({ error: "Internal server error" });
   }
 });
 
-router.get("/futures/funding-rates", async (_req, res) => {
+router.get("/futures/funding-rates", async (_req, res) => { void _req;
   try {
     const markets = await fetchHlMarkets();
     res.setHeader("Cache-Control", "no-store");

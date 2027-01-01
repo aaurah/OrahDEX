@@ -415,7 +415,6 @@ export function OrderForm({
 
   // External EVM wallet = MetaMask/WalletConnect that is NOT the Orah-managed internal wallet.
   // Non-custodial model: external EVM wallets trade directly from their connected on-chain balance.
-  const isExternalEvm = isEvm && !isOrahWallet;
 
   // Non-custodial mode: any EVM wallet (including Orah self-custody) trades
   // directly from its on-chain balance. Only non-EVM Orah chains use ledger.
@@ -775,7 +774,6 @@ export function OrderForm({
         setSubmittedOrderbookTx(null);
         const matched  = data?.matched ?? false;
         const txid     = data?.settlementTxid ?? data?.txid ?? null;
-        const url      = data?.explorerUrl ?? null;
         // FE01: matched is not settled — classify the evidence held.
         const evidence = classifyOrderSettlement(data);
         const evidenceCopy = settlementEvidenceCopy(evidence.state);
@@ -1078,7 +1076,6 @@ export function OrderForm({
       return;
     }
 
-    const addTx   = useWalletStore.getState().addPendingTx;
 
     // ── Step 3: Order confirmation for limit/stop orders ─────────────────────
     // Limit and stop orders don't execute on-chain immediately — they sit in the

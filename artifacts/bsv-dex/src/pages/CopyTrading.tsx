@@ -68,7 +68,6 @@ interface MyPosition {
 }
 
 /* ── Helpers ───────────────────────────────────────────────────────── */
-function pct(value: string | number): number { return Number(value); }
 
 function PnlBadge({ pct: p }: { pct: number }) {
   const pos = p >= 0;
@@ -158,7 +157,7 @@ function DepositModal({ vault, onClose, onSuccess }: {
       }
       return res.json();
     },
-    onSuccess: (data) => {
+    onSuccess: () => {
       setSuccess(true);
       qc.invalidateQueries({ queryKey: ["copy-vaults"] });
       qc.invalidateQueries({ queryKey: ["copy-my-positions"] });

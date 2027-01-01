@@ -58,7 +58,7 @@ function normalizeAssetSymbol(input: unknown): string | null {
   return v.length > 0 ? v : null;
 }
 
-router.get("/trade/modes", (_req, res) => {
+router.get("/trade/modes", (_req, res) => { void _req;
   res.json({
     modes: [
       {
@@ -94,14 +94,14 @@ router.get("/trade/modes", (_req, res) => {
   });
 });
 
-router.post("/trade/wallet/quote", (_req, res) => {
+router.post("/trade/wallet/quote", (_req, res) => { void _req;
   res.status(503).json({
     code: "UNVERIFIED_SWAP_ROUTE",
     error: "Wallet swap quotes are disabled until a live chain-specific DEX route, slippage bound, and settlement path can be verified.",
   });
 });
 
-router.post("/trade/wallet", (_req, res) => {
+router.post("/trade/wallet", (_req, res) => { void _req;
   res.status(503).json({
     code: "UNVERIFIED_SWAP_ROUTE",
     error: "Wallet swap execution is disabled until a live chain-specific DEX route, slippage bound, and settlement path can be verified.",
@@ -116,7 +116,7 @@ router.post("/trade/wallet", (_req, res) => {
 // gates were ever lifted. The path stays an explicit 503 so clients fail
 // closed; re-adding settlement requires registry-only assets, verified
 // input to custody, exact decimals and an atomic unique-txid claim.
-router.use("/trade/wallet/settle", (_req, res) => {
+router.use("/trade/wallet/settle", (_req, res) => { void _req;
   res.status(503).json({
     code: "WALLET_SETTLE_DISABLED",
     error: "On-chain swap settlement is disabled. Wallet swaps must not be credited to the internal ledger without verified input and output transfers.",
@@ -163,10 +163,10 @@ router.get("/trade/settlements/:walletAddress", async (req, res) => {
   }
 });
 
-const internalLiquidityUnavailable = (_req: unknown, res: any) => res.status(503).json({
+const internalLiquidityUnavailable = (_req: unknown, res: any) => { void _req; return res.status(503).json({
   code: "UNVERIFIED_INTERNAL_LIQUIDITY",
   error: "Internal exchange trading is disabled until verified funded reserves or matched customer orders can back settlement.",
-});
+}); };
 
 router.post("/trade/exchange/challenge", internalLiquidityUnavailable);
 router.post("/trade/exchange/quote", internalLiquidityUnavailable);
