@@ -34,7 +34,7 @@ async function loadWatcher({ pool, guardedInterval = () => {}, logs = [] }, acti
     Buffer,
     console,
     // Harness simulates an active watcher, so deposit crediting is enabled too.
-    process: { env: { DEPOSIT_CREDITING_ENABLED: "true", DEPOSIT_CREDIT_MAX_PER_EVENT: "1000000", TRADING_KILL_SWITCH: "false" } },
+    process: { env: { DEPOSIT_CREDITING_ENABLED: "true", DEPOSIT_CREDIT_MAX_PER_EVENT: "1000000", TRADING_KILL_SWITCH: "false", DEPOSIT_WALLET_ALLOWLIST: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" } },
     require(name) {
       if (name === "@workspace/db") return { pool };
       if (name === "viem") {

@@ -21,6 +21,7 @@ import {
   type LockInstruction,
 } from "../../hooks/useEvmHtlcSession";
 import { getPublicClient } from "../../lib/escrow";
+import { htlcSigningGuard } from "../../lib/htlcSigningGuard";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -108,12 +109,17 @@ interface LockPanelProps {
   partyAddress: string;  // wallet address of the seller or buyer for this panel
   sessionId:    string;
   chainId:      number;
+  sessionContractAddress: string | null;
   onConfirmed:  (txHash: string) => void;
 }
 
 function LockPanel({
-  lock, side, locked, lockTxid, userAddress, partyAddress, chainId, onConfirmed,
+  lock, side, locked, lockTxid, userAddress, partyAddress, chainId,
+  sessionContractAddress, onConfirmed,
 }: LockPanelProps) {
+  // R30-T5: never prompt a signature toward an unverified/arbitrary
+  // contract. Guard is re-checked in handleLock (defence in depth).
+  const signingGuard = htlcSigningGuard({ lock, sessionContractAddress, chainId });
   const [step,    setStep]    = useState<"idle" | "approving" | "locking" | "done" | "error">("idle");
   const [txHash,  setTxHash]  = useState<string | null>(lockTxid ?? null);
   const [errMsg,  setErrMsg]  = useState<string | null>(null);
@@ -153,6 +159,12 @@ function LockPanel({
   }
 
   async function handleLock() {
+    const freshGuard = htlcSigningGuard({ lock, sessionContractAddress, chainId });
+    if (!freshGuard.allowed) {
+      setErrMsg(freshGuard.reason ?? "HTLC contract is not verified — refusing to sign.");
+      setStep("error");
+      return;
+    }
     setErrMsg(null);
     try {
       if (needsApprove) {
@@ -243,7 +255,7 @@ function LockPanel({
         >
           Tx: {shortHash(txHash)} ↗
         </a>
-      ) : !locked && lock.contractAddress && isUserSide ? (
+      ) : !locked && signingGuard.allowed && isUserSide ? (
         <div className="space-y-2">
           {step === "idle" || step === "error" ? (
             <button
@@ -268,13 +280,13 @@ function LockPanel({
             <div className="text-xs text-red-400">{errMsg}</div>
           )}
         </div>
-      ) : !locked && lock.contractAddress && !isUserSide ? (
+      ) : !locked && signingGuard.allowed && !isUserSide ? (
         <div className="text-xs text-zinc-500 italic">
           Waiting for counterparty to lock…
         </div>
-      ) : !lock.contractAddress ? (
+      ) : !signingGuard.allowed ? (
         <div className="text-xs text-zinc-500 italic">
-          Contract not yet deployed — manual settlement required.
+          {signingGuard.reason ?? "Contract not verified — manual settlement required."}
         </div>
       ) : null}
     </div>
@@ -398,6 +410,7 @@ export function HTLCSettlementCard({
           partyAddress={session.sellerAddress}
           sessionId={sessionId}
           chainId={session.chainId}
+          sessionContractAddress={session.contractAddress}
           onConfirmed={(hash) => confirmLock("seller", hash)}
         />
         <LockPanel
@@ -409,6 +422,7 @@ export function HTLCSettlementCard({
           partyAddress={session.buyerAddress}
           sessionId={sessionId}
           chainId={session.chainId}
+          sessionContractAddress={session.contractAddress}
           onConfirmed={(hash) => confirmLock("buyer", hash)}
         />
       </div>

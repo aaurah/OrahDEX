@@ -139,7 +139,7 @@ test("DW-T07 lightning claim envelope denies inside transaction", async () => {
   const deps = {
     gate: () => ({ allowed: true, code: null, error: null }),
     envelope: (walletAddress, amount) => depositEnvelopeDecision(
-      { walletAddress, amount }, { DEPOSIT_CREDIT_MAX_PER_EVENT: "0.0001" }),
+      { walletAddress, amount }, { DEPOSIT_CREDIT_MAX_PER_EVENT: "0.0001", DEPOSIT_WALLET_ALLOWLIST: wallet }),
     async connect() {
       return {
         async query(sql) {

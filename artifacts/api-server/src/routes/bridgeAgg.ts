@@ -12,6 +12,7 @@ import { getQuotesAcrossProviders } from "../services/quoteAggregator.js";
 import type { BridgeQuoteParams } from "../bridges/IBridgeProvider.js";
 import { isAddress } from "viem";
 import { executionSurfaceUnavailable } from "../lib/executionSurfacePolicy.mjs";
+import { publicRouteMeta } from "../bridges/socketRouteMeta.mjs";
 
 const router = Router();
 
@@ -174,9 +175,12 @@ router.post("/quote", async (req: Request, res: Response) => {
     const params: BridgeQuoteParams = { fromChainId: sourceChainId, toChainId: destinationChainId, fromTokenAddress: fromToken.address, toTokenAddress: toToken.address, amountIn: amountInWei, userAddress };
     const { quotes, bestQuote, providerError } = await getQuotesAcrossProviders(params);
 
+    // R30-T5: routeMeta is client-visible — allowlist display fields only
+    // (publicRouteMeta), for every provider.
     // Annotate with human-readable amounts
     const readable = quotes.map(q => ({
       ...q,
+      routeMeta: publicRouteMeta(q.routeMeta),
       canExecute: false,
       executionStatus: "quote_only",
       amountInHuman:  fromWei(q.amountIn, decimals),
@@ -192,7 +196,7 @@ router.post("/quote", async (req: Request, res: Response) => {
       executionAvailable: false,
       executionReason: "Bridge transaction construction and signing are not enabled.",
       bestQuote: bestQuote
-        ? { ...bestQuote, canExecute: false, executionStatus: "quote_only", amountInHuman: fromWei(bestQuote.amountIn, decimals), amountOutHuman: fromWei(bestQuote.amountOut, toDecimals), feeHuman: fromWei(bestQuote.fee, toDecimals) }
+        ? { ...bestQuote, routeMeta: publicRouteMeta(bestQuote.routeMeta), canExecute: false, executionStatus: "quote_only", amountInHuman: fromWei(bestQuote.amountIn, decimals), amountOutHuman: fromWei(bestQuote.amountOut, toDecimals), feeHuman: fromWei(bestQuote.fee, toDecimals) }
         : null,
     });
   } catch (e: unknown) {

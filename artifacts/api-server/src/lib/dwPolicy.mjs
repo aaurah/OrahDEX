@@ -6,8 +6,11 @@
  *  - Caps must be explicitly configured as positive decimals. Missing or
  *    malformed cap config denies new deposit credits / withdrawals; spot
  *    trading caps never substitute for this envelope (DW-11).
- *  - Allowlists, when configured, are exact (case-insensitive) wallet sets.
- *    A malformed allowlist entry denies rather than being ignored.
+ *  - Allowlists are REQUIRED (R30-T5): a missing or empty allowlist denies,
+ *    never optional-open. Configured allowlists are exact
+ *    (case-insensitive) wallet sets; a malformed entry denies rather than
+ *    being ignored. Deposits/withdrawals stay OFF regardless — this only
+ *    tightens the envelope if they are ever enabled.
  *  - Amounts are compared as exact decimal strings via BigInt scaling,
  *    never floats. Caps are denominated in asset units; operators must set
  *    conservative values per deployment (documented in PR/runbook).
@@ -70,10 +73,12 @@ export function withdrawalEnvelopeDecision(
       "Withdrawal caps are not explicitly configured; refusing new withdrawals.");
   }
   const allowlist = parseAllowlist(env, DW_ENV.withdrawalAllowlist);
+  if (!allowlist.configured) return deny("DW_ALLOWLIST_REQUIRED",
+    "Withdrawal allowlist is not configured; refusing new withdrawals.");
   if (!allowlist.valid) return deny("DW_ALLOWLIST_INVALID", "Withdrawal allowlist is malformed; refusing.");
   const wallet = String(walletAddress ?? "").trim().toLowerCase();
   if (!wallet) return deny("DW_WALLET_REQUIRED", "Wallet address is required.");
-  if (allowlist.configured && !allowlist.wallets.has(wallet)) {
+  if (!allowlist.wallets.has(wallet)) {
     return deny("DW_WALLET_NOT_ALLOWLISTED", "Wallet is not in the withdrawal allowlist.");
   }
   const amountRaw = parseDecimalRaw(amount);
@@ -100,10 +105,12 @@ export function depositEnvelopeDecision({ walletAddress, amount } = {}, env = {}
       "Deposit credit cap is not explicitly configured; refusing deposit credits.");
   }
   const allowlist = parseAllowlist(env, DW_ENV.depositAllowlist);
+  if (!allowlist.configured) return deny("DW_ALLOWLIST_REQUIRED",
+    "Deposit allowlist is not configured; refusing deposit credits.");
   if (!allowlist.valid) return deny("DW_ALLOWLIST_INVALID", "Deposit allowlist is malformed; refusing.");
   const wallet = String(walletAddress ?? "").trim().toLowerCase();
   if (!wallet) return deny("DW_WALLET_REQUIRED", "Wallet address is required.");
-  if (allowlist.configured && !allowlist.wallets.has(wallet)) {
+  if (!allowlist.wallets.has(wallet)) {
     return deny("DW_WALLET_NOT_ALLOWLISTED", "Wallet is not in the deposit allowlist.");
   }
   const amountRaw = parseDecimalRaw(amount);
