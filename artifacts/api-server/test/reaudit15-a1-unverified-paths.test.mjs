@@ -507,7 +507,7 @@ test("ledger.addLiquidity refuses in-process before DB; removeLiquidity exit sti
 test("gate is mounted ahead of spot gate and routers; readiness reports A1 status", async () => {
   const index = await readFile(new URL("../src/routes/index.ts", import.meta.url), "utf8");
   const a1 = index.indexOf("router.use(unverifiedMoneyPathGate())");
-  const spot = index.indexOf("router.use(spotReadinessGate())");
+  const spot = index.indexOf("router.use(spotReadinessGate(() => process.env");
   assert.ok(a1 !== -1 && spot !== -1 && a1 < spot, "A1 gate must mount first");
   const readiness = await readFile(new URL("../src/routes/tradingReadiness.ts", import.meta.url), "utf8");
   assert.match(readiness, /unverifiedPaths: unverifiedMoneyPathStatus\(process\.env\)/);

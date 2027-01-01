@@ -20,8 +20,11 @@ export function providerSwapPreflight(env?: Record<string, string | undefined>):
   blockers: string[];
   note: string;
 };
+export const PROVIDER_SWAP_SETTLEMENT_COLUMNS: readonly string[];
 export const PROVIDER_SWAP_JOURNAL_COLUMNS: readonly string[];
 export const PROVIDER_SWAP_JOURNAL_COLUMN_TYPES: Readonly<Record<string, string>>;
+export const PROVIDER_SWAP_JOURNAL_NUMERIC_PRECISION: number;
+export const PROVIDER_SWAP_JOURNAL_NUMERIC_SCALE: number;
 export function providerSwapJournalSchemaDiagnostic(
   columns: unknown,
   indexes?: unknown,
@@ -30,9 +33,12 @@ export function providerSwapJournalSchemaDiagnostic(
   status: string;
   tablePresent: boolean;
   expectedColumns: string[];
+  settlementColumns: string[];
   missingColumns: string[];
+  missingSettlementColumns: string[];
   typeMismatches: string[];
   typesVerified: boolean;
+  settlementSchemaReady: boolean;
   indexVerified: boolean | null;
   schemaReady: boolean;
   readOnly: boolean;

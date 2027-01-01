@@ -2,7 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { providerSwapExecutionDecision } from "../src/lib/spotTradingFlags.mjs";
-import { changeNowKeySource, providerSwapPreflight }
+import { changeNowKeySource, providerSwapPreflight,
+  providerSwapJournalSchemaDiagnostic, PROVIDER_SWAP_JOURNAL_COLUMNS,
+  PROVIDER_SWAP_JOURNAL_COLUMN_TYPES }
   from "../src/lib/providerSwapPreflight.mjs";
 import {
   validateProviderSwapRequest, validateProviderSwapEnvelope,
@@ -23,7 +25,19 @@ const fullEnv = {
 };
 
 test("PS-ENV-01/03 gate: production + enforced preflight, fail-closed", () => {
-  assert.equal(providerSwapExecutionDecision(fullEnv).allowed, true);
+  // H2: env-ready alone is not authorisation; verified journal schema
+  // (incl. migration 0013) is additionally required.
+  assert.equal(providerSwapExecutionDecision(fullEnv).code,
+    "PROVIDER_SWAP_SCHEMA_UNVERIFIED");
+  const readySchema = providerSwapJournalSchemaDiagnostic(
+    PROVIDER_SWAP_JOURNAL_COLUMNS.map((c) => ({ column_name: c,
+      data_type: PROVIDER_SWAP_JOURNAL_COLUMN_TYPES[c],
+      numeric_precision: PROVIDER_SWAP_JOURNAL_COLUMN_TYPES[c] === "numeric" ? 36 : null,
+      numeric_scale: PROVIDER_SWAP_JOURNAL_COLUMN_TYPES[c] === "numeric" ? 18 : null })),
+    [{ indexname: "provider_swap_intents_idempotency_idx",
+       indexdef: "CREATE UNIQUE INDEX x ON public.provider_swap_intents USING btree (idempotency_key)" }]);
+  assert.equal(readySchema.schemaReady, true);
+  assert.equal(providerSwapExecutionDecision(fullEnv, readySchema).allowed, true);
   for (const env of [
     { ...fullEnv, NODE_ENV: "development" },
     { ...fullEnv, NODE_ENV: undefined },

@@ -30,7 +30,8 @@ export function normalizeSpotPath(path: unknown): string;
 export function classifySpotRoute(method: unknown, path: unknown, body?: unknown): SpotCapability | null;
 export function spotReadinessGate(
   envProvider?: () => Record<string, string | undefined>,
-): (req: any, res: any, next: () => void) => unknown;
+  options?: { providerSwapSchemaDecision?: () => Promise<ProviderSwapExecutionDecision> },
+): (req: any, res: any, next: () => void) => Promise<unknown>;
 export function parseDecimalToRaw(value: unknown, decimals?: number): bigint | null;
 export function formatRawDecimal(raw: bigint, decimals?: number): string;
 export function normalizePairSymbol(value: unknown): string | null;
@@ -67,13 +68,19 @@ export function planExecutionCappedFill(
   headroomNotional: string;
 };
 export function spotPilotDecision(env?: Record<string, string | undefined>): { allowed: boolean; code: string | null; error: string | null };
-export function providerSwapExecutionDecision(env?: Record<string, string | undefined>): {
+export interface ProviderSwapExecutionDecision {
   allowed: boolean;
-  code: string;
-  error: string;
+  code: string | null;
+  error: string | null;
+  blockers?: string[];
   orderCreated: boolean;
   retrySafe: boolean;
-};
+}
+export function providerSwapExecutionDecision(
+  env?: Record<string, string | undefined>,
+  schemaEvidence?: { schemaReady?: unknown; settlementSchemaReady?: unknown;
+    missingColumns?: unknown; typeMismatches?: unknown } | null,
+): ProviderSwapExecutionDecision;
 export function pilotReadinessEligibility(
   input?: { symbol?: unknown; walletAddress?: unknown },
   env?: Record<string, string | undefined>,

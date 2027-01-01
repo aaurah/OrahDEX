@@ -2909,8 +2909,10 @@ router.get("/provider-swap/preflight", requireAdminToken, async (_req, res) => {
     // a DB error reports "unavailable", never a false missing/ready state.
     let journalSchema: Record<string, unknown>;
     try {
-      const { rows } = await pool.query<{ column_name: string; data_type: string }>(
-        "SELECT column_name, data_type FROM information_schema.columns " +
+      const { rows } = await pool.query<{ column_name: string; data_type: string;
+        numeric_precision: number | null; numeric_scale: number | null }>(
+        "SELECT column_name, data_type, numeric_precision, numeric_scale " +
+        "FROM information_schema.columns " +
         "WHERE table_schema = current_schema() AND table_name = 'provider_swap_intents'",
       );
       const { rows: indexes } = await pool.query<{ indexname: string; indexdef: string }>(
@@ -2921,8 +2923,9 @@ router.get("/provider-swap/preflight", requireAdminToken, async (_req, res) => {
     } catch {
       journalSchema = {
         table: "provider_swap_intents", status: "unavailable",
-        tablePresent: false, missingColumns: [], typeMismatches: [],
-        typesVerified: false, indexVerified: false, schemaReady: false,
+        tablePresent: false, missingColumns: [], missingSettlementColumns: [],
+        typeMismatches: [], typesVerified: false, settlementSchemaReady: false,
+        indexVerified: false, schemaReady: false,
         readOnly: true,
         note: "Diagnostic unavailable — schema state unknown, not ready.",
       };

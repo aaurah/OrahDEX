@@ -163,7 +163,10 @@ export function spotReadinessStatus(env = {}) {
         },
     execution: {
       orderbook: { allowed: caps.trading.allowed },
-      providerSwap: { allowed: providerSwapExecutionDecision(env).allowed },
+      // H2: no schema evidence in this sync status, so never allowed here;
+      // the live decision additionally requires verified journal schema.
+      providerSwap: { allowed: providerSwapExecutionDecision(env).allowed,
+        code: providerSwapExecutionDecision(env).code, schemaVerified: false },
       stripe: {
         buy: { allowed: false },
         sell: { allowed: false },
@@ -267,7 +270,15 @@ export function normalizeSpotPath(path) {
  * also halts provider swap creation: closed in every flag state.
  */
 export const PROVIDER_SWAP_EXECUTION_ENV = "PROVIDER_SWAP_EXECUTION_ENABLED";
-export function providerSwapExecutionDecision(env = {}) {
+/**
+ * H2: env readiness alone never authorises execution. `schemaEvidence`
+ * must be a fresh providerSwapJournalSchemaDiagnostic() result proving
+ * the full journal schema — migration 0013 settlement columns included
+ * (schemaReady AND settlementSchemaReady). Absent, stale-shaped, or
+ * negative evidence fails closed; callers fetch it from the live DB
+ * (providerSwapExecutionDecisionWithSchema in providerSwapJournalDb.ts).
+ */
+export function providerSwapExecutionDecision(env = {}, schemaEvidence = null) {
   if (spotKillSwitchActive(env)) {
     return { allowed: false, code: "SPOT_KILL_SWITCH_ACTIVE",
       error: "The spot trading kill switch is active. Provider swap creation is halted.",
@@ -297,6 +308,24 @@ export function providerSwapExecutionDecision(env = {}) {
     return { allowed: false, code: "PROVIDER_SWAP_PREFLIGHT_BLOCKED",
       error: "Provider swap preflight is incomplete; execution stays disabled.",
       blockers: preflight.blockers,
+      orderCreated: false, retrySafe: true };
+  }
+  // H2: schema is part of authorisation, not diagnostics. Without
+  // positive evidence that the journal (incl. 0013 payout/refund/
+  // settlement columns at exact types) exists in the live DB, a flipped
+  // env would create exchanges whose settlement evidence cannot persist.
+  if (schemaEvidence?.schemaReady !== true ||
+      schemaEvidence?.settlementSchemaReady !== true) {
+    const schemaBlockers = [
+      ...(Array.isArray(schemaEvidence?.missingColumns)
+        ? schemaEvidence.missingColumns.map((c) => `missing_column:${c}`) : []),
+      ...(Array.isArray(schemaEvidence?.typeMismatches)
+        ? schemaEvidence.typeMismatches.map((m) => `type_mismatch:${m}`) : []),
+    ];
+    if (!schemaBlockers.length) schemaBlockers.push("schema_evidence_unavailable");
+    return { allowed: false, code: "PROVIDER_SWAP_SCHEMA_UNVERIFIED",
+      error: "Provider swap journal schema (incl. migration 0013 settlement columns) is not verified; execution stays disabled.",
+      blockers: schemaBlockers,
       orderCreated: false, retrySafe: true };
   }
   return { allowed: true, code: null, error: null, orderCreated: false, retrySafe: false };
@@ -335,17 +364,33 @@ export function classifySpotRoute(method, path, body) {
  * an operator env change + restart is the only way state changes, and
  * tests can drive each state.
  */
-export function spotReadinessGate(envProvider = () => process.env) {
-  return (req, res, next) => {
+export function spotReadinessGate(envProvider = () => process.env, options = {}) {
+  return async (req, res, next) => {
     const capability = classifySpotRoute(req.method, req.path, req.body);
     if (!capability) return next();
     if (capability === "providerSwapExecution") {
       // F1/F2: env reaches decision; only journal route may ever proceed.
       // Latent pre-journal handlers are permanently disabled, flip or not.
-      const decision = providerSwapExecutionDecision(envProvider());
-      if (!decision.allowed) {
-        return res.status(503).json({ code: decision.code, error: decision.error,
-          orderCreated: decision.orderCreated, retrySafe: decision.retrySafe });
+      // H2: when env alone would pass, live journal-schema evidence is
+      // required; `providerSwapSchemaDecision` fetches it (DB) and
+      // re-decides. No provider wired = schema unverified = closed.
+      // The DB is only consulted in that state, never while pinned off.
+      let decision = providerSwapExecutionDecision(envProvider());
+      if (!decision.allowed &&
+          decision.code === "PROVIDER_SWAP_SCHEMA_UNVERIFIED" &&
+          typeof options?.providerSwapSchemaDecision === "function") {
+        try {
+          decision = await options.providerSwapSchemaDecision();
+        } catch {
+          decision = { allowed: false, code: "PROVIDER_SWAP_SCHEMA_UNVERIFIED",
+            error: "Provider swap journal schema could not be verified; execution stays disabled.",
+            orderCreated: false, retrySafe: true };
+        }
+      }
+      if (!decision?.allowed) {
+        return res.status(503).json({ code: decision?.code ?? "PROVIDER_SWAP_SCHEMA_UNVERIFIED",
+          error: decision?.error ?? "Provider swap execution is disabled.",
+          orderCreated: false, retrySafe: true });
       }
       if (normalizeSpotPath(req.path) !== "/provider-swap/exchange") {
         return res.status(503).json({ code: "PROVIDER_SWAP_ROUTE_DISABLED",
