@@ -30,9 +30,9 @@ test("provider execution handlers refuse before provider, DB or nonce work", asy
   const routeAt = le.indexOf('router.post("/provider-swap/exchange"');
   assert.ok(routeAt >= 0);
   const handler = le.slice(routeAt, le.indexOf('router.get("/provider-swap/intent-status"', routeAt));
-  assert.match(handler, /providerSwapExecutionDecision\(process\.env\)/);
+  assert.match(handler, /providerSwapExecutionDecisionWithSchema\(process\.env\)/);
   assert.match(handler, /executeProviderSwapIntent\(\{\s*gate: providerDecision,/);
-  assert.ok(handler.indexOf("providerSwapExecutionDecision(process.env)") < handler.indexOf("executeProviderSwapIntent"));
+  assert.ok(handler.indexOf("providerSwapExecutionDecisionWithSchema(process.env)") < handler.indexOf("executeProviderSwapIntent"));
   assert.doesNotMatch(handler, /create(?:CN|Ss|SX|Changelly).*Exchange|leRequest\("\/v1\/transaction", "POST"|VENUE_PRIORITY|orderedVenues/);
   assert.match(handler, /orderCreated: result\.orderCreated/);
 });

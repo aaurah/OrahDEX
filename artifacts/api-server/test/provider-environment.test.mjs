@@ -2,7 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { providerSwapExecutionDecision } from "../src/lib/spotTradingFlags.mjs";
-import { changeNowKeySource, providerSwapPreflight }
+import { changeNowKeySource, providerSwapPreflight,
+  providerSwapJournalSchemaDiagnostic, PROVIDER_SWAP_JOURNAL_COLUMNS,
+  PROVIDER_SWAP_JOURNAL_COLUMN_TYPES }
   from "../src/lib/providerSwapPreflight.mjs";
 import {
   validateProviderSwapRequest, validateProviderSwapEnvelope,
@@ -23,7 +25,19 @@ const fullEnv = {
 };
 
 test("PS-ENV-01/03 gate: production + enforced preflight, fail-closed", () => {
-  assert.equal(providerSwapExecutionDecision(fullEnv).allowed, true);
+  // H2: env-ready alone is not authorisation; verified journal schema
+  // (incl. migration 0013) is additionally required.
+  assert.equal(providerSwapExecutionDecision(fullEnv).code,
+    "PROVIDER_SWAP_SCHEMA_UNVERIFIED");
+  const readySchema = providerSwapJournalSchemaDiagnostic(
+    PROVIDER_SWAP_JOURNAL_COLUMNS.map((c) => ({ column_name: c,
+      data_type: PROVIDER_SWAP_JOURNAL_COLUMN_TYPES[c],
+      numeric_precision: PROVIDER_SWAP_JOURNAL_COLUMN_TYPES[c] === "numeric" ? 36 : null,
+      numeric_scale: PROVIDER_SWAP_JOURNAL_COLUMN_TYPES[c] === "numeric" ? 18 : null })),
+    [{ indexname: "provider_swap_intents_idempotency_idx",
+       indexdef: "CREATE UNIQUE INDEX x ON public.provider_swap_intents USING btree (idempotency_key)" }]);
+  assert.equal(readySchema.schemaReady, true);
+  assert.equal(providerSwapExecutionDecision(fullEnv, readySchema).allowed, true);
   for (const env of [
     { ...fullEnv, NODE_ENV: "development" },
     { ...fullEnv, NODE_ENV: undefined },
@@ -99,14 +113,14 @@ test("case-sensitive address identity: SOL mutation conflicts, EVM case ok", () 
 });
 
 test("PS-PAY-01 status alone never settles; payout evidence required", async () => {
-  const intent = { minReceived: 29 };
+  const intent = { minReceived: 29, recipient: EVM, networkTo: "ETH" };
   assert.equal(providerSwapPayoutReconciliation(intent,
     { status: "finished" }).terminalState, null);
   assert.equal(providerSwapPayoutReconciliation(intent,
-    { status: "finished", txTo: "0xabc", payoutAmount: 28 }).reason,
+    { status: "finished", txTo: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", payoutAmount: 28 }).reason,
     "payout_below_min_received");
   assert.equal(providerSwapPayoutReconciliation(intent,
-    { status: "finished", txTo: "0xabc", payoutAmount: 29.5 }).terminalState,
+    { status: "finished", txTo: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", payoutAmount: 29.5, recipient: EVM }).terminalState,
     "terminal_settled");
   assert.equal(providerSwapPayoutReconciliation(intent,
     { status: "refunded" }).terminalState, null);
@@ -114,22 +128,25 @@ test("PS-PAY-01 status alone never settles; payout evidence required", async () 
   const store = createMemoryProviderSwapStore();
   await store.put({ idempotencyKey: `${EVM}:pay-key-1234567890`,
     ownerWallet: EVM, state: "created", providerId: "ss-1",
-    depositAddress: EVM2, quoteExpiresAt: NOW + 60_000, minReceived: 29 });
+    depositAddress: EVM2, quoteExpiresAt: NOW + 60_000, minReceived: 29,
+    venue: "simpleswap", coinFrom: "ETH", coinTo: "ETH", networkFrom: "ETH",
+    recipient: EVM, networkTo: "ETH" });
   const noTx = await getProviderSwapStatus({ store,
-    provider: { async status() { return { status: "finished" }; } },
+    provider: { async status() { return { status: "finished", providerId: "ss-1" }; } },
     idempotencyKey: "pay-key-1234567890", providerId: "ss-1", ownerWallet: EVM });
   assert.equal(noTx.intent.state, "created");
   assert.equal(noTx.terminal, false);
   assert.equal(noTx.payoutVerified, false);
   assert.equal(noTx.funding.allowed, false);
   const noAmount = await getProviderSwapStatus({ store,
-    provider: { async status() { return { status: "finished", txTo: "0xabc" }; } },
+    provider: { async status() { return { status: "finished", providerId: "ss-1", txTo: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }; } },
     idempotencyKey: "pay-key-1234567890", providerId: "ss-1", ownerWallet: EVM });
   assert.equal(noAmount.intent.state, "created"); // PS-PAY-02 amount mandatory
   assert.equal(noAmount.payoutReason, "payout_amount_missing");
   const withTx = await getProviderSwapStatus({ store,
-    provider: { async status() { return { status: "finished", txTo: "0xabc", payoutAmount: 29.5 }; } },
-    idempotencyKey: "pay-key-1234567890", providerId: "ss-1", ownerWallet: EVM });
+    provider: { async status() { return { status: "finished", providerId: "ss-1", txTo: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", payoutAmount: 29.5, recipient: EVM }; } },
+    idempotencyKey: "pay-key-1234567890", providerId: "ss-1", ownerWallet: EVM,
+    verifyEvmTransfer: async () => ({ ok: true, amountRaw: "29500000000000000000", confirmations: 4 }) });
   assert.equal(withTx.intent.state, "terminal_settled");
   assert.equal(withTx.payoutVerified, true);
 });

@@ -281,7 +281,7 @@ test("handlers re-check flags and CR-1 hard disables are untouched", async () =>
     read("../src/routes/tradingReadiness.ts"),
   ]);
   // Central gate mounts before the first router.
-  assert.ok(index.indexOf("spotReadinessGate()") < index.indexOf("router.use(externalDepthRouter)"));
+  assert.ok(index.indexOf("spotReadinessGate(() => process.env") < index.indexOf("router.use(externalDepthRouter)"));
   // Handler-level re-checks + priced-pair/limit checks before funding lock.
   assert.match(orders, /spotGateDecision\("trading", process\.env\)/);
   assert.ok(orders.indexOf("evaluatePricedPair") < orders.indexOf("verifyAndLockFunding({"));

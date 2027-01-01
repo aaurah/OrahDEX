@@ -51,7 +51,7 @@ function clients(status = "waiting") {
       return { ok: true, exchange: { id: "ss-1", depositAddress: EVM2, estimatedAmount: 29.5,
         binding: { recipient: args.address, refundAddress: args.refundAddress,
           from: "eth", to: "usdterc20", amountFrom: args.amount } } }; },
-    async status() { return { status, txTo: status === "finished" ? "0xpayout" : null, payoutAmount: status === "finished" ? 29.5 : null }; } } } };
+    async status() { return { status, providerId: "ss-1", txTo: status === "finished" ? "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" : null, payoutAmount: status === "finished" ? 29.5 : null, recipient: status === "finished" ? EVM : null }; } } } };
 }
 const run = (over = {}) => executeProviderSwapIntent({
   gate: { allowed: true }, store: createJournalProviderSwapStore(fakeExecutor()),
@@ -141,7 +141,8 @@ test("PS-R09 created unsettled exposure retained till terminal, then released", 
   const created = await run({ store: jstore, adapters });
   assert.equal(created.intent.state, "created");
   const st = await providerSwapIntentStatus({ store: jstore, adapters,
-    idempotencyKey: base.idempotencyKey, providerId: "ss-1", ownerWallet: EVM });
+    idempotencyKey: base.idempotencyKey, providerId: "ss-1", ownerWallet: EVM,
+    verifyEvmTransfer: async () => ({ ok: true, amountRaw: "29500000", confirmations: 3 }) });
   assert.equal(st.intent.state, "terminal_settled");
   assert.equal(st.terminal, true);
   assert.equal(st.funding.allowed, false);
@@ -184,7 +185,7 @@ test("PS-R10 provider expiry + explicit signed minReceived; no local/server-deri
   const st = await getProviderSwapStatus({
     store: { async get() { return { ...intent, ownerWallet: EVM, providerId: "p1" }; },
       async update() {} },
-    provider: { async status() { return { status: "waiting" }; } },
+    provider: { async status() { return { status: "waiting", providerId: "p1" }; } },
     idempotencyKey: base.idempotencyKey, providerId: "p1", ownerWallet: EVM });
   assert.equal(typeof st.funding.allowed, "boolean");
 });

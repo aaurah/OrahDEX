@@ -389,33 +389,96 @@ export function providerSwapTerminalStateForStatus(status) {
 }
 const PROVIDER_REFUND_STATUSES = Object.freeze(
   ["refunded", "refund"]);
-/** PS-PAY-02: provider status alone never closes exposure.
- *  terminal_settled requires DISTINCT payout evidence: payout tx
- *  (txTo/payoutHash, never refundHash) AND a mandatory finite payout
- *  amount >= signed minReceived; a reported recipient must equal the
- *  signed recipient. Any terminal_failed (incl. failed/expired/
- *  cancelled, not only refunded) requires DISTINCT refund evidence:
- *  refundHash (never txTo/payoutHash) AND a mandatory finite refund
- *  amount > 0; a reported refund address must equal the signed refund
- *  address. Same hash presented as both legs is confusion and rejects.
- *  Missing/confused evidence retains exposure (terminalState null). */
+/** PS-PAY-02 + PR #210 residuals: provider status alone never closes
+ *  exposure. terminal_settled requires DISTINCT payout evidence:
+ *  well-formed payout tx (txTo/payoutHash, never refundHash), mandatory
+ *  finite amount >= signed minReceived, and a MANDATORY reported
+ *  recipient equal to the signed recipient. Any terminal_failed
+ *  requires DISTINCT refund evidence: well-formed refundHash (never
+ *  txTo/payoutHash), MANDATORY reported refund address equal to the
+ *  signed refund address, and a refund amount bound to the funded
+ *  amount: refund >= funded - documented refund fee (fee defaults to
+ *  0 when unreported, so an unexplained shortfall is a PARTIAL refund
+ *  and exposure is retained) and refund <= funded. Same hash as both
+ *  legs -- hex compared case-insensitively (0x ignored), Solana
+ *  base58 compared case-sensitively -- is confusion and rejects.
+ *  Missing/invalid/confused/partial evidence
+ *  retains exposure (terminalState null). */
 const cleanTx = (v) => { const t = v == null ? "" : String(v).trim(); return t || null; };
 const cleanAmt = (v) => { if (v == null || v === "") return null;
   const n = Number(v); return Number.isFinite(n) ? n : null; };
+/** Normalised tx identity for leg-confusion checks: hex hashes are
+ *  case-insensitive and the 0x prefix is presentation, not identity.
+ *  Solana signatures are base58 and CASE-SENSITIVE: a case-mutated
+ *  signature is a different transaction, never the same leg. */
+export function normalizeProviderTxHash(v, network) {
+  const t = cleanTx(v); if (!t) return null;
+  if (String(network ?? "").trim().toUpperCase() === "SOL") return t;
+  return t.toLowerCase().replace(/^0x/, "");
+}
+/** Same-transaction check across legs: if either leg is Solana the
+ *  comparison is exact/case-sensitive; otherwise hex-normalised. */
+export function providerTxHashesEqual(a, networkA, b, networkB) {
+  const x = cleanTx(a), y = cleanTx(b);
+  if (!x || !y) return false;
+  const sol = [networkA, networkB]
+    .some((n) => String(n ?? "").trim().toUpperCase() === "SOL");
+  return sol ? x === y
+    : normalizeProviderTxHash(x) === normalizeProviderTxHash(y);
+}
+/** Approved refund-fee ceiling: a provider-reported refund fee may
+ *  explain at most 10% of the funded amount, and never more than a
+ *  signed intent cap (intent.maxRefundFee) when one is present. A
+ *  larger reported fee is not an approved deduction -- exposure is
+ *  retained for operator reconciliation, never auto-closed. */
+export const PROVIDER_REFUND_FEE_CAP_FRACTION = 0.10;
+/** Network-aware tx-hash format. FAIL CLOSED: only networks with a
+ *  known hash shape validate; an unknown/missing network or alias
+ *  never validates, so terminal evidence on an unintended network
+ *  cannot close exposure (PR #211 residual). */
+export function isValidProviderTxHash(v, network) {
+  const t = cleanTx(v); if (!t || /\s/.test(t)) return false;
+  const net = String(network ?? "").trim().toUpperCase();
+  if (EVM_NETWORKS.has(net)) return /^0x[0-9a-fA-F]{64}$/.test(t);
+  if (["BTC", "BCH", "LTC", "DOGE", "BSV", "DASH", "ZEC", "ADA",
+       "XRP", "TRC20"].includes(net))
+    return /^[0-9a-fA-F]{64}$/.test(t);
+  if (net === "SOL") return /^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(t);
+  return false;
+}
 export function providerSwapPayoutReconciliation(intent, live) {
   const status = String(live?.status ?? "").trim().toLowerCase();
   const mapped = providerSwapTerminalStateForStatus(status);
+  // H3: this layer is PROVIDER-REPORTED evidence only. payoutVerified /
+  // refundVerified here mean "provider report is internally bound and
+  // complete", never on-chain proof; getProviderSwapStatus adds the
+  // EVM on-chain gate before exposure closes and only then reports
+  // payoutVerified/onchainVerified to callers.
   const base = { terminalState: null, payoutVerified: false, refundVerified: false,
+    payoutProviderReported: false, refundProviderReported: false,
+    evidenceSource: "provider_reported", onchainVerified: false,
     reason: null, payoutTx: null, payoutAmount: null,
     refundTx: null, refundAmount: null, evidence: null };
   if (!mapped) return base;
+  // H3: status response must bind to the recorded exchange id. Venue
+  // clients enforce this at parse time; re-check here so no injected /
+  // future client can settle a different exchange's evidence.
+  if (intent?.providerId != null && String(intent.providerId).trim() !== ""
+      && String(live?.providerId ?? "").trim() !== String(intent.providerId).trim()) {
+    return { ...base, reason: live?.providerId == null
+      ? "provider_id_missing" : "provider_id_mismatch" };
+  }
   const payoutTx = cleanTx(live?.txTo ?? live?.payoutHash);
   const refundTx = cleanTx(live?.refundHash);
-  if (payoutTx && refundTx && payoutTx === refundTx) {
+  if (payoutTx && refundTx
+      && providerTxHashesEqual(payoutTx, intent?.networkTo,
+        refundTx, intent?.networkFrom)) {
     return { ...base, reason: "payout_refund_evidence_confused" };
   }
   if (mapped === "terminal_settled") {
     if (!payoutTx) return { ...base, reason: "payout_evidence_missing" };
+    if (!isValidProviderTxHash(payoutTx, intent?.networkTo))
+      return { ...base, reason: "payout_tx_invalid" };
     const payoutAmount = cleanAmt(live?.payoutAmount ?? live?.amountTo);
     if (payoutAmount == null) return { ...base, reason: "payout_amount_missing" };
     const minReceived = cleanAmt(intent?.minReceived);
@@ -423,30 +486,93 @@ export function providerSwapPayoutReconciliation(intent, live) {
       return { ...base, reason: "payout_below_min_received" };
     }
     const reportedRecipient = live?.recipient ?? live?.payoutAddress ?? null;
-    if (reportedRecipient != null && String(reportedRecipient).trim() !== ""
-        && !providerAddressEqual(reportedRecipient, intent?.recipient, intent?.networkTo)) {
+    if (reportedRecipient == null || String(reportedRecipient).trim() === "")
+      return { ...base, reason: "payout_recipient_missing" };
+    if (!providerAddressEqual(reportedRecipient, intent?.recipient, intent?.networkTo)) {
       return { ...base, reason: "payout_recipient_mismatch" };
     }
     return { ...base, terminalState: mapped, payoutVerified: true,
+      payoutProviderReported: true,
       payoutTx, payoutAmount,
       evidence: { kind: "payout", status, tx: payoutTx, amount: payoutAmount,
-        address: intent?.recipient ?? null, network: intent?.networkTo ?? null } };
+        // H3: evidence address is the provider-REPORTED address (already
+        // checked equal to the signed recipient), not a copy of intent.
+        address: String(reportedRecipient).trim(),
+        network: intent?.networkTo ?? null,
+        source: "provider_reported", onchainVerified: false,
+        providerId: live?.providerId ?? intent?.providerId ?? null,
+        payoutAmountSemantics: live?.payoutAmountSemantics ?? null } };
   }
   // terminal_failed: no close without refund evidence, whatever the
   // provider word (failed/expired/cancelled/refunded).
   if (!refundTx) return { ...base, reason: "refund_evidence_missing" };
+  if (!isValidProviderTxHash(refundTx, intent?.networkFrom))
+    return { ...base, reason: "refund_tx_invalid" };
   const refundAmount = cleanAmt(live?.refundAmount);
   if (refundAmount == null) return { ...base, reason: "refund_amount_missing" };
   if (!(refundAmount > 0)) return { ...base, reason: "refund_amount_invalid" };
   const reportedRefund = live?.refundAddress ?? null;
-  if (reportedRefund != null && String(reportedRefund).trim() !== ""
-      && !providerAddressEqual(reportedRefund, intent?.refundAddress, intent?.networkFrom)) {
+  if (reportedRefund == null || String(reportedRefund).trim() === "")
+    return { ...base, reason: "refund_address_missing" };
+  if (!providerAddressEqual(reportedRefund, intent?.refundAddress, intent?.networkFrom)) {
     return { ...base, reason: "refund_address_mismatch" };
   }
+  // Refund bound to funded amount less DOCUMENTED refund fee only,
+  // and the fee itself is capped (see PROVIDER_REFUND_FEE_CAP_FRACTION
+  // / signed intent.maxRefundFee). fundedBasis labels exactly which
+  // signed field supplied the funded amount, for audit.
+  // Verified fundedAmount outranks the intended amount/amountFrom:
+  // refunds reconcile against what was actually funded.
+  const fundedBasis = intent?.fundedAmount != null ? "fundedAmount"
+    : intent?.amount != null ? "amount"
+    : intent?.amountFrom != null ? "amountFrom" : null;
+  const funded = cleanAmt(fundedBasis ? intent[fundedBasis] : null);
+  if (!(funded > 0))
+    return { ...base, reason: "refund_funded_amount_missing", fundedBasis };
+  const feeRaw = live?.refundFee ?? live?.refund_fee ?? null;
+  const refundFee = feeRaw == null ? 0 : cleanAmt(feeRaw);
+  if (refundFee == null || refundFee < 0 || refundFee >= funded)
+    return { ...base, reason: "refund_fee_invalid",
+      refundFundedAmount: funded, fundedBasis };
+  // A PRESENT signed cap that is invalid rejects -- it never falls
+  // back to the default 10% ceiling (that would widen the signed term).
+  const signedCapRaw = intent?.maxRefundFee;
+  const signedCap = signedCapRaw == null ? null : cleanAmt(signedCapRaw);
+  if (signedCapRaw != null
+      && (typeof signedCapRaw === "boolean" || signedCap == null
+        || signedCap < 0))
+    return { ...base, reason: "refund_fee_cap_invalid",
+      refundFundedAmount: funded, fundedBasis, refundFee };
+  const refundFeeCap = signedCap != null
+    ? Math.min(funded * PROVIDER_REFUND_FEE_CAP_FRACTION, signedCap)
+    : funded * PROVIDER_REFUND_FEE_CAP_FRACTION;
+  const feeCapBasis = signedCap != null
+    && signedCap < funded * PROVIDER_REFUND_FEE_CAP_FRACTION
+    ? "signed_max_refund_fee" : "default_10pct_of_funded";
+  const eps = Math.max(1e-12, funded * 1e-9);
+  if (refundFee > refundFeeCap + eps)
+    return { ...base, reason: "refund_fee_exceeds_cap",
+      refundFundedAmount: funded, fundedBasis, refundFee,
+      refundFeeCap, feeCapBasis };
+  const expectedMin = funded - refundFee;
+  if (refundAmount < expectedMin - eps)
+    return { ...base, reason: "refund_partial_exposure_retained",
+      refundExpectedMin: expectedMin, refundFundedAmount: funded,
+      fundedBasis, refundFee, refundFeeCap, feeCapBasis };
+  if (refundAmount > funded + eps)
+    return { ...base, reason: "refund_amount_exceeds_funded",
+      refundExpectedMin: expectedMin, refundFundedAmount: funded,
+      fundedBasis, refundFee, refundFeeCap, feeCapBasis };
   return { ...base, terminalState: mapped, refundVerified: true,
+    refundProviderReported: true,
     refundTx, refundAmount,
     evidence: { kind: "refund", status, tx: refundTx, amount: refundAmount,
-      address: intent?.refundAddress ?? null, network: intent?.networkFrom ?? null } };
+      address: String(reportedRefund).trim(),
+      network: intent?.networkFrom ?? null,
+      source: "provider_reported", onchainVerified: false,
+      providerId: live?.providerId ?? intent?.providerId ?? null,
+      fundedAmount: funded, fundedBasis, refundFee,
+      refundFeeCap, feeCapBasis } };
 }
 export const PROVIDER_SWAP_FUNDABLE_STATUSES = Object.freeze(
   ["wait", "waiting", "pending", "new", "awaiting_deposit", "awaiting-deposit"]);
@@ -585,7 +711,15 @@ export async function createProviderSwap({ gate, gateProvider, store, provider, 
   }
   // KS-03: fresh halt decision immediately before irreversible provider
   // submission, after journal reservation. No provider call when halted.
-  const freshGate = typeof gateProvider === "function" ? gateProvider() : gate;
+  // H2: gateProvider may be async (fresh env + live schema evidence);
+  // awaiting a sync decision is a no-op. A throwing provider fails closed.
+  let freshGate;
+  try {
+    freshGate = typeof gateProvider === "function" ? await gateProvider() : gate;
+  } catch {
+    freshGate = { allowed: false, code: "PROVIDER_SWAP_SCHEMA_UNVERIFIED",
+      error: "Provider swap gate could not be re-verified; no exchange was created." };
+  }
   if (!freshGate?.allowed) {
     const patch = { state: "failed_definite", providerError: "Halted before provider submission; no exchange was created." };
     await store.update(key, patch).catch(() => {});
@@ -668,7 +802,7 @@ export async function createProviderSwap({ gate, gateProvider, store, provider, 
 }
 
 /** Status is bound to the recorded intent: unknown key/id pairs 404. */
-export async function getProviderSwapStatus({ store, provider, idempotencyKey, providerId, ownerWallet }) {
+export async function getProviderSwapStatus({ store, provider, idempotencyKey, providerId, ownerWallet, verifyEvmTransfer }) {
   const owner = String(ownerWallet ?? "").trim().toLowerCase();
   const key = owner ? `${owner}:${String(idempotencyKey ?? "")}` : String(idempotencyKey ?? "");
   const intent = await store.get(key);
@@ -692,11 +826,67 @@ export async function getProviderSwapStatus({ store, provider, idempotencyKey, p
     return { ok: false, status: 404, code: "PROVIDER_SWAP_NOT_FOUND", error: "No recorded provider swap matches that key and provider id." };
   }
   const live = await provider.status(intent.providerId);
-  const providerStatus = live?.status ?? "unknown";
+  // H3: an unbound status response (missing/mismatched exchange id) is
+  // unknown for every purpose — funding, display and terminal close.
+  const idBound = live != null
+    && String(live.providerId ?? "").trim() === String(intent.providerId).trim();
+  const providerStatus = idBound ? (live?.status ?? "unknown") : "unknown";
   // PS-R09: a provider-confirmed terminal status closes exposure. If the
   // journal update fails, exposure is retained (fail safe) and funding
   // stays blocked by the non-fundable status.
-  const reconciliation = providerSwapPayoutReconciliation(intent, live);
+  let reconciliation = providerSwapPayoutReconciliation(intent, idBound ? live : null);
+  if (!idBound && live != null) {
+    reconciliation = { ...reconciliation,
+      reason: live.providerId == null ? "provider_id_missing" : "provider_id_mismatch" };
+  }
+  // H3: EVM payout/refund legs close exposure only with on-chain proof
+  // (receipt success, exact recipient, amount >= floor, confirmations;
+  // see providerStatusEvidence.evaluateEvmTransferEvidence). Provider
+  // strings alone retain exposure. Batch-1 pairs are all Ethereum
+  // mainnet; an EVM leg without a verified mainnet asset identity, or
+  // without an injected verifier, fails closed. Non-EVM legs close on
+  // labelled provider_reported evidence only (no chain verifier yet).
+  let onchain = null;
+  if (reconciliation.terminalState) {
+    const isPayout = reconciliation.terminalState === "terminal_settled";
+    const legNetwork = isPayout ? intent.networkTo : intent.networkFrom;
+    if (EVM_NETWORKS.has(String(legNetwork ?? "").trim().toUpperCase())) {
+      const identity = providerAssetIdentity(intent.venue,
+        isPayout ? intent.coinTo : intent.coinFrom, legNetwork);
+      const prefix = isPayout ? "payout" : "refund";
+      if (!identity || identity.chainId !== 1) {
+        onchain = { ok: false, reason: `${prefix}_onchain_unsupported_chain` };
+      } else if (typeof verifyEvmTransfer !== "function") {
+        onchain = { ok: false, reason: `${prefix}_onchain_unverified` };
+      } else {
+        try {
+          onchain = await verifyEvmTransfer({
+            kind: isPayout ? "payout" : "refund",
+            txHash: reconciliation.evidence.tx,
+            recipient: reconciliation.evidence.address,
+            // Payout floor is the signed minReceived; refund floor is
+            // the provider-reported refund amount (already bound to
+            // funded-minus-capped-fee by reconciliation).
+            minAmount: isPayout ? intent.minReceived : reconciliation.refundAmount,
+            identity, intent,
+          });
+        } catch { onchain = { ok: false, reason: `${prefix}_onchain_lookup_failed` }; }
+        if (!onchain?.ok) {
+          onchain = { ok: false,
+            reason: onchain?.reason ?? `${prefix}_onchain_unverified` };
+        }
+      }
+      if (onchain.ok) {
+        reconciliation = { ...reconciliation, onchainVerified: true,
+          evidence: { ...reconciliation.evidence, onchainVerified: true,
+            onchainAmountRaw: onchain.amountRaw ?? null,
+            onchainConfirmations: onchain.confirmations ?? null } };
+      } else {
+        reconciliation = { ...reconciliation, terminalState: null,
+          reason: onchain.reason };
+      }
+    }
+  }
   const terminalState = reconciliation.terminalState;
   let current = intent;
   if (terminalState && !isProviderSwapTerminalState(intent.state)) {
@@ -710,10 +900,23 @@ export async function getProviderSwapStatus({ store, provider, idempotencyKey, p
     try { await store.update(key, patch); current = { ...intent, ...patch }; }
     catch { /* retain exposure until journal confirms terminal */ }
   }
+  // H3 labelling: payoutVerified/refundVerified to callers mean
+  // on-chain verified (EVM) — provider-reported-only closure (non-EVM)
+  // reports payoutProviderReported/refundProviderReported with
+  // evidenceSource "provider_reported" and verified=false.
+  const evmLeg = EVM_NETWORKS.has(String(
+    (reconciliation.evidence?.kind === "refund"
+      ? intent.networkFrom : intent.networkTo) ?? "").trim().toUpperCase());
   return { ok: true, status: 200, intent: current, providerStatus,
     terminal: isProviderSwapTerminalState(current.state),
-    payoutVerified: reconciliation.payoutVerified,
-    refundVerified: reconciliation.refundVerified,
+    payoutVerified: Boolean(reconciliation.payoutProviderReported
+      && evmLeg && reconciliation.onchainVerified),
+    refundVerified: Boolean(reconciliation.refundProviderReported
+      && evmLeg && reconciliation.onchainVerified),
+    payoutProviderReported: reconciliation.payoutProviderReported,
+    refundProviderReported: reconciliation.refundProviderReported,
+    evidenceSource: reconciliation.evidenceSource,
+    onchainVerified: reconciliation.onchainVerified,
     payoutReason: reconciliation.reason,
     settlementEvidence: reconciliation.evidence,
     funding: providerSwapFundingDecision(current, providerStatus) };

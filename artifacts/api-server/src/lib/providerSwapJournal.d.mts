@@ -105,9 +105,15 @@ export interface ProviderSwapExecuteResult {
   duplicate?: boolean;
   disclosure: string;
 }
+export interface ProviderSwapGateDecision {
+  allowed: boolean;
+  code?: string | null;
+  error?: string | null;
+}
 export function executeProviderSwapIntent(args: {
-  gate: { allowed: boolean; code?: string; error?: string };
-  gateProvider?: () => { allowed: boolean; code?: string; error?: string };
+  gate: ProviderSwapGateDecision;
+  // H2: fresh gate may be async (env + live journal-schema evidence).
+  gateProvider?: () => ProviderSwapGateDecision | Promise<ProviderSwapGateDecision>;
   store: ProviderSwapStore;
   adapters: Record<string, ProviderSwapAdapter>;
   request: Record<string, unknown>;
@@ -121,10 +127,21 @@ export function executeProviderSwapIntent(args: {
   nowProvider?: () => number;
 }): Promise<ProviderSwapExecuteResult>;
 
+export interface ProviderEvmTransferVerifier {
+  (args: {
+    kind: "payout" | "refund";
+    txHash: string;
+    recipient: string;
+    minAmount: number | string;
+    identity: { chainId: number | null; contractAddress: string | null; decimals: number } | null;
+    intent?: unknown;
+  }): Promise<{ ok: boolean; reason?: string | null; amountRaw?: string | null; confirmations?: number | null }>;
+}
 export function providerSwapIntentStatus(args: {
   store: ProviderSwapStore;
   adapters: Record<string, ProviderSwapAdapter>;
   idempotencyKey: string;
   providerId: string;
   ownerWallet?: string;
-}): Promise<{ ok: boolean; status: number; code?: string; error?: string; intent?: ProviderSwapIntent; providerStatus?: string; recovery?: boolean; terminal?: boolean; funding?: { allowed: boolean; reason: string | null; expiresAt: number | null } }>;
+  verifyEvmTransfer?: ProviderEvmTransferVerifier;
+}): Promise<{ ok: boolean; status: number; code?: string; error?: string; intent?: ProviderSwapIntent; providerStatus?: string; recovery?: boolean; terminal?: boolean; funding?: { allowed: boolean; reason: string | null; expiresAt: number | null }; payoutVerified?: boolean; refundVerified?: boolean; payoutProviderReported?: boolean; refundProviderReported?: boolean; evidenceSource?: string; onchainVerified?: boolean; payoutReason?: string | null; settlementEvidence?: Record<string, unknown> | null }>;

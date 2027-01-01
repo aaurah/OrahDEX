@@ -32,9 +32,9 @@ import { fetchGatePairPricesWithMeta, fetchMarketUsdPrices, getCoinChangeMap } f
 import { getBestExternalQuote, type ExternalVenue } from "../lib/metaRouter.js";
 import { fetchSSCurrencies, quoteFromSSPair } from "../lib/simpleswap.js";
 import { getExchangePairCounts } from "../lib/marketPairCounts.js";
-import { providerSwapExecutionDecision } from "../lib/spotTradingFlags.mjs";
 import { executeProviderSwapIntent, providerSwapIntentStatus } from "../lib/providerSwapJournal.mjs";
-import { providerSwapJournalStore, providerSwapAdapters, quoteProviderForSwap, providerSwapDailyUsdUsed, providerSwapUsdValuation } from "../lib/providerSwapJournalDb.js";
+import { providerSwapJournalStore, providerSwapAdapters, quoteProviderForSwap, providerSwapDailyUsdUsed, providerSwapUsdValuation, providerSwapExecutionDecisionWithSchema } from "../lib/providerSwapJournalDb.js";
+import { verifyProviderEvmTransfer } from "../lib/providerEvmVerify.js";
 import { requireFinancialActionProof } from "../lib/financialActionAuth.js";
 import { providerSwapPairClassification } from "../lib/providerSwapExecution.mjs";
 import {
@@ -1008,7 +1008,8 @@ router.post("/letsexchange/estimate", async (req, res) => {
 // quote + idempotency key required. Execution stays hard-gated OFF until
 // migration publish, key verification, re-audit and a tiny live test land.
 router.post("/provider-swap/exchange", async (req, res) => {
-  const providerDecision = providerSwapExecutionDecision(process.env);
+  // H2: env + live journal schema (incl. 0013); DB hit only if env passes.
+  const providerDecision = await providerSwapExecutionDecisionWithSchema(process.env);
   const body = req.body ?? {};
   if (!providerDecision.allowed) {
     res.status(503).json({ code: providerDecision.code, error: providerDecision.error,
@@ -1044,7 +1045,7 @@ router.post("/provider-swap/exchange", async (req, res) => {
     const amount = Number(body.deposit_amount);
     const result = await executeProviderSwapIntent({
       gate: providerDecision,
-      gateProvider: () => providerSwapExecutionDecision(process.env),
+      gateProvider: () => providerSwapExecutionDecisionWithSchema(process.env),
       store: providerSwapJournalStore,
       adapters: providerSwapAdapters,
       quoteProvider: (v: Record<string, unknown>) => quoteProviderForSwap(v as never),
@@ -1150,6 +1151,8 @@ router.get("/provider-swap/intent-status", async (req, res) => {
       idempotencyKey,
       providerId,
       ownerWallet,
+      // H3: EVM payout/refund terminal close requires on-chain proof.
+      verifyEvmTransfer: verifyProviderEvmTransfer,
     });
     if (!result.ok || !result.intent) {
       res.status(result.status).json({ code: result.code, error: result.error });
@@ -1182,6 +1185,16 @@ router.get("/provider-swap/intent-status", async (req, res) => {
       deposit: funding.allowed ? result.intent.depositAddress : null,
       deposit_extra_id: funding.allowed ? result.intent.depositExtraId : null,
       withdrawal: result.intent.recipient, refund_address: result.intent.refundAddress,
+      // H3: settlement evidence is labelled, never implied verified.
+      // evidence_source is provider_reported unless onchain_verified.
+      evidence_source: result.evidenceSource ?? "provider_reported",
+      onchain_verified: result.onchainVerified === true,
+      payout_provider_reported: result.payoutProviderReported === true,
+      refund_provider_reported: result.refundProviderReported === true,
+      payout_verified_onchain: result.payoutVerified === true,
+      refund_verified_onchain: result.refundVerified === true,
+      settlement_reason: result.payoutReason ?? null,
+      settlement_evidence: result.settlementEvidence ?? null,
       min_received: result.intent.minReceived == null ? null : String(result.intent.minReceived),
       accepted_output: result.intent.acceptedOutput == null ? null : String(result.intent.acceptedOutput),
       estimated_output: result.intent.estimatedOutput == null ? null : String(result.intent.estimatedOutput),
@@ -1194,8 +1207,8 @@ router.get("/provider-swap/intent-status", async (req, res) => {
 
 // UI classification: quotable (verified tokens) vs executable (batch-1
 // pair allowlist, still gated OFF) vs orderbook (A8/ETH).
-router.get("/provider-swap/pairs", (_req, res) => {
-  const decision = providerSwapExecutionDecision(process.env);
+router.get("/provider-swap/pairs", async (_req, res) => {
+  const decision = await providerSwapExecutionDecisionWithSchema(process.env);
   res.set("Cache-Control", "no-store");
   res.json({ ...providerSwapPairClassification(),
     executionEnabled: decision.allowed, executionCode: decision.code,

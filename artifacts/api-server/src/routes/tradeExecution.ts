@@ -30,6 +30,7 @@ import {
   validExecutionId,
 } from "../lib/tradeExecutionEvidence.js";
 import { getTokenInfo } from "../lib/tokenRegistry.js";
+import { bindProviderResponseId } from "../lib/providerStatusEvidence.mjs";
 
 const router = Router();
 const EVENT_RESOURCE = "trade-execution-events" as const;
@@ -216,9 +217,9 @@ export function providerStatusEvent(provider: string, status: string, txHash: st
     confirmation: { stage: "provider_confirming", title: "Provider is confirming the deposit", status: "pending" },
     exchanging: { stage: "provider_exchanging", title: "Provider reports exchange in progress", status: "pending" },
     sending: { stage: "provider_sending", title: "Provider reports payout in progress", status: "pending" },
-    finished: { stage: "provider_reports_finished", title: "Provider reports the exchange finished", status: "verified" },
+    finished: { stage: "provider_reports_finished", title: "Provider reports the exchange finished", status: "neutral" },
     failed: { stage: "provider_reports_failed", title: "Provider reports a failure", status: "failed" },
-    refunded: { stage: "provider_reports_refunded", title: "Provider reports a refund", status: "verified" },
+    refunded: { stage: "provider_reports_refunded", title: "Provider reports a refund", status: "neutral" },
     overdue: { stage: "provider_reports_overdue", title: "Provider reports the exchange overdue", status: "failed" },
     emergency: { stage: "provider_reports_emergency", title: "Provider reports an emergency state", status: "failed" },
   };
@@ -232,7 +233,7 @@ export function providerStatusEvent(provider: string, status: string, txHash: st
     source: "provider_status",
     provider,
     txHash,
-    detail: "This is the provider's status report, not an on-chain confirmation or proof that the receiving wallet balance refreshed.",
+    detail: "Provider-reported status only (evidence_source: provider_reported), not an on-chain confirmation or proof that the receiving wallet balance refreshed.",
   };
 }
 
@@ -473,7 +474,7 @@ async function resolveSubject(subjectType: SubjectType, subjectId: string): Prom
         custodyRoute: "Third-party provider custody; deposit and payout are controlled by the provider",
         unsupportedReason: providerStatusAdapterSupported(provider)
           ? null
-          : `The ${provider} route has no verified status adapter in this tracker.`,
+          : `The ${provider} route has no status adapter in this tracker.`,
       },
       currentEvents: [{
         stage: "provider_status_not_refreshed",
@@ -551,32 +552,39 @@ async function refreshProviderStatus(subjectId: string, provider: string, provid
     const result = await leRequest(`/v1/transaction/${encodeURIComponent(id)}/status`);
     if (result.ok) {
       const data = result.data;
-      rawStatus = typeof data === "string"
-        ? data
-        : data && typeof data === "object"
-          ? String((data as Record<string, unknown>).status ?? "")
-          : "";
+      // H3 sibling: a bare status string cannot bind to this exchange
+      // id, so it is not displayed as this exchange's outcome. Only an
+      // object whose id binds to the requested id is accepted.
+      rawStatus = data && typeof data === "object"
+        && bindProviderResponseId(id, data, ["id", "transaction_id", "transactionId"])
+        ? String((data as Record<string, unknown>).status ?? "")
+        : "";
     }
   } else if (provider.toLowerCase() === "simpleswap") {
     const result = await getSsExchange(id);
     rawStatus = String(result?.status ?? "");
-    rawTxHash = result?.txTo;
+    rawTxHash = canonicalProviderStatus(rawStatus) === "refunded"
+      ? result?.refundHash : result?.txTo;
   } else if (provider.toLowerCase() === "swapzone") {
     const result = await getSzTransactionStatus(id);
     rawStatus = String(result?.status ?? "");
-    rawTxHash = (result as Record<string, unknown> | null)?.txTo;
+    rawTxHash = canonicalProviderStatus(rawStatus) === "refunded"
+      ? null : result?.txTo;
   } else if (provider.toLowerCase() === "changenow") {
     const result = await getCNExchange(id);
     rawStatus = String(result?.status ?? "");
-    rawTxHash = result?.txTo;
+    rawTxHash = canonicalProviderStatus(rawStatus) === "refunded"
+      ? result?.refundHash : result?.txTo;
   } else if (provider.toLowerCase() === "stealthex") {
     const result = await getSXExchange(id);
     rawStatus = String(result?.status ?? "");
-    rawTxHash = result?.txTo;
+    rawTxHash = canonicalProviderStatus(rawStatus) === "refunded"
+      ? null : result?.txTo;
   } else if (provider.toLowerCase() === "changelly") {
     const result = await getChangellyExchange(id);
     rawStatus = String(result?.status ?? "");
-    rawTxHash = result?.txTo;
+    rawTxHash = canonicalProviderStatus(rawStatus) === "refunded"
+      ? result?.refundHash : result?.txTo;
   }
   const status = canonicalProviderStatus(rawStatus);
   if (!status) {

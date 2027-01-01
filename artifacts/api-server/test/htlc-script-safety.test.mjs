@@ -7,6 +7,7 @@ import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
 import express from "express";
+import * as htlcRecovery from "../src/lib/htlcRecovery.mjs";
 
 async function loadTypeScriptModule(relativePath) {
   const entryPoint = fileURLToPath(new URL(relativePath, import.meta.url));
@@ -293,8 +294,9 @@ test("public legacy BSV HTLC status routes omit spend material and retain safe s
       createPublicClient() { throw new Error("unexpected chain read in BSV status test"); },
       http() { throw new Error("unexpected chain read in BSV status test"); },
       parseAbi() { return []; },
-      encodeFunctionData() { return "0x"; },
+      formatEther() { return "0"; },
     },
+    "../lib/htlcRecovery.mjs": htlcRecovery,
   };
 
   const bsvIntentRouter = await loadRoute("../src/routes/bsvIntent.ts", common);

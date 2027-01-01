@@ -151,7 +151,9 @@ test("PS-03 schema diagnostic read-only; concurrent reservation single-winner", 
   assert.equal(nameOnly.schemaReady, false);
   assert.equal(nameOnly.typesVerified, false);
   const typedRows = PROVIDER_SWAP_JOURNAL_COLUMNS.map((c) => ({
-    column_name: c, data_type: PROVIDER_SWAP_JOURNAL_COLUMN_TYPES[c] }));
+    column_name: c, data_type: PROVIDER_SWAP_JOURNAL_COLUMN_TYPES[c],
+    numeric_precision: PROVIDER_SWAP_JOURNAL_COLUMN_TYPES[c] === "numeric" ? 36 : null,
+    numeric_scale: PROVIDER_SWAP_JOURNAL_COLUMN_TYPES[c] === "numeric" ? 18 : null }));
   const uniq = [{ indexname: "provider_swap_intents_idempotency_idx",
     indexdef: "CREATE UNIQUE INDEX provider_swap_intents_idempotency_idx ON public.provider_swap_intents USING btree (idempotency_key)" }];
   const ready = providerSwapJournalSchemaDiagnostic(typedRows, uniq);
@@ -220,7 +222,7 @@ test("PS-04 gate configs: disabled/malformed/apparently-enabled; caps ceiling", 
       NODE_ENV: "production", BUILD_COMMIT_SHA: "82edc81",
       PROVIDER_SWAP_WALLET_ALLOWLIST: "0x1111111111111111111111111111111111111111",
       PROVIDER_SWAP_ROUTE_ALLOWLIST: "simpleswap:ETH/ETH>USDT/ERC20",
-      SIMPLESWAP_API_KEY: "present-name-only" }).allowed, true);
+      SIMPLESWAP_API_KEY: "present-name-only" }).allowed, false); // H2: schema evidence also required
   // Independent allowlists: missing denies; caps cannot be raised past 25/50.
   const v = validateProviderSwapRequest(base, NOW).value;
   const noLists = validateProviderSwapEnvelope({
