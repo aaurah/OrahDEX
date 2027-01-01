@@ -2935,7 +2935,8 @@ export function MobileTrade({ symbol: rawSymbol, active = true }: { symbol: stri
                     {recoveringEvmOrders ? "Scanning Ethereum…" : "Rescan Ethereum escrow"}
                   </button>
                 </div>
-                <HtlcLockRecovery chainId={walletChainId ?? 1} />
+                {/* H1: no chain default — recovery requires the wallet's actual chain. */}
+                <HtlcLockRecovery chainId={walletChainId ?? undefined} />
               </div>
             )}
           </div>

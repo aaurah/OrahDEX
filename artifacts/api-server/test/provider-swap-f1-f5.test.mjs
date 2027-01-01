@@ -43,7 +43,7 @@ function mockSS(behavior = {}) {
     async create(args) { calls.push(args);
       if (behavior.result) return behavior.result;
       return { ok: true, exchange: { id: "ss-1", depositAddress: EVM2, estimatedAmount: 30, binding: { recipient: args.address, refundAddress: args.refundAddress, from: "eth", to: "usdterc20", amountFrom: args.amount } } }; },
-    async status() { return { status: "waiting" }; } } } };
+    async status() { return { status: "waiting", providerId: "ss-1" }; } } } };
 }
 const run = (over = {}) => executeProviderSwapIntent({
   gate: openGate, store: createJournalProviderSwapStore(fakeExecutor()),
