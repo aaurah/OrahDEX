@@ -4,9 +4,9 @@ import { useLocation } from "wouter";
 import { CoinLogo } from "@/components/CoinLogo";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useSignMessage, useAccount, useBalance, useReadContract } from "wagmi";
-import { getWalletReadQuery, withCachedWalletReadProof } from "@/lib/walletReadProof";
+import { getWalletReadProof, walletReadHeaders, cachedWalletReadHeaders } from "@/lib/walletReadProof";
 import { erc20Abi, formatUnits } from "viem";
-import { Bell, Star, Share2, AlignJustify, X, TrendingUp, CheckCircle2, AlertCircle, Info, Zap, Check, Wallet, Clock, ListOrdered, ChevronDown, ChevronRight, Plus, Minus, ShoppingCart, Link2, XCircle, ShieldCheck } from "lucide-react";
+import { Bell, Star, Share2, AlignJustify, X, TrendingUp, CheckCircle2, AlertCircle, Info, Zap, Check, Wallet, Clock, ListOrdered, ChevronDown, Plus, Minus, ShoppingCart, Link2, XCircle, ShieldCheck } from "lucide-react";
 import { Chart } from "@/components/trading/Chart";
 import { ChartTimeControls } from "@/components/trading/ChartTimeControls";
 import { chartFetchPlan, readChartPreferences, type ChartRange } from "@/lib/chartTimeframes";
@@ -573,8 +573,8 @@ export function MobileTrade({ symbol: rawSymbol, active = true }: { symbol: stri
     const fetchOne = async (asset: string) => {
       try {
         const r = await fetch(
-          withCachedWalletReadProof(`${BASE}/api/balances/${asset}?walletAddress=${encodeURIComponent(addr)}`, addr),
-          { cache: "no-store" },
+          `${BASE}/api/balances/${asset}?walletAddress=${encodeURIComponent(addr)}`,
+          { cache: "no-store", headers: cachedWalletReadHeaders(addr) },
         );
         if (!r.ok) return balanceReadState({ ok: false });
         const j = await r.json();
@@ -633,19 +633,6 @@ export function MobileTrade({ symbol: rawSymbol, active = true }: { symbol: stri
   const myOrders = orderPages.orders;
   const openOrders = myOrders.filter(isActiveOrder);
   const historyOrders = myOrders.filter(o => !isActiveOrder(o));
-
-  // ── Compute amounts locked in open orders ACROSS ALL markets ──────────────
-  // External wallets hold funds on-chain; the exchange cannot debit them until
-  // an order fills. We must subtract every open order that locks the same
-  // asset, not just orders on the current pair — e.g. an open BUY on APE/ETH
-  // locks ETH, and that same ETH can't be used to BUY 0G on 0G/ETH.
-  // For sells the base of each order locks; for buys the quote of each order locks.
-  const allOpenOrders = myOrders.filter((o: any) => o.status === "open");
-  const lockedSellQty = allOpenOrders
-    .filter((o: any) => o.side === "sell" && (String(o.symbol).split("/")[0] || "").toUpperCase() === base.toUpperCase())
-    .reduce((sum: number, o: any) => sum + parseFloat(o.quantity ?? "0"), 0);
-  // lockedBuySpend is computed AFTER lastPrice (below) because market orders have
-  // price: null and need lastPrice as a fallback to compute the correct spend amount.
 
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [syncingCancellationId, setSyncingCancellationId] = useState<string | null>(null);
@@ -727,10 +714,10 @@ export function MobileTrade({ symbol: rawSymbol, active = true }: { symbol: stri
           // 4-second timeout: a slow RPC shouldn't stall the cancel button.
           const dep = await Promise.race([
             readEscrowDeposit(orderId, walletChainId),
-            new Promise<never>((_, reject) => setTimeout(
+            new Promise<never>((_resolve, reject) => { void _resolve; return setTimeout(
               () => reject(new Error("Could not verify the escrow state. No cancellation was submitted; check the wallet network and retry.")),
               4_000,
-            )),
+            ); }),
           ]);
           hasDeposit = !!dep && !dep.released;
         } catch (error) {
@@ -1502,23 +1489,6 @@ export function MobileTrade({ symbol: rawSymbol, active = true }: { symbol: stri
   }, [walletOrderbookAvailable, price, lastPrice]);
 
 
-  // ── lockedBuySpend: quote asset spent in open buy orders ───────────────────
-  // Market orders have price: null in the DB, so we fall back to lastPrice to
-  // estimate how much quote is tied up. Without this, market buy orders would
-  // show the full on-chain balance as "available" even with an open order.
-  // Sum quote spend across ALL open buy orders whose quote asset matches the
-  // current quote — e.g. on 0G/ETH, an open BUY on APE/ETH also locks ETH.
-  const lockedBuySpend = allOpenOrders
-    .filter((o: any) => o.side === "buy" && (String(o.symbol).split("/")[1] || "").toUpperCase() === quote.toUpperCase())
-    .reduce((sum: number, o: any) => {
-      const qty = parseFloat(o.quantity ?? "0") || 0;
-      // For cross-pair locks we cannot reuse the current market's lastPrice as
-      // a fallback. Limit orders carry an explicit price; market orders have
-      // already debited at fill time, so price=null orders are very rare here.
-      const px  = parseFloat(o.price ?? "0") || 0;
-      return sum + qty * px;
-    }, 0);
-
   const tickerChange = Number(ticker?.priceChangePercent ?? ticker?.priceChangePercent24h);
   const hasTickerChange = Number.isFinite(tickerChange);
   const change = hasTickerChange ? tickerChange : 0;
@@ -1593,8 +1563,6 @@ export function MobileTrade({ symbol: rawSymbol, active = true }: { symbol: stri
   const crossBTC  = isBTCBase ? 1 : priceUSD > 0 ? priceUSD / BTC_USD_RATE : 0;
   const crossBSV  = isBSVBase ? 1 : priceUSD > 0 ? priceUSD / BSV_USD_RATE : 0;
 
-  const asks = (effectiveOrderBook?.asks ?? []).slice(0, 8).reverse();
-  const bids = (effectiveOrderBook?.bids ?? []).slice(0, 8);
 
   const handleIntervalChange = useCallback((iv: string) => setInterval(iv), []);
 
@@ -2191,8 +2159,8 @@ export function MobileTrade({ symbol: rawSymbol, active = true }: { symbol: stri
         for (let attempt = 0; attempt < 2 && !serverHasOrder; attempt += 1) {
           if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1000));
           try {
-            const params = await getWalletReadQuery(address, "orders", (message) => signMessageAsync({ message }), undefined, { allowSign: false });
-            const response = await fetch(`${BASE}/api/orders?${params}`, { cache: "no-store" });
+            const proof = await getWalletReadProof(address, "orders", (message) => signMessageAsync({ message }), undefined, { allowSign: false });
+            const response = await fetch(`${BASE}/api/orders?walletAddress=${encodeURIComponent(address)}`, { cache: "no-store", headers: walletReadHeaders(proof) });
             const rows = response.ok ? await response.json() : [];
             serverHasOrder = Array.isArray(rows) && rows.some((order: any) => String(order.nonce) === String(orderNonce));
           } catch { /* leave funds locked if order creation cannot be verified */ }
@@ -2512,7 +2480,7 @@ export function MobileTrade({ symbol: rawSymbol, active = true }: { symbol: stri
               </div>
 
               {/* Rows — bid on left, ask on right, same row index */}
-              {Array.from({ length: ROWS }).map((_, i) => {
+              {Array.from({ length: ROWS }).map((_, i) => { void _;
                 const bid = bidRows[i];
                 const ask = askRows[i];
                 const bPText = bid ? String(bid.priceExact ?? bid.price ?? bid[0]) : "";

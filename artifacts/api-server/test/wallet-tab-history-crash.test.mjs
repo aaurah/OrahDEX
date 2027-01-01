@@ -14,8 +14,9 @@ test("wallet tab: private-read error objects never reach iteration", async () =>
 
   // Both private reads attach only an already-cached proof (no sign popup
   // on page load) and normalise non-array payloads to [].
-  assert.match(src, /withCachedWalletReadProof\(\s*`\$\{BASE\}\/api\/orders\?/);
-  assert.match(src, /withCachedWalletReadProof\(\s*`\$\{BASE\}\/api\/trades\/history\?/);
+  assert.match(src, /cachedWalletReadHeaders\(ledgerAddress \|\| "", "orders"\)/);
+  assert.match(src, /cachedWalletReadHeaders\(ledgerAddress \|\| ""\)/);
+  assert.doesNotMatch(src, /sig=|nonce=|expiresAt=/, "proof never in URL");
   assert.doesNotMatch(src, /api\/trades\/history[^`]*`\)\.then\(r => r\.json\(\)\)/);
   assert.doesNotMatch(src, /api\/orders\?walletAddress=[^`]*`\)\.then\(r => r\.json\(\)\)/);
 

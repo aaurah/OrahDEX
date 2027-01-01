@@ -1,9 +1,10 @@
 import { useSEO } from "@/hooks/useSEO";
+import { cachedWalletReadHeaders } from "@/lib/walletReadProof";
 import { CoinLogo } from "@/components/CoinLogo";
 import { useWalletStore } from "@/store/useWalletStore";
 import { useSettingsStore, formatQuoteAmount } from "@/store/useSettingsStore";
 import { formatPrice, formatPercent, cn, getProviderLabel } from "@/lib/utils";
-import { Eye, EyeOff, ArrowDownToLine, Upload, History, Copy, Check, RefreshCw, Info, AlertTriangle, Droplets, ExternalLink, TrendingUp, Cpu, Waves, Gauge, Layers, Zap, Activity, CreditCard } from "lucide-react";
+import { Eye, EyeOff, ArrowDownToLine, Upload, Copy, Check, RefreshCw, Info, AlertTriangle, Droplets, ExternalLink, TrendingUp, Cpu, Waves, Gauge, Layers, Zap, Activity, CreditCard } from "lucide-react";
 import { useBsvChain, fmtHashrate, fmtDifficulty, fmtMempoolMb, fmtBlockAge } from "@/hooks/useBsvChain";
 import { useState, useEffect, useCallback } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -288,9 +289,9 @@ export function Portfolio() {
     queryFn: async () => {
       if (!address) return { count: 0 };
       const addrs = [address, evmAddr, bsvAddr].filter((a): a is string => !!a && a !== address);
-      const primary = await fetch(`${BASE}/api/orders?walletAddress=${encodeURIComponent(address)}&status=open`).then(r => r.ok ? r.json() : []);
+      const primary = await fetch(`${BASE}/api/orders?walletAddress=${encodeURIComponent(address)}&status=open`, { headers: cachedWalletReadHeaders(address, "orders") }).then(r => r.ok ? r.json() : []);
       const extras: any[] = await Promise.all(
-        addrs.map(a => fetch(`${BASE}/api/orders?walletAddress=${encodeURIComponent(a)}&status=open`).then(r => r.ok ? r.json() : []).catch(() => []))
+        addrs.map(a => fetch(`${BASE}/api/orders?walletAddress=${encodeURIComponent(a)}&status=open`, { headers: cachedWalletReadHeaders(a, "orders") }).then(r => r.ok ? r.json() : []).catch(() => []))
       );
       const all = [...(Array.isArray(primary) ? primary : []), ...extras.flat()];
       const seen = new Set<number>();
@@ -890,9 +891,9 @@ export function Portfolio() {
               </thead>
               <tbody className="divide-y divide-border">
                 {(pricesLoading || isLoadingChainBalances) && totalValueUSD === 0
-                  ? Array.from({ length: 5 }).map((_, i) => (
+                  ? [...Array(5).keys()].map(i => (
                       <tr key={i}>
-                        {Array.from({ length: 6 }).map((__, j) => (
+                        {[...Array(6).keys()].map(j => (
                           <td key={j} className="p-4">
                             <div className="h-4 bg-muted/40 rounded animate-pulse" />
                           </td>

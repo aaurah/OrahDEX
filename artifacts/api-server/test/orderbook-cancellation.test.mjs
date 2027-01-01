@@ -30,7 +30,7 @@ function harness({
     require: (name) => {
       if (String(name).includes("walletReadProof")) {
         return {
-          getWalletReadProof: async () => ({ sig: "test-sig", nonce: "test-nonce", expiresAt: 9999999999999 }),
+          getWalletReadProof: async () => ({ sig: "test-sig", bundleId: "test-bundle", nonce: "test-nonce", expiresAt: 9999999999999 }),
         };
       }
       if (String(name).includes("tradeAuth")) {
@@ -79,6 +79,7 @@ test("confirmed cancel retries a failed API update using the same hash", async (
   assert.ok(!h.requests[0].url.includes("expiresAt"), "proof expiry leaked into URL");
   assert.equal(h.requests[0].headers["x-wallet-read-sig"], "test-sig");
   assert.equal(h.requests[0].headers["x-wallet-read-nonce"], "test-nonce");
+  assert.equal(h.requests[0].headers["x-wallet-read-bundle"], "test-bundle");
   assert.equal(h.requests[0].headers["x-wallet-read-expires"], "9999999999999");
   assert.equal(h.requests.filter((request) => request.method === "DELETE").length, 3);
   for (const request of h.requests.filter((request) => request.method === "DELETE")) {

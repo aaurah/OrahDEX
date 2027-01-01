@@ -27,7 +27,11 @@ router.get("/account/read-challenge", (req, res) => {
   }
 
   res.setHeader("Cache-Control", "no-store");
-  res.json(issueWalletReadChallenge(walletAddress, scope as WalletReadScope));
+  try {
+    res.json(issueWalletReadChallenge(walletAddress, scope as WalletReadScope));
+  } catch {
+    res.status(503).json({ error: "Wallet read challenge is unavailable. Try again later." });
+  }
 });
 
 export default router;

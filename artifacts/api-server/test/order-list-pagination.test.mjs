@@ -14,7 +14,7 @@ const wallet = `0x${"a".repeat(40)}`;
 function fixture(strict = false) {
   let handler;
   const queries = [];
-  const table = new Proxy({}, { get: (_target, name) => ({ column: name }) });
+  const table = new Proxy({}, { get: (_target, name) => { void _target; return { column: name }; } });
   const sql = (parts, ...values) => ({ text: parts.join("?"), values });
   const op = name => (...values) => ({ operation: name, values });
   const db = { select(fields) {
@@ -27,32 +27,39 @@ function fixture(strict = false) {
     };
   } };
   vm.runInNewContext(compiled, {
-    router: { get: (_path, callback) => { handler = callback; } }, db, ordersTable: table,
+    router: { get: (_path, callback) => { void _path; handler = callback; } }, db, ordersTable: table,
     sql, eq: op("eq"), and: op("and"), desc: op("desc"),
     detectIsEvmAddress: value => /^0x[a-f\d]{40}$/i.test(value),
-    verifyWalletReadProof: ({ walletAddress, scope, signature, nonce, expiresAt }) => {
+    requireWalletReadProof: (req, res, walletAddress, scope) => {
       assert.equal(walletAddress.toLowerCase(), wallet.toLowerCase());
       assert.equal(scope, "orders");
-      assert.equal(signature, "test-signature");
-      assert.equal(nonce, "test-nonce");
-      assert.ok(Number.isSafeInteger(expiresAt));
+      // Headers-only (R30 T3a): query proof never authenticates.
+      if (req.query.sig || req.headers["x-wallet-read-sig"] !== "test-signature" ||
+          !req.headers["x-wallet-read-bundle"] || !req.headers["x-wallet-read-nonce"]) {
+        res.status(401).json({ error: "proof required" });
+        return false;
+      }
+      return true;
     },
     serializeOrder: row => row, process: { env: { REQUIRE_ORDER_READ_SIG: strict ? "true" : "false" } },
   });
-  return { queries, async request(query) {
+  return { queries, async request(query, headers = validHeaders) {
     const response = { code: 200, body: null, headers: {},
       status(code) { this.code = code; return this; },
       json(body) { this.body = body; return this; },
       setHeader(name, value) { this.headers[name] = value; },
     };
-    await handler({ query, log: { error(error) { throw error.err; } } }, response);
+    await handler({ method: "GET", path: "/orders", baseUrl: "/api", query, headers,
+      log: { error(error) { throw error.err; } } }, response);
     return response;
   } };
 }
-const validProof = {
-  sig: "test-signature",
-  nonce: "test-nonce",
-  expiresAt: Math.floor(Date.now() / 1000) + 60,
+const validProof = {};
+const validHeaders = {
+  "x-wallet-read-sig": "test-signature",
+  "x-wallet-read-bundle": "test-bundle",
+  "x-wallet-read-nonce": "0.test-nonce",
+  "x-wallet-read-expires": String(Math.floor(Date.now() / 1000) + 60),
 };
 test("wallet pages retain array responses and default limits without adding count queries for legacy clients", async () => {
   const f = fixture();
@@ -88,6 +95,8 @@ test("invalid offsets and missing wallets are rejected before any database reads
 });
 test("pagination never bypasses required wallet ownership proof", async () => {
   const f = fixture(true);
-  assert.equal((await f.request({ walletAddress: wallet, includeTotals: "true", offset: "200" })).code, 401);
+  assert.equal((await f.request({ walletAddress: wallet, includeTotals: "true", offset: "200" }, {})).code, 401);
+  assert.equal((await f.request({ walletAddress: wallet, sig: "test-signature" })).code, 401,
+    "query proof rejected even with valid headers");
   assert.equal(f.queries.length, 0);
 });

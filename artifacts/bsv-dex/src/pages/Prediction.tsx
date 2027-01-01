@@ -5,13 +5,13 @@ import { useWalletStore } from "@/store/useWalletStore";
 import { useWalletModalStore } from "@/store/useWalletModalStore";
 import { useToast } from "@/hooks/use-toast";
 import { API_BASE } from "@/lib/api";
-import { withCachedWalletReadProof } from "@/lib/walletReadProof";
+import { cachedWalletReadHeaders } from "@/lib/walletReadProof";
 import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
 import { cn, formatPrice } from "@/lib/utils";
 import { CoinLogo } from "@/components/CoinLogo";
 import {
   ArrowUp, ArrowDown, Clock, Trophy, Wallet, Loader2,
-  ChevronDown, TrendingUp, TrendingDown, Zap, History, AlertTriangle,
+  Zap, History, AlertTriangle,
   Check, X, Timer, DollarSign, Shield, Target, ArrowRightLeft,
 } from "lucide-react";
 
@@ -205,14 +205,14 @@ export function PredictionTrading() {
   const [symbol, setSymbol] = useState("BSV-USDT");
   const [rounds, setRounds] = useState<Round[]>([]);
   const [currentPrice, setCurrentPrice] = useState(0);
-  const [serverTime, setServerTime] = useState(0);
+  const [, setServerTime] = useState(0);
   const [selectedRound, setSelectedRound] = useState<Round | null>(null);
   const [position, setPosition] = useState<"bull" | "bear">("bull");
   const [betAmount, setBetAmount] = useState(10);
   const [customAmount, setCustomAmount] = useState("");
   const [leverage, setLeverage] = useState(1);
   const [placing, setPlacing] = useState(false);
-  const [claiming, setClaiming] = useState(false);
+  const [, setClaiming] = useState(false);
   const [myBets, setMyBets] = useState<BetRecord[]>([]);
   const [tab, setTab] = useRememberedView<"chart" | "rounds" | "history">("prediction.tab", "chart", ["chart", "rounds", "history"]);
   const [usdtBalance, setUsdtBalance] = useState(0);
@@ -258,7 +258,7 @@ export function PredictionTrading() {
   const fetchBalance = useCallback(async () => {
     if (!address) return;
     try {
-      const res = await fetch(withCachedWalletReadProof(`${API_BASE}/balances/USDT?walletAddress=${encodeURIComponent(address)}`, address));
+      const res = await fetch(`${API_BASE}/balances/USDT?walletAddress=${encodeURIComponent(address)}`, { headers: cachedWalletReadHeaders(address) });
       if (!res.ok) return;
       const data = await res.json();
       setUsdtBalance(parseFloat(data.available ?? "0"));
@@ -367,7 +367,6 @@ export function PredictionTrading() {
   };
 
   const liveRound = rounds.find(r => r.status === "live");
-  const lockedRound = rounds.find(r => r.status === "locked");
   const closedRounds = rounds.filter(r => r.status === "closed").reverse();
   const base = symbol.split("-")[0];
   const effectiveAmount = customAmount ? parseFloat(customAmount) || 0 : betAmount;

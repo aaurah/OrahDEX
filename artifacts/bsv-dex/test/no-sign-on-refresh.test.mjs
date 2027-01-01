@@ -12,7 +12,7 @@ const wallet = `0x${"a".repeat(40)}`;
 
 async function loadQueue() {
   const exports = {};
-  vm.runInNewContext(compile(await read("../src/lib/walletSignQueue.ts")), { exports, require: () => ({}) });
+  vm.runInNewContext(compile(await read("../src/lib/walletSignQueue.ts")), { exports, setTimeout, clearTimeout, require: () => ({}) });
   return exports;
 }
 
@@ -54,7 +54,8 @@ async function loadProof({ expiresInSeconds = 300 } = {}) {
       ok: true,
       json: async () => ({
         message: "challenge",
-        nonce: "nonce",
+        bundleId: "bundle",
+        nonces: ["0.aaa", "1.bbb", "2.ccc", "3.ddd", "4.eee", "5.fff"],
         expiresAt: Math.floor(Date.now() / 1000) + expiresInSeconds,
       }),
     };
@@ -94,6 +95,12 @@ test("explicit sign caches in memory only; later no-sign reads reuse it, concurr
   assert.equal(signs, 1, "one prompt for concurrent explicit requests");
   assert.equal(fetches(), 1);
   assert.equal(a.sig, b.sig);
+  assert.notEqual(a.nonce, b.nonce, "each request spends a distinct single-use nonce");
+  const headers = api.cachedWalletReadHeaders(wallet, "orders");
+  assert.equal(headers["x-wallet-read-bundle"], "bundle");
+  assert.ok(headers["x-wallet-read-nonce"], "cached headers spend a nonce without signing");
+  assert.equal(Object.keys(api.cachedWalletReadHeaders(wallet, "portfolio")).length, 0,
+    "orders bundle never unlocks portfolio reads");
   assert.equal(api.hasValidWalletReadProof(wallet, "orders"), true);
   const cached = await api.getWalletReadProof(
     wallet, "orders", async () => { signs++; return "0xother"; }, undefined, { allowSign: false });

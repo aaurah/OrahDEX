@@ -10,7 +10,7 @@ import { FALLBACK_PRICES } from "../lib/priceUpdater.js";
 import { ensureStripeOrdersSchema } from "../lib/stripeOrdersSchema.js";
 import { executionSurfaceUnavailable, isExecutionSurfaceAvailable } from "../lib/executionSurfacePolicy.mjs";
 import { verifyWalletRequestProof } from "../lib/walletRequestAuth.js";
-import { verifyWalletReadProof, type WalletReadScope } from "../lib/walletReadAccess.js";
+import { requireWalletReadProof, type WalletReadScope } from "../lib/walletReadAccess.js";
 import {
   stripeOrderBelongsToWallet,
   stripeOrderCancellationBlocker,
@@ -37,22 +37,8 @@ function requireStripeWalletRead(
     res.status(400).json({ error: "A single walletAddress is required." });
     return null;
   }
-  try {
-    const nonce = typeof req.query.nonce === "string" ? req.query.nonce : "";
-    const signature = typeof req.query.sig === "string" ? req.query.sig : "";
-    const expiresAt = typeof req.query.expiresAt === "string" ? Number(req.query.expiresAt) : NaN;
-    verifyWalletReadProof({
-      walletAddress,
-      scope,
-      nonce,
-      expiresAt,
-      signature,
-    });
-    return walletAddress;
-  } catch {
-    res.status(401).json({ error: "A current wallet signature is required for this account read." });
-    return null;
-  }
+  // Headers-only single-use proof (R30 T3a); query proof is rejected.
+  return requireWalletReadProof(req, res, walletAddress, scope) ? walletAddress : null;
 }
 
 async function requireStripeWalletDeleteProof(
@@ -156,7 +142,7 @@ async function getFallbackUsdPrice(coinSymbol: string): Promise<{
 const router = Router();
 
 /* ── GET /api/stripe/config — return publishable key (safe to expose) ────── */
-router.get("/stripe/config", async (_req, res) => {
+router.get("/stripe/config", async (_req, res) => { void _req;
   try {
     const publishableKey = await getStripePublishableKey();
     const buy = executionSurfaceUnavailable("stripePaymentIntents");
@@ -392,7 +378,7 @@ router.get("/stripe/order/:id", async (req, res) => {
       return;
     }
     res.json(stripeOrderStatusView(result.rows[0]));
-  } catch (err: any) {
+  } catch {
     res.status(500).json({ error: "Failed to fetch order" });
   }
 });
@@ -410,7 +396,7 @@ router.get("/stripe/orders", async (req, res) => {
       [walletAddress]
     );
     return res.json(result.rows);
-  } catch (err: any) {
+  } catch {
     return res.status(500).json({ error: "Failed to fetch orders" });
   }
 });
@@ -686,7 +672,7 @@ router.post("/admin/stripe-orders/:id/cancel", requireAdminToken, async (req, re
       return res.status(409).json({ error: "Order state changed while cancellation was in progress." });
     }
     res.json({ ok: true });
-  } catch (err: any) {
+  } catch {
     res.status(500).json({ error: "Cancel failed" });
   }
 });
@@ -712,7 +698,7 @@ router.delete("/admin/stripe-orders/:id", requireAdminToken, async (req, res) =>
     const { rows } = await pool.query(`SELECT id FROM crypto_orders WHERE id = $1`, [req.params.id]);
     if (!rows.length) return res.status(404).json({ error: "Order not found" });
     return res.status(409).json({ error: "Only unfulfilled orders without unresolved provider attempts can be deleted." });
-  } catch (err: any) {
+  } catch {
     res.status(500).json({ error: "Delete failed" });
   }
 });
@@ -830,7 +816,7 @@ router.post("/admin/stripe-orders/:id/mark", requireAdminToken, async (req, res)
       return res.status(409).json({ error: "Orders with an active, completed, or provider-backed fulfillment cannot be manually reset." });
     }
     res.json({ ok: true, order: r.rows[0] });
-  } catch (err: any) {
+  } catch {
     res.status(500).json({ error: "Update failed" });
   }
 });
@@ -864,7 +850,7 @@ router.post("/admin/stripe-orders/bulk-delete", requireAdminToken, async (req, r
       params,
     );
     res.json({ ok: true, deleted: r.rowCount ?? 0 });
-  } catch (err: any) {
+  } catch {
     res.status(500).json({ error: "Bulk delete failed" });
   }
 });

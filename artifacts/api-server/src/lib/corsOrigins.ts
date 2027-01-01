@@ -12,6 +12,7 @@ export const STANDARD_CORS_ALLOWED_HEADERS = [
   "x-wallet-auth-challenge",
   "x-wallet-auth-signature",
   "x-wallet-read-sig",
+  "x-wallet-read-bundle",
   "x-wallet-read-nonce",
   "x-wallet-read-expires",
   "x-orahdex-webhook-secret",

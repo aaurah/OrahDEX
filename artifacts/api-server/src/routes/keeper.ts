@@ -25,9 +25,8 @@ import {
   keepersTable,
   keeperEarningsTable,
   ordersTable,
-  liquidityPositionsTable,
 } from "@workspace/db/schema";
-import { eq, and, sum, count, sql as drizzleSql, desc } from "drizzle-orm";
+import { eq, and, sql as drizzleSql, desc } from "drizzle-orm";
 import { requireWalletReadProof } from "../lib/walletReadAccess.js";
 import { logger } from "../lib/logger.js";
 import {
@@ -184,7 +183,7 @@ router.post("/keeper/register", async (req, res) => {
 router.get("/keeper/relayer-events", async (req, res) => {
   try {
     const address = (req.query.address as string | undefined)?.toLowerCase();
-    if (!address || !requireWalletReadProof(req, res, address)) return;
+    if (!address || !requireWalletReadProof(req, res, address, "portfolio")) return;
     const limit   = Math.min(200, parseInt((req.query.limit as string) ?? "50", 10) || 50);
 
     // Auto-register confirmed Relayer keepers for push notifications
@@ -230,27 +229,6 @@ router.get("/keeper/:address", async (req, res) => {
       .where(eq(keepersTable.walletAddress, addr));
 
     const tierInfo = await computeKeeperTier(addr);
-
-    // LP position count
-    let lpCount = 0;
-    try {
-      const [lp] = await db.select({ c: count() }).from(liquidityPositionsTable)
-        .where(and(
-          eq(liquidityPositionsTable.walletAddress, addr),
-          eq(liquidityPositionsTable.status, "active"),
-        ));
-      lpCount = lp?.c ?? 0;
-    } catch { /* ignore */ }
-
-    // Cumulative earnings
-    let totalEarningsUsdt = "0";
-    try {
-      const [earn] = await db.select({
-        total: drizzleSql<string>`COALESCE(SUM(amount::numeric), 0)`,
-      }).from(keeperEarningsTable)
-        .where(eq(keeperEarningsTable.walletAddress, addr));
-      totalEarningsUsdt = earn?.total ?? "0";
-    } catch { /* ignore */ }
 
     if (!keeper) {
       // Return a non-Keeper profile — still shows tier info
@@ -357,14 +335,14 @@ router.get("/keeper/:address/roles", async (req, res) => {
       isRelayer:         roles.includes("Relayer"),
       isOracleKeeper:    roles.includes("OracleKeeper"),
     });
-  } catch (err: any) {
+  } catch {
     res.status(500).json({ error: "Failed to fetch roles" });
   }
 });
 
 // ── GET /api/keeper/:address/earnings ─────────────────────────────────────────
 router.get("/keeper/:address/earnings", async (req, res) => {
-  if (!requireWalletReadProof(req, res, req.params.address ?? "")) return;
+  if (!requireWalletReadProof(req, res, req.params.address ?? "", "portfolio")) return;
   try {
     const addr   = req.params.address?.toLowerCase() ?? "";
     const limitN = Math.min(parseInt((req.query.limit as string) ?? "50"), 200);
@@ -390,7 +368,7 @@ router.get("/keeper/:address/earnings", async (req, res) => {
       bySource,
       recentEarnings:   rows,
     });
-  } catch (err: any) {
+  } catch {
     res.status(500).json({ error: "Failed to fetch earnings" });
   }
 });
@@ -419,7 +397,7 @@ router.get("/keeper/:address/reputation", async (req, res) => {
 //   newest first. Query ?limit=N (max 200, default 50).
 //
 router.get("/keeper/:address/actions", async (req, res) => {
-  if (!requireWalletReadProof(req, res, req.params.address ?? "")) return;
+  if (!requireWalletReadProof(req, res, req.params.address ?? "", "portfolio")) return;
   try {
     const addr  = req.params.address?.toLowerCase();
     const limit = Math.min(200, parseInt((req.query.limit as string) ?? "50", 10) || 50);
@@ -438,7 +416,7 @@ router.get("/keeper/:address/actions", async (req, res) => {
       summary,       // e.g. { OBSERVED: 14, CLAIMED: 3 }
       actions,
     });
-  } catch (err: any) {
+  } catch {
     res.status(500).json({ error: "Failed to fetch keeper actions" });
   }
 });

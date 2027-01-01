@@ -65,7 +65,7 @@ test("order detail is owner-only: signed proof + uniform 404, no oracle", () => 
   const end = orders.indexOf('router.post("/orders/:orderId/reconcile-evm-cancellation"', start);
   assert.ok(start > 0 && end > start);
   const detail = orders.slice(start, end);
-  assert.match(detail, /requireWalletReadProof\(req, res, walletAddress, \{ headersOnly: true \}\)/);
+  assert.match(detail, /requireWalletReadProof\(req, res, walletAddress, "orders"\)/);
   assert.match(detail, /!order \|\| !sameWalletAddress\(order\.walletAddress, walletAddress\)/);
   assert.match(detail, /404.*Order not found/);
   // Proof is checked before the row is read, so ids cannot be probed.
@@ -83,24 +83,24 @@ test("cancel flow sends the owner read proof in headers, never in the URL", () =
   assert.doesNotMatch(cancel, /sig: proof\.sig, nonce: proof\.nonce/);
   // Cross-origin preflight must allow the proof headers.
   const cors = read("../src/lib/corsOrigins.ts");
-  for (const header of ["x-wallet-read-sig", "x-wallet-read-nonce", "x-wallet-read-expires"]) {
+  for (const header of ["x-wallet-read-sig", "x-wallet-read-bundle", "x-wallet-read-nonce", "x-wallet-read-expires"]) {
     assert.ok(cors.includes(`"${header}"`), `${header} missing from CORS allowlist`);
   }
 });
 
-test("headersOnly guard: query proof rejected, header proof accepted, legacy default unchanged", () => {
+test("T3a guard: query proof rejected, header proof single-use, scope exact", () => {
   const source = read("../src/lib/walletReadAccess.ts");
   const compiled = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const exports = {};
   vm.runInNewContext(compiled, {
-    exports, console, Date, Number, String, Math,
+    exports, console, Date, Number, String, Math, Buffer,
     require: (name) => {
       if (name === "node:crypto") return crypto;
       if (name === "./walletAuth.js") {
         return {
-          verifyWalletMessageSignature: (_wallet, _message, signature) => {
+          verifyWalletMessageSignature: (_wallet, _message, signature) => { void _message; void _wallet;
             if (signature !== "good-sig") throw new Error("bad signature");
           },
         };
@@ -110,38 +110,39 @@ test("headersOnly guard: query proof rejected, header proof accepted, legacy def
   });
   const wallet = `0x${"1".repeat(40)}`;
   const challenge = exports.issueWalletReadChallenge(wallet, "orders");
-  const proof = { sig: "good-sig", nonce: challenge.nonce, expiresAt: String(challenge.expiresAt) };
+  const headers = nonce => ({
+    "x-wallet-read-sig": "good-sig",
+    "x-wallet-read-bundle": challenge.bundleId,
+    "x-wallet-read-nonce": nonce,
+    "x-wallet-read-expires": String(challenge.expiresAt),
+  });
   const response = () => ({
     statusCode: 200, body: null,
     setHeader() {},
     status(code) { this.statusCode = code; return this; },
     json(body) { this.body = body; return this; },
   });
-  // Query-string proof must not authenticate a headersOnly route.
+  const req = (query, hdrs, path = "/orders/abc") =>
+    ({ method: "GET", path, baseUrl: "/api", query, headers: hdrs });
+  // Query-string proof must not authenticate, alone or with valid headers.
   const queryRes = response();
-  assert.equal(
-    exports.requireWalletReadProof({ query: proof, headers: {} }, queryRes, wallet, { headersOnly: true }),
-    false,
-  );
+  assert.equal(exports.requireWalletReadProof(
+    req({ sig: "good-sig", nonce: challenge.nonces[0], expiresAt: String(challenge.expiresAt) }, {}),
+    queryRes, wallet, "orders"), false);
   assert.equal(queryRes.statusCode, 401);
-  // The same proof in headers authenticates.
-  const headerRes = response();
-  assert.equal(
-    exports.requireWalletReadProof(
-      { query: {}, headers: {
-        "x-wallet-read-sig": proof.sig,
-        "x-wallet-read-nonce": proof.nonce,
-        "x-wallet-read-expires": proof.expiresAt,
-      } },
-      headerRes, wallet, { headersOnly: true },
-    ),
-    true,
-  );
-  // Existing routes keep accepting query proof (no silent breakage).
-  assert.equal(
-    exports.requireWalletReadProof({ query: proof, headers: {} }, response(), wallet),
-    true,
-  );
+  assert.equal(exports.requireWalletReadProof(
+    req({ sig: "good-sig" }, headers(challenge.nonces[0])), response(), wallet, "orders"), false);
+  // Header proof authenticates exactly once; replay is rejected.
+  assert.equal(exports.requireWalletReadProof(
+    req({}, headers(challenge.nonces[0])), response(), wallet, "orders"), true);
+  assert.equal(exports.requireWalletReadProof(
+    req({}, headers(challenge.nonces[0])), response(), wallet, "orders"), false, "replay");
+  // Orders scope never unlocks a portfolio path, and vice versa the
+  // nonce remains spendable on its own scope.
+  assert.equal(exports.requireWalletReadProof(
+    req({}, headers(challenge.nonces[1]), "/balances"), response(), wallet, "portfolio"), false);
+  assert.equal(exports.requireWalletReadProof(
+    req({}, headers(challenge.nonces[1])), response(), wallet, "orders"), true);
 });
 
 test("pair identity PK + pricing suppress ambiguous quote identity", () => {

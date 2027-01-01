@@ -13,7 +13,7 @@ router.get("/trades/history", async (req, res) => {
       res.status(400).json({ error: "walletAddress is required" });
       return;
     }
-    if (!requireWalletReadProof(req, res, walletAddress)) return;
+    if (!requireWalletReadProof(req, res, walletAddress, "portfolio")) return;
 
     const limit = Math.min(parseInt(req.query.limit as string) || 50, 200);
 

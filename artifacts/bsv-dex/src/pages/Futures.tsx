@@ -1,5 +1,5 @@
 import { signFuturesChallengeIfNeeded } from "@/lib/futuresSig";
-import { withCachedWalletReadProof } from "@/lib/walletReadProof";
+import { cachedWalletReadHeaders } from "@/lib/walletReadProof";
 import { useParams, useLocation } from "wouter";
 import { CoinLogo } from "@/components/CoinLogo";
 import { useSEO } from "@/hooks/useSEO";
@@ -101,22 +101,6 @@ function LeverageModal({
   );
 }
 
-function useFundingCountdown() {
-  const [seconds, setSeconds] = useState(() => {
-    const now = new Date();
-    const nextSlot = new Date(now);
-    nextSlot.setMinutes(now.getMinutes() >= 30 ? 60 : 30, 0, 0);
-    return Math.floor((nextSlot.getTime() - now.getTime()) / 1000);
-  });
-  useEffect(() => {
-    const t = setInterval(() => setSeconds((s) => (s <= 1 ? 28800 : s - 1)), 1000);
-    return () => clearInterval(t);
-  }, []);
-  const h = Math.floor(seconds / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  const s = seconds % 60;
-  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-}
 
 export function FuturesTrading() {
   const { symbol: rawSymbol = "BSV-USDT-PERP" } = useParams();
@@ -233,7 +217,6 @@ export function FuturesTrading() {
   // ── Futures positions (fetched from /api/futures/positions) ─────────────────
   const [positions, setPositions] = useState<any[]>([]);
   const [positionsLoading, setPositionsLoading] = useState(false);
-  const [closingPositionId, setClosingPositionId] = useState<string | null>(null);
 
   // ── Live futures markets from API (for pair dropdown) ──────────────────────
   const [liveMarkets, setLiveMarkets] = useState<any[]>([]);
@@ -253,7 +236,7 @@ export function FuturesTrading() {
     if (!address) { setPositions([]); return; }
     setPositionsLoading(true);
     try {
-      const r = await fetch(withCachedWalletReadProof(`${API_BASE}/futures/positions?walletAddress=${encodeURIComponent(address)}&_t=${Date.now()}`, address));
+      const r = await fetch(`${API_BASE}/futures/positions?walletAddress=${encodeURIComponent(address)}&_t=${Date.now()}`, { headers: cachedWalletReadHeaders(address) });
       if (r.ok) setPositions(await r.json());
     } catch { /* silently ignore */ }
     finally { setPositionsLoading(false); }
@@ -266,45 +249,7 @@ export function FuturesTrading() {
     return () => clearInterval(t);
   }, [address, fetchPositions]);
 
-  const handleClosePosition = async (positionId: string, markPrice: string) => {
-    if (!address) return;
-    setClosingPositionId(positionId);
-    try {
-      const closeAuth = await signFuturesChallengeIfNeeded({
-        walletAddress: address,
-        network,
-        action: "close",
-        fields: { positionId },
-      });
-      const resp = await fetch(`${API_BASE}/futures/positions/${encodeURIComponent(positionId)}`, {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          walletAddress: address,
-          markPrice,
-          nonce: closeAuth.nonce,
-          evmSignature: closeAuth.signature,
-        }),
-      });
-      if (!resp.ok) {
-        const err = await resp.json().catch(() => ({}));
-        throw new Error(err.error || `HTTP ${resp.status}`);
-      }
-      const result = await resp.json();
-      const pnl = result.realizedPnl ?? 0;
-      toast({
-        title: "Position Closed",
-        description: `Realized PnL: ${pnl >= 0 ? "+" : ""}${Number(pnl).toFixed(4)} USDT`,
-      });
-      void fetchPositions();
-    } catch (err: any) {
-      toast({ title: "Close Failed", description: err.message ?? "Could not close position.", variant: "destructive" });
-    } finally {
-      setClosingPositionId(null);
-    }
-  };
 
-  const isEvm = !address || network === "evm" || address.startsWith("0x");
   const nativeBal = balance ? parseFloat(balance) : 0;
 
   // ── Futures margin bucket (isolated from spot user_balances) ─────────────────
@@ -331,7 +276,6 @@ export function FuturesTrading() {
     : network === "btc" ? "BTC"
     : network === "sol" ? "SOL"
     : futChainInfo?.nativeSymbol ?? "ETH";
-  const balSourceLabel = futChainInfo?.l2Label ? `${nativeSymbol} (${futChainInfo.l2Label})` : nativeSymbol;
 
   const [futuresSubmitting, setFuturesSubmitting] = useState(false);
 

@@ -31,7 +31,6 @@ import { logger } from "../lib/logger.js";
 import {
   buildIntentSettlement,
   buildIntentOpReturn,
-  computeIntentHash,
   INTENT_MIN_SAT,
   INTENT_DEFAULT_LOCKTIME_BLOCKS,
   type IntentPayload,
@@ -223,7 +222,7 @@ router.get("/bsv-intent", async (req, res) => {
     if (!userAddress) {
       return res.status(400).json({ error: "Query param ?userAddress= is required" });
     }
-    if (!requireWalletReadProof(req, res, userAddress)) return;
+    if (!requireWalletReadProof(req, res, userAddress, "portfolio")) return;
 
     const take = Math.min(parseInt(limit, 10) || 20, 100);
     const rows = await db
@@ -253,7 +252,7 @@ router.get("/bsv-intent/:id", async (req, res) => {
     const { id } = req.params;
     const userAddress = req.query.userAddress as string | undefined;
     if (!userAddress) return res.status(400).json({ error: "Query param ?userAddress= is required" });
-    if (!requireWalletReadProof(req, res, userAddress)) return;
+    if (!requireWalletReadProof(req, res, userAddress, "portfolio")) return;
     const rows = await db
       .select()
       .from(bsvIntentSessionsTable)

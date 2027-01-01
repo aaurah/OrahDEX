@@ -128,39 +128,11 @@ async function loadRoundFromDB(roundId: string): Promise<PredictionRound | null>
   };
 }
 
-async function getUnclaimedBets(roundId: string, wallet: string, symbol: string) {
-  const { rows } = await pool.query<{
-    id: string; round_id: string; position: string; amount: string;
-    leverage: number; claimed: boolean; payout: string; created_at: Date;
-  }>(
-    `SELECT id, round_id, position, amount, leverage, claimed, payout, created_at
-     FROM prediction_bets
-     WHERE round_id = $1 AND wallet = $2 AND symbol = $3 AND claimed = FALSE`,
-    [roundId, wallet.toLowerCase(), symbol],
-  );
-  return rows;
-}
 
 /**
  * Atomically mark bets as claimed and store each bet's individual payout.
  * Uses unnest to map per-bet payout values in a single UPDATE.
  */
-async function claimBets(claims: Array<{ id: string; payout: number }>): Promise<void> {
-  if (!claims.length) return;
-  const ids     = claims.map(c => c.id);
-  const payouts = claims.map(c => c.payout);
-  await pool.query(
-    `UPDATE prediction_bets AS pb
-     SET claimed = TRUE,
-         payout  = c.payout
-     FROM (
-       SELECT *
-       FROM unnest($1::uuid[], $2::numeric[]) AS c(id, payout)
-     ) AS c
-     WHERE pb.id = c.id`,
-    [ids, payouts],
-  );
-}
 
 async function getWalletBets(wallet: string) {
   const { rows } = await pool.query<{
@@ -205,7 +177,7 @@ async function getCurrentPrice(symbol: string): Promise<number> {
   return 0;
 }
 
-function createRound(symbol: string, price: number): PredictionRound {
+function createRound(symbol: string): PredictionRound {
   const now = Math.floor(Date.now() / 1000);
   const epoch = ++epochCounter;
   const round: PredictionRound = {
@@ -259,7 +231,7 @@ function seedIfEmpty(symbol: string, price: number) {
     });
   }
 
-  const currentRound = createRound(symbol, price);
+  const currentRound = createRound(symbol);
   const bull2 = Math.round(Math.random() * 30000 + 2000);
   const bear2 = Math.round(Math.random() * 30000 + 2000);
   currentRound.bullAmount = bull2;
@@ -267,7 +239,7 @@ function seedIfEmpty(symbol: string, price: number) {
   currentRound.totalAmount = bull2 + bear2;
   arr.push(currentRound);
 
-  const nextRound = createRound(symbol, price);
+  const nextRound = createRound(symbol);
   nextRound.startTs = currentRound.closeTs;
   nextRound.lockTs = nextRound.startTs + ROUND_DURATION_S - LOCK_DURATION_S;
   nextRound.closeTs = nextRound.startTs + ROUND_DURATION_S;
@@ -305,14 +277,14 @@ async function tickRounds(symbol: string) {
     const lastClosed = arr.filter(r => r.status === "closed" || r.status === "locked").pop();
     const startTs = lastClosed ? lastClosed.closeTs : now;
 
-    const newLive = createRound(symbol, price);
+    const newLive = createRound(symbol);
     newLive.startTs = Math.max(startTs, now);
     newLive.lockTs = newLive.startTs + ROUND_DURATION_S - LOCK_DURATION_S;
     newLive.closeTs = newLive.startTs + ROUND_DURATION_S;
     arr.push(newLive);
     persistRound(newLive).catch(err => logger.warn({ err, roundId: newLive.id }, "prediction: failed to persist new round"));
 
-    const next = createRound(symbol, price);
+    const next = createRound(symbol);
     next.startTs = newLive.closeTs;
     next.lockTs = next.startTs + ROUND_DURATION_S - LOCK_DURATION_S;
     next.closeTs = next.startTs + ROUND_DURATION_S;
@@ -344,7 +316,7 @@ router.get("/prediction/rounds/:symbol", async (req, res) => {
       closePrice: r.closePrice ?? null,
     }));
     res.json({ rounds: normalized, currentPrice: price ?? 0, serverTime: Math.floor(Date.now() / 1000) });
-  } catch (err: any) {
+  } catch {
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -443,7 +415,7 @@ router.post("/prediction/bet", async (req, res) => {
       bet: { roundId: normalizedRoundId, position, amount: amountNumber, leverage: leverageNumber, epoch: round.epoch },
       round: { bullAmount: round.bullAmount, bearAmount: round.bearAmount, totalAmount: round.totalAmount },
     });
-  } catch (err: any) {
+  } catch {
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -586,7 +558,7 @@ router.post("/prediction/claim", async (req, res) => {
     }
 
     res.json({ success: true, payout: totalPayout, bets: claimCount });
-  } catch (err: any) {
+  } catch {
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -594,7 +566,7 @@ router.post("/prediction/claim", async (req, res) => {
 router.get("/prediction/history/:wallet", async (req, res) => {
   try {
     const wallet = req.params.wallet;
-    if (!requireWalletReadProof(req, res, wallet)) return;
+    if (!requireWalletReadProof(req, res, wallet, "portfolio")) return;
     await ensureTables();
 
     const dbBets = await getWalletBets(wallet);
@@ -621,7 +593,7 @@ router.get("/prediction/history/:wallet", async (req, res) => {
       };
     });
     res.json({ bets: result });
-  } catch (err: any) {
+  } catch {
     res.status(500).json({ error: "Internal server error" });
   }
 });

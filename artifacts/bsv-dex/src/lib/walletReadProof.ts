@@ -11,7 +11,8 @@ export type WalletReadScope =
   | "stripe-orders"
   | "stripe-order-status"
   | "portfolio";
-type WalletReadProof = { sig: string; nonce: string; expiresAt: number };
+type WalletReadProof = { sig: string; bundleId: string; nonce: string; expiresAt: number };
+type WalletReadBundle = { sig: string; bundleId: string; expiresAt: number; nonces: string[] };
 
 /**
  * Thrown when a read needs a fresh signature but the caller forbade signing
@@ -25,30 +26,63 @@ export class WalletReadProofRequiredError extends Error {
   }
 }
 
-// In-memory only, by design: the signed proof is a short-lived bearer
-// credential, so it is never persisted to localStorage/sessionStorage and its
-// server TTL is never extended client-side. A refresh therefore needs one
-// explicit sign — but only when the user asks to see the data.
-const proofCache = new Map<string, WalletReadProof>();
+// In-memory only, by design: a signed bundle is a short-lived bearer
+// credential, so it is never persisted to localStorage/sessionStorage and
+// its server TTL is never extended client-side. One explicit sign mints a
+// bundle of single-use nonces for one scope (R30 T3a): each request spends
+// one nonce via headers, so a captured proof cannot be replayed and an
+// "orders" bundle never unlocks "portfolio" reads. A refresh therefore
+// needs one explicit sign — but only when the user asks to see the data;
+// page loads/polls spend cached nonces or stay empty, never pop a prompt.
+const bundleCache = new Map<string, WalletReadBundle>();
 
 function proofCacheKey(walletAddress: string, scope: WalletReadScope): string {
-  return `${scope}:${walletAddress.toLowerCase()}`;
+  // Only EVM addresses fold case; BSV/Solana base58 is case-sensitive.
+  const wallet = /^0x[0-9a-fA-F]{40}$/.test(walletAddress)
+    ? walletAddress.toLowerCase() : walletAddress;
+  return `${scope}:${wallet}`;
 }
 
-function cachedProof(walletAddress: string, scope: WalletReadScope): WalletReadProof | null {
-  const cached = proofCache.get(proofCacheKey(walletAddress, scope));
-  if (cached && cached.expiresAt > Math.floor(Date.now() / 1000) + 10) return cached;
+function cachedBundle(
+  walletAddress: string, scope: WalletReadScope, minRemainingSeconds = 10,
+): WalletReadBundle | null {
+  const key = proofCacheKey(walletAddress, scope);
+  const cached = bundleCache.get(key);
+  if (cached && cached.nonces.length > 0 &&
+      cached.expiresAt > Math.floor(Date.now() / 1000) + minRemainingSeconds) return cached;
+  if (cached) bundleCache.delete(key);
   return null;
 }
 
-/** True while a previously signed proof for this wallet+scope is still valid. */
-export function hasValidWalletReadProof(walletAddress: string, scope: WalletReadScope): boolean {
-  return cachedProof(walletAddress, scope) !== null;
+/** Spend one single-use nonce from the cached bundle, if any. */
+function spendCachedProof(
+  walletAddress: string, scope: WalletReadScope, minRemainingSeconds = 10,
+): WalletReadProof | null {
+  const bundle = cachedBundle(walletAddress, scope, minRemainingSeconds);
+  if (!bundle) return null;
+  const nonce = bundle.nonces.shift();
+  if (!nonce) return null;
+  return { sig: bundle.sig, bundleId: bundle.bundleId, nonce, expiresAt: bundle.expiresAt };
 }
 
-/** Expiry (unix seconds) of the cached proof, or null when none is valid. */
+/** True while a previously signed bundle for this wallet+scope has nonces left. */
+export function hasValidWalletReadProof(walletAddress: string, scope: WalletReadScope): boolean {
+  return cachedBundle(walletAddress, scope) !== null;
+}
+
+/** Expiry (unix seconds) of the cached bundle, or null when none is valid. */
 export function walletReadProofExpiresAt(walletAddress: string, scope: WalletReadScope): number | null {
-  return cachedProof(walletAddress, scope)?.expiresAt ?? null;
+  return cachedBundle(walletAddress, scope)?.expiresAt ?? null;
+}
+
+/** Headers for one single-use proof. Proofs never travel in the URL. */
+export function walletReadHeaders(proof: WalletReadProof): Record<string, string> {
+  return {
+    "x-wallet-read-sig": proof.sig,
+    "x-wallet-read-bundle": proof.bundleId,
+    "x-wallet-read-nonce": proof.nonce,
+    "x-wallet-read-expires": String(proof.expiresAt),
+  };
 }
 
 export async function getWalletReadProof(
@@ -58,15 +92,15 @@ export async function getWalletReadProof(
   signal?: AbortSignal,
   options?: { allowSign?: boolean },
 ): Promise<WalletReadProof> {
-  const cached = cachedProof(walletAddress, scope);
+  const cached = spendCachedProof(walletAddress, scope);
   if (cached) return cached;
   if (options?.allowSign === false) throw new WalletReadProofRequiredError();
 
-  // Dedupe concurrent requests for the same wallet+scope so duplicate
-  // effects/taps produce one signature prompt, through the single sign queue.
-  return dedupeWalletSign(`read-proof:${proofCacheKey(walletAddress, scope)}`, async () => {
-    const stillCached = cachedProof(walletAddress, scope);
-    if (stillCached) return stillCached;
+  // Dedupe concurrent sign-once requests for the same wallet+scope so
+  // duplicate effects/taps produce one signature prompt, through the
+  // single sign queue. Each caller then spends a distinct nonce.
+  await dedupeWalletSign(`read-proof:${proofCacheKey(walletAddress, scope)}`, async () => {
+    if (cachedBundle(walletAddress, scope)) return;
     const params = new URLSearchParams({ walletAddress, scope });
     const challengeResponse = await fetch(`${API_BASE}/account/read-challenge?${params}`, {
       cache: "no-store",
@@ -74,33 +108,38 @@ export async function getWalletReadProof(
     });
     const challenge = await challengeResponse.json();
     if (!challengeResponse.ok || typeof challenge.message !== "string" ||
-        typeof challenge.nonce !== "string" || !Number.isSafeInteger(challenge.expiresAt)) {
+        typeof challenge.bundleId !== "string" || !Array.isArray(challenge.nonces) ||
+        challenge.nonces.length === 0 ||
+        !challenge.nonces.every((n: unknown) => typeof n === "string") ||
+        !Number.isSafeInteger(challenge.expiresAt)) {
       throw new Error("Wallet account-read challenge is unavailable.");
     }
-    const proof = {
+    bundleCache.set(proofCacheKey(walletAddress, scope), {
       sig: await signMessage(challenge.message),
-      nonce: challenge.nonce,
+      bundleId: challenge.bundleId,
       expiresAt: challenge.expiresAt as number,
-    };
-    proofCache.set(proofCacheKey(walletAddress, scope), proof);
-    return proof;
+      nonces: [...challenge.nonces],
+    });
   });
+  // Freshly signed bundle: spend even inside the usual expiry buffer.
+  const proof = spendCachedProof(walletAddress, scope, 0);
+  if (!proof) throw new WalletReadProofRequiredError();
+  return proof;
 }
 
-export async function getWalletReadQuery(
+/**
+ * Headers spending one cached single-use proof for `scope`, or {} when no
+ * bundle is cached. Never triggers a signature: background polls and page
+ * loads stay prompt-free, and the server answers 401 (handled fail-soft
+ * by callers) until the user signs once on an explicit action.
+ */
+export function cachedWalletReadHeaders(
   walletAddress: string,
-  scope: WalletReadScope,
-  signMessage: (message: string) => Promise<string>,
-  signal?: AbortSignal,
-  options?: { allowSign?: boolean },
-): Promise<URLSearchParams> {
-  const proof = await getWalletReadProof(walletAddress, scope, signMessage, signal, options);
-  return new URLSearchParams({
-    walletAddress,
-    sig: proof.sig,
-    nonce: proof.nonce,
-    expiresAt: String(proof.expiresAt),
-  });
+  scope: WalletReadScope = "portfolio",
+): Record<string, string> {
+  if (!walletAddress) return {};
+  const proof = spendCachedProof(walletAddress, scope);
+  return proof ? walletReadHeaders(proof) : {};
 }
 
 export async function signWalletReadMessage(
@@ -130,17 +169,4 @@ export async function signWalletReadMessage(
     });
   }
   throw new Error("Signed account reads are not supported by this wallet network.");
-}
-
-/**
- * Append an already-signed proof (orders or portfolio scope) to a private
- * read URL when one is cached. Never triggers a signature: background
- * polls and page loads stay prompt-free, and the server answers 401
- * (handled fail-soft by callers) until the user signs once elsewhere.
- */
-export function withCachedWalletReadProof(url: string, walletAddress: string): string {
-  const proof = cachedProof(walletAddress, "portfolio") ?? cachedProof(walletAddress, "orders");
-  if (!proof) return url;
-  const sep = url.includes("?") ? "&" : "?";
-  return `${url}${sep}sig=${encodeURIComponent(proof.sig)}&nonce=${proof.nonce}&expiresAt=${proof.expiresAt}`;
 }

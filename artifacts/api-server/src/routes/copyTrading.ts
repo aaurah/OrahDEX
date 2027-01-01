@@ -47,7 +47,7 @@ function verifyOrchestratorSecret(secret: unknown): boolean {
 const router: IRouter = Router();
 
 /* ── List all public vaults (leaderboard) ──────────────────────────── */
-router.get("/copy/vaults", async (_req, res) => {
+router.get("/copy/vaults", async (_req, res) => { void _req;
   try {
     const vaults = await db
       .select()
@@ -429,7 +429,7 @@ router.post("/copy/vaults/:id/withdraw", async (req, res) => {
 router.get("/copy/my-positions", async (req, res) => {
   try {
     const { walletAddress } = req.query as { walletAddress?: string };
-  if (!requireWalletReadProof(req, res, String(walletAddress ?? ""))) return;
+  if (!requireWalletReadProof(req, res, String(walletAddress ?? ""), "portfolio")) return;
     if (!walletAddress) {
       res.status(400).json({ error: "walletAddress required" });
       return;
@@ -647,7 +647,7 @@ router.post("/copy/vaults/:id/sync-price", async (req, res) => {
 });
 
 /* ── Leaderboard stats summary ─────────────────────────────────────── */
-router.get("/copy/stats", async (_req, res) => {
+router.get("/copy/stats", async (_req, res) => { void _req;
   try {
     const result = await db
       .select({
@@ -660,7 +660,7 @@ router.get("/copy/stats", async (_req, res) => {
       .where(eq(copyVaultsTable.status, "active"));
 
     res.json(result[0] ?? { totalVaults: 0, totalTvl: "0", totalFollowers: 0, avgPnlPct: "0" });
-  } catch (err: any) {
+  } catch {
     res.status(500).json({ error: "Internal server error" });
   }
 });

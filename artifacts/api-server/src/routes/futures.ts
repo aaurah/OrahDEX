@@ -2,13 +2,11 @@ import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
 import { futuresPositionsTable, marketsTable, fundingRatesTable, fundingPaymentsTable } from "@workspace/db/schema";
 import { eq, and, desc } from "drizzle-orm";
-import crypto from "crypto";
 import {
   openFuturesPosition,
   closeFuturesPosition,
   depositToFuturesMargin,
   getFuturesMarginBalance,
-  computeLiquidationPrice,
 } from "../lib/futuresSettlement.js";
 import { verifyAndLockFunding } from "../lib/fundingVerifier.js";
 import { isReservedLedgerIdentity } from "../lib/reservedLedgerIdentity.mjs";
@@ -48,7 +46,7 @@ router.use((req, res, next) => {
 
 // ── GET /futures/markets ─────────────────────────────────────────────────────
 // Hyperliquid supplies reference data only. OrahDEX does not execute futures.
-router.get("/futures/markets", async (_req, res) => {
+router.get("/futures/markets", async (_req, res) => { void _req;
   try {
     const hlMarkets = await fetchHlMarkets();
     const markets = hlMarkets
@@ -71,12 +69,12 @@ router.get("/futures/markets", async (_req, res) => {
       }));
     res.setHeader("Cache-Control", "no-store");
     res.json(markets);
-  } catch (err) {
+  } catch {
     res.status(500).json({ error: "Internal server error" });
   }
 });
 
-router.get("/futures/funding-rates", async (_req, res) => {
+router.get("/futures/funding-rates", async (_req, res) => { void _req;
   try {
     const markets = await fetchHlMarkets();
     res.setHeader("Cache-Control", "no-store");
@@ -165,7 +163,7 @@ router.get("/futures/funding-payments", async (req, res) => {
       res.status(400).json({ error: "walletAddress is required" });
       return;
     }
-    if (!requireWalletReadProof(req, res, walletAddress)) return;
+    if (!requireWalletReadProof(req, res, walletAddress, "portfolio")) return;
 
     const payments = await db
       .select()
@@ -203,7 +201,7 @@ router.get("/futures/positions", async (req, res) => {
       res.status(400).json({ error: "walletAddress is required" });
       return;
     }
-    if (!requireWalletReadProof(req, res, walletAddress)) return;
+    if (!requireWalletReadProof(req, res, walletAddress, "portfolio")) return;
 
     const positions = await db
       .select()
@@ -454,7 +452,7 @@ router.post("/futures/margin/deposit", async (req, res) => {
 // ── GET /futures/margin/:walletAddress ───────────────────────────────────────
 // Returns the futures margin account balance (separate from spot user_balances).
 router.get("/futures/margin/:walletAddress", async (req, res) => {
-  if (!requireWalletReadProof(req, res, req.params.walletAddress)) return;
+  if (!requireWalletReadProof(req, res, req.params.walletAddress, "portfolio")) return;
   try {
     const balance = await getFuturesMarginBalance(req.params.walletAddress);
     res.json({ walletAddress: req.params.walletAddress, asset: "USDT", ...balance });

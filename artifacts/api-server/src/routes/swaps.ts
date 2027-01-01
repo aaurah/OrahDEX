@@ -200,7 +200,7 @@ router.get("/swaps/:swapId", async (req, res) => {
   const { swapId } = req.params;
   const owner = req.query.userAddress as string | undefined;
   if (!owner) { res.status(400).json({ error: "Query param ?userAddress= is required" }); return; }
-  if (!requireWalletReadProof(req, res, owner)) return;
+  if (!requireWalletReadProof(req, res, owner, "portfolio")) return;
 
   try {
     // Try BSV→EVM first

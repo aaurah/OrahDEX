@@ -165,7 +165,7 @@ export async function retryPendingEvmOrderbookCancellations(
         txHash: item.txHash,
       });
       completed.push(item.orderId);
-    } catch (error) {
+    } catch {
       // Keep submitted hashes even after a verification failure. A provider
       // can lag behind the wallet; losing the hash could trigger a second tx.
     }
@@ -220,6 +220,7 @@ export async function cancelEvmOrderbookOrder(params: {
       cache: "no-store",
       headers: {
         "x-wallet-read-sig": proof.sig,
+        "x-wallet-read-bundle": proof.bundleId,
         "x-wallet-read-nonce": proof.nonce,
         "x-wallet-read-expires": String(proof.expiresAt),
       },

@@ -1,14 +1,15 @@
 import { useRememberedView } from "@/hooks/useRememberedView";
-import { useState, useEffect, useCallback } from "react";
+import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useSEO } from "@/hooks/useSEO";
 import { useWalletStore } from "@/store/useWalletStore";
 import { walletRequestAuthHeaders } from "@/lib/walletRequestAuth";
-import { cn, formatPrice } from "@/lib/utils";
+import { cachedWalletReadHeaders } from "@/lib/walletReadProof";
+import { cn } from "@/lib/utils";
 import {
   TrendingUp, TrendingDown, Users, DollarSign, BarChart2, Shield,
   Copy, ChevronRight, X, AlertCircle, CheckCircle2, Loader2,
-  ArrowDownToLine, ArrowUpFromLine, Star, Zap, Lock, RefreshCw,
+  ArrowDownToLine, ArrowUpFromLine, Lock, RefreshCw,
   Activity, Award, Crown, Target, Info,
 } from "lucide-react";
 
@@ -67,7 +68,6 @@ interface MyPosition {
 }
 
 /* ── Helpers ───────────────────────────────────────────────────────── */
-function pct(value: string | number): number { return Number(value); }
 
 function PnlBadge({ pct: p }: { pct: number }) {
   const pos = p >= 0;
@@ -157,7 +157,7 @@ function DepositModal({ vault, onClose, onSuccess }: {
       }
       return res.json();
     },
-    onSuccess: (data) => {
+    onSuccess: () => {
       setSuccess(true);
       qc.invalidateQueries({ queryKey: ["copy-vaults"] });
       qc.invalidateQueries({ queryKey: ["copy-my-positions"] });
@@ -731,7 +731,7 @@ export function CopyTrading() {
     queryKey: ["copy-my-positions", address],
     queryFn: async () => {
       if (!address) return { positions: [] };
-      const res = await fetch(`${BASE}/api/copy/my-positions?walletAddress=${encodeURIComponent(address)}`);
+      const res = await fetch(`${BASE}/api/copy/my-positions?walletAddress=${encodeURIComponent(address)}`, { headers: cachedWalletReadHeaders(address) });
       return res.json() as Promise<{ positions: MyPosition[] }>;
     },
     enabled: !!address,

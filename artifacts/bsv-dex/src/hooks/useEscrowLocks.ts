@@ -14,7 +14,7 @@
 
 import { useEffect, useState } from "react";
 import { API_BASE } from "@/lib/api";
-import { withCachedWalletReadProof } from "@/lib/walletReadProof";
+import { cachedWalletReadHeaders } from "@/lib/walletReadProof";
 
 export interface EscrowLocks {
   /** Escrow-locked amount per asset symbol, e.g. { ETH: 0.5, USDT: 1200 }. */
@@ -42,8 +42,8 @@ export function useEscrowLocks(
       setState((s) => ({ ...s, loading: true }));
       try {
         const res = await fetch(
-          withCachedWalletReadProof(`${API_BASE}/orders/escrow-locked?walletAddress=${encodeURIComponent(walletAddress)}`, walletAddress),
-          { cache: "no-store" },
+          `${API_BASE}/orders/escrow-locked?walletAddress=${encodeURIComponent(walletAddress)}`,
+          { cache: "no-store", headers: cachedWalletReadHeaders(walletAddress, "orders") },
         );
         // A static build has no API behind it: an absent route is "no escrow",
         // not an unreadable balance. Only a server error is unreadable.

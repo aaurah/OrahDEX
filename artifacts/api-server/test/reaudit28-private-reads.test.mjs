@@ -10,7 +10,7 @@ test("R28 provider execution pinned false in shared env",async()=>{
 test("R28 private read siblings require wallet proof",async()=>{
  for(const f of ["advancedOrders","staking","lpStaking","liquidity","copyTrading","trade","keeper","evmSettlement"]){
   const t=await read(`../src/routes/${f}.ts`);
-  assert.match(t,/require(Any)?WalletReadProof/,f);
+  assert.match(t,/(require|hasAny)WalletReadProof/,f);
  }
  const copy=await read("../src/routes/copyTrading.ts");
  assert.match(copy,/!vault \|\| !vault\.isPublic/);

@@ -4,10 +4,10 @@ import { ordersTable, marketsTable, tradesTable } from "@workspace/db/schema";
 import { eq, and, lte, gte, ne, isNotNull, isNull, like, notLike, or, desc, asc, sql } from "drizzle-orm";
 import crypto from "node:crypto";
 import { BOT_ADDRESS } from "../lib/liquidityBot.js";
-import { getBsvChainStatus, queryHtlcStatus } from "../lib/bsvChainMonitor.js";
+import { queryHtlcStatus } from "../lib/bsvChainMonitor.js";
 import { pushNotification } from "../lib/notifQueue.js";
 import { recordTradeMetric, getMetricsSummary } from "../lib/tradeMetrics.js";
-import { unlockFunds, getBalances } from "../lib/ledger.js";
+import { unlockFunds } from "../lib/ledger.js";
 import { isReservedLedgerIdentity, assertLedgerIdentityAllowed } from "../lib/reservedLedgerIdentity.mjs";
 import { verifyAndLockFunding }  from "../lib/fundingVerifier.js";
 import { settleSpotFill }        from "../lib/spotSettlement.js";
@@ -28,7 +28,6 @@ import {
   checkEscrowLegDeposit,
   ESCROW_ADDRESSES,
 } from "../lib/escrowRelayer.js";
-import type { WalletSource }     from "../lib/orderIntent.js";
 import { BSV_NET } from "../lib/bsvNetworkConfig.js";
 import { recordPlatformFee } from "../lib/feeCollector.js";
 import { BoundedMap } from "../lib/boundedMap.js";
@@ -57,7 +56,7 @@ import {
 } from "../lib/walletAuth.js";
 import { invalidateMarketOrderCaches } from "./markets.js";
 import { requireFinancialActionProof } from "../lib/financialActionAuth.js";
-import { issueWalletReadChallenge, verifyWalletReadProof, requireWalletReadProof } from "../lib/walletReadAccess.js";
+import { issueWalletReadChallenge, requireWalletReadProof } from "../lib/walletReadAccess.js";
 import orderRetryRouter from "./orderRetry.js";
 import { ownSettlementOrders, retainSettlementProof } from "../lib/evmSettlementRecovery.js";
 import { appendTradeExecutionEvent, orderStatusEvent } from "./tradeExecution.js";
@@ -271,6 +270,7 @@ function serializeOrder(o: typeof ordersTable.$inferSelect) {
   // Never disclose the order signature or replay nonce (R27-2), even to the
   // signed owner list. fundingRef stays: owner flows need escrow details.
   const { signedTx: _signedTx, nonce: _nonce, ...safe } = o;
+  void _signedTx; void _nonce; // omitted from `safe` above; never disclosed
   return {
     ...safe,
     priceExact:        o.price ?? undefined,
@@ -320,11 +320,16 @@ router.get("/orders/challenge", (req, res) => {
     res.status(400).json({ error: "walletAddress is required" });
     return;
   }
-  const challenge = issueWalletReadChallenge(walletAddress, "orders");
-  res.json({
-    ...challenge,
-    instructions: "Sign this message with the wallet that owns these orders, then pass sig, nonce, and expiresAt to GET /orders.",
-  });
+  try {
+    const challenge = issueWalletReadChallenge(walletAddress, "orders");
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      ...challenge,
+      instructions: "Sign this message once with the wallet that owns these orders, then pass x-wallet-read-sig, x-wallet-read-bundle, x-wallet-read-nonce (single-use) and x-wallet-read-expires headers to GET /orders. Never put the proof in the URL.",
+    });
+  } catch {
+    res.status(503).json({ error: "Wallet read challenge is unavailable. Try again later." });
+  }
 });
 
 // Stale matcher claims are surfaced for manual chain reconciliation only.
@@ -370,30 +375,9 @@ router.get("/orders", async (req, res) => {
       return;
     }
 
-    // Account history is private: require a short-lived ownership proof for
-    // every supported wallet type, independent of environment flags.
-    const sig      = req.query.sig  as string | undefined;
-    const sigNonce = req.query.nonce as string | undefined;
-    const expiresAt = Number(req.query.expiresAt);
-    if (!sig || !sigNonce || !Number.isSafeInteger(expiresAt)) {
-      res.status(401).json({
-        error: "Signed wallet ownership is required to read order history.",
-        instructions: "Request GET /orders/challenge, sign its message, and pass sig, nonce, and expiresAt.",
-      });
-      return;
-    }
-    try {
-      verifyWalletReadProof({
-        walletAddress,
-        scope: "orders",
-        nonce: sigNonce,
-        expiresAt,
-        signature: sig,
-      });
-    } catch {
-      res.status(401).json({ error: "Invalid or expired wallet ownership proof." });
-      return;
-    }
+    // Account history is private: headers-only single-use ownership proof
+    // (R30 T3a) for every supported wallet type, independent of flags.
+    if (!requireWalletReadProof(req, res, walletAddress, "orders")) return;
 
     const limit = Math.max(1, Math.min(parseInt(req.query.limit as string) || 50, 200));
     const offset = Number(req.query.offset ?? 0);
@@ -1224,7 +1208,6 @@ router.post("/orders", async (req, res) => {
     // is already met, execute as a market fill. Otherwise it stays "open" and
     // a background trigger loop will fire it when price crosses.
     let settlementTxid: string | null = null;
-    let matchedOrderId: string | null = null;
     let lastSettlementType: string | null = null;
     let lastHtlcAddress: string | undefined;
     let lastHtlcSecretHash: string | undefined;
@@ -1236,7 +1219,6 @@ router.post("/orders", async (req, res) => {
     let lastWasRealBroadcast: boolean | null = null;
     // Hoisted so the IOC check after the match block can read them
     let totalFilled    = 0;
-    let totalFillValue = 0;
     // EVM HTLC session — set when both parties are external EVM wallets
     let lastEvmHtlcSession: Awaited<ReturnType<typeof initiateEvmHtlcSession>> | null = null;
 
@@ -1357,7 +1339,6 @@ router.post("/orders", async (req, res) => {
       let remainingQtyRawTotal = parseUnits(quantityText, LEDGER_DECIMALS);
       let totalFilledRaw = 0n;
       let totalFillValueRaw = 0n;
-      let lastFillPrice  = 0;
       let lastTxid: string | null = null;
       let lastMatchId: string | null = null;
       let totalEvmOrderbookFeeRaw = 0n;
@@ -2009,16 +1990,13 @@ router.post("/orders", async (req, res) => {
         }
 
         totalFilled += fillQty;
-        totalFillValue += fillValue;
         remainingQty -= fillQty;
         totalFilledRaw += fillQtyRaw;
         totalFillValueRaw += fillValueRaw;
         remainingQtyRawTotal -= fillQtyRaw;
-        lastFillPrice = fillPrice;
         lastTxid        = broadcastTxid;
         lastMatchId     = match.id;
         settlementTxid  = broadcastTxid;
-        matchedOrderId  = match.id;
         // Track settlement metadata for API response (from spotSettlement module)
         lastSettlementType     = fillResult.settlementType;
         lastHtlcAddress        = fillResult.htlcAddress;
@@ -2735,7 +2713,7 @@ router.get("/orders/escrow-locked", async (req, res) => {
     res.status(400).json({ error: "walletAddress is required" });
     return;
   }
-  if (!requireWalletReadProof(req, res, walletAddress)) return;
+  if (!requireWalletReadProof(req, res, walletAddress, "orders")) return;
   try {
     // Only orders funded by an on-chain escrow lock can hold a deposit.
     const { rows } = await pool.query<{ id: string; symbol: string; side: string }>(
@@ -2796,7 +2774,7 @@ router.get("/orders/:orderId", async (req, res) => {
     res.status(400).json({ error: "walletAddress is required" });
     return;
   }
-  if (!requireWalletReadProof(req, res, walletAddress, { headersOnly: true })) return;
+  if (!requireWalletReadProof(req, res, walletAddress, "orders")) return;
   try {
     const [order] = await db.select().from(ordersTable).where(eq(ordersTable.id, req.params.orderId));
     if (!order || !sameWalletAddress(order.walletAddress, walletAddress)) {
@@ -3569,7 +3547,7 @@ router.post("/orders/recover-evm", async (req, res) => {
 
 // Legacy aggregate recovery cannot distinguish live reservations from orphaned locks.
 // Fail closed until authenticated, transactionally reconciled recovery is available.
-router.post("/orders/recover-locked", (_req, res) => {
+router.post("/orders/recover-locked", (_req, res) => { void _req;
   res.status(503).json({
     code: "LEDGER_RECOVERY_REQUIRES_RECONCILIATION",
     error: "Automatic ledger recovery is unavailable. Existing funds remain locked until verified reconciliation. Ethereum on-chain escrow recovery is a separate flow.",
@@ -3680,7 +3658,7 @@ router.post("/metrics/trades", (req, res) => {
 
 // ── GET /metrics/trades ───────────────────────────────────────────────────────
 // Returns aggregate latency + failure metrics for each pair/network/wallet.
-router.get("/metrics/trades", (_req, res) => {
+router.get("/metrics/trades", (_req, res) => { void _req;
   res.json({ metrics: getMetricsSummary() });
 });
 

@@ -212,7 +212,7 @@ function publicProvider(p: typeof PROVIDERS[number]) {
 }
 
 // ── GET /api/staking/coins ────────────────────────────────────────────────────
-router.get("/staking/coins", (_req, res) => {
+router.get("/staking/coins", (_req, res) => { void _req;
   const coins = POS_COINS.map(c => ({
     symbol: c.symbol,
     name: c.name,
@@ -244,7 +244,7 @@ router.get("/staking/providers", (req, res) => {
 // ── GET /api/staking/positions ────────────────────────────────────────────────
 router.get("/staking/positions", async (req, res) => {
   const walletAddress = typeof req.query.walletAddress === "string" ? req.query.walletAddress.toLowerCase() : null;
-  if (!requireWalletReadProof(req, res, String(walletAddress ?? ""))) return;
+  if (!requireWalletReadProof(req, res, String(walletAddress ?? ""), "portfolio")) return;
   if (!walletAddress) { res.status(400).json({ error: "walletAddress required" }); return; }
   try {
     const positions = await db

@@ -14,9 +14,14 @@ function load(fetch = () => { throw Error("Unexpected fetch"); }) {
   vm.runInNewContext(compile(source), { exports, URLSearchParams, fetch, require: name =>
     name.endsWith("walletReadProof")
       ? { getWalletReadProof: async (wallet, scope, signMessage, signal, options) => {
-          if (options?.allowSign === false) throw new Error("Sign once to view your account data.");
-          return { sig: await signMessage("challenge"), nonce: "nonce", expiresAt: 9999999999 };
-        } }
+            void wallet; void scope; void signal;
+            if (options?.allowSign === false) throw new Error("Sign once to view your account data.");
+            return { sig: await signMessage("challenge"), bundleId: "bundle", nonce: "0.nonce", expiresAt: 9999999999 };
+          },
+          walletReadHeaders: proof => ({
+            "x-wallet-read-sig": proof.sig, "x-wallet-read-bundle": proof.bundleId,
+            "x-wallet-read-nonce": proof.nonce, "x-wallet-read-expires": String(proof.expiresAt),
+          }) }
       : { API_BASE: "/api" } });
   return exports;
 }
@@ -39,11 +44,11 @@ function hookRequire(extra = {}) {
     if (name.endsWith("walletReadProof")) return {
       hasValidWalletReadProof: () => true,
       walletReadProofExpiresAt: () => Math.floor(Date.now() / 1000) + 300,
-      getWalletReadProof: async () => ({ sig: "0xsignature", nonce: "nonce", expiresAt: 9999999999 }),
+      getWalletReadProof: async () => ({ sig: "0xsignature", bundleId: "bundle", nonce: "0.nonce", expiresAt: 9999999999 }),
     };
     if (name.endsWith("walletSignQueue")) return {
       runWalletSignExclusive: task => task(),
-      dedupeWalletSign: (key, task) => task(),
+      dedupeWalletSign: (key, task) => { void key; return task(); },
     };
     if (name === "@tanstack/react-query") return extra.query;
     return load();
@@ -89,6 +94,8 @@ test("pages request all pairs, bounded limits and accurate total counts beyond t
     assert.equal(query.has("symbol"), false, "selected pair must not become a filter");
     assert.equal(query.get("offset"), requests++ === 0 ? "0" : "200");
     assert.equal(options.cache, "no-store");
+    assert.equal(query.has("sig"), false, "proof never travels in the URL");
+    assert.equal(options.headers["x-wallet-read-bundle"], "bundle");
     return response([order(String(requests), "A8/ETH")], 301, 27);
   });
   const first = await api.fetchWalletOrderPage([wallet], "A8/ETH", 0, undefined, sign);

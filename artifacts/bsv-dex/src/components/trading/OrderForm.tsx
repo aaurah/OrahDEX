@@ -15,7 +15,7 @@ import { useOrderbookMax } from "@/hooks/useOrderbookMax";
 import { getEthereumOrderbookBlockerMessage, useTradingReadiness } from "@/hooks/useTradingReadiness";
 import { getCloudflareOrderbookBlockerMessage, verifyCloudflareOrderbookBeforeLock } from "@/lib/ethereumOrderbookReadiness";
 import { getNativeSymbol } from "@/lib/chainConfig";
-import { precheck, TradeTimer, reportTradeMetrics, getBadge, type PrecheckResult } from "@/lib/tradeEngine";
+import { precheck, TradeTimer, type PrecheckResult } from "@/lib/tradeEngine";
 import { MIN_QUICK_FILL_QTY } from "@/lib/tradeConstants";
 import { SettlementExplorer } from "@/components/trading/SettlementExplorer";
 import { useOrderFee } from "@/hooks/useOrderFee";
@@ -27,16 +27,15 @@ import {
 } from "@/lib/settlementEvidence";
 import { HTLCSettlementCard } from "@/components/trading/HTLCSettlementCard";
 
-import { type TradeErrorCode } from "@/lib/tradeErrors";
 import {
   Wallet, Shield, Zap, ArrowRightLeft, CheckCircle2,
   ExternalLink, Loader2, PenLine, AlertTriangle,
   Lock, ShieldCheck, RefreshCw,
-  XCircle, Info, Route, Timer, Smartphone, QrCode,
+  XCircle, Info, Route, Smartphone, QrCode,
 } from "lucide-react";
 import { QRCodeCanvas } from "qrcode.react";
 import { API_BASE } from "@/lib/api";
-import { getWalletReadQuery, withCachedWalletReadProof } from "@/lib/walletReadProof";
+import { getWalletReadProof, walletReadHeaders, cachedWalletReadHeaders } from "@/lib/walletReadProof";
 import { useEscrowLocks } from "@/hooks/useEscrowLocks";
 import { getViemAccountForAddress } from "@/lib/walletSigner";
 import { buildOrderIntentMessage, signWalletMessage } from "@/lib/tradeAuth";
@@ -416,7 +415,6 @@ export function OrderForm({
 
   // External EVM wallet = MetaMask/WalletConnect that is NOT the Orah-managed internal wallet.
   // Non-custodial model: external EVM wallets trade directly from their connected on-chain balance.
-  const isExternalEvm = isEvm && !isOrahWallet;
 
   // Non-custodial mode: any EVM wallet (including Orah self-custody) trades
   // directly from its on-chain balance. Only non-EVM Orah chains use ledger.
@@ -427,7 +425,7 @@ export function OrderForm({
   const fetchApiBalances = useCallback(async (b: string, q: string, addr: string) => {
     const fetchOne = async (asset: string) => {
       try {
-        const r = await fetch(withCachedWalletReadProof(`${API_BASE}/balances/${asset}?walletAddress=${encodeURIComponent(addr)}`, addr));
+        const r = await fetch(`${API_BASE}/balances/${asset}?walletAddress=${encodeURIComponent(addr)}`, { headers: cachedWalletReadHeaders(addr) });
         if (!r.ok) return { available: 0, locked: 0 };
         const j = await r.json();
         return {
@@ -776,7 +774,6 @@ export function OrderForm({
         setSubmittedOrderbookTx(null);
         const matched  = data?.matched ?? false;
         const txid     = data?.settlementTxid ?? data?.txid ?? null;
-        const url      = data?.explorerUrl ?? null;
         // FE01: matched is not settled — classify the evidence held.
         const evidence = classifyOrderSettlement(data);
         const evidenceCopy = settlementEvidenceCopy(evidence.state);
@@ -1079,7 +1076,6 @@ export function OrderForm({
       return;
     }
 
-    const addTx   = useWalletStore.getState().addPendingTx;
 
     // ── Step 3: Order confirmation for limit/stop orders ─────────────────────
     // Limit and stop orders don't execute on-chain immediately — they sit in the
@@ -1290,8 +1286,8 @@ export function OrderForm({
         for (let attempt = 0; attempt < 2 && !serverHasOrder; attempt += 1) {
           if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1000));
           try {
-            const params = await getWalletReadQuery(address, "orders", (message) => signMessageAsync({ message }), undefined, { allowSign: false });
-            const response = await fetch(`${API_BASE}/orders?${params}`, { cache: "no-store" });
+            const proof = await getWalletReadProof(address, "orders", (message) => signMessageAsync({ message }), undefined, { allowSign: false });
+            const response = await fetch(`${API_BASE}/orders?walletAddress=${encodeURIComponent(address)}`, { cache: "no-store", headers: walletReadHeaders(proof) });
             if (!response.ok) continue;
             const rows = await response.json();
             orderCheckSucceeded = true;

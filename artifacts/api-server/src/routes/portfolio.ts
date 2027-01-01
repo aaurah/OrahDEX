@@ -1,4 +1,4 @@
-import { Router, type IRouter, type Request, type Response } from "express";
+import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
 import { marketsTable, futuresPositionsTable } from "@workspace/db/schema";
 import { inArray, eq, and } from "drizzle-orm";
@@ -12,7 +12,6 @@ import { requireWalletReadProof } from "../lib/walletReadAccess.js";
 import {
   calculatePortfolioGreeks,
   calculateParametricVaR,
-  calculateHistoricalVaR,
 } from "../lib/portfolioRisk.js";
 
 const router: IRouter = Router();
@@ -26,7 +25,7 @@ router.get("/portfolio", async (req, res) => {
     res.status(400).json({ error: "walletAddress is required" });
     return;
   }
-  if (!requireWalletReadProof(req, res, walletAddress)) return;
+  if (!requireWalletReadProof(req, res, walletAddress, "portfolio")) return;
 
   try {
     const balances = await getBalances(walletAddress);
@@ -132,7 +131,7 @@ router.get("/balances", async (req, res) => {
     res.status(400).json({ error: "walletAddress is required" });
     return;
   }
-  if (!requireWalletReadProof(req, res, walletAddress)) return;
+  if (!requireWalletReadProof(req, res, walletAddress, "portfolio")) return;
   try {
     const balances = await getBalances(walletAddress);
     res.json({ walletAddress, balances });
@@ -150,7 +149,7 @@ router.get("/balances/:asset", async (req, res) => {
     res.status(400).json({ error: "walletAddress is required" });
     return;
   }
-  if (!requireWalletReadProof(req, res, walletAddress)) return;
+  if (!requireWalletReadProof(req, res, walletAddress, "portfolio")) return;
   try {
     const { rows } = await pool.query<{ available: string; locked: string }>(
       `SELECT available, locked
@@ -171,7 +170,7 @@ router.get("/balances/:asset", async (req, res) => {
 });
 
 // ── POST /wallet/connect ───────────────────────────────────────────────────────
-router.get("/wallet/connect", (_req, res) => {
+router.get("/wallet/connect", (_req, res) => { void _req;
   res.json({ message: "Use POST to connect" });
 });
 
@@ -197,7 +196,7 @@ router.get("/wallet/transactions", (req, res) => {
     res.status(400).json({ error: "walletAddress is required" });
     return;
   }
-  if (!requireWalletReadProof(req, res, walletAddress)) return;
+  if (!requireWalletReadProof(req, res, walletAddress, "portfolio")) return;
   const limit = Math.min(parseInt(req.query.limit as string) || 20, 100);
   res.json(generateWalletTransactions(walletAddress, limit));
 });
@@ -211,7 +210,7 @@ router.get("/portfolio/risk", async (req, res) => {
     res.status(400).json({ error: "walletAddress is required" });
     return;
   }
-  if (!requireWalletReadProof(req, res, walletAddress)) return;
+  if (!requireWalletReadProof(req, res, walletAddress, "portfolio")) return;
 
   try {
     const positions = await db
@@ -258,7 +257,7 @@ router.get("/portfolio/Greeks", async (req, res) => {
     res.status(400).json({ error: "walletAddress is required" });
     return;
   }
-  if (!requireWalletReadProof(req, res, walletAddress)) return;
+  if (!requireWalletReadProof(req, res, walletAddress, "portfolio")) return;
 
   try {
     const positions = await db
@@ -305,7 +304,7 @@ router.get("/portfolio/scenario", async (req, res) => {
     res.status(400).json({ error: "walletAddress is required" });
     return;
   }
-  if (!requireWalletReadProof(req, res, walletAddress)) return;
+  if (!requireWalletReadProof(req, res, walletAddress, "portfolio")) return;
   if (isNaN(shockPercent) || shockPercent < -100 || shockPercent > 100) {
     res.status(400).json({ error: "shockPercent must be a number between -100 and 100" });
     return;
