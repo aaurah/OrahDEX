@@ -103,6 +103,8 @@ export function journalRowToIntent(row) {
     settlementVerifiedAt: isoMs(row.settlementVerifiedAt),
     createdAt: isoMs(row.createdAt),
     updatedAt: isoMs(row.updatedAt),
+    // R30 T2a CAS version: journal updatedAt (ms), no schema change.
+    version: isoMs(row.updatedAt),
   };
 }
 
@@ -113,6 +115,7 @@ export function journalRowToIntent(row) {
  */
 export function createJournalProviderSwapStore(executor) {
   const ownerChains = new Map();
+  const updateChains = new Map(); // R30 T2a per-key CAS serialization
   const reservedByOwner = new Map(); // fallback ledger when executor has no reserve()
   const reservedRows = new Map(); // key -> {owner, amountUsd, createdAt, state} (PS-R03)
   return {
@@ -160,9 +163,23 @@ export function createJournalProviderSwapStore(executor) {
       ownerChains.set(owner, next.catch(() => {}));
       return next;
     },
-    async update(key, patch) {
+    // R30 T2a CAS update: expected {state, version} must still match
+    // the journaled row or this is a no-op returning false (duplicate/
+    // concurrent terminal callback loser). Serialized per key in
+    // process; the DB executor additionally CASes atomically in SQL
+    // and returns false on a cross-process race.
+    async update(key, patch, expected) {
+      const run = async () => {
+      if (expected) {
+        const current = await executor.selectByKey(key);
+        if (!current) return false;
+        if (expected.state != null && current.state !== expected.state)
+          return false;
+        if (expected.version != null
+            && isoMs(current.updatedAt) !== expected.version)
+          return false;
+      }
       const tracked = reservedRows.get(key);
-      if (tracked && patch.state !== undefined) tracked.state = patch.state;
       const row = {};
       if (patch.state !== undefined) row.state = patch.state;
       if (patch.providerId !== undefined) row.providerId = patch.providerId;
@@ -176,7 +193,15 @@ export function createJournalProviderSwapStore(executor) {
       if (patch.refundAmount !== undefined) row.refundAmount = patch.refundAmount == null ? null : String(patch.refundAmount);
       if (patch.settlementStatus !== undefined) row.settlementStatus = patch.settlementStatus;
       if (patch.settlementVerifiedAt !== undefined) row.settlementVerifiedAt = patch.settlementVerifiedAt == null ? null : new Date(patch.settlementVerifiedAt);
-      await executor.updateByKey(key, row);
+      const applied = await executor.updateByKey(key, row, expected);
+      if (applied === false) return false;
+      if (tracked && patch.state !== undefined) tracked.state = patch.state;
+      return true;
+      };
+      const prev = updateChains.get(key) ?? Promise.resolve();
+      const next = prev.then(run, run);
+      updateChains.set(key, next.catch(() => {}));
+      return next;
     },
   };
 }
@@ -248,7 +273,11 @@ export function createProviderSwapAdapters(clients) {
           refundHash: live?.refundHash ?? null,
           refundAmount: live?.refundAmount ?? null,
           refundFee: live?.refundFee ?? live?.refund_fee ?? null,
-          refundAddress: live?.refundAddress ?? null };
+          refundAddress: live?.refundAddress ?? null,
+          // R30 T2a actual funded/original-deposit amount (never the
+          // expected/intended amount); parsers only fill this from
+          // amount_from/amountFrom actual-deposit fields.
+          fundedAmount: live?.fundedAmount ?? null };
       },
     };
   }

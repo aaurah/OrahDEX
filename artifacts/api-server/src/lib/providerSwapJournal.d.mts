@@ -27,6 +27,14 @@ export interface ProviderSwapIntent {
   amountUsd?: number | null;
   createdAt?: number | null;
   updatedAt?: number | null;
+  // R30 T2a CAS version (journal updatedAt ms / memory counter).
+  version?: number | null;
+  payoutTx?: string | null;
+  payoutAmount?: number | null;
+  refundTx?: string | null;
+  refundAmount?: number | null;
+  settlementStatus?: string | null;
+  settlementVerifiedAt?: number | null;
 }
 
 export interface ProviderSwapJournalRow {
@@ -51,8 +59,19 @@ export interface ProviderSwapJournalRow {
   providerError: string | null;
   ownerWallet?: string | null;
   amountUsd?: string | null;
+  payoutTx?: string | null;
+  payoutAmount?: string | null;
+  refundTx?: string | null;
+  refundAmount?: string | null;
+  settlementStatus?: string | null;
+  settlementVerifiedAt?: Date | null;
   createdAt?: Date;
   updatedAt?: Date;
+}
+
+export interface ProviderSwapCasExpected {
+  state?: string | null;
+  version?: number | null;
 }
 
 export interface ProviderSwapReserveCap {
@@ -62,14 +81,14 @@ export interface ProviderSwapJournalExecutor {
   insert(row: ProviderSwapJournalRow): Promise<boolean>;
   reserve?(row: ProviderSwapJournalRow, cap: ProviderSwapReserveCap): Promise<{ inserted: boolean; reason?: string }>;
   selectByKey(key: string): Promise<ProviderSwapJournalRow | null>;
-  updateByKey(key: string, patch: Partial<ProviderSwapJournalRow>): Promise<void>;
+  updateByKey(key: string, patch: Partial<ProviderSwapJournalRow>, expected?: ProviderSwapCasExpected): Promise<boolean | void>;
 }
 
 export interface ProviderSwapStore {
   get(key: string): Promise<ProviderSwapIntent | null>;
   put(intent: ProviderSwapIntent): Promise<void>;
   reserve?(intent: ProviderSwapIntent, cap: ProviderSwapReserveCap): Promise<{ inserted: boolean; reason?: string }>;
-  update(key: string, patch: Partial<ProviderSwapIntent>): Promise<void>;
+  update(key: string, patch: Partial<ProviderSwapIntent>, expected?: ProviderSwapCasExpected): Promise<boolean>;
 }
 
 export function intentToJournalRow(intent: ProviderSwapIntent): ProviderSwapJournalRow;
@@ -88,7 +107,7 @@ export interface ProviderSwapClient {
 }
 export interface ProviderSwapAdapter {
   create(value: Record<string, unknown>): Promise<{ providerId: string; depositAddress: string; depositExtraId: string | null }>;
-  status(providerId: string): Promise<{ status: string }>;
+  status(providerId: string): Promise<{ status: string; fundedAmount?: number | null }>;
 }
 export function createProviderSwapAdapters(
   clients: Record<string, ProviderSwapClient>,
@@ -144,4 +163,4 @@ export function providerSwapIntentStatus(args: {
   providerId: string;
   ownerWallet?: string;
   verifyEvmTransfer?: ProviderEvmTransferVerifier;
-}): Promise<{ ok: boolean; status: number; code?: string; error?: string; intent?: ProviderSwapIntent; providerStatus?: string; recovery?: boolean; terminal?: boolean; funding?: { allowed: boolean; reason: string | null; expiresAt: number | null }; payoutVerified?: boolean; refundVerified?: boolean; payoutProviderReported?: boolean; refundProviderReported?: boolean; evidenceSource?: string; onchainVerified?: boolean; payoutReason?: string | null; settlementEvidence?: Record<string, unknown> | null }>;
+}): Promise<{ ok: boolean; status: number; code?: string; error?: string; intent?: ProviderSwapIntent; providerStatus?: string; recovery?: boolean; terminal?: boolean; exposureOpen?: boolean; retryable?: boolean; funding?: { allowed: boolean; reason: string | null; expiresAt: number | null }; payoutVerified?: boolean; refundVerified?: boolean; payoutProviderReported?: boolean; refundProviderReported?: boolean; evidenceSource?: string; onchainVerified?: boolean; payoutReason?: string | null; settlementEvidence?: Record<string, unknown> | null }>;

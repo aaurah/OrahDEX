@@ -13,6 +13,7 @@ export interface ProviderStatusEvidence {
   refundAmount: number | null;
   refundFee: number | null;
   refundAddress: string | null;
+  fundedAmount: number | null;
 }
 
 export function bindProviderResponseId(

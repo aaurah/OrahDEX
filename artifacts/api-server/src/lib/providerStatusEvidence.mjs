@@ -67,6 +67,9 @@ function base(venue, providerId, status) {
     status: String(status ?? ""),
     txTo: null, payoutAmount: null, recipient: null,
     refundHash: null, refundAmount: null, refundFee: null, refundAddress: null,
+    // R30 T2a actual funded/original-deposit amount; null unless the
+    // venue reports the actual deposit (never an expected estimate).
+    fundedAmount: null,
   };
 }
 
@@ -91,6 +94,7 @@ export function parseChangellyStatus(requestedId, result) {
     refundAmount: numOrNull(r.refundAmount),
     refundFee: numOrNull(r.refundFee),
     refundAddress: strOrNull(r.refundAddress),
+    fundedAmount: numOrNull(r.amountFrom),
   };
 }
 
@@ -106,6 +110,7 @@ export function parseChangeNowStatus(requestedId, data) {
     refundAmount: numOrNull(d.refundAmount),
     refundFee: numOrNull(d.refundFee),
     refundAddress: strOrNull(d.refundAddress),
+    fundedAmount: numOrNull(d.amountFrom),
   };
 }
 
@@ -121,6 +126,7 @@ export function parseSimpleSwapStatus(requestedId, data) {
     refundAmount: numOrNull(d.refund_amount),
     refundFee: numOrNull(d.refund_fee),
     refundAddress: strOrNull(d.user_refund_address),
+    fundedAmount: numOrNull(d.amount_from),
   };
 }
 

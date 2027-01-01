@@ -396,8 +396,9 @@ const PROVIDER_REFUND_STATUSES = Object.freeze(
  *  recipient equal to the signed recipient. Any terminal_failed
  *  requires DISTINCT refund evidence: well-formed refundHash (never
  *  txTo/payoutHash), MANDATORY reported refund address equal to the
- *  signed refund address, and a refund amount bound to the funded
- *  amount: refund >= funded - documented refund fee (fee defaults to
+ *  signed refund address, and a refund amount bound to the ACTUAL
+ *  funded/original-deposit amount (R30 T2a: no fallback to the
+ *  intended amount): refund >= funded - documented refund fee (fee defaults to
  *  0 when unreported, so an unexplained shortfall is a PARTIAL refund
  *  and exposure is retained) and refund <= funded. Same hash as both
  *  legs -- hex compared case-insensitively (0x ignored), Solana
@@ -517,16 +518,28 @@ export function providerSwapPayoutReconciliation(intent, live) {
   if (!providerAddressEqual(reportedRefund, intent?.refundAddress, intent?.networkFrom)) {
     return { ...base, reason: "refund_address_mismatch" };
   }
-  // Refund bound to funded amount less DOCUMENTED refund fee only,
-  // and the fee itself is capped (see PROVIDER_REFUND_FEE_CAP_FRACTION
-  // / signed intent.maxRefundFee). fundedBasis labels exactly which
-  // signed field supplied the funded amount, for audit.
-  // Verified fundedAmount outranks the intended amount/amountFrom:
-  // refunds reconcile against what was actually funded.
-  const fundedBasis = intent?.fundedAmount != null ? "fundedAmount"
-    : intent?.amount != null ? "amount"
-    : intent?.amountFrom != null ? "amountFrom" : null;
-  const funded = cleanAmt(fundedBasis ? intent[fundedBasis] : null);
+  // R30 T2a: refund bound to the ACTUAL funded (original deposit)
+  // amount less DOCUMENTED refund fee only, fee capped (see
+  // PROVIDER_REFUND_FEE_CAP_FRACTION / signed intent.maxRefundFee).
+  // The funded-amount fallback is DELETED: the intended amount /
+  // amountFrom is what the user was told to send, not proof of what
+  // was funded (over-funding would let a partial refund close
+  // exposure). Only a verified intent.fundedAmount or the provider
+  // status actual-deposit amount (live.fundedAmount, parsed from
+  // amount_from/amountFrom, never expected*) counts; absent or
+  // conflicting funded evidence retains exposure, retryable.
+  const intentFunded = typeof intent?.fundedAmount === "boolean"
+    ? null : cleanAmt(intent?.fundedAmount);
+  const liveFunded = typeof live?.fundedAmount === "boolean"
+    ? null : cleanAmt(live?.fundedAmount);
+  if (intentFunded != null && liveFunded != null
+      && Math.abs(intentFunded - liveFunded)
+        > Math.max(1e-12, Math.max(intentFunded, liveFunded) * 1e-9))
+    return { ...base, reason: "refund_funded_amount_mismatch",
+      fundedBasis: null, refundFundedAmount: null };
+  const fundedBasis = intentFunded != null ? "fundedAmount"
+    : liveFunded != null ? "provider_reported_funded_amount" : null;
+  const funded = intentFunded ?? liveFunded;
   if (!(funded > 0))
     return { ...base, reason: "refund_funded_amount_missing", fundedBasis };
   const feeRaw = live?.refundFee ?? live?.refund_fee ?? null;
@@ -572,6 +585,8 @@ export function providerSwapPayoutReconciliation(intent, live) {
       source: "provider_reported", onchainVerified: false,
       providerId: live?.providerId ?? intent?.providerId ?? null,
       fundedAmount: funded, fundedBasis, refundFee,
+      refundExpectedMin: expectedMin,
+      depositAddress: intent?.depositAddress ?? null,
       refundFeeCap, feeCapBasis } };
 }
 export const PROVIDER_SWAP_FUNDABLE_STATUSES = Object.freeze(
@@ -647,6 +662,25 @@ export async function recoverProviderSwapIntent({ store, value }) {
 }
 
 /**
+ * R30 T2a journal CAS: every state transition compare-and-swaps on the
+ * expected state (+ version when the intent was read back from the
+ * journal; version is the journal updatedAt ms / memory-store counter,
+ * no schema change). Returns true when this call applied the patch,
+ * false when a concurrent/duplicate transition already won — the loser
+ * is a no-op and must never overwrite the winner. Legacy stores that
+ * return undefined are treated as applied (they cannot report a loss);
+ * the journal + memory stores always return a boolean.
+ */
+export async function providerSwapCasUpdate(store, key, patch, expected) {
+  const applied = await store.update(key, patch, expected);
+  return applied !== false;
+}
+const casExpected = (intent) => ({
+  state: intent?.state ?? null,
+  version: intent?.version ?? null,
+});
+
+/**
  * Create at most one provider exchange per idempotency key.
  * store: { get(key), put(intent), update(key, patch) } — durable impl must
  * make put() atomic (unique key); the in-memory store is for tests only.
@@ -709,6 +743,19 @@ export async function createProviderSwap({ gate, gateProvider, store, provider, 
     if (!winner) throw err;
     return duplicateResult(winner);
   }
+  // R30 T2a: read back the journaled version so every transition below
+  // CASes on expected state+version. A row already transitioned by a
+  // concurrent duplicate is that duplicate's result, never re-driven.
+  try {
+    const journaled = await store.get(key);
+    if (journaled && journaled.state !== "pending_submission")
+      return duplicateResult(journaled);
+    if (journaled?.version != null) intent.version = journaled.version;
+  } catch { /* state-only CAS below still guards the transition */ }
+  const casLoserResult = async () => {
+    try { const w = await store.get(key); return w ? duplicateResult(w) : null; }
+    catch { return null; }
+  };
   // KS-03: fresh halt decision immediately before irreversible provider
   // submission, after journal reservation. No provider call when halted.
   // H2: gateProvider may be async (fresh env + live schema evidence);
@@ -722,7 +769,8 @@ export async function createProviderSwap({ gate, gateProvider, store, provider, 
   }
   if (!freshGate?.allowed) {
     const patch = { state: "failed_definite", providerError: "Halted before provider submission; no exchange was created." };
-    await store.update(key, patch).catch(() => {});
+    const applied = await providerSwapCasUpdate(store, key, patch, casExpected(intent)).catch(() => false);
+    if (!applied) { const loser = await casLoserResult(); if (loser) return loser; }
     return { ok: false, status: 503, code: freshGate?.code ?? "SPOT_KILL_SWITCH_ACTIVE",
       error: freshGate?.error ?? "Provider swap creation is halted.",
       orderCreated: false, retrySafe: true, intent: { ...intent, ...patch } };
@@ -731,7 +779,8 @@ export async function createProviderSwap({ gate, gateProvider, store, provider, 
   // before submission. Expired = definite non-creation, never floating.
   if (!(Number(value.quoteExpiresAt) > Math.max(now, nowProvider()))) {
     const patch = { state: "failed_definite", providerError: "Fixed-rate quote expired before provider submission; no exchange was created." };
-    await store.update(key, patch).catch(() => {});
+    const applied = await providerSwapCasUpdate(store, key, patch, casExpected(intent)).catch(() => false);
+    if (!applied) { const loser = await casLoserResult(); if (loser) return loser; }
     return { ok: false, status: 422, code: "PROVIDER_SWAP_QUOTE_EXPIRED",
       error: patch.providerError, orderCreated: false, retrySafe: true, intent: { ...intent, ...patch } };
   }
@@ -746,7 +795,9 @@ export async function createProviderSwap({ gate, gateProvider, store, provider, 
     const patch = definite
       ? { state: "failed_definite", providerError: String(err?.message ?? "Provider rejected the exchange.").slice(0, 300) }
       : { state: "unknown_submission", providerError: "Provider submission outcome unknown; do not retry with a new key." };
-    await store.update(key, patch);
+    if (!await providerSwapCasUpdate(store, key, patch, casExpected(intent))) {
+      const loser = await casLoserResult(); if (loser) return loser;
+    }
     return { ok: false, status: definite ? 422 : 502,
       code: definite ? "PROVIDER_SWAP_REJECTED" : "PROVIDER_SWAP_UNKNOWN_SUBMISSION",
       // PS-06: only definite rejection asserts orderCreated:false.
@@ -782,7 +833,9 @@ export async function createProviderSwap({ gate, gateProvider, store, provider, 
     const patch = { state: "unknown_submission",
       providerId: created.providerId ? String(created.providerId) : null,
       providerError: "Provider return failed validation; deposit instructions withheld pending reconciliation." };
-    await store.update(key, patch);
+    if (!await providerSwapCasUpdate(store, key, patch, casExpected(intent))) {
+      const loser = await casLoserResult(); if (loser) return loser;
+    }
     return { ok: false, status: 502, code: "PROVIDER_SWAP_PROVIDER_RETURN_INVALID",
       error: patch.providerError, orderCreated: "unknown", retrySafe: false,
       intent: { ...intent, ...patch, depositAddress: null } };
@@ -791,12 +844,23 @@ export async function createProviderSwap({ gate, gateProvider, store, provider, 
   const patch = { state: "created", providerId: String(created.providerId),
     depositAddress: String(created.depositAddress),
     depositExtraId: created.depositExtraId ?? null, acceptedOutput: est };
-  try { await store.update(key, patch); } catch {
+  let createdApplied;
+  try { createdApplied = await providerSwapCasUpdate(store, key, patch, casExpected(intent)); } catch {
     // Crash/update window (F6): exchange exists, journal still pending.
     // Withhold deposit, never retry; reconciler/operator resolves by key.
     return { ok: false, status: 502, code: "PROVIDER_SWAP_UNKNOWN_SUBMISSION",
       error: "Exchange may exist but journal update failed; do not retry with a new key.",
       orderCreated: "unknown", retrySafe: false, intent: { ...intent, providerId: patch.providerId, depositAddress: null } };
+  }
+  if (!createdApplied) {
+    // CAS loser: a concurrent transition won; never overwrite it and
+    // never disclose deposit instructions from the losing patch.
+    const loser = await casLoserResult();
+    if (loser) return loser;
+    return { ok: false, status: 502, code: "PROVIDER_SWAP_UNKNOWN_SUBMISSION",
+      error: "Journal transition lost to a concurrent update; do not retry with a new key.",
+      orderCreated: "unknown", retrySafe: false,
+      intent: { ...intent, providerId: patch.providerId, depositAddress: null } };
   }
   return { ok: true, status: 201, code: null, error: null, orderCreated: true, retrySafe: false, intent: { ...intent, ...patch } };
 }
@@ -839,6 +903,25 @@ export async function getProviderSwapStatus({ store, provider, idempotencyKey, p
     reconciliation = { ...reconciliation,
       reason: live.providerId == null ? "provider_id_missing" : "provider_id_mismatch" };
   }
+  // R30 T2a duplicate terminal callback: an already-terminal journal
+  // row is idempotent — a later conflicting provider word never
+  // reopens or overwrites it, and its evidence is not re-claimed.
+  if (isProviderSwapTerminalState(intent.state)
+      && reconciliation.terminalState
+      && reconciliation.terminalState !== intent.state) {
+    reconciliation = { ...reconciliation, terminalState: null,
+      payoutVerified: false, refundVerified: false,
+      payoutProviderReported: false, refundProviderReported: false,
+      evidence: null, reason: "already_terminal" };
+  }
+  // R30 T2a: refund closure binds to the original deposit — without a
+  // journaled deposit address there is no deposit to bind to, so the
+  // failure stays exposure-open/retryable, never terminal.
+  if (reconciliation.terminalState === "terminal_failed"
+      && !intent.depositAddress) {
+    reconciliation = { ...reconciliation, terminalState: null,
+      reason: "refund_deposit_unbound" };
+  }
   // H3: EVM payout/refund legs close exposure only with on-chain proof
   // (receipt success, exact recipient, amount >= floor, confirmations;
   // see providerStatusEvidence.evaluateEvmTransferEvidence). Provider
@@ -865,9 +948,12 @@ export async function getProviderSwapStatus({ store, provider, idempotencyKey, p
             txHash: reconciliation.evidence.tx,
             recipient: reconciliation.evidence.address,
             // Payout floor is the signed minReceived; refund floor is
-            // the provider-reported refund amount (already bound to
-            // funded-minus-capped-fee by reconciliation).
-            minAmount: isPayout ? intent.minReceived : reconciliation.refundAmount,
+            // funded-minus-capped-fee (R30 T2a), so on-chain proof must
+            // cover the original deposit less the approved fee, not
+            // merely the provider-reported refund number.
+            minAmount: isPayout ? intent.minReceived
+              : reconciliation.evidence.refundExpectedMin
+                ?? reconciliation.refundAmount,
             identity, intent,
           });
         } catch { onchain = { ok: false, reason: `${prefix}_onchain_lookup_failed` }; }
@@ -897,8 +983,33 @@ export async function getProviderSwapStatus({ store, provider, idempotencyKey, p
       refundTx: reconciliation.refundTx, refundAmount: reconciliation.refundAmount,
       settlementStatus: providerStatus,
       settlementVerifiedAt: Date.now() };
-    try { await store.update(key, patch); current = { ...intent, ...patch }; }
-    catch { /* retain exposure until journal confirms terminal */ }
+    try {
+      // R30 T2a CAS on expected state+version: duplicate/concurrent
+      // terminal callbacks race here; exactly one applies, the loser
+      // is a no-op and reports the winner's recorded state/evidence.
+      const applied = await providerSwapCasUpdate(
+        store, key, patch, casExpected(intent));
+      if (applied) {
+        current = { ...intent, ...patch };
+      } else {
+        const winner = await store.get(key).catch(() => null);
+        if (winner) {
+          current = winner;
+          const winnerTx = terminalState === "terminal_settled"
+            ? winner.payoutTx : winner.refundTx;
+          if (winner.state !== terminalState
+              || (winnerTx != null && reconciliation.evidence?.tx != null
+                && !providerTxHashesEqual(winnerTx, intent.networkFrom,
+                  reconciliation.evidence.tx, intent.networkFrom))) {
+            reconciliation = { ...reconciliation,
+              payoutVerified: false, refundVerified: false,
+              payoutProviderReported: false, refundProviderReported: false,
+              onchainVerified: false, evidence: null,
+              reason: "already_terminal" };
+          }
+        }
+      }
+    } catch { /* retain exposure until journal confirms terminal */ }
   }
   // H3 labelling: payoutVerified/refundVerified to callers mean
   // on-chain verified (EVM) — provider-reported-only closure (non-EVM)
@@ -907,8 +1018,13 @@ export async function getProviderSwapStatus({ store, provider, idempotencyKey, p
   const evmLeg = EVM_NETWORKS.has(String(
     (reconciliation.evidence?.kind === "refund"
       ? intent.networkFrom : intent.networkTo) ?? "").trim().toUpperCase());
+  const terminalNow = isProviderSwapTerminalState(current.state);
   return { ok: true, status: 200, intent: current, providerStatus,
-    terminal: isProviderSwapTerminalState(current.state),
+    terminal: terminalNow,
+    // R30 T2a: unverified failure/settlement is exposure-open and
+    // retryable (re-poll), never terminal.
+    exposureOpen: !terminalNow,
+    retryable: !terminalNow,
     payoutVerified: Boolean(reconciliation.payoutProviderReported
       && evmLeg && reconciliation.onchainVerified),
     refundVerified: Boolean(reconciliation.refundProviderReported
@@ -925,13 +1041,29 @@ export async function getProviderSwapStatus({ store, provider, idempotencyKey, p
 /** Test-only store. Production requires a durable, atomic journal. */
 export function createMemoryProviderSwapStore() {
   const rows = new Map();
+  const seed = (intent) => ({ ...intent,
+    version: intent.version ?? 1, updatedAt: intent.updatedAt ?? Date.now() });
   return {
-    async get(key) { return rows.get(key) ?? null; },
+    async get(key) { const r = rows.get(key); return r ? { ...r } : null; },
     async put(intent) {
       if (rows.has(intent.idempotencyKey)) throw new Error("duplicate idempotency key");
-      rows.set(intent.idempotencyKey, { ...intent });
+      rows.set(intent.idempotencyKey, seed(intent));
     },
-    async update(key, patch) { rows.set(key, { ...rows.get(key), ...patch }); },
+    // R30 T2a CAS: expected state+version must match or no-op (false).
+    // Check+set is synchronous, atomic under JS run-to-completion.
+    async update(key, patch, expected) {
+      const current = rows.get(key);
+      if (expected) {
+        if (!current) return false;
+        if (expected.state != null && current.state !== expected.state)
+          return false;
+        if (expected.version != null && current.version !== expected.version)
+          return false;
+      }
+      rows.set(key, { ...current, ...patch,
+        version: (current?.version ?? 0) + 1, updatedAt: Date.now() });
+      return true;
+    },
     // Synchronous check+insert: atomic under JS run-to-completion (PS-02).
     async reserve(intent, { ownerWallet, amountUsd, maxDailyUsd, now }) {
       if (rows.has(intent.idempotencyKey)) return { inserted: false, reason: "duplicate" };
@@ -947,7 +1079,7 @@ export function createMemoryProviderSwapStore() {
         if (used + Number(amountUsd ?? 0) > Number(maxDailyUsd)
             || outstanding + Number(amountUsd ?? 0) > Number(maxDailyUsd)) return { inserted: false, reason: "daily_cap" };
       }
-      rows.set(intent.idempotencyKey, { ...intent });
+      rows.set(intent.idempotencyKey, seed(intent));
       return { inserted: true };
     },
   };

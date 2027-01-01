@@ -1169,6 +1169,9 @@ router.get("/provider-swap/intent-status", async (req, res) => {
       status: result.providerStatus ?? "unknown",
       recovery: result.recovery ?? false,
       terminal: result.terminal ?? false,
+      // R30 T2a: unverified terminal word = exposure open + retryable.
+      exposure_open: result.exposureOpen ?? !(result.terminal ?? false),
+      retryable: result.retryable ?? !(result.terminal ?? false),
       owner_wallet: result.intent.ownerWallet,
       idempotency_key: idempotencyKey,
       checked_at: Date.now(),

@@ -19,7 +19,9 @@ const REFUND = "0x2222222222222222222222222222222222222222";
 const OWNER = "0x3333333333333333333333333333333333333333";
 const PAY_TX = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const REF_TX = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-const intent = { amount: 0.01, minReceived: 29, recipient: RECIP, refundAddress: REFUND,
+// R30 T2a: fundedAmount is the verified original-deposit amount;
+// intended amount alone no longer binds a refund.
+const intent = { amount: 0.01, fundedAmount: 0.01, minReceived: 29, recipient: RECIP, refundAddress: REFUND,
   networkTo: "eth", networkFrom: "eth" };
 
 test("settled: amount mandatory, >= minReceived, distinct payout tx", () => {
@@ -179,7 +181,7 @@ test("PR210: refund bound to funded less documented fee; partial retains", () =>
     { status: "refunded", refundHash: REF_TX, refundAmount: 0.009,
       refundFee: -1, refundAddress: REFUND }).reason, "refund_fee_invalid");
   assert.equal(providerSwapPayoutReconciliation(
-    { ...intent, amount: undefined },
+    { ...intent, fundedAmount: undefined },
     { status: "refunded", refundHash: REF_TX, refundAmount: 0.01,
       refundAddress: REFUND }).reason, "refund_funded_amount_missing");
 });
@@ -255,7 +257,7 @@ test("PR211: refund fee cap 10% / signed cap; funded basis label", () => {
       refundFee: 0.002, refundAddress: REFUND });
   assert.equal(over.terminalState, null);
   assert.equal(over.reason, "refund_fee_exceeds_cap");
-  assert.equal(over.fundedBasis, "amount");
+  assert.equal(over.fundedBasis, "fundedAmount");
   assert.equal(over.feeCapBasis, "default_10pct_of_funded");
   // Exactly 10% is allowed (existing withFee case); signed lower cap binds.
   assert.equal(providerSwapPayoutReconciliation(
@@ -269,16 +271,23 @@ test("PR211: refund fee cap 10% / signed cap; funded basis label", () => {
     { status: "refunded", refundHash: REF_TX, refundAmount: 0.008,
       refundFee: 0.002, refundAddress: REFUND }).reason,
     "refund_fee_exceeds_cap");
-  // Funded basis labels each signed source.
-  for (const [patch, basis] of [
-      [{ amount: undefined, amountFrom: 0.01 }, "amountFrom"],
-      [{ amount: undefined, fundedAmount: 0.01 }, "fundedAmount"]]) {
-    const ok = providerSwapPayoutReconciliation({ ...intent, ...patch },
+  // R30 T2a: intended amount/amountFrom fallback deleted — neither
+  // closes a refund; only verified fundedAmount does.
+  for (const patch of [
+      { fundedAmount: undefined, amount: 0.01 },
+      { fundedAmount: undefined, amount: undefined, amountFrom: 0.01 }]) {
+    const r = providerSwapPayoutReconciliation({ ...intent, ...patch },
       { status: "refunded", refundHash: REF_TX, refundAmount: 0.01,
         refundAddress: REFUND });
-    assert.equal(ok.terminalState, "terminal_failed", basis);
-    assert.equal(ok.evidence.fundedBasis, basis);
+    assert.equal(r.terminalState, null);
+    assert.equal(r.reason, "refund_funded_amount_missing");
   }
+  const okBasis = providerSwapPayoutReconciliation(
+    { ...intent, amount: undefined, fundedAmount: 0.01 },
+    { status: "refunded", refundHash: REF_TX, refundAmount: 0.01,
+      refundAddress: REFUND });
+  assert.equal(okBasis.terminalState, "terminal_failed");
+  assert.equal(okBasis.evidence.fundedBasis, "fundedAmount");
 });
 
 test("PR211: unknown network tx hash fails closed, ADA known", () => {
