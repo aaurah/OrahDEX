@@ -74,16 +74,20 @@ export function verifyWalletReadProof(params: {
  * reads for its 5-minute life — no extra wallet prompt. Returns false and
  * sends 401 when proof is missing/invalid. Proof may arrive as query
  * (existing clients) or headers (preferred, keeps it out of URLs/logs).
+ * With headersOnly, query proof is ignored entirely: the proof is a
+ * bearer credential and must not travel in a URL for that route.
  */
 export function requireWalletReadProof(
   req: { query: Record<string, unknown>; headers: Record<string, unknown> },
   res: { setHeader(k: string, v: string): void; status(c: number): { json(b: unknown): void } },
   walletAddress: string,
+  options?: { headersOnly?: boolean },
 ): boolean {
   res.setHeader("Cache-Control", "private, no-store");
-  const sig = String(req.headers["x-wallet-read-sig"] ?? req.query.sig ?? "");
-  const nonce = String(req.headers["x-wallet-read-nonce"] ?? req.query.nonce ?? "");
-  const expiresAt = Number(req.headers["x-wallet-read-expires"] ?? req.query.expiresAt);
+  const headersOnly = options?.headersOnly === true;
+  const sig = String(req.headers["x-wallet-read-sig"] ?? (headersOnly ? "" : req.query.sig ?? ""));
+  const nonce = String(req.headers["x-wallet-read-nonce"] ?? (headersOnly ? "" : req.query.nonce ?? ""));
+  const expiresAt = Number(req.headers["x-wallet-read-expires"] ?? (headersOnly ? NaN : req.query.expiresAt));
   // Always run the verifier (it throws on missing/invalid proof); literal
   // scopes only, caller-supplied scope strings never reach it.
   {
@@ -99,7 +103,9 @@ export function requireWalletReadProof(
   res.status(401).json({
     error: "Signed wallet ownership is required to read account data.",
     code: "WALLET_READ_PROOF_REQUIRED",
-    instructions: "Request GET /account/read-challenge?scope=portfolio, sign its message, and pass sig, nonce, and expiresAt.",
+    instructions: headersOnly
+      ? "Request GET /account/read-challenge?scope=portfolio, sign its message, and pass x-wallet-read-sig, x-wallet-read-nonce, and x-wallet-read-expires headers (never in the URL)."
+      : "Request GET /account/read-challenge?scope=portfolio, sign its message, and pass sig, nonce, and expiresAt.",
   });
   return false;
 }

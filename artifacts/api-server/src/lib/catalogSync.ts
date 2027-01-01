@@ -49,8 +49,18 @@ async function ensureTables(): Promise<void> {
     classification TEXT NOT NULL DEFAULT 'generated_candidate',
     executable BOOLEAN NOT NULL DEFAULT false,
     identity_verified BOOLEAN NOT NULL DEFAULT false,
-    settlement_verified BOOLEAN NOT NULL DEFAULT false,
-    PRIMARY KEY (base_asset_id, quote))`);
+    settlement_verified BOOLEAN NOT NULL DEFAULT false)`);
+  // Identity PK: distinct quote_asset_id values sharing one quote symbol
+  // must coexist; old symbol-only key collapsed them
+  // via ON CONFLICT DO NOTHING. COALESCE keeps ambiguous NULL-quote rows
+  // unique per symbol without guessing an identity.
+  await pool.query(`DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname='pair_matrix_v2_pkey'
+               AND conrelid='pair_matrix_v2'::regclass) THEN
+      ALTER TABLE pair_matrix_v2 DROP CONSTRAINT pair_matrix_v2_pkey;
+    END IF; END $$`);
+  await pool.query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_pair_matrix_v2_identity
+    ON pair_matrix_v2 (base_asset_id, quote, COALESCE(quote_asset_id, ''))`);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_pair_matrix_v2_quote ON pair_matrix_v2 (quote)`);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_pair_matrix_v2_base ON pair_matrix_v2 (base)`);
 }
@@ -124,21 +134,27 @@ export async function triggerCatalogSync(
           `INSERT INTO coin_catalog (symbol,name,network,network_name,image,has_extra_id,min_amount,max_amount,raw,updated_at)
            VALUES ${ph}`, vals);
       }
-      // CT-08: array/UNNEST bulk binds one param per column (4 / 2), never
+      // CT-08: array/UNNEST bulk binds one param per column (5 / 2), never
       // rows x width. The old 25,000-row VALUES chunk needed 100,000 bind
       // params, above PostgreSQL's 65,535 ceiling, so large syncs failed.
       let pairs = 0;
-      for (const plan of planArrayInsertChunks(candidates.length, 4)) {
+      for (const plan of planArrayInsertChunks(candidates.length, 5)) {
         const chunk = candidates.slice(plan.start, plan.end);
+        // Persist the quote leg's exact asset identity computed by
+        // catalogPairCandidates (same-network/native, unambiguous only).
+        // It was previously discarded as NULL, so every stored pair lost
+        // its quote identity and collapsed back to symbol-only. Ambiguous
+        // quotes stay NULL + unverified, never guessed.
         await client.query(
           `INSERT INTO pair_matrix_v2 (base_asset_id,base,base_network,quote_asset_id,quote,classification,executable,identity_verified,settlement_verified)
-           SELECT base_asset_id, base, base_network, NULL, quote,
+           SELECT base_asset_id, base, base_network, quote_asset_id, quote,
                   'generated_candidate', false, false, false
-           FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[])
-             AS t(base_asset_id, base, base_network, quote)
+           FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::text[])
+             AS t(base_asset_id, base, base_network, quote_asset_id, quote)
            ON CONFLICT DO NOTHING`,
           [chunk.map(c => c.baseAssetId), chunk.map(c => c.baseSymbol),
-           chunk.map(c => c.baseNetwork), chunk.map(c => c.quoteSymbol)]);
+           chunk.map(c => c.baseNetwork), chunk.map(c => c.quoteAssetId),
+           chunk.map(c => c.quoteSymbol)]);
         pairs += chunk.length;
       }
       for (const plan of planArrayInsertChunks(legacyPairs.length, 2)) {

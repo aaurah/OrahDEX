@@ -27,17 +27,28 @@ function harness({
   const exports = {};
   const context = vm.createContext({
     exports,
-    require: () => ({
-      cancelOrderbookOrder: async (params) => {
-        walletTransactions += 1;
-        params.onSubmitted?.(txHash);
-        if (cancelError) throw cancelError;
-        return { txHash, explorerUrl: `https://etherscan.io/tx/${txHash}` };
-      },
-      readEvmOrderbookOrder: async () => onchain,
-    }),
+    require: (name) => {
+      if (String(name).includes("walletReadProof")) {
+        return {
+          getWalletReadProof: async () => ({ sig: "test-sig", nonce: "test-nonce", expiresAt: 9999999999999 }),
+        };
+      }
+      if (String(name).includes("tradeAuth")) {
+        return { signWalletMessage: async () => "test-sig" };
+      }
+      return {
+        cancelOrderbookOrder: async (params) => {
+          walletTransactions += 1;
+          params.onSubmitted?.(txHash);
+          if (cancelError) throw cancelError;
+          return { txHash, explorerUrl: `https://etherscan.io/tx/${txHash}` };
+        },
+        readEvmOrderbookOrder: async () => onchain,
+      };
+    },
     window: { localStorage: { getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value) } },
     AbortSignal,
+    URLSearchParams,
     setTimeout: (callback) => { callback(); return 0; },
     fetch: async (url, options) => {
       requests.push({ url, ...options });
@@ -60,6 +71,15 @@ test("confirmed cancel retries a failed API update using the same hash", async (
   const result = await h.api.cancelEvmOrderbookOrder(params);
   assert.equal(result.status, "cancelled");
   assert.equal(h.walletTransactions(), 1);
+  assert.match(h.requests[0].url, /\/api\/orders\/test-order\?/);
+  assert.ok(h.requests[0].url.includes(`walletAddress=${walletAddress}`));
+  // Bearer proof travels in headers only, never in the URL.
+  assert.ok(!h.requests[0].url.includes("test-sig"), "proof sig leaked into URL");
+  assert.ok(!h.requests[0].url.includes("test-nonce"), "proof nonce leaked into URL");
+  assert.ok(!h.requests[0].url.includes("expiresAt"), "proof expiry leaked into URL");
+  assert.equal(h.requests[0].headers["x-wallet-read-sig"], "test-sig");
+  assert.equal(h.requests[0].headers["x-wallet-read-nonce"], "test-nonce");
+  assert.equal(h.requests[0].headers["x-wallet-read-expires"], "9999999999999");
   assert.equal(h.requests.filter((request) => request.method === "DELETE").length, 3);
   for (const request of h.requests.filter((request) => request.method === "DELETE")) {
     assert.equal(JSON.parse(request.body).orderbookCancelTxHash, txHash);

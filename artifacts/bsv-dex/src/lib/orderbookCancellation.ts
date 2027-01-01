@@ -1,4 +1,6 @@
 import { cancelOrderbookOrder, readEvmOrderbookOrder } from "@/lib/escrow";
+import { getWalletReadProof } from "@/lib/walletReadProof";
+import { signWalletMessage } from "@/lib/tradeAuth";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 const PENDING_CANCELLATIONS_KEY = "orahdex:pending-evm-orderbook-cancellations:v1";
@@ -203,8 +205,24 @@ export async function cancelEvmOrderbookOrder(params: {
   }
 
   const readServerOrder = async () => {
-    const response = await fetch(`${BASE}/api/orders/${encodeURIComponent(params.orderId)}`, {
+    // Order detail is owner-only: reuse the cached sign-once read proof
+    // when present; this is an explicit cancel action, so signing once
+    // here (only when no proof is cached) is expected, never a page-load
+    // popup.
+    const proof = await getWalletReadProof(params.walletAddress, "orders", (message) =>
+      signWalletMessage(params.walletAddress, params.provider, message));
+    // Proof is a short-lived bearer credential: send it in headers, never
+    // in the URL (URLs leak into logs, history and proxies). Only the
+    // public wallet address stays in the query.
+    const query = new URLSearchParams({ walletAddress: params.walletAddress });
+    const response = await fetch(
+      `${BASE}/api/orders/${encodeURIComponent(params.orderId)}?${query}`, {
       cache: "no-store",
+      headers: {
+        "x-wallet-read-sig": proof.sig,
+        "x-wallet-read-nonce": proof.nonce,
+        "x-wallet-read-expires": String(proof.expiresAt),
+      },
       signal: AbortSignal.timeout(12_000),
     });
     if (!response.ok) throw new Error("Could not verify this order before cancellation.");
