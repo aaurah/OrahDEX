@@ -42,6 +42,10 @@ function fakeExecutor() {
     async insert(row) { if (rows.has(row.idempotencyKey)) return false;
       rows.set(row.idempotencyKey, { ...row, createdAt: new Date(NOW), updatedAt: new Date(NOW) }); return true; },
     async selectByKey(k) { return rows.get(k) ?? null; },
+    async selectBySettlementTx(tx) {
+      for (const r of rows.values())
+        if ([r.payoutTx, r.refundTx].some((t) => t && t.toLowerCase() === String(tx).toLowerCase())) return r;
+      return null; },
     async updateByKey(k, patch) { rows.set(k, { ...rows.get(k), ...patch }); } };
 }
 function clients(status = "waiting") {

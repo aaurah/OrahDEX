@@ -35,6 +35,8 @@ export interface ProviderSwapIntent {
   refundAmount?: number | null;
   settlementStatus?: string | null;
   settlementVerifiedAt?: number | null;
+  fundedAmount?: number | null;
+  maxRefundFee?: number | null;
 }
 
 export interface ProviderSwapJournalRow {
@@ -65,6 +67,8 @@ export interface ProviderSwapJournalRow {
   refundAmount?: string | null;
   settlementStatus?: string | null;
   settlementVerifiedAt?: Date | null;
+  fundedAmount?: string | null;
+  maxRefundFee?: string | null;
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -81,11 +85,13 @@ export interface ProviderSwapJournalExecutor {
   insert(row: ProviderSwapJournalRow): Promise<boolean>;
   reserve?(row: ProviderSwapJournalRow, cap: ProviderSwapReserveCap): Promise<{ inserted: boolean; reason?: string }>;
   selectByKey(key: string): Promise<ProviderSwapJournalRow | null>;
+  selectBySettlementTx?(tx: string): Promise<ProviderSwapJournalRow | null>;
   updateByKey(key: string, patch: Partial<ProviderSwapJournalRow>, expected?: ProviderSwapCasExpected): Promise<boolean | void>;
 }
 
 export interface ProviderSwapStore {
   get(key: string): Promise<ProviderSwapIntent | null>;
+  findBySettlementTx?(tx: string): Promise<ProviderSwapIntent | null | undefined>;
   put(intent: ProviderSwapIntent): Promise<void>;
   reserve?(intent: ProviderSwapIntent, cap: ProviderSwapReserveCap): Promise<{ inserted: boolean; reason?: string }>;
   update(key: string, patch: Partial<ProviderSwapIntent>, expected?: ProviderSwapCasExpected): Promise<boolean>;
@@ -107,7 +113,7 @@ export interface ProviderSwapClient {
 }
 export interface ProviderSwapAdapter {
   create(value: Record<string, unknown>): Promise<{ providerId: string; depositAddress: string; depositExtraId: string | null }>;
-  status(providerId: string): Promise<{ status: string; fundedAmount?: number | null }>;
+  status(providerId: string): Promise<{ status: string; fundedAmount?: number | null; providerReportedFundedAmount?: number | null }>;
 }
 export function createProviderSwapAdapters(
   clients: Record<string, ProviderSwapClient>,
@@ -154,6 +160,8 @@ export interface ProviderEvmTransferVerifier {
     minAmount: number | string;
     identity: { chainId: number | null; contractAddress: string | null; decimals: number } | null;
     intent?: unknown;
+    forbiddenSenders?: string[];
+    notBeforeMs?: number | null;
   }): Promise<{ ok: boolean; reason?: string | null; amountRaw?: string | null; confirmations?: number | null }>;
 }
 export function providerSwapIntentStatus(args: {

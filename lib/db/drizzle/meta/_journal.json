@@ -91,6 +91,13 @@
             "when": 1798560000000,
             "tag": "0013_provider_swap_settlement_evidence",
             "breakpoints": true
+        },
+        {
+            "idx": 13,
+            "version": "7",
+            "when": 1798570000000,
+            "tag": "0014_provider_swap_evidence_binding",
+            "breakpoints": true
         }
     ],
     "version": "7"

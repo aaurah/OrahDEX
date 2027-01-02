@@ -64,6 +64,13 @@ export const providerSwapJournalStore = createJournalProviderSwapStore({
       return inserted.length ? { inserted: true } : { inserted: false, reason: "duplicate" };
     });
   },
+  // B1: any intent already claiming this settlement tx (either leg).
+  async selectBySettlementTx(tx: string) {
+    const rows = await db.select().from(providerSwapIntentsTable)
+      .where(sql`lower(coalesce(${providerSwapIntentsTable.payoutTx}, ${providerSwapIntentsTable.refundTx})) = lower(${tx}) or lower(${providerSwapIntentsTable.refundTx}) = lower(${tx})`)
+      .limit(1);
+    return rows[0] ?? null;
+  },
   async selectByKey(key: string) {
     const rows = await db
       .select()

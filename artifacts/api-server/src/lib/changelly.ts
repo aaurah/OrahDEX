@@ -297,6 +297,7 @@ export async function getChangellyExchange(id: string): Promise<{
   refundFee: number | null;
   refundAddress: string | null;
   fundedAmount: number | null;
+  providerReportedFundedAmount: number | null;
 } | null> {
   const { ok, data } = await changellyRequest("getTransactions", { id });
   if (!ok) return null;

@@ -183,7 +183,7 @@ test("PR210: refund bound to funded less documented fee; partial retains", () =>
   assert.equal(providerSwapPayoutReconciliation(
     { ...intent, fundedAmount: undefined },
     { status: "refunded", refundHash: REF_TX, refundAmount: 0.01,
-      refundAddress: REFUND }).reason, "refund_funded_amount_missing");
+      refundAddress: REFUND }).reason, "refund_funded_amount_unproven");
 });
 
 test("PR210: tx hash format + case-insensitive leg equality", () => {
@@ -257,7 +257,7 @@ test("PR211: refund fee cap 10% / signed cap; funded basis label", () => {
       refundFee: 0.002, refundAddress: REFUND });
   assert.equal(over.terminalState, null);
   assert.equal(over.reason, "refund_fee_exceeds_cap");
-  assert.equal(over.fundedBasis, "fundedAmount");
+  assert.equal(over.fundedBasis, "verified_funded_amount");
   assert.equal(over.feeCapBasis, "default_10pct_of_funded");
   // Exactly 10% is allowed (existing withFee case); signed lower cap binds.
   assert.equal(providerSwapPayoutReconciliation(
@@ -280,14 +280,14 @@ test("PR211: refund fee cap 10% / signed cap; funded basis label", () => {
       { status: "refunded", refundHash: REF_TX, refundAmount: 0.01,
         refundAddress: REFUND });
     assert.equal(r.terminalState, null);
-    assert.equal(r.reason, "refund_funded_amount_missing");
+    assert.equal(r.reason, "refund_funded_amount_unproven");
   }
   const okBasis = providerSwapPayoutReconciliation(
     { ...intent, amount: undefined, fundedAmount: 0.01 },
     { status: "refunded", refundHash: REF_TX, refundAmount: 0.01,
       refundAddress: REFUND });
   assert.equal(okBasis.terminalState, "terminal_failed");
-  assert.equal(okBasis.evidence.fundedBasis, "fundedAmount");
+  assert.equal(okBasis.evidence.fundedBasis, "verified_funded_amount");
 });
 
 test("PR211: unknown network tx hash fails closed, ADA known", () => {
@@ -362,7 +362,7 @@ test("PR211 r2: fundedAmount preferred over intended amount", () => {
     { status: "refunded", refundHash: REF_TX, refundAmount: 0.008,
       refundAddress: REFUND });
   assert.equal(ok.terminalState, "terminal_failed");
-  assert.equal(ok.evidence.fundedBasis, "fundedAmount");
+  assert.equal(ok.evidence.fundedBasis, "verified_funded_amount");
   assert.equal(ok.evidence.fundedAmount, 0.008);
   assert.equal(providerSwapPayoutReconciliation(
     { ...intent, amount: 0.01, fundedAmount: 0.008 },
@@ -371,5 +371,5 @@ test("PR211 r2: fundedAmount preferred over intended amount", () => {
   assert.equal(providerSwapPayoutReconciliation(
     { ...intent, amount: 0.01, fundedAmount: 0 },
     { status: "refunded", refundHash: REF_TX, refundAmount: 0.01,
-      refundAddress: REFUND }).reason, "refund_funded_amount_missing");
+      refundAddress: REFUND }).reason, "refund_funded_amount_unproven");
 });

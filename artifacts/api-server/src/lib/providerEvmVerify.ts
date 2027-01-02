@@ -39,6 +39,8 @@ export interface ProviderEvmVerifyArgs {
     contractAddress: string | null;
     decimals: number;
   } | null;
+  forbiddenSenders?: string[];
+  notBeforeMs?: number | null;
 }
 
 export async function verifyProviderEvmTransfer(
@@ -69,9 +71,13 @@ export async function verifyProviderEvmTransfer(
       client.getTransactionReceipt({ hash }),
       client.getBlockNumber(),
     ]);
+    const block = await client.getBlock({ blockNumber: receipt.blockNumber });
     const result = evaluateEvmTransferEvidence({
       txHash: args.txHash,
-      tx: { hash: tx.hash, to: tx.to, value: tx.value },
+      tx: { hash: tx.hash, to: tx.to, value: tx.value, from: tx.from },
+      forbiddenSenders: args.forbiddenSenders ?? [],
+      notBeforeMs: args.notBeforeMs ?? null,
+      blockTimestamp: block.timestamp,
       receipt: {
         transactionHash: receipt.transactionHash,
         status: receipt.status,

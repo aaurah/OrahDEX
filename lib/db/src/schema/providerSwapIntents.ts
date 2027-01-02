@@ -1,4 +1,5 @@
 import { pgTable, text, numeric, timestamp, index, uniqueIndex } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 
 /**
  * Durable provider-swap intent journal (PR follow-up to #156).
@@ -39,6 +40,12 @@ export const providerSwapIntentsTable = pgTable("provider_swap_intents", {
   refundAmount:     numeric("refund_amount", { precision: 36, scale: 18 }),
   settlementStatus: text("settlement_status"),
   settlementVerifiedAt: timestamp("settlement_verified_at"),
+  // R31 T2b B2: persisted VERIFIED funded amount + signed refund cap.
+  fundedAmount:    numeric("funded_amount", { precision: 36, scale: 18 }),
+  maxRefundFee:    numeric("max_refund_fee", { precision: 36, scale: 18 }),
+  fundedTx:        text("funded_tx"),
+  fundedSource:    text("funded_source"),
+  fundedVerifiedAt: timestamp("funded_verified_at"),
   createdAt:        timestamp("created_at").defaultNow().notNull(),
   updatedAt:        timestamp("updated_at").defaultNow().notNull(),
 }, t => [
@@ -47,4 +54,9 @@ export const providerSwapIntentsTable = pgTable("provider_swap_intents", {
   index("provider_swap_intents_provider_idx").on(t.venue, t.providerId),
   index("provider_swap_intents_created_idx").on(t.createdAt),
   index("provider_swap_intents_owner_created_idx").on(t.ownerWallet, t.createdAt),
+  // R31 T2b B1: one settlement tx (either leg, hex case-insensitive)
+  // closes at most one intent. Partial: unsettled rows stay exempt.
+  uniqueIndex("provider_swap_intents_settlement_tx_uidx")
+    .on(sql`lower(coalesce(${t.payoutTx}, ${t.refundTx}))`)
+    .where(sql`coalesce(${t.payoutTx}, ${t.refundTx}) is not null`),
 ]);

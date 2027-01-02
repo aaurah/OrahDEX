@@ -528,20 +528,27 @@ export function providerSwapPayoutReconciliation(intent, live) {
   // status actual-deposit amount (live.fundedAmount, parsed from
   // amount_from/amountFrom, never expected*) counts; absent or
   // conflicting funded evidence retains exposure, retryable.
+  // R31 T2b B2: only a persisted VERIFIED funded amount bounds a
+  // refund. Provider amount_from/amountFrom is an intended-amount
+  // echo at creation with unproven per-venue semantics: an
+  // over-funded partial refund could otherwise close short. Echo-only
+  // evidence stays exposure-open/retryable until funded is proven
+  // (on-chain deposit proof / operator reconciliation) and persisted.
   const intentFunded = typeof intent?.fundedAmount === "boolean"
     ? null : cleanAmt(intent?.fundedAmount);
-  const liveFunded = typeof live?.fundedAmount === "boolean"
-    ? null : cleanAmt(live?.fundedAmount);
-  if (intentFunded != null && liveFunded != null
-      && Math.abs(intentFunded - liveFunded)
-        > Math.max(1e-12, Math.max(intentFunded, liveFunded) * 1e-9))
+  // Echo as cross-check only: provider reporting a different funded
+  // amount than the persisted verified value vetoes closure.
+  const echo = typeof live?.providerReportedFundedAmount === "boolean"
+    ? null : cleanAmt(live?.providerReportedFundedAmount ?? live?.fundedAmount);
+  if (intentFunded != null && echo != null
+      && Math.abs(intentFunded - echo)
+        > Math.max(1e-12, Math.max(intentFunded, echo) * 1e-9))
     return { ...base, reason: "refund_funded_amount_mismatch",
       fundedBasis: null, refundFundedAmount: null };
-  const fundedBasis = intentFunded != null ? "fundedAmount"
-    : liveFunded != null ? "provider_reported_funded_amount" : null;
-  const funded = intentFunded ?? liveFunded;
+  const fundedBasis = intentFunded != null ? "verified_funded_amount" : null;
+  const funded = intentFunded;
   if (!(funded > 0))
-    return { ...base, reason: "refund_funded_amount_missing", fundedBasis };
+    return { ...base, reason: "refund_funded_amount_unproven", fundedBasis };
   const feeRaw = live?.refundFee ?? live?.refund_fee ?? null;
   const refundFee = feeRaw == null ? 0 : cleanAmt(feeRaw);
   if (refundFee == null || refundFee < 0 || refundFee >= funded)
@@ -955,6 +962,11 @@ export async function getProviderSwapStatus({ store, provider, idempotencyKey, p
               : reconciliation.evidence.refundExpectedMin
                 ?? reconciliation.refundAmount,
             identity, intent,
+            // B1: self-dealing senders + pre-intent replay never prove.
+            forbiddenSenders: [reconciliation.evidence.address,
+              intent.ownerWallet, intent.recipient, intent.refundAddress]
+              .filter(Boolean),
+            notBeforeMs: intent.createdAt ?? null,
           });
         } catch { onchain = { ok: false, reason: `${prefix}_onchain_lookup_failed` }; }
         if (!onchain?.ok) {
@@ -970,6 +982,39 @@ export async function getProviderSwapStatus({ store, provider, idempotencyKey, p
       } else {
         reconciliation = { ...reconciliation, terminalState: null,
           reason: onchain.reason };
+      }
+    }
+  }
+  // R31 T2b B3: non-EVM legs have no chain verifier, so provider
+  // strings alone never terminal-close (legacy/future-widen rows stay
+  // exposure-open for operator reconciliation).
+  if (reconciliation.terminalState) {
+    const legNetwork = reconciliation.terminalState === "terminal_settled"
+      ? intent.networkTo : intent.networkFrom;
+    if (!EVM_NETWORKS.has(String(legNetwork ?? "").trim().toUpperCase())) {
+      reconciliation = { ...reconciliation, terminalState: null,
+        reason: "non_evm_terminal_unverified" };
+    }
+  }
+  // R31 T2b B1 uniqueness: one settlement tx closes at most one
+  // intent, across both legs. No finder = cannot prove = fail closed.
+  // The DB unique index (migration 0014) is the cross-process backstop.
+  if (reconciliation.terminalState
+      && !isProviderSwapTerminalState(intent.state)) {
+    const tx = reconciliation.evidence?.tx ?? null;
+    if (typeof store.findBySettlementTx !== "function" || !tx) {
+      reconciliation = { ...reconciliation, terminalState: null,
+        reason: "settlement_tx_uniqueness_unverified" };
+    } else {
+      let claimed = null;
+      try { claimed = await store.findBySettlementTx(tx); }
+      catch { claimed = undefined; }
+      if (claimed === undefined) {
+        reconciliation = { ...reconciliation, terminalState: null,
+          reason: "settlement_tx_uniqueness_unverified" };
+      } else if (claimed && claimed.idempotencyKey !== key) {
+        reconciliation = { ...reconciliation, terminalState: null,
+          reason: "settlement_tx_already_claimed" };
       }
     }
   }
@@ -1045,6 +1090,15 @@ export function createMemoryProviderSwapStore() {
     version: intent.version ?? 1, updatedAt: intent.updatedAt ?? Date.now() });
   return {
     async get(key) { const r = rows.get(key); return r ? { ...r } : null; },
+    // B1: any intent (either leg) already claiming this settlement tx.
+    async findBySettlementTx(tx) {
+      for (const r of rows.values()) {
+        if (providerTxHashesEqual(r.payoutTx, r.networkTo, tx, r.networkTo)
+            || providerTxHashesEqual(r.refundTx, r.networkFrom, tx, r.networkFrom))
+          return { ...r };
+      }
+      return null;
+    },
     async put(intent) {
       if (rows.has(intent.idempotencyKey)) throw new Error("duplicate idempotency key");
       rows.set(intent.idempotencyKey, seed(intent));

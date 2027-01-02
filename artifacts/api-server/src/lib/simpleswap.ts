@@ -372,6 +372,7 @@ export async function getSsExchange(id: string): Promise<{
   refundFee: number | null;
   refundAddress: string | null;
   fundedAmount: number | null;
+  providerReportedFundedAmount: number | null;
 } | null> {
   const { ok, data } = await ssRequest("/get_exchange", { id });
   if (!ok || !data || typeof data !== "object") return null;
