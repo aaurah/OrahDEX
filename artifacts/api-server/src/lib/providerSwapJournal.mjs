@@ -64,6 +64,13 @@ export function intentToJournalRow(intent) {
     settlementStatus: intent.settlementStatus ?? null,
     settlementVerifiedAt: intent.settlementVerifiedAt == null ? null
       : new Date(intent.settlementVerifiedAt),
+    // B2 persisted verified funded amount + signed refund-fee cap.
+    fundedAmount: intent.fundedAmount == null ? null : String(intent.fundedAmount),
+    maxRefundFee: intent.maxRefundFee == null ? null : String(intent.maxRefundFee),
+    fundedTx: intent.fundedTx ?? null,
+    fundedSource: intent.fundedSource ?? null,
+    fundedVerifiedAt: intent.fundedVerifiedAt == null ? null
+      : new Date(intent.fundedVerifiedAt),
   };
 }
 
@@ -101,6 +108,11 @@ export function journalRowToIntent(row) {
     refundAmount: num(row.refundAmount),
     settlementStatus: row.settlementStatus ?? null,
     settlementVerifiedAt: isoMs(row.settlementVerifiedAt),
+    fundedAmount: num(row.fundedAmount),
+    maxRefundFee: num(row.maxRefundFee),
+    fundedTx: row.fundedTx ?? null,
+    fundedSource: row.fundedSource ?? null,
+    fundedVerifiedAt: isoMs(row.fundedVerifiedAt),
     createdAt: isoMs(row.createdAt),
     updatedAt: isoMs(row.updatedAt),
     // R30 T2a CAS version: journal updatedAt (ms), no schema change.
@@ -121,6 +133,12 @@ export function createJournalProviderSwapStore(executor) {
   return {
     async get(key) {
       return journalRowToIntent(await executor.selectByKey(key));
+    },
+    // B1 settlement-tx uniqueness lookup (either leg, case-insensitive
+    // for hex). Executor without it = core fails closed.
+    async findBySettlementTx(tx, excludeKey) {
+      if (typeof executor.selectBySettlementTx !== "function") return undefined;
+      return journalRowToIntent(await executor.selectBySettlementTx(tx, excludeKey));
     },
     async put(intent) {
       const inserted = await executor.insert(intentToJournalRow(intent));
@@ -193,6 +211,11 @@ export function createJournalProviderSwapStore(executor) {
       if (patch.refundAmount !== undefined) row.refundAmount = patch.refundAmount == null ? null : String(patch.refundAmount);
       if (patch.settlementStatus !== undefined) row.settlementStatus = patch.settlementStatus;
       if (patch.settlementVerifiedAt !== undefined) row.settlementVerifiedAt = patch.settlementVerifiedAt == null ? null : new Date(patch.settlementVerifiedAt);
+      if (patch.fundedAmount !== undefined) row.fundedAmount = patch.fundedAmount == null ? null : String(patch.fundedAmount);
+      if (patch.maxRefundFee !== undefined) row.maxRefundFee = patch.maxRefundFee == null ? null : String(patch.maxRefundFee);
+      if (patch.fundedTx !== undefined) row.fundedTx = patch.fundedTx;
+      if (patch.fundedSource !== undefined) row.fundedSource = patch.fundedSource;
+      if (patch.fundedVerifiedAt !== undefined) row.fundedVerifiedAt = patch.fundedVerifiedAt == null ? null : new Date(patch.fundedVerifiedAt);
       const applied = await executor.updateByKey(key, row, expected);
       if (applied === false) return false;
       if (tracked && patch.state !== undefined) tracked.state = patch.state;
@@ -277,7 +300,10 @@ export function createProviderSwapAdapters(clients) {
           // R30 T2a actual funded/original-deposit amount (never the
           // expected/intended amount); parsers only fill this from
           // amount_from/amountFrom actual-deposit fields.
-          fundedAmount: live?.fundedAmount ?? null };
+          // B2 echo only, never funded proof (see evidence parsers).
+          fundedAmount: null,
+          providerReportedFundedAmount:
+            live?.providerReportedFundedAmount ?? live?.fundedAmount ?? null };
       },
     };
   }

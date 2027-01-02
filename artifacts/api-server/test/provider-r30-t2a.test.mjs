@@ -25,7 +25,7 @@ const baseIntent = { venue: "simpleswap", coinFrom: "ETH", networkFrom: "ETH",
   recipient: RECIP, refundAddress: REFUND };
 const refundLive = { status: "refunded", providerId: "ss-1",
   refundHash: REF_TX, refundAmount: 0.01, refundAddress: REFUND,
-  fundedAmount: 0.01 };
+  providerReportedFundedAmount: 0.01 };
 const payoutLive = { status: "finished", providerId: "ss-1", txTo: PAY_TX,
   payoutAmount: 29.5, recipient: RECIP };
 const okVerifier = async () => ({ ok: true, amountRaw: "1", confirmations: 5 });
@@ -34,7 +34,8 @@ async function statusStore(over = {}) {
   const store = createMemoryProviderSwapStore();
   await store.put({ idempotencyKey: `${OWNER}:t2a`, ownerWallet: OWNER,
     state: "created", providerId: "ss-1", depositAddress: DEPOSIT,
-    quoteExpiresAt: Date.now() + 60_000, ...baseIntent, ...over });
+    quoteExpiresAt: Date.now() + 60_000, fundedAmount: 0.01,
+    ...baseIntent, ...over });
   return store;
 }
 const status = (store, live, verifyEvmTransfer = okVerifier) =>
@@ -149,16 +150,17 @@ test("T2a status: concurrent payout vs refund callbacks, exactly one closes", as
 
 // ── Verified refund: funded fallback deleted ─────────────────────────
 test("T2a refund: intended amount alone never closes; retry with funded does", async () => {
-  const store = await statusStore();
-  const { fundedAmount, ...unfundedLive } = refundLive;
+  const store = await statusStore({ fundedAmount: null });
+  const unfundedLive = refundLive; // echo only, never proof (T2b B2)
   const unverified = await status(store, unfundedLive);
   assert.equal(unverified.intent.state, "created");
   assert.equal(unverified.terminal, false);
   assert.equal(unverified.exposureOpen, true);
   assert.equal(unverified.retryable, true);
   assert.equal(unverified.refundVerified, false);
-  assert.equal(unverified.payoutReason, "refund_funded_amount_missing");
-  // Retryable: once actual funded evidence arrives it closes once.
+  assert.equal(unverified.payoutReason, "refund_funded_amount_unproven");
+  // Retryable: once verified funded is persisted it closes once.
+  await store.update(`${OWNER}:t2a`, { fundedAmount: 0.01 });
   const retry = await status(store, refundLive);
   assert.equal(retry.intent.state, "terminal_failed");
   assert.equal(retry.refundVerified, true);
@@ -166,17 +168,18 @@ test("T2a refund: intended amount alone never closes; retry with funded does", a
 
 test("T2a refund: over-funded partial refund retains exposure", () => {
   const r = providerSwapPayoutReconciliation(
-    { ...baseIntent, depositAddress: DEPOSIT },
-    { ...refundLive, fundedAmount: 0.02, refundAmount: 0.01 });
+    { ...baseIntent, depositAddress: DEPOSIT, fundedAmount: 0.02 },
+    { ...refundLive, providerReportedFundedAmount: 0.02, refundAmount: 0.01 });
   assert.equal(r.terminalState, null);
   assert.equal(r.reason, "refund_partial_exposure_retained");
   assert.equal(r.refundExpectedMin, 0.02);
 });
 
 test("T2a refund: conflicting funded evidence and wrong recipient reject", () => {
+  // Provider echo differing from verified funded vetoes (T2b B2).
   const conflict = providerSwapPayoutReconciliation(
     { ...baseIntent, fundedAmount: 0.01, depositAddress: DEPOSIT },
-    { ...refundLive, fundedAmount: 0.02, refundAmount: 0.02 });
+    { ...refundLive, providerReportedFundedAmount: 0.02, refundAmount: 0.01 });
   assert.equal(conflict.terminalState, null);
   assert.equal(conflict.reason, "refund_funded_amount_mismatch");
   const wrongRecipient = providerSwapPayoutReconciliation(
@@ -187,8 +190,8 @@ test("T2a refund: conflicting funded evidence and wrong recipient reject", () =>
   // Boolean funded amount is not evidence.
   assert.equal(providerSwapPayoutReconciliation(
     { ...baseIntent, fundedAmount: true, depositAddress: DEPOSIT },
-    { ...refundLive, fundedAmount: undefined }).reason,
-    "refund_funded_amount_missing");
+    refundLive).reason,
+    "refund_funded_amount_unproven");
 });
 
 test("T2a refund: no journaled deposit address = exposure-open, never terminal", async () => {
@@ -221,19 +224,21 @@ test("T2a sibling: payout close unaffected by funded-evidence rule", async () =>
 });
 
 // ── Parsers: actual deposit only, never expected ─────────────────────
-test("T2a parsers: fundedAmount from actual deposit fields only", () => {
+test("T2a/T2b parsers: amount_from is echo only, never funded proof", () => {
   assert.equal(parseSimpleSwapStatus("ss-1",
-    { id: "ss-1", status: "refunded", amount_from: "0.01" }).fundedAmount, 0.01);
+    { id: "ss-1", status: "refunded", amount_from: "0.01" }).fundedAmount, null);
+  assert.equal(parseSimpleSwapStatus("ss-1",
+    { id: "ss-1", status: "refunded", amount_from: "0.01" }).providerReportedFundedAmount, 0.01);
   assert.equal(parseChangeNowStatus("cn-1",
     { id: "cn-1", status: "refunded", amountFrom: 0.02,
-      expectedAmountFrom: 0.01 }).fundedAmount, 0.02);
+      expectedAmountFrom: 0.01 }).providerReportedFundedAmount, 0.02);
   assert.equal(parseChangeNowStatus("cn-1",
     { id: "cn-1", status: "refunded",
-      expectedAmountFrom: 0.01 }).fundedAmount, null);
+      expectedAmountFrom: 0.01 }).providerReportedFundedAmount, null);
   assert.equal(parseChangellyStatus("cl-1",
     [{ id: "cl-1", status: "refunded", amountFrom: 0.03,
-       amountExpectedFrom: 0.01 }]).fundedAmount, 0.03);
+       amountExpectedFrom: 0.01 }]).providerReportedFundedAmount, 0.03);
   assert.equal(parseChangellyStatus("cl-1",
     [{ id: "cl-1", status: "refunded",
-       amountExpectedFrom: 0.01 }]).fundedAmount, null);
+       amountExpectedFrom: 0.01 }]).providerReportedFundedAmount, null);
 });

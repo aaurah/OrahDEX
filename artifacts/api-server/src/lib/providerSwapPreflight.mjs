@@ -165,6 +165,9 @@ export function providerSwapPreflight(env = {}) {
 export const PROVIDER_SWAP_SETTLEMENT_COLUMNS = Object.freeze([
   "payout_tx", "payout_amount", "refund_tx", "refund_amount",
   "settlement_status", "settlement_verified_at",
+  // R31 T2b migration 0014: verified funded amount + refund cap.
+  "funded_amount", "max_refund_fee", "funded_tx", "funded_source",
+  "funded_verified_at",
 ]);
 
 /** PS-03 expected journal columns (lib/db provider_swap_intents, incl. 0013). */
@@ -192,6 +195,9 @@ export const PROVIDER_SWAP_JOURNAL_COLUMN_TYPES = Object.freeze({
   refund_tx: "text", refund_amount: "numeric",
   settlement_status: "text",
   settlement_verified_at: "timestamp without time zone",
+  funded_amount: "numeric", max_refund_fee: "numeric",
+  funded_tx: "text", funded_source: "text",
+  funded_verified_at: "timestamp without time zone",
   created_at: "timestamp without time zone",
   updated_at: "timestamp without time zone",
 });
@@ -245,9 +251,15 @@ export function providerSwapJournalSchemaDiagnostic(columns, indexes) {
   const settlementSchemaReady = PROVIDER_SWAP_SETTLEMENT_COLUMNS.every(columnOk);
   let indexVerified = null;
   if (Array.isArray(indexes)) {
-    indexVerified = indexes.some((i) =>
-      /create unique index/i.test(String(i?.indexdef ?? "")) &&
-      /\(\s*"?idempotency_key"?\s*\)/.test(String(i?.indexdef ?? "")));
+    const defs = indexes.map((i) => String(i?.indexdef ?? ""));
+    indexVerified = defs.some((d) =>
+      /create unique index/i.test(d) &&
+      /\(\s*"?idempotency_key"?\s*\)/.test(d))
+      // B1: settlement-tx unique index (0014) must also be proven.
+      && defs.some((d) => /create unique index/i.test(d)
+        && /provider_swap_intents_settlement_tx_uidx/i.test(d)
+        && /regexp_replace\(lower\(coalesce\(\s*"?payout_tx"?\s*,\s*"?refund_tx"?\s*\)\)/i.test(d)
+        && /where/i.test(d));
   }
   return {
     table: "provider_swap_intents",

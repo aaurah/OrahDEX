@@ -266,7 +266,7 @@ test("DW-T12 migration journal matches files including 0009", () => {
   const journal = JSON.parse(readFileSync(new URL("meta/_journal.json", dir), "utf8"));
   const tags = readdirSync(dir).filter((f) => f.endsWith(".sql"))
     .map((f) => f.replace(/\.sql$/, ""));
-  assert.deepEqual(validateJournal(journal, tags).at(-1), "0013_provider_swap_settlement_evidence");
+  assert.deepEqual(validateJournal(journal, tags).at(-1), "0014_provider_swap_evidence_binding");
   const migration = repo("lib/db/drizzle/0009_dw_residual_journals.sql");
   assert.ok(migration.includes('CREATE TABLE IF NOT EXISTS "withdrawal_attempts"'));
   assert.ok(migration.includes('CREATE TABLE IF NOT EXISTS "deposit_events_consumed"'));

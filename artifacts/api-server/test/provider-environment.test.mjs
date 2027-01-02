@@ -35,7 +35,8 @@ test("PS-ENV-01/03 gate: production + enforced preflight, fail-closed", () => {
       numeric_precision: PROVIDER_SWAP_JOURNAL_COLUMN_TYPES[c] === "numeric" ? 36 : null,
       numeric_scale: PROVIDER_SWAP_JOURNAL_COLUMN_TYPES[c] === "numeric" ? 18 : null })),
     [{ indexname: "provider_swap_intents_idempotency_idx",
-       indexdef: "CREATE UNIQUE INDEX x ON public.provider_swap_intents USING btree (idempotency_key)" }]);
+       indexdef: "CREATE UNIQUE INDEX x ON public.provider_swap_intents USING btree (idempotency_key)" },
+     { indexname: "provider_swap_intents_settlement_tx_uidx", indexdef: "CREATE UNIQUE INDEX provider_swap_intents_settlement_tx_uidx ON public.provider_swap_intents USING btree (regexp_replace(lower(coalesce(payout_tx, refund_tx)), '^0x', '')) WHERE coalesce(payout_tx, refund_tx) IS NOT NULL" }]);
   assert.equal(readySchema.schemaReady, true);
   assert.equal(providerSwapExecutionDecision(fullEnv, readySchema).allowed, true);
   for (const env of [

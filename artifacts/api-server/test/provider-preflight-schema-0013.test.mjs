@@ -23,7 +23,8 @@ const fullEnv = {
   SIMPLESWAP_API_KEY: "test-key",
 };
 const uniq = [{ indexname: "provider_swap_intents_idempotency_idx",
-  indexdef: "CREATE UNIQUE INDEX provider_swap_intents_idempotency_idx ON public.provider_swap_intents USING btree (idempotency_key)" }];
+  indexdef: "CREATE UNIQUE INDEX provider_swap_intents_idempotency_idx ON public.provider_swap_intents USING btree (idempotency_key)" },
+  { indexname: "provider_swap_intents_settlement_tx_uidx", indexdef: "CREATE UNIQUE INDEX provider_swap_intents_settlement_tx_uidx ON public.provider_swap_intents USING btree (regexp_replace(lower(coalesce(payout_tx, refund_tx)), '^0x', '')) WHERE coalesce(payout_tx, refund_tx) IS NOT NULL" }];
 // information_schema-shaped rows: numeric columns carry precision/scale.
 const typedRows = (cols = PROVIDER_SWAP_JOURNAL_COLUMNS) => cols.map((c) => ({
   column_name: c,
@@ -39,7 +40,9 @@ const pre0013Schema = () => providerSwapJournalSchemaDiagnostic(
 test("H2 diagnostic: all 0013 columns at exact types is ready", () => {
   assert.deepEqual([...PROVIDER_SWAP_SETTLEMENT_COLUMNS],
     ["payout_tx", "payout_amount", "refund_tx", "refund_amount",
-     "settlement_status", "settlement_verified_at"]);
+     "settlement_status", "settlement_verified_at",
+     "funded_amount", "max_refund_fee", "funded_tx", "funded_source",
+     "funded_verified_at"]);
   const ready = readySchema();
   assert.equal(ready.schemaReady, true);
   assert.equal(ready.settlementSchemaReady, true);

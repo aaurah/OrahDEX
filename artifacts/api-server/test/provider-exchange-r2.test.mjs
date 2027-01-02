@@ -155,7 +155,8 @@ test("PS-03 schema diagnostic read-only; concurrent reservation single-winner", 
     numeric_precision: PROVIDER_SWAP_JOURNAL_COLUMN_TYPES[c] === "numeric" ? 36 : null,
     numeric_scale: PROVIDER_SWAP_JOURNAL_COLUMN_TYPES[c] === "numeric" ? 18 : null }));
   const uniq = [{ indexname: "provider_swap_intents_idempotency_idx",
-    indexdef: "CREATE UNIQUE INDEX provider_swap_intents_idempotency_idx ON public.provider_swap_intents USING btree (idempotency_key)" }];
+    indexdef: "CREATE UNIQUE INDEX provider_swap_intents_idempotency_idx ON public.provider_swap_intents USING btree (idempotency_key)" },
+  { indexname: "provider_swap_intents_settlement_tx_uidx", indexdef: "CREATE UNIQUE INDEX provider_swap_intents_settlement_tx_uidx ON public.provider_swap_intents USING btree (regexp_replace(lower(coalesce(payout_tx, refund_tx)), '^0x', '')) WHERE coalesce(payout_tx, refund_tx) IS NOT NULL" }];
   const ready = providerSwapJournalSchemaDiagnostic(typedRows, uniq);
   assert.equal(ready.schemaReady, true);
   assert.equal(ready.typesVerified, true);

@@ -14,6 +14,7 @@ export interface ProviderStatusEvidence {
   refundFee: number | null;
   refundAddress: string | null;
   fundedAmount: number | null;
+  providerReportedFundedAmount: number | null;
 }
 
 export function bindProviderResponseId(
@@ -31,7 +32,7 @@ export const ERC20_TRANSFER_TOPIC: string;
 export function decimalToRawCeil(value: unknown, decimals: number): bigint | null;
 export function evaluateEvmTransferEvidence(args: {
   txHash: string;
-  tx: { hash?: string; to?: string | null; value?: bigint | number | string } | null;
+  tx: { hash?: string; to?: string | null; value?: bigint | number | string; from?: string | null } | null;
   receipt: {
     transactionHash?: string;
     status?: string | number | bigint | boolean;
@@ -43,4 +44,8 @@ export function evaluateEvmTransferEvidence(args: {
   recipient: string;
   tokenAddress?: string | null;
   minAmountRaw: bigint | number | string;
-}): { ok: boolean; reason: string | null; amountRaw: string | null; confirmations: number | null };
+  forbiddenSenders?: string[];
+  notBeforeMs?: number | null;
+  blockTimestamp?: bigint | number | string | null;
+  nowMs?: number | null;
+}): { ok: boolean; reason: string | null; amountRaw: string | null; confirmations: number | null; senders?: string[]; blockTimeMs?: number | null };

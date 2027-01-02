@@ -67,9 +67,13 @@ function base(venue, providerId, status) {
     status: String(status ?? ""),
     txTo: null, payoutAmount: null, recipient: null,
     refundHash: null, refundAmount: null, refundFee: null, refundAddress: null,
-    // R30 T2a actual funded/original-deposit amount; null unless the
-    // venue reports the actual deposit (never an expected estimate).
+    // R31 T2b B2: venue amount_from/amountFrom is present at creation
+    // (intended-amount echo) with no proven actual-deposit semantics
+    // per venue, so it is labelled provider-reported only and NEVER
+    // funded proof. fundedAmount stays null from parsers; only a
+    // persisted verified intent.fundedAmount can bound a refund.
     fundedAmount: null,
+    providerReportedFundedAmount: null,
   };
 }
 
@@ -94,7 +98,7 @@ export function parseChangellyStatus(requestedId, result) {
     refundAmount: numOrNull(r.refundAmount),
     refundFee: numOrNull(r.refundFee),
     refundAddress: strOrNull(r.refundAddress),
-    fundedAmount: numOrNull(r.amountFrom),
+    providerReportedFundedAmount: numOrNull(r.amountFrom),
   };
 }
 
@@ -110,7 +114,7 @@ export function parseChangeNowStatus(requestedId, data) {
     refundAmount: numOrNull(d.refundAmount),
     refundFee: numOrNull(d.refundFee),
     refundAddress: strOrNull(d.refundAddress),
-    fundedAmount: numOrNull(d.amountFrom),
+    providerReportedFundedAmount: numOrNull(d.amountFrom),
   };
 }
 
@@ -126,7 +130,7 @@ export function parseSimpleSwapStatus(requestedId, data) {
     refundAmount: numOrNull(d.refund_amount),
     refundFee: numOrNull(d.refund_fee),
     refundAddress: strOrNull(d.user_refund_address),
-    fundedAmount: numOrNull(d.amount_from),
+    providerReportedFundedAmount: numOrNull(d.amount_from),
   };
 }
 
@@ -203,6 +207,12 @@ const hashEq = (a, b) => typeof a === "string" && typeof b === "string"
 export function evaluateEvmTransferEvidence({
   txHash, tx, receipt, latestBlockNumber, minConfirmations = 3,
   recipient, tokenAddress = null, minAmountRaw,
+  // R31 T2b B1: sender + time binding. forbiddenSenders are the
+  // self-dealing addresses (recipient/owner/refund) whose own transfer
+  // can never prove a provider payout/refund; notBeforeMs is the
+  // journaled intent creation time (small clock skew allowed).
+  forbiddenSenders = [], notBeforeMs = null, blockTimestamp = null,
+  nowMs = null,
 }) {
   const fail = (reason) => ({ ok: false, reason, amountRaw: null, confirmations: null });
   const minRaw = toBigIntOrNull(minAmountRaw);
@@ -222,9 +232,32 @@ export function evaluateEvmTransferEvidence({
     return { ok: false, reason: "onchain_insufficient_confirmations",
       amountRaw: null, confirmations };
 
+  // B1 time binding: a transfer mined before the intent existed (or
+  // implausibly in the future) is replayed evidence, never settlement.
+  let blockTimeMs = null;
+  if (notBeforeMs != null) {
+    const ts = toBigIntOrNull(blockTimestamp);
+    const nb = Number(notBeforeMs);
+    if (ts == null || !Number.isFinite(nb)) return fail("onchain_block_time_unknown");
+    blockTimeMs = Number(ts) * 1000;
+    if (blockTimeMs < nb - 300_000) return fail("onchain_tx_predates_intent");
+    const now = nowMs == null ? Date.now() : Number(nowMs);
+    if (Number.isFinite(now) && blockTimeMs > now + 300_000)
+      return fail("onchain_tx_from_future");
+  }
+  const forbidden = (Array.isArray(forbiddenSenders) ? forbiddenSenders : [])
+    .filter((a) => /^0x[0-9a-fA-F]{40}$/.test(String(a ?? "")));
+  const isForbidden = (a) => forbidden.some((f) => addrEq(a, f));
+  const senders = new Set();
   let amountRaw = 0n;
   if (tokenAddress == null) {
     if (!addrEq(tx.to, recipient)) return fail("onchain_recipient_mismatch");
+    if (forbidden.length) {
+      if (!/^0x[0-9a-fA-F]{40}$/.test(String(tx.from ?? "")))
+        return fail("onchain_sender_unknown");
+      if (isForbidden(tx.from)) return fail("onchain_sender_self_dealing");
+      senders.add(String(tx.from).toLowerCase());
+    }
     amountRaw = toBigIntOrNull(tx.value) ?? 0n;
   } else {
     if (!/^0x[0-9a-fA-F]{40}$/.test(String(tokenAddress)))
@@ -236,6 +269,11 @@ export function evaluateEvmTransferEvidence({
       if (topics.length !== 3) continue;
       if (!hashEq(topics[0], ERC20_TRANSFER_TOPIC)) continue;
       if (!hashEq(topics[2], recipientTopic)) continue;
+      // B1: topics[1] is the ERC-20 sender; self-dealing logs never count.
+      const sender = `0x${String(topics[1]).slice(-40)}`;
+      if (!/^0x[0-9a-fA-F]{40}$/.test(sender)) continue;
+      if (isForbidden(sender)) continue;
+      senders.add(sender.toLowerCase());
       const v = toBigIntOrNull(log.data);
       if (v != null && v > 0n) amountRaw += v;
     }
@@ -244,5 +282,6 @@ export function evaluateEvmTransferEvidence({
   if (amountRaw < minRaw)
     return { ok: false, reason: "onchain_amount_below_minimum",
       amountRaw: amountRaw.toString(), confirmations };
-  return { ok: true, reason: null, amountRaw: amountRaw.toString(), confirmations };
+  return { ok: true, reason: null, amountRaw: amountRaw.toString(), confirmations,
+    senders: [...senders], blockTimeMs };
 }

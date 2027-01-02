@@ -115,7 +115,7 @@ async function statusWith(live, verifyEvmTransfer) {
   const store = createMemoryProviderSwapStore();
   await store.put({ idempotencyKey: `${OWNER}:h3`, ownerWallet: OWNER,
     state: "created", providerId: "ss-1", depositAddress: REFUND,
-    quoteExpiresAt: Date.now() + 60_000, ...evmIntent });
+    quoteExpiresAt: Date.now() + 60_000, fundedAmount: 0.01, ...evmIntent });
   return getProviderSwapStatus({ store,
     provider: { async status() { return live; } },
     idempotencyKey: "h3", providerId: "ss-1", ownerWallet: OWNER,
@@ -167,7 +167,7 @@ test("H3 EVM payout: on-chain proof closes, labelled verified", async () => {
 test("H3 EVM refund: on-chain proof required too", async () => {
   const refundLive = { status: "refunded", providerId: "ss-1",
     refundHash: REF_TX, refundAmount: 0.01, refundAddress: REFUND,
-    fundedAmount: 0.01 };
+    providerReportedFundedAmount: 0.01 };
   const noVerifier = await statusWith(refundLive, undefined);
   assert.equal(noVerifier.intent.state, "created");
   assert.equal(noVerifier.payoutReason, "refund_onchain_unverified");
@@ -193,7 +193,7 @@ test("H3 unbound live status: unknown, funding blocked, no close", async () => {
   assert.equal(waiting.funding.allowed, false);
 });
 
-test("H3 non-EVM close is provider_reported, never verified", async () => {
+test("H3/T2b B3 non-EVM provider word never terminal-closes", async () => {
   const store = createMemoryProviderSwapStore();
   await store.put({ idempotencyKey: `${OWNER}:sol`, ownerWallet: OWNER,
     state: "created", providerId: "ss-9", depositAddress: "11111111111111111111111111111111",
@@ -207,8 +207,10 @@ test("H3 non-EVM close is provider_reported, never verified", async () => {
       txTo: "A".repeat(64), payoutAmount: 1.5,
       recipient: "11111111111111111111111111111111" }; } },
     idempotencyKey: "sol", providerId: "ss-9", ownerWallet: OWNER });
-  assert.equal(r.intent.state, "terminal_settled");
-  assert.equal(r.payoutProviderReported, true);
+  assert.equal(r.intent.state, "created");
+  assert.equal(r.terminal, false);
+  assert.equal(r.exposureOpen, true);
+  assert.equal(r.payoutReason, "non_evm_terminal_unverified");
   assert.equal(r.payoutVerified, false);
   assert.equal(r.onchainVerified, false);
   assert.equal(r.evidenceSource, "provider_reported");
