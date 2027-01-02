@@ -89,3 +89,16 @@ test("B2 journal persists verified funded + maxRefundFee",()=>{
  const back=journalRowToIntent(row);
  assert.equal(back.fundedAmount,0.02); assert.equal(back.maxRefundFee,0.001);
 });
+
+test("B1 concurrent two intents same tx: exactly one closes",async()=>{
+ const store=await storeWith("c1");
+ await store.put({idempotencyKey:`${OWNER}:c2`,ownerWallet:OWNER,state:"created",
+  providerId:"ss-1",depositAddress:PROVIDER,createdAt:Date.now(),...intent});
+ const slow=async()=>{await new Promise(r=>setTimeout(r,10));return{ok:true};};
+ const [a,b]=await Promise.all([status(store,"c1",payout,slow),status(store,"c2",payout,slow)]);
+ const states=[a.intent.state,b.intent.state].sort();
+ assert.deepEqual(states,["created","terminal_settled"]);
+ const loser=a.intent.state==="created"?a:b;
+ assert.equal(loser.payoutReason,"settlement_tx_already_claimed");
+ assert.equal(loser.payoutVerified,false);
+});

@@ -57,6 +57,6 @@ export const providerSwapIntentsTable = pgTable("provider_swap_intents", {
   // R31 T2b B1: one settlement tx (either leg, hex case-insensitive)
   // closes at most one intent. Partial: unsettled rows stay exempt.
   uniqueIndex("provider_swap_intents_settlement_tx_uidx")
-    .on(sql`lower(coalesce(${t.payoutTx}, ${t.refundTx}))`)
+    .on(sql`regexp_replace(lower(coalesce(${t.payoutTx}, ${t.refundTx})), '^0x', '')`)
     .where(sql`coalesce(${t.payoutTx}, ${t.refundTx}) is not null`),
 ]);

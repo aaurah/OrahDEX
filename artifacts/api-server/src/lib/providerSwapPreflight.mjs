@@ -257,8 +257,9 @@ export function providerSwapJournalSchemaDiagnostic(columns, indexes) {
       /\(\s*"?idempotency_key"?\s*\)/.test(d))
       // B1: settlement-tx unique index (0014) must also be proven.
       && defs.some((d) => /create unique index/i.test(d)
-        && /coalesce\(\s*"?payout_tx"?/i.test(d)
-        && /"?refund_tx"?/i.test(d));
+        && /provider_swap_intents_settlement_tx_uidx/i.test(d)
+        && /regexp_replace\(lower\(coalesce\(\s*"?payout_tx"?\s*,\s*"?refund_tx"?\s*\)\)/i.test(d)
+        && /where/i.test(d));
   }
   return {
     table: "provider_swap_intents",

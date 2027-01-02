@@ -9,5 +9,10 @@ ALTER TABLE "provider_swap_intents" ADD COLUMN IF NOT EXISTS "funded_verified_at
 -- most one intent. If duplicate settlement txs already exist this
 -- fails closed at publish: quarantine duplicates first, never drop.
 CREATE UNIQUE INDEX IF NOT EXISTS "provider_swap_intents_settlement_tx_uidx"
-  ON "provider_swap_intents" (lower(coalesce("payout_tx", "refund_tx")))
-  WHERE coalesce("payout_tx", "refund_tx") IS NOT NULL;
+  ON "provider_swap_intents" (regexp_replace(lower(coalesce("payout_tx", "refund_tx")), '^0x', ''))
+  WHERE coalesce("payout_tx", "refund_tx") IS NOT NULL
+    AND btrim(coalesce("payout_tx", "refund_tx")) <> '';
+-- One leg only: both-legs rows would hide the refund tx from the index.
+ALTER TABLE "provider_swap_intents"
+  ADD CONSTRAINT "provider_swap_intents_one_settlement_leg"
+  CHECK ("payout_tx" IS NULL OR "refund_tx" IS NULL);

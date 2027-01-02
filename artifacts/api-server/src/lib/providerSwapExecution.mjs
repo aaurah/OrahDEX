@@ -934,8 +934,7 @@ export async function getProviderSwapStatus({ store, provider, idempotencyKey, p
   // see providerStatusEvidence.evaluateEvmTransferEvidence). Provider
   // strings alone retain exposure. Batch-1 pairs are all Ethereum
   // mainnet; an EVM leg without a verified mainnet asset identity, or
-  // without an injected verifier, fails closed. Non-EVM legs close on
-  // labelled provider_reported evidence only (no chain verifier yet).
+  // without an injected verifier, fails closed. Non-EVM legs never terminal-close (B3 below).
   let onchain = null;
   if (reconciliation.terminalState) {
     const isPayout = reconciliation.terminalState === "terminal_settled";
@@ -993,6 +992,7 @@ export async function getProviderSwapStatus({ store, provider, idempotencyKey, p
       ? intent.networkTo : intent.networkFrom;
     if (!EVM_NETWORKS.has(String(legNetwork ?? "").trim().toUpperCase())) {
       reconciliation = { ...reconciliation, terminalState: null,
+        payoutVerified: false, refundVerified: false, onchainVerified: false,
         reason: "non_evm_terminal_unverified" };
     }
   }
@@ -1004,17 +1004,21 @@ export async function getProviderSwapStatus({ store, provider, idempotencyKey, p
     const tx = reconciliation.evidence?.tx ?? null;
     if (typeof store.findBySettlementTx !== "function" || !tx) {
       reconciliation = { ...reconciliation, terminalState: null,
+        payoutVerified: false, refundVerified: false, onchainVerified: false,
         reason: "settlement_tx_uniqueness_unverified" };
     } else {
       let claimed = null;
-      try { claimed = await store.findBySettlementTx(tx); }
+      try { claimed = await store.findBySettlementTx(tx, key); }
       catch { claimed = undefined; }
       if (claimed === undefined) {
         reconciliation = { ...reconciliation, terminalState: null,
+          payoutVerified: false, refundVerified: false, onchainVerified: false,
           reason: "settlement_tx_uniqueness_unverified" };
       } else if (claimed && claimed.idempotencyKey !== key) {
         reconciliation = { ...reconciliation, terminalState: null,
-          reason: "settlement_tx_already_claimed" };
+          payoutVerified: false, refundVerified: false, onchainVerified: false,
+          payoutProviderReported: false, refundProviderReported: false,
+          evidence: null, reason: "settlement_tx_already_claimed" };
       }
     }
   }
@@ -1054,7 +1058,18 @@ export async function getProviderSwapStatus({ store, provider, idempotencyKey, p
           }
         }
       }
-    } catch { /* retain exposure until journal confirms terminal */ }
+    } catch (err) {
+      // B1: DB unique-index race loser is labelled, never verified.
+      if (String(err?.code ?? "") === "23505"
+          || /settlement_tx|already_claimed/.test(String(err?.message ?? ""))) {
+        reconciliation = { ...reconciliation, terminalState: null,
+          payoutVerified: false, refundVerified: false,
+          payoutProviderReported: false, refundProviderReported: false,
+          onchainVerified: false, evidence: null,
+          reason: "settlement_tx_already_claimed" };
+      }
+      /* retain exposure until journal confirms terminal */
+    }
   }
   // H3 labelling: payoutVerified/refundVerified to callers mean
   // on-chain verified (EVM) — provider-reported-only closure (non-EVM)
@@ -1091,8 +1106,9 @@ export function createMemoryProviderSwapStore() {
   return {
     async get(key) { const r = rows.get(key); return r ? { ...r } : null; },
     // B1: any intent (either leg) already claiming this settlement tx.
-    async findBySettlementTx(tx) {
+    async findBySettlementTx(tx, excludeKey) {
       for (const r of rows.values()) {
+        if (excludeKey && r.idempotencyKey === excludeKey) continue;
         if (providerTxHashesEqual(r.payoutTx, r.networkTo, tx, r.networkTo)
             || providerTxHashesEqual(r.refundTx, r.networkFrom, tx, r.networkFrom))
           return { ...r };
@@ -1106,6 +1122,18 @@ export function createMemoryProviderSwapStore() {
     // R30 T2a CAS: expected state+version must match or no-op (false).
     // Check+set is synchronous, atomic under JS run-to-completion.
     async update(key, patch, expected) {
+      // B1 atomic (sync) cross-intent settlement-tx uniqueness scan.
+      const claimTx = patch.payoutTx ?? patch.refundTx ?? null;
+      if (claimTx) {
+        for (const r of rows.values()) {
+          if (r.idempotencyKey === key) continue;
+          if (providerTxHashesEqual(r.payoutTx, r.networkTo, claimTx, r.networkTo)
+              || providerTxHashesEqual(r.refundTx, r.networkFrom, claimTx, r.networkFrom)) {
+            const err = new Error("settlement_tx_already_claimed");
+            err.code = "23505"; throw err;
+          }
+        }
+      }
       const current = rows.get(key);
       if (expected) {
         if (!current) return false;

@@ -24,7 +24,7 @@ const fullEnv = {
 };
 const uniq = [{ indexname: "provider_swap_intents_idempotency_idx",
   indexdef: "CREATE UNIQUE INDEX provider_swap_intents_idempotency_idx ON public.provider_swap_intents USING btree (idempotency_key)" },
-  { indexname: "provider_swap_intents_settlement_tx_uidx", indexdef: "CREATE UNIQUE INDEX provider_swap_intents_settlement_tx_uidx ON public.provider_swap_intents USING btree (lower(coalesce(payout_tx, refund_tx)))" }];
+  { indexname: "provider_swap_intents_settlement_tx_uidx", indexdef: "CREATE UNIQUE INDEX provider_swap_intents_settlement_tx_uidx ON public.provider_swap_intents USING btree (regexp_replace(lower(coalesce(payout_tx, refund_tx)), '^0x', '')) WHERE coalesce(payout_tx, refund_tx) IS NOT NULL" }];
 // information_schema-shaped rows: numeric columns carry precision/scale.
 const typedRows = (cols = PROVIDER_SWAP_JOURNAL_COLUMNS) => cols.map((c) => ({
   column_name: c,

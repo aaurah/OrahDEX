@@ -65,9 +65,10 @@ export const providerSwapJournalStore = createJournalProviderSwapStore({
     });
   },
   // B1: any intent already claiming this settlement tx (either leg).
-  async selectBySettlementTx(tx: string) {
+  async selectBySettlementTx(tx: string, excludeKey?: string) {
+    const norm = (c: unknown) => sql`regexp_replace(lower(coalesce(${c}, '')), '^0x', '')`;
     const rows = await db.select().from(providerSwapIntentsTable)
-      .where(sql`lower(coalesce(${providerSwapIntentsTable.payoutTx}, ${providerSwapIntentsTable.refundTx})) = lower(${tx}) or lower(${providerSwapIntentsTable.refundTx}) = lower(${tx})`)
+      .where(sql`(${norm(providerSwapIntentsTable.payoutTx)} = regexp_replace(lower(${tx}), '^0x', '') and ${providerSwapIntentsTable.payoutTx} is not null or ${norm(providerSwapIntentsTable.refundTx)} = regexp_replace(lower(${tx}), '^0x', '') and ${providerSwapIntentsTable.refundTx} is not null) and (${excludeKey ?? null}::text is null or ${providerSwapIntentsTable.idempotencyKey} <> ${excludeKey ?? null})`)
       .limit(1);
     return rows[0] ?? null;
   },

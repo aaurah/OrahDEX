@@ -136,9 +136,9 @@ export function createJournalProviderSwapStore(executor) {
     },
     // B1 settlement-tx uniqueness lookup (either leg, case-insensitive
     // for hex). Executor without it = core fails closed.
-    async findBySettlementTx(tx) {
+    async findBySettlementTx(tx, excludeKey) {
       if (typeof executor.selectBySettlementTx !== "function") return undefined;
-      return journalRowToIntent(await executor.selectBySettlementTx(tx));
+      return journalRowToIntent(await executor.selectBySettlementTx(tx, excludeKey));
     },
     async put(intent) {
       const inserted = await executor.insert(intentToJournalRow(intent));
